@@ -922,3 +922,51 @@ select.input option { background: #0c1912; color: var(--text); }
   border: 1px solid var(--border-strong);
   background: #000;
 }
+
+/* Game-grouped timeline & Segmented toggle */
+.seg-toggle {
+  display: inline-flex;
+  background: rgba(6, 14, 10, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+.seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.seg-btn.active {
+  background: rgba(124, 242, 78, 0.2);
+  color: var(--accent);
+}
+.game-group-card {
+  background: var(--bg-card-2);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 15px 18px;
+}
+.game-group-card.expanded {
+  border-color: var(--border-strong);
+}
+.game-group-children {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(124, 242, 78, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.linked-folders-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}

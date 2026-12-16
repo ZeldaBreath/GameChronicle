@@ -96,6 +96,11 @@ class GameUpdate(BaseModel):
     notes: str | None = None
 
 
+class GameMergeReq(BaseModel):
+    source_game_id: int
+    target_game_id: int
+
+
 class ManualSessionCreate(BaseModel):
     started_at: str | None = None
     duration_minutes: int = 60
@@ -275,6 +280,21 @@ def api_create_game(body: GameCreate) -> dict[str, Any]:
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="游戏名称不能为空")
     return db.create_game(body.model_dump())
+
+
+@app.post("/api/games/merge")
+def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
+    """Merge duplicate game (sessions, screenshots, videos, reviews & linked folders) into target game."""
+    try:
+        merged = db.merge_games(body.source_game_id, body.target_game_id)
+        return {"ok": True, "game": merged}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/games/{game_id}/sources")
+def api_game_sources(game_id: int) -> list[dict[str, Any]]:
+    return db.list_game_sources(game_id)
 
 
 @app.get("/api/games/{game_id}")
@@ -567,10 +587,16 @@ def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
 
 
 @app.put("/api/sources/{source_id}")
-def api_update_source(source_id: int, body: SourceUpdateReq) -> dict[str, Any]:
+def api_update_source(source_id: int, body: SourceUpdateReq, rescan: bool = False) -> dict[str, Any]:
     updated = db.update_screenshot_source(source_id, body.model_dump(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=404, detail="未找到截图目录源")
+    if rescan and not updated.get("is_builtin"):
+        try:
+            scan_res = folder_import.scan_screenshot_source(source_id)
+            return scan_res["source"]
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     return updated
 
 

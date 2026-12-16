@@ -448,6 +448,101 @@ def delete_game(game_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
+    """Merge duplicate `source_game_id` into `target_game_id` (sessions, shots, reviews, sources, metadata)."""
+    if source_game_id == target_game_id:
+        raise ValueError("不能将游戏合并到自身")
+    src = get_game(source_game_id)
+    dst = get_game(target_game_id)
+    if not src or not dst:
+        raise ValueError("未找到待合并的游戏")
+
+    def _union(a: list, b: list) -> list:
+        seen = []
+        for item in [*(a or []), *(b or [])]:
+            if item and item not in seen:
+                seen.append(item)
+        return seen
+
+    merged_procs = _union(dst["process_names"], src["process_names"])
+    merged_kws = _union(dst["window_keywords"], src["window_keywords"])
+    merged_genres = _union(dst["genres"], src["genres"])
+    merged_notes = "\n".join(x for x in (dst.get("notes", "").strip(), src.get("notes", "").strip()) if x)
+    merged_cover = dst.get("cover_path") or src.get("cover_path") or ""
+    merged_steam = dst.get("steam_appid") or src.get("steam_appid") or ""
+    merged_ext = dst.get("external_id") or src.get("external_id") or ""
+    merged_year = dst.get("release_year") or src.get("release_year")
+    merged_rating = dst.get("rating") if dst.get("rating") is not None else src.get("rating")
+
+    with get_db() as conn:
+        # Find custom sources that only had records for source_game_id so re-scanning won't recreate the duplicate
+        src_source_rows = conn.execute(
+            """
+            SELECT DISTINCT source_id FROM sessions
+            WHERE game_id = ? AND source_id IS NOT NULL
+            """,
+            (source_game_id,),
+        ).fetchall()
+        for r in src_source_rows:
+            sid = r["source_id"]
+            other_cnt = conn.execute(
+                "SELECT COUNT(DISTINCT game_id) FROM sessions WHERE source_id = ? AND game_id != ?",
+                (sid, source_game_id),
+            ).fetchone()[0]
+            if other_cnt == 0:
+                conn.execute("UPDATE screenshot_sources SET game_id = ? WHERE id = ?", (target_game_id, sid))
+
+        conn.execute("UPDATE screenshot_sources SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
+        conn.execute("UPDATE sessions SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
+        conn.execute("UPDATE screenshots SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
+        conn.execute("UPDATE reviews SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
+
+        conn.execute(
+            """
+            UPDATE games
+            SET process_names = ?, window_keywords = ?, genres = ?, notes = ?,
+                cover_path = ?, steam_appid = ?, external_id = ?,
+                release_year = ?, rating = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(merged_procs, ensure_ascii=False),
+                json.dumps(merged_kws, ensure_ascii=False),
+                json.dumps(merged_genres, ensure_ascii=False),
+                merged_notes,
+                merged_cover,
+                merged_steam,
+                merged_ext,
+                merged_year,
+                merged_rating,
+                now_iso(),
+                target_game_id,
+            ),
+        )
+        conn.execute("DELETE FROM games WHERE id = ?", (source_game_id,))
+
+    return get_game(target_game_id)  # type: ignore
+
+
+def list_game_sources(game_id: int) -> list[dict[str, Any]]:
+    """List all custom screenshot/video directories linked to this game (direct or via indexed sessions)."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT src.*, g.name AS game_name
+            FROM screenshot_sources src
+            LEFT JOIN games g ON g.id = src.game_id
+            WHERE src.is_builtin = 0 AND (
+                src.game_id = ?
+                OR src.id IN (SELECT DISTINCT source_id FROM sessions WHERE game_id = ? AND source_id IS NOT NULL)
+            )
+            ORDER BY src.id ASC
+            """,
+            (game_id, game_id),
+        ).fetchall()
+    return [_hydrate_source(r) for r in rows]
+
+
 def _hydrate_session(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     val = d.get("ai_events")

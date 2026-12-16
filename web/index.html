@@ -90,6 +90,10 @@
               <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <div class="seg-toggle" id="dashGroupToggle">
+                <button type="button" class="seg-btn active" data-mode="grouped">📦 按游戏聚合</button>
+                <button type="button" class="seg-btn" data-mode="flat">🕒 按时间平铺</button>
+              </div>
               <button class="btn btn-sm btn-outline" id="btnDashParseVideo">🎬 扫描/解析录像</button>
               <button class="btn btn-sm btn-outline" id="btnDashAddSource">📁 添加截图/录像目录</button>
               <button class="btn btn-sm btn-ghost" id="btnRefreshDash">刷新</button>
@@ -110,6 +114,7 @@
             <option value="">全部平台</option>
           </select>
           <div class="spacer"></div>
+          <button class="btn btn-ghost" id="btnOpenMergeGames">🔀 合并重复游戏</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
           <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
         </div>
@@ -124,8 +129,10 @@
           <button class="btn btn-sm btn-accent" id="btnDetailStartTrack">▶ 手动开始记录</button>
           <button class="btn btn-sm btn-outline" id="btnDetailManualLog">+ 补录时长</button>
           <button class="btn btn-sm btn-outline" id="btnDetailParseVideo">🎬 解析本地录像</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailBindFolder">📁 绑定更多目录</button>
           <button class="btn btn-sm btn-outline" id="btnDetailUploadShots">⬆ 导入主机/本地截图</button>
           <button class="btn btn-sm btn-outline" id="btnDetailImportSteam" style="display:none">导入 Steam 截图</button>
+          <button class="btn btn-sm btn-ghost" id="btnDetailMergeGame">🔀 合并</button>
           <button class="btn btn-sm btn-ghost" id="btnDetailEditGame">⚙ 编辑设置/频率</button>
         </div>
 
@@ -788,6 +795,54 @@
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="videoModal">取消</button>
         <button class="btn btn-accent" id="btnStartParseVideos">🎬 开始解析抽帧</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MERGE DUPLICATE GAMES -->
+  <div class="modal-backdrop" id="mergeModal">
+    <div class="modal modal-sm" style="max-width:520px">
+      <div class="modal-head">
+        <h3>🔀 合并重复游戏（合并所有历程、截图、录像与关联目录）</h3>
+        <button class="icon-btn" data-close="mergeModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-top:0">比如《动森》和《集合啦！动物森友会》其实是同一款游戏时，合并后两个文件夹都会永久绑定到目标游戏下，所有截图/录像/日志无缝整合。</p>
+        <div class="form-row">
+          <label class="field-label">被合并的游戏（合并后删除此重复条目）</label>
+          <select id="mergeSourceGame" class="input"></select>
+        </div>
+        <div class="form-row" style="margin-bottom:0">
+          <label class="field-label">合并到目标游戏（保留此条目与全部合并后的数据）</label>
+          <select id="mergeTargetGame" class="input"></select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="mergeModal">取消</button>
+        <button class="btn btn-accent" id="btnDoMergeGames">🔀 确认合并</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: REBIND SOURCE FOLDER TO GAME -->
+  <div class="modal-backdrop" id="rebindSourceModal">
+    <div class="modal modal-sm" style="max-width:480px">
+      <div class="modal-head">
+        <h3>✎ 改绑目录归属游戏</h3>
+        <button class="icon-btn" data-close="rebindSourceModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="rebindSrcId" />
+        <div class="muted" id="rebindSrcPath" style="margin-bottom:10px;word-break:break-all"></div>
+        <div class="form-row" style="margin-bottom:0">
+          <label class="field-label">将该目录下的全部截图/录像归属到：</label>
+          <select id="rebindSrcGameId" class="input"></select>
+          <div class="field-hint">支持多个文件夹绑定到同一款游戏；保存后会自动重新归类该目录</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="rebindSourceModal">取消</button>
+        <button class="btn btn-accent" id="btnSaveRebindSource">保存并重扫归类</button>
       </div>
     </div>
   </div>

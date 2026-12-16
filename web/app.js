@@ -6,6 +6,9 @@ const state = {
   games: [],
   activeGameId: null,
   activeView: "dashboard",
+  dashGroupMode: "grouped",
+  dashSessions: [],
+  expandedGameGroups: {},
   reviewStyle: "deep",
   hubRevMode: "folder",
   hubRevStyle: "deep",
@@ -256,9 +259,10 @@ async function loadDashboard() {
   try {
     const [games, sessions] = await Promise.all([
       api("/api/games"),
-      api("/api/sessions?limit=15"),
+      api("/api/sessions?limit=200"),
     ]);
     state.games = games;
+    state.dashSessions = sessions;
 
     const totalSec = games.reduce((a, g) => a + (g.total_seconds || 0), 0);
     const totalShots = games.reduce((a, g) => a + (g.screenshot_count || 0), 0);
@@ -290,11 +294,99 @@ async function loadDashboard() {
     `;
 
     renderHeatmap(Number($("#heatmapYear").value || new Date().getFullYear()));
-    renderSessionCards("#dashSessions", sessions, true);
+    renderDashboardSessions();
   } catch (e) {
     toast("加载总览失败：" + e.message, true);
   }
 }
+
+function renderDashboardSessions() {
+  const sessions = state.dashSessions || [];
+  if (state.dashGroupMode === "flat") {
+    renderSessionCards("#dashSessions", sessions.slice(0, 40), true);
+    return;
+  }
+  const box = $("#dashSessions");
+  if (!sessions.length) {
+    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「🎬 扫描/解析录像」「📁 添加截图/录像目录」。</div>`;
+    return;
+  }
+
+  // Group sessions by game_id, keeping most recently played game at top
+  const groups = new Map();
+  for (const s of sessions) {
+    if (!groups.has(s.game_id)) {
+      groups.set(s.game_id, {
+        game_id: s.game_id,
+        game_name: s.game_name || "未命名游戏",
+        game_platform: s.game_platform || "",
+        sessions: [],
+        total_seconds: 0,
+        total_shots: 0,
+        video_count: 0,
+        ai_done_count: 0,
+        preview_shots: [],
+      });
+    }
+    const g = groups.get(s.game_id);
+    g.sessions.push(s);
+    g.total_seconds += Number(s.duration_seconds || 0);
+    const shs = s.screenshots || [];
+    g.total_shots += shs.length;
+    if (s.video_path) g.video_count += 1;
+    if (s.ai_status === "done") g.ai_done_count += 1;
+    // Register for Lightbox even before expanding
+    state.sessionShotsMap[s.id] = shs;
+    state.sessionNoteMap[s.id] = s.user_note || "";
+    if (g.preview_shots.length < 12) {
+      for (const sh of shs) {
+        if (g.preview_shots.length < 12) g.preview_shots.push({ sh, sid: s.id });
+      }
+    }
+  }
+
+  box.innerHTML = Array.from(groups.values()).map((grp) => {
+    const isExp = Boolean(state.expandedGameGroups[grp.game_id]);
+    const latest = (grp.sessions[0]?.started_at || "").slice(0, 10);
+    const earliest = (grp.sessions[grp.sessions.length - 1]?.started_at || "").slice(0, 10);
+    const spanTxt = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : latest;
+    const thumbs = grp.preview_shots.map(({ sh, sid }) => renderShotThumbHtml(sh, sid)).join("");
+
+    return `
+      <div class="game-group-card ${isExp ? "expanded" : ""}">
+        <div class="session-head">
+          <div>
+            <a href="javascript:void(0)" onclick="openGameDetail(${grp.game_id})" style="color:var(--accent);font-weight:900;font-size:16px;text-decoration:none;margin-right:8px">《${esc(grp.game_name)}》</a>
+            ${grp.game_platform ? `<span class="badge" style="margin-right:6px">${esc(grp.game_platform)}</span>` : ""}
+            <span class="badge badge-green" style="margin-right:6px">${grp.sessions.length} 次历程</span>
+            ${grp.video_count ? `<span class="badge badge-cyan" style="margin-right:6px">🎬 ${grp.video_count} 段录像</span>` : ""}
+            ${grp.ai_done_count ? `<span class="badge badge-gold" style="margin-right:6px">AI 已总结 ${grp.ai_done_count} 次</span>` : ""}
+            <span class="muted">共 ${fmtHours(grp.total_seconds)}h · ${grp.total_shots} 帧${spanTxt ? ` · ${spanTxt}` : ""}</span>
+          </div>
+          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            <button class="btn btn-sm btn-accent" onclick="toggleGameGroup(${grp.game_id})">${isExp ? "▴ 收起历程" : `▾ 展开全部 ${grp.sessions.length} 条`}</button>
+            <button class="btn btn-sm btn-outline" onclick="openGameDetail(${grp.game_id})">详情 / 写评测</button>
+            <button class="btn btn-sm btn-ghost" onclick="openMergeModal(${grp.game_id})" title="如与其他重复游戏是同一款，可一键合并">🔀 合并</button>
+          </div>
+        </div>
+        ${!isExp && thumbs ? `<div class="filmstrip">${thumbs}</div>` : ""}
+        <div class="game-group-children" id="grp-children-${grp.game_id}" style="display:${isExp ? "flex" : "none"}"></div>
+      </div>
+    `;
+  }).join("");
+
+  // Populate already-expanded groups
+  for (const grp of groups.values()) {
+    if (state.expandedGameGroups[grp.game_id]) {
+      renderSessionCards(`#grp-children-${grp.game_id}`, grp.sessions, false);
+    }
+  }
+}
+
+window.toggleGameGroup = (gid) => {
+  state.expandedGameGroups[gid] = !state.expandedGameGroups[gid];
+  renderDashboardSessions();
+};
 
 async function renderHeatmap(year) {
   try {
@@ -545,10 +637,11 @@ window.openGameDetail = async (gameId) => {
   state.activeGameId = gameId;
   switchView("game-detail");
   try {
-    const [g, sessions, reviews] = await Promise.all([
+    const [g, sessions, reviews, linkedSources] = await Promise.all([
       api(`/api/games/${gameId}`),
       api(`/api/sessions?game_id=${gameId}&limit=120`),
       api(`/api/reviews?game_id=${gameId}`),
+      api(`/api/games/${gameId}/sources`),
     ]);
 
     const defIv = state.settings.default_capture_interval || 20;
@@ -562,6 +655,10 @@ window.openGameDetail = async (gameId) => {
     const covHtml = g.cover_path
       ? `<img src="${coverUrl(g.cover_path)}" alt="${esc(g.name)}" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
+
+    const foldersHtml = linkedSources.length
+      ? `<div class="linked-folders-row"><span class="muted">📁 已关联历史目录 (${linkedSources.length} 个)：</span>${linkedSources.map((src) => `<span class="badge badge-cyan" title="${esc(src.folder_path)}">${esc(src.label)} (${src.file_count}帧)</span>`).join("")}</div>`
+      : "";
 
     $("#detailHero").innerHTML = `
       <div class="game-hero-cover">${covHtml}</div>
@@ -581,6 +678,7 @@ window.openGameDetail = async (gameId) => {
           ${g.achievements_total ? ` · 成就 ${g.achievements_unlocked}/${g.achievements_total}` : ""}
         </div>
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
+        ${foldersHtml}
         ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:#cde4d5">📌 ${esc(g.notes)}</div>` : ""}
       </div>
     `;
@@ -1077,6 +1175,7 @@ function renderSources() {
         <div class="source-path" title="${esc(src.folder_path)}">${esc(src.folder_path)}</div>
       </div>
       ${!src.is_builtin ? `
+        <button class="btn btn-sm btn-ghost" onclick="openRebindSourceModal(${src.id})" title="将该目录改绑到指定游戏（支持多个目录绑同一款游戏）">✎</button>
         <button class="btn btn-sm btn-ghost" onclick="rescanSource(${src.id}, this)" title="重新扫描目录变化">↻</button>
         <button class="btn btn-sm btn-danger" onclick="deleteSource(${src.id})" title="移除此目录（不会删除磁盘原图）">✕</button>
       ` : ""}
@@ -1105,6 +1204,56 @@ window.rescanSource = async (id, btn) => {
     await loadRecap();
   } catch (e) { toast(e.message, true); }
   finally { btn.disabled = false; btn.textContent = old; }
+};
+
+window.openMergeModal = async (preselectSourceId = null) => {
+  try {
+    const games = await api("/api/games");
+    state.games = games;
+    if (games.length < 2) return toast("至少需要 2 款游戏才能执行合并", true);
+    const opts = games.map((g) => `<option value="${g.id}">${esc(g.name)}（${g.session_count}次 · ${g.screenshot_count}帧）</option>`).join("");
+    $("#mergeSourceGame").innerHTML = opts;
+    $("#mergeTargetGame").innerHTML = opts;
+    if (preselectSourceId) {
+      $("#mergeSourceGame").value = String(preselectSourceId);
+      const other = games.find((g) => g.id !== preselectSourceId);
+      if (other) $("#mergeTargetGame").value = String(other.id);
+    } else if (games.length >= 2) {
+      $("#mergeSourceGame").value = String(games[0].id);
+      $("#mergeTargetGame").value = String(games[1].id);
+    }
+    openModal("mergeModal");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.openRebindSourceModal = async (sourceId) => {
+  const src = (state.sources || []).find((s) => s.id === sourceId);
+  if (!src) return;
+  try {
+    const games = await api("/api/games");
+    state.games = games;
+    $("#rebindSrcId").value = sourceId;
+    $("#rebindSrcPath").textContent = `${src.label}：${src.folder_path}`;
+    $("#rebindSrcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
+      games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
+    $("#rebindSrcGameId").value = src.game_id ? String(src.game_id) : "";
+    openModal("rebindSourceModal");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.openAddSourceForGame = async (preselectGameId = null) => {
+  $("#srcFolderPath").value = "";
+  $("#srcLabel").value = "";
+  $("#srcRecursive").checked = true;
+  $("#srcIncludeVideos").checked = true;
+  try {
+    const games = await api("/api/games");
+    state.games = games;
+    $("#srcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
+      games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
+    if (preselectGameId) $("#srcGameId").value = String(preselectGameId);
+  } catch { }
+  openModal("sourceModal");
 };
 
 window.deleteSource = async (id) => {
@@ -1269,7 +1418,52 @@ function bindEvents() {
   $("#sbCaptureBtn").addEventListener("click", () => triggerHighlight());
   $("#sbPauseBtn").addEventListener("click", () => toggleTrackerPause());
   $("#btnRefreshDash").addEventListener("click", loadDashboard);
-  $("#btnDashAddSource").addEventListener("click", () => $("#btnOpenAddSource").click());
+  $$("#dashGroupToggle .seg-btn").forEach((b) => b.addEventListener("click", () => {
+    $$("#dashGroupToggle .seg-btn").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    state.dashGroupMode = b.dataset.mode;
+    renderDashboardSessions();
+  }));
+  $("#btnDashAddSource").addEventListener("click", () => openAddSourceForGame(null));
+  $("#btnOpenMergeGames").addEventListener("click", () => openMergeModal(null));
+  $("#btnDoMergeGames").addEventListener("click", async () => {
+    const srcId = Number($("#mergeSourceGame").value);
+    const dstId = Number($("#mergeTargetGame").value);
+    if (!srcId || !dstId || srcId === dstId) return toast("请选择两款不同的游戏进行合并", true);
+    if (!confirm("确认合并？被合并游戏的全部历程、截图、录像、评测及绑定目录都将迁移到目标游戏下，且不可撤销。")) return;
+    try {
+      const res = await api("/api/games/merge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_game_id: srcId, target_game_id: dstId }),
+      });
+      closeModal("mergeModal");
+      toast(`合并成功！已整合至《${res.game.name}》（共 ${res.game.session_count} 次历程 · ${res.game.screenshot_count} 帧）`);
+      if (state.activeView === "game-detail") openGameDetail(res.game.id);
+      else if (state.activeView === "games") loadGames();
+      else loadDashboard();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#btnSaveRebindSource").addEventListener("click", async () => {
+    const sid = Number($("#rebindSrcId").value);
+    const gid = $("#rebindSrcGameId").value ? Number($("#rebindSrcGameId").value) : null;
+    const btn = $("#btnSaveRebindSource");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "正在重扫归类...";
+    try {
+      await api(`/api/sources/${sid}?rescan=true`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ game_id: gid }),
+      });
+      closeModal("rebindSourceModal");
+      toast("目录归属游戏已更新并重新归类完成！");
+      loadRecap();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
   $("#btnDashParseVideo").addEventListener("click", async () => {
     $("#vidPaths").value = "";
     $("#vidInterval").value = "";
@@ -1441,19 +1635,7 @@ function bindEvents() {
   });
 
   // Custom Historical Screenshot Sources Modal
-  $("#btnOpenAddSource").addEventListener("click", async () => {
-    $("#srcFolderPath").value = "";
-    $("#srcLabel").value = "";
-    $("#srcRecursive").checked = true;
-    $("#srcIncludeVideos").checked = true;
-    try {
-      const games = await api("/api/games");
-      state.games = games;
-      $("#srcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
-        games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
-    } catch { }
-    openModal("sourceModal");
-  });
+  $("#btnOpenAddSource").addEventListener("click", () => openAddSourceForGame(null));
 
   $("#btnBrowseSource").addEventListener("click", async () => {
     const btn = $("#btnBrowseSource");
@@ -1500,6 +1682,7 @@ function bindEvents() {
       const vTxt = sc.videos_parsed ? `（含 ${sc.videos_parsed} 段录像抽帧）` : "";
       toast(`目录已添加！共索引 ${sc.indexed_files || 0} 帧画面${vTxt}，聚类 ${sc.sessions_created || 0} 次游玩（${sc.games_matched || 0} 款游戏）`);
       if (state.activeView === "dashboard") await loadDashboard();
+      else if (state.activeView === "game-detail" && state.activeGameId) await openGameDetail(state.activeGameId);
       else await loadRecap();
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -1508,6 +1691,8 @@ function bindEvents() {
   // Game Detail controls
   $("#btnBackGames").addEventListener("click", () => switchView("games"));
   $("#btnDetailStartTrack").addEventListener("click", () => startManualTrack(state.activeGameId));
+  $("#btnDetailBindFolder").addEventListener("click", () => openAddSourceForGame(state.activeGameId));
+  $("#btnDetailMergeGame").addEventListener("click", () => openMergeModal(state.activeGameId));
   $("#btnDetailEditGame").addEventListener("click", () => openEditGameModal(state.activeGameId));
   $("#btnDetailManualLog").addEventListener("click", () => {
     const now = new Date();
