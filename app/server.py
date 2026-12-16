@@ -639,9 +639,26 @@ def api_search_covers(
     q: str = "",
     steam_appid: str = "",
     platform: str = "",
+    sub_platform: str = "",
+    game_id: int | None = None,
     limit: int = 8,
 ) -> dict[str, Any]:
-    items = cover_fetcher.search_online_covers(query=q, steam_appid=steam_appid, platform=platform, limit=limit)
+    editions = db.list_game_editions(game_id) if game_id else []
+    if game_id and not sub_platform:
+        g = db.get_game(game_id)
+        if g:
+            sub_platform = str(g.get("sub_platform") or "")
+            if not platform:
+                platform = str(g.get("platform") or "")
+    items = cover_fetcher.search_online_covers(
+        query=q,
+        steam_appid=steam_appid,
+        platform=platform,
+        sub_platform=sub_platform,
+        editions=editions,
+        limit=limit,
+        batch_mode=False,
+    )
     return {"ok": True, "count": len(items), "items": items}
 
 

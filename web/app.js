@@ -3565,13 +3565,18 @@ function bindEvents() {
     const q = ($("#cpSearchInput").value || "").trim();
     const g = state.games.find((x) => x.id === gid) || {};
     if (!q && !g.steam_appid) return toast("请输入游戏名称", true);
-    $("#cpStatus").textContent = `正在从 Steam / Bangumi / GOG 搜寻「${q || g.name}」的官方封面...`;
+    const srcHint = (g.platform === "模拟器" || g.sub_platform)
+      ? "天马本地盒绘 / Libretro 复古库 / Bangumi"
+      : "Steam / Bangumi / GOG";
+    $("#cpStatus").textContent = `正在从 ${srcHint} 搜寻「${q || g.name}」的官方封面...`;
     $("#cpGrid").innerHTML = "";
     try {
       const params = new URLSearchParams({
         q,
         steam_appid: g.steam_appid || "",
         platform: g.platform || "",
+        sub_platform: g.sub_platform || "",
+        game_id: gid ? String(gid) : "",
         limit: "8",
       });
       const res = await api(`/api/covers/search?${params.toString()}`);
