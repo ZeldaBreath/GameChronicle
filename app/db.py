@@ -190,6 +190,9 @@ def init_db() -> None:
             ("screenshot_sources", "time_mode", "TEXT NOT NULL DEFAULT 'auto'"),
             ("sessions", "video_path", "TEXT NOT NULL DEFAULT ''"),
             ("sessions", "perf_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("sessions", "videos_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("screenshots", "video_path", "TEXT NOT NULL DEFAULT ''"),
+            ("screenshots", "video_offset", "REAL NOT NULL DEFAULT 0"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -632,6 +635,28 @@ def _hydrate_session(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         p_val = {}
     d["perf_stats"] = p_val if isinstance(p_val, dict) else {}
+
+    v_raw = d.get("videos_json")
+    try:
+        v_list = json.loads(v_raw) if isinstance(v_raw, str) and v_raw.strip() else (v_raw if isinstance(v_raw, list) else [])
+    except Exception:
+        v_list = []
+    if not isinstance(v_list, list):
+        v_list = []
+    v_clean: list[dict[str, Any]] = [x for x in v_list if isinstance(x, dict) and x.get("path")]
+    if not v_clean and d.get("video_path"):
+        vp = str(d["video_path"])
+        v_clean = [
+            {
+                "path": vp,
+                "name": Path(vp).name,
+                "started_at": d.get("started_at") or "",
+                "duration_seconds": int(d.get("duration_seconds") or 0),
+            }
+        ]
+    d["videos"] = v_clean
+    if v_clean and not d.get("video_path"):
+        d["video_path"] = v_clean[0]["path"]
     return d
 
 
@@ -644,16 +669,28 @@ def create_session(
     user_note: str = "",
     source_id: int | None = None,
     video_path: str = "",
+    videos: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     ts = now_iso()
     st = started_at or ts
+    v_list = [x for x in (videos or []) if isinstance(x, dict) and x.get("path")]
+    vp = video_path or (v_list[0]["path"] if v_list else "")
+    if vp and not v_list:
+        v_list = [
+            {
+                "path": vp,
+                "name": Path(vp).name,
+                "started_at": st,
+                "duration_seconds": int(duration_seconds or 0),
+            }
+        ]
     with get_db() as conn:
         cur = conn.execute(
             """
-            INSERT INTO sessions (game_id, started_at, ended_at, duration_seconds, source, user_note, source_id, video_path, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO sessions (game_id, started_at, ended_at, duration_seconds, source, user_note, source_id, video_path, videos_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (game_id, st, ended_at, int(duration_seconds), source, user_note, source_id, video_path, ts),
+            (game_id, st, ended_at, int(duration_seconds), source, user_note, source_id, vp, json.dumps(v_list, ensure_ascii=False), ts),
         )
         sid = cur.lastrowid
         conn.execute("UPDATE games SET updated_at = ? WHERE id = ?", (ts, game_id))
@@ -696,6 +733,16 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
         ps = patch["perf_stats"] if isinstance(patch["perf_stats"], dict) else {}
         fields.append("perf_json = ?")
         values.append(json.dumps(ps, ensure_ascii=False))
+    if "videos" in patch:
+        vl = [x for x in (patch["videos"] or []) if isinstance(x, dict) and x.get("path")]
+        fields.append("videos_json = ?")
+        values.append(json.dumps(vl, ensure_ascii=False))
+        if "video_path" not in patch:
+            fields.append("video_path = ?")
+            values.append(vl[0]["path"] if vl else "")
+    elif "video_path" in patch:
+        fields.append("video_path = ?")
+        values.append(patch["video_path"] or "")
     if not fields:
         return get_session(session_id)
     values.append(session_id)
@@ -835,6 +882,8 @@ def add_screenshot(
     caption: str = "",
     source_id: int | None = None,
     external_path: str = "",
+    video_path: str = "",
+    video_offset: float = 0.0,
 ) -> dict[str, Any]:
     ts = captured_at or now_iso()
     with get_db() as conn:
@@ -842,8 +891,9 @@ def add_screenshot(
             """
             INSERT INTO screenshots (
                 game_id, session_id, file_path, captured_at, capture_type,
-                is_highlight, dhash, width, height, file_size, caption, source_id, external_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_highlight, dhash, width, height, file_size, caption, source_id, external_path,
+                video_path, video_offset
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 game_id,
@@ -859,6 +909,8 @@ def add_screenshot(
                 caption,
                 source_id,
                 external_path,
+                video_path,
+                float(video_offset or 0.0),
             ),
         )
         sid = cur.lastrowid
@@ -886,6 +938,8 @@ def add_screenshots_bulk(items: list[dict[str, Any]]) -> int:
             it.get("caption", ""),
             it.get("source_id"),
             it.get("external_path", ""),
+            it.get("video_path", ""),
+            float(it.get("video_offset") or 0.0),
         )
         for it in items
     ]
@@ -894,8 +948,9 @@ def add_screenshots_bulk(items: list[dict[str, Any]]) -> int:
             """
             INSERT INTO screenshots (
                 game_id, session_id, file_path, captured_at, capture_type,
-                is_highlight, dhash, width, height, file_size, caption, source_id, external_path
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_highlight, dhash, width, height, file_size, caption, source_id, external_path,
+                video_path, video_offset
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -1140,13 +1195,29 @@ def list_screenshot_sources() -> list[dict[str, Any]]:
             "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL AND capture_type = 'folder' GROUP BY source_id"
         ).fetchall()
         vid_rows = conn.execute(
-            "SELECT source_id, COUNT(*) AS cnt FROM sessions WHERE source_id IS NOT NULL AND video_path != '' GROUP BY source_id"
+            """
+            SELECT source_id, video_path, videos_json
+            FROM sessions
+            WHERE source_id IS NOT NULL AND (video_path != '' OR (videos_json != '' AND videos_json != '[]'))
+            """
         ).fetchall()
         shot_rows = conn.execute(
             "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL GROUP BY source_id"
         ).fetchall()
     img_map = {r["source_id"]: int(r["cnt"]) for r in img_rows}
-    vid_map = {r["source_id"]: int(r["cnt"]) for r in vid_rows}
+    vid_map: dict[int, int] = {}
+    for r in vid_rows:
+        sid = r["source_id"]
+        cnt = 0
+        try:
+            vl = json.loads(r["videos_json"] or "[]")
+            if isinstance(vl, list) and vl:
+                cnt = len([x for x in vl if isinstance(x, dict) and x.get("path")])
+        except Exception:
+            cnt = 0
+        if cnt == 0 and r["video_path"]:
+            cnt = 1
+        vid_map[sid] = vid_map.get(sid, 0) + cnt
     tot_map = {r["source_id"]: int(r["cnt"]) for r in shot_rows}
     out = []
     active_sc = str(get_active_screenshots_dir())
@@ -1455,4 +1526,227 @@ def set_visual_digest(
             (cache_key, game_id, int(shot_count), digest_text, json.dumps(batches, ensure_ascii=False), model_used, ts),
         )
     return get_visual_digest(cache_key)  # type: ignore
+
+
+def _parse_iso_dt(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    try:
+        return datetime.strptime(str(s)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
+def consolidate_nearby_sessions(
+    gap_minutes: int = 90,
+    game_id: int | None = None,
+) -> dict[str, Any]:
+    """Merge nearby historical folder/video sessions of the same game into unified multi-media sessions.
+
+    Preserves all video clips (in `videos_json`), stamps every video keyframe with its exact `video_path`
+    and `video_offset`, preserves AI summaries & user notes, and eliminates split rows where a game's
+    screenshots and short clips from the same sitting were previously split across separate cards.
+    """
+    gap_sec = max(10, int(gap_minutes)) * 60
+    merged_groups = 0
+    removed_sessions = 0
+    affected_games: set[int] = set()
+
+    with get_db() as conn:
+        if game_id is not None:
+            rows = conn.execute(
+                """
+                SELECT * FROM sessions
+                WHERE game_id = ? AND source IN ('folder', 'video')
+                ORDER BY game_id ASC, started_at ASC, id ASC
+                """,
+                (game_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM sessions
+                WHERE source IN ('folder', 'video')
+                ORDER BY game_id ASC, started_at ASC, id ASC
+                """
+            ).fetchall()
+
+        by_game: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            s = _hydrate_session(r)
+            dt = _parse_iso_dt(s.get("started_at"))
+            if dt is None:
+                continue
+            end_dt = _parse_iso_dt(s.get("ended_at")) or dt
+            if end_dt < dt:
+                end_dt = dt
+            s["_start_dt"] = dt
+            s["_end_dt"] = end_dt
+            by_game.setdefault(int(s["game_id"]), []).append(s)
+
+        for gid, slist in by_game.items():
+            if len(slist) < 2:
+                continue
+            slist.sort(key=lambda x: (x["_start_dt"], x["id"]))
+            clusters: list[list[dict[str, Any]]] = []
+            for s in slist:
+                if not clusters:
+                    clusters.append([s])
+                    continue
+                cur = clusters[-1]
+                cur_end = max(x["_end_dt"] for x in cur)
+                if (s["_start_dt"] - cur_end).total_seconds() <= gap_sec:
+                    cur.append(s)
+                else:
+                    clusters.append([s])
+
+            for cl in clusters:
+                if len(cl) < 2:
+                    continue
+                # Pick keeper: prefer one that already has an AI summary, else earliest session
+                keeper = next((x for x in cl if x.get("ai_status") == "done"), cl[0])
+                others = [x for x in cl if x["id"] != keeper["id"]]
+
+                # Stamp legacy video keyframes with exact video_path & video_offset BEFORE merging
+                for s in cl:
+                    svids = s.get("videos") or []
+                    if len(svids) == 1:
+                        vp = svids[0]["path"]
+                        vdur = float(svids[0].get("duration_seconds") or s.get("duration_seconds") or 0)
+                        vstart = _parse_iso_dt(svids[0].get("started_at")) or s["_start_dt"]
+                        sh_rows = conn.execute(
+                            """
+                            SELECT id, captured_at, capture_type, video_path, video_offset
+                            FROM screenshots
+                            WHERE session_id = ?
+                            ORDER BY captured_at ASC, id ASC
+                            """,
+                            (s["id"],),
+                        ).fetchall()
+                        vid_sh = [sr for sr in sh_rows if sr["capture_type"] == "video" and not sr["video_path"]]
+                        for idx_v, sr in enumerate(vid_sh):
+                            off = 0.0
+                            sdt = _parse_iso_dt(sr["captured_at"])
+                            if sdt and vstart:
+                                diff = (sdt - vstart).total_seconds()
+                                if 0 <= diff <= max(vdur + 5.0, 60.0):
+                                    off = round(diff, 2)
+                                elif vdur > 0:
+                                    off = round((idx_v / max(1, len(vid_sh))) * vdur, 2)
+                            elif vdur > 0:
+                                off = round((idx_v / max(1, len(vid_sh))) * vdur, 2)
+                            conn.execute(
+                                "UPDATE screenshots SET video_path = ?, video_offset = ? WHERE id = ?",
+                                (vp, off, sr["id"]),
+                            )
+
+                # Combine & deduplicate video clips chronologically
+                seen_vpaths: set[str] = set()
+                merged_videos: list[dict[str, Any]] = []
+                for s in cl:
+                    for vc in s.get("videos") or []:
+                        p_raw = str(vc.get("path") or "").strip()
+                        if not p_raw:
+                            continue
+                        p_key = p_raw.lower()
+                        if p_key in seen_vpaths:
+                            continue
+                        seen_vpaths.add(p_key)
+                        merged_videos.append(
+                            {
+                                "path": p_raw,
+                                "name": vc.get("name") or Path(p_raw).name,
+                                "started_at": vc.get("started_at") or s["started_at"],
+                                "duration_seconds": int(vc.get("duration_seconds") or 0),
+                            }
+                        )
+                merged_videos.sort(key=lambda x: x.get("started_at") or "")
+
+                # Reassign all screenshots into keeper session
+                other_ids = [x["id"] for x in others]
+                ph = ",".join("?" for _ in other_ids)
+                conn.execute(
+                    f"UPDATE screenshots SET session_id = ? WHERE session_id IN ({ph})",
+                    [keeper["id"], *other_ids],
+                )
+
+                # Compute unified timestamps & realistic duration
+                min_dt = min(x["_start_dt"] for x in cl)
+                max_dt = max(x["_end_dt"] for x in cl)
+                span_sec = max(0, int((max_dt - min_dt).total_seconds()))
+                total_vid_dur = sum(int(v.get("duration_seconds") or 0) for v in merged_videos)
+                has_non_vid_shots = (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM screenshots WHERE session_id = ? AND capture_type != 'video'",
+                        (keeper["id"],),
+                    ).fetchone()[0]
+                    > 0
+                )
+                if has_non_vid_shots:
+                    new_dur = max(900, span_sec + 600, total_vid_dur)
+                else:
+                    last_vdur = int(merged_videos[-1].get("duration_seconds") or 0) if merged_videos else 0
+                    new_dur = max(total_vid_dur, span_sec + last_vdur) if span_sec <= 1800 else max(total_vid_dur, span_sec)
+                    new_dur = max(1, new_dur)
+
+                # Cleanly merge notes (strip redundant per-clip '录像解析：xxx.mp4' prefixes when multi-clip)
+                dir_labels: list[str] = []
+                custom_notes: list[str] = []
+                for s in cl:
+                    raw_n = (s.get("user_note") or "").strip()
+                    if not raw_n:
+                        continue
+                    for seg in raw_n.split("|"):
+                        seg = seg.strip()
+                        if not seg:
+                            continue
+                        if seg.startswith("录像解析："):
+                            continue
+                        if seg.startswith("来自历史目录：") or seg.startswith("来自目录："):
+                            lbl = seg.split("：", 1)[1].strip()
+                            if lbl and lbl not in dir_labels:
+                                dir_labels.append(lbl)
+                        elif seg not in custom_notes:
+                            custom_notes.append(seg)
+
+                note_parts: list[str] = []
+                if dir_labels:
+                    v_suffix = f"（含 {len(merged_videos)} 段录像）" if merged_videos else ""
+                    note_parts.append(f"来自历史目录：{' / '.join(dir_labels)}{v_suffix}")
+                elif merged_videos:
+                    note_parts.append(f"合并游玩历程（含 {len(merged_videos)} 段录像）")
+                note_parts.extend(custom_notes)
+                merged_note = " | ".join(note_parts)
+
+                # Keep first non-null source_id
+                src_id = keeper.get("source_id") or next((x.get("source_id") for x in cl if x.get("source_id")), None)
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET started_at = ?, ended_at = ?, duration_seconds = ?,
+                        user_note = ?, source_id = ?, video_path = ?, videos_json = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        min_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        max_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                        int(new_dur),
+                        merged_note,
+                        src_id,
+                        merged_videos[0]["path"] if merged_videos else "",
+                        json.dumps(merged_videos, ensure_ascii=False),
+                        keeper["id"],
+                    ),
+                )
+                conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", other_ids)
+                merged_groups += 1
+                removed_sessions += len(other_ids)
+                affected_games.add(gid)
+
+    return {
+        "ok": True,
+        "merged_groups": merged_groups,
+        "removed_sessions": removed_sessions,
+        "affected_games": len(affected_games),
+    }
 

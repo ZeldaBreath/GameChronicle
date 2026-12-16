@@ -807,10 +807,17 @@ def _scan_screenshot_source_locked(
         ).fetchall():
             claimed_files.add(_norm_path_key(r["external_path"]))
         for r in conn.execute(
-            "SELECT video_path FROM sessions WHERE video_path != '' AND (source_id IS NULL OR source_id != ?)",
+            "SELECT video_path, videos_json FROM sessions WHERE (video_path != '' OR (videos_json != '' AND videos_json != '[]')) AND (source_id IS NULL OR source_id != ?)",
             (source_id,),
         ).fetchall():
-            claimed_files.add(_norm_path_key(r["video_path"]))
+            if r["video_path"]:
+                claimed_files.add(_norm_path_key(r["video_path"]))
+            try:
+                for vc in json.loads(r["videos_json"] or "[]"):
+                    if isinstance(vc, dict) and vc.get("path"):
+                        claimed_files.add(_norm_path_key(vc["path"]))
+            except Exception:
+                pass
 
     images, videos = _iter_media(
         root,
@@ -882,9 +889,8 @@ def _scan_screenshot_source_locked(
                 games_by_appid[appid] = g
         return g["id"]
 
-    # Group discovered images by target game_id
+    # Group discovered images AND videos into ONE unified per-game timeline so nearby clips & shots cluster together!
     per_game_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    # Realistic time weights: ffmpeg video extraction dominates when videos exist
     img_end_pct = 20 if videos else 90
     img_weight = img_end_pct - 10
     n_imgs = len(images)
@@ -903,8 +909,10 @@ def _scan_screenshot_source_locked(
 
         per_game_items[gid].append(
             {
+                "kind": "image",
                 "path": fp,
                 "ts": ts,
+                "end_ts": ts,
                 "ts_kind": ts_kind,
                 "width": w,
                 "height": h,
@@ -915,39 +923,97 @@ def _scan_screenshot_source_locked(
             pct = 10 + int(img_weight * idx_i / n_imgs)
             _report(pct, f"「{src['label']}」已读取截图 {idx_i}/{n_imgs}")
 
+    # Probe video timestamps quickly (header-only) so clips cluster seamlessly alongside nearby screenshots
+    from datetime import timedelta
+    n_vids = len(videos)
+    for idx_v, vp in enumerate(videos, start=1):
+        try:
+            gid = _resolve_gid(vp)
+            vmeta = video_import.probe_video(vp, time_mode=time_mode)
+            v_start: datetime = vmeta["started_at"]
+            v_dur = float(vmeta["duration_seconds"] or 0.0)
+            v_end = v_start + timedelta(seconds=max(0.0, v_dur))
+            per_game_items[gid].append(
+                {
+                    "kind": "video",
+                    "path": vp,
+                    "ts": v_start,
+                    "end_ts": v_end,
+                    "ts_kind": "video",
+                    "duration": max(1, int(round(v_dur))) if v_dur > 0 else 0,
+                    "meta": vmeta,
+                }
+            )
+        except Exception:
+            continue
+
     # Rebuild indexed rows cleanly for this source
-    _report(img_end_pct + 1, f"「{src['label']}」正在写入 {len(per_game_items)} 款游戏的截图聚类...")
+    _report(img_end_pct + 1, f"「{src['label']}」正在写入 {len(per_game_items)} 款游戏的统一历程聚类...")
     db.clear_source_records(source_id)
 
     total_sessions = 0
     total_files = 0
+    videos_parsed = 0
     gap_sec = max(10, int(gap_minutes)) * 60
     bulk_shots: list[dict[str, Any]] = []
+    pending_video_jobs: list[tuple[int, int, dict[str, Any]]] = []  # (gid, session_id, vitem)
 
     for gid, items in per_game_items.items():
         items.sort(key=lambda x: x["ts"])
-        # Cluster into sessions by timestamp gap
+        # Cluster BOTH screenshots and videos together by timestamp proximity!
         clusters: list[list[dict[str, Any]]] = []
         for item in items:
-            if not clusters or (item["ts"] - clusters[-1][-1]["ts"]).total_seconds() > gap_sec:
+            if not clusters:
+                clusters.append([item])
+                continue
+            cur_end = max(x["end_ts"] for x in clusters[-1])
+            if (item["ts"] - cur_end).total_seconds() > gap_sec:
                 clusters.append([item])
             else:
                 clusters[-1].append(item)
 
         for cl in clusters:
+            cl_imgs = [x for x in cl if x["kind"] == "image"]
+            cl_vids = [x for x in cl if x["kind"] == "video"]
+
             start_dt = cl[0]["ts"]
-            end_dt = cl[-1]["ts"]
-            span = int((end_dt - start_dt).total_seconds())
-            est_dur = max(900, span + 600) if len(cl) > 1 else 900
+            end_dt = max(x["end_ts"] for x in cl)
+            span = max(0, int((end_dt - start_dt).total_seconds()))
+            total_vdur = sum(int(v["duration"]) for v in cl_vids)
+
+            if cl_imgs:
+                est_dur = max(900, span + 600, total_vdur) if (len(cl) > 1 or cl_vids) else 900
+            else:
+                last_vd = int(cl_vids[-1]["duration"]) if cl_vids else 0
+                est_dur = max(total_vdur, span + last_vd) if span <= 1800 else max(total_vdur, span)
+                est_dur = max(1, est_dur)
+
             start_iso = start_dt.strftime("%Y-%m-%d %H:%M:%S")
             end_iso = end_dt.strftime("%Y-%m-%d %H:%M:%S")
 
-            # Detect social-media batch-downloaded albums (no filename/EXIF timestamp + tight mtime burst)
-            all_mtime = all(it["ts_kind"] == "mtime" for it in cl)
-            if time_mode == "auto" and all_mtime and len(cl) >= 4 and span <= 600:
+            all_mtime = bool(cl_imgs) and not cl_vids and all(it["ts_kind"] == "mtime" for it in cl_imgs)
+            if time_mode == "auto" and all_mtime and len(cl_imgs) >= 4 and span <= 600:
                 default_note = f"来自历史目录：{src['label']}（未检测到原始拍摄时间，已暂用修改时间；可点「笔记/时间」校准日期）"
+            elif cl_vids and cl_imgs:
+                default_note = f"来自历史目录：{src['label']}（含 {len(cl_vids)} 段录像）"
+            elif cl_vids:
+                default_note = (
+                    f"录像解析：{cl_vids[0]['path'].name} | 来自目录：{src['label']}"
+                    if len(cl_vids) == 1
+                    else f"来自历史目录：{src['label']}（含 {len(cl_vids)} 段录像）"
+                )
             else:
                 default_note = f"来自历史目录：{src['label']}"
+
+            clips_meta = [
+                {
+                    "path": str(v["path"]),
+                    "name": v["path"].name,
+                    "started_at": v["ts"].strftime("%Y-%m-%d %H:%M:%S"),
+                    "duration_seconds": int(v["duration"]),
+                }
+                for v in cl_vids
+            ]
 
             sess = db.create_session(
                 game_id=gid,
@@ -957,6 +1023,8 @@ def _scan_screenshot_source_locked(
                 source="folder",
                 user_note=default_note,
                 source_id=source_id,
+                video_path=clips_meta[0]["path"] if clips_meta else "",
+                videos=clips_meta,
             )
             prev = preserved_ai.get((gid, start_iso))
             if prev:
@@ -982,8 +1050,7 @@ def _scan_screenshot_source_locked(
                 )
             total_sessions += 1
 
-            # Leave ★ Highlight strictly for user-starred or Ctrl+Alt+S manual captures (keeps UI clean & AI 4x cheaper!)
-            for item in cl:
+            for item in cl_imgs:
                 bulk_shots.append(
                     {
                         "game_id": gid,
@@ -1001,56 +1068,34 @@ def _scan_screenshot_source_locked(
                 )
                 total_files += 1
 
+            for vitem in cl_vids:
+                pending_video_jobs.append((gid, sess["id"], vitem))
+
     if bulk_shots:
         db.add_screenshots_bulk(bulk_shots)
 
-    # Also parse saved gameplay videos in this folder (Switch clips / Xbox Game Bar / OBS)
+    # Extract keyframes for all clustered videos directly into their unified sessions
     matched_gids = set(per_game_items.keys())
-    videos_parsed = 0
-    n_vids = len(videos)
+    n_jobs = len(pending_video_jobs)
     vid_start_pct = img_end_pct + 2
     vid_span_pct = max(1, 99 - vid_start_pct)
-    for idx_v, vp in enumerate(videos, start=1):
-        pct = vid_start_pct + int(vid_span_pct * (idx_v - 1) / max(1, n_vids))
-        _report(pct, f"「{src['label']}」抽帧录像 {idx_v}/{n_vids}：{vp.name[:32]}")
+    for idx_v, (gid, sid, vitem) in enumerate(pending_video_jobs, start=1):
+        vp = vitem["path"]
+        pct = vid_start_pct + int(vid_span_pct * (idx_v - 1) / max(1, n_jobs))
+        _report(pct, f"「{src['label']}」抽帧录像 {idx_v}/{n_jobs}：{vp.name[:32]}")
         try:
-            gid = _resolve_gid(vp)
             res_v = video_import.import_video_to_game(
                 game_id=gid,
                 video_path=vp,
                 interval_seconds=None,
-                user_note=f"来自目录：{src['label']}",
+                user_note="",
                 dedup=True,
                 source_id=source_id,
                 max_frames=36,
                 time_mode=time_mode,
+                attach_session_id=sid,
+                probed_meta=vitem["meta"],
             )
-            vsess = res_v.get("session")
-            if vsess:
-                prev = preserved_ai.get((gid, vsess["started_at"]))
-                if prev:
-                    ev_val = prev.get("ai_events")
-                    while isinstance(ev_val, str):
-                        try:
-                            ev_val = json.loads(ev_val)
-                        except Exception:
-                            ev_val = []
-                            break
-                    db.update_session(
-                        vsess["id"],
-                        {
-                            "user_note": prev["user_note"],
-                            "ai_title": prev["ai_title"],
-                            "ai_summary": prev["ai_summary"],
-                            "ai_events": ev_val if isinstance(ev_val, list) else [],
-                            "ai_status": prev["ai_status"],
-                            "ai_model": prev["ai_model"],
-                            "ai_tokens_in": prev["ai_tokens_in"],
-                            "ai_tokens_out": prev["ai_tokens_out"],
-                        },
-                    )
-            matched_gids.add(gid)
-            total_sessions += 1
             total_files += int(res_v.get("kept_frames") or 0)
             videos_parsed += 1
         except Exception:

@@ -228,8 +228,10 @@ def import_video_to_game(
     source_id: int | None = None,
     max_frames: int = 180,
     time_mode: str = "auto",
+    attach_session_id: int | None = None,
+    probed_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Parse a saved gameplay video into a real session + deduplicated timeline screenshots."""
+    """Parse a saved gameplay video into a session (new or attached) + deduplicated timeline frames."""
     vp = Path(str(video_path).strip().strip('"'))
     if not vp.exists() or not vp.is_file():
         raise ValueError(f"视频文件不存在：{vp}")
@@ -238,7 +240,7 @@ def import_video_to_game(
         raise ValueError("未找到目标游戏")
 
     settings = db.get_all_settings()
-    meta = probe_video(vp, time_mode=time_mode)
+    meta = probed_meta if probed_meta is not None else probe_video(vp, time_mode=time_mode)
     dur = float(meta["duration_seconds"] or 0.0)
     started_dt: datetime = meta["started_at"]
     ended_dt = started_dt + timedelta(seconds=dur)
@@ -259,18 +261,36 @@ def import_video_to_game(
     if not raw_frames:
         raise RuntimeError(f"未能从视频中提取到画面（可能编码损坏或不受支持）：{vp.name}")
 
-    note_prefix = f"录像解析：{vp.name}"
-    final_note = f"{note_prefix} | {user_note.strip()}" if user_note.strip() else note_prefix
-    sess = db.create_session(
-        game_id=game_id,
-        started_at=started_dt.strftime("%Y-%m-%d %H:%M:%S"),
-        ended_at=ended_dt.strftime("%Y-%m-%d %H:%M:%S"),
-        duration_seconds=max(1, int(round(dur))) if dur > 0 else max(60, len(raw_frames) * step),
-        source="folder" if source_id is not None else "video",
-        user_note=final_note,
-        source_id=source_id,
-        video_path=str(vp),
-    )
+    clip_meta = {
+        "path": str(vp),
+        "name": vp.name,
+        "started_at": started_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "duration_seconds": max(1, int(round(dur))) if dur > 0 else max(1, len(raw_frames) * step),
+    }
+
+    if attach_session_id is not None:
+        sess = db.get_session(attach_session_id)
+        if not sess:
+            raise ValueError("目标会话不存在")
+        cur_vids = list(sess.get("videos") or [])
+        if not any(str(v.get("path") or "").lower() == str(vp).lower() for v in cur_vids):
+            cur_vids.append(clip_meta)
+            cur_vids.sort(key=lambda x: x.get("started_at") or "")
+            db.update_session(attach_session_id, {"videos": cur_vids})
+    else:
+        note_prefix = f"录像解析：{vp.name}"
+        final_note = f"{note_prefix} | {user_note.strip()}" if user_note.strip() else note_prefix
+        sess = db.create_session(
+            game_id=game_id,
+            started_at=started_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            ended_at=ended_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            duration_seconds=max(1, int(round(dur))) if dur > 0 else max(60, len(raw_frames) * step),
+            source="folder" if source_id is not None else "video",
+            user_note=final_note,
+            source_id=source_id,
+            video_path=str(vp),
+            videos=[clip_meta],
+        )
 
     thresh = int(settings.get("dedup_threshold", 6)) if dedup else -1
     last_hash = ""
@@ -308,6 +328,8 @@ def import_video_to_game(
                 "captured_at": frame_ts,
                 "caption": f"{vp.name} @{int(offset_sec // 60):02d}:{int(offset_sec % 60):02d}",
                 "source_id": source_id,
+                "video_path": str(vp),
+                "video_offset": round(float(offset_sec), 2),
             }
         )
         last_hash = dh

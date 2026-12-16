@@ -916,15 +916,29 @@ def api_parse_videos_direct(body: ParseVideosReq, async_mode: bool = False) -> d
 
 
 @app.get("/api/media/video/{session_id}")
-def api_serve_session_video(session_id: int) -> FileResponse:
-    """Stream the original local gameplay video for a video-parsed session (supports HTTP Range seeking)."""
+def api_serve_session_video(session_id: int, clip: int = 0) -> FileResponse:
+    """Stream any local gameplay video clip attached to a session (supports HTTP Range seeking & multi-clip)."""
     sess = db.get_session(session_id)
-    if not sess or not sess.get("video_path"):
+    if not sess:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    videos = sess.get("videos") or []
+    raw_path = ""
+    if videos and 0 <= clip < len(videos):
+        raw_path = str(videos[clip].get("path") or "")
+    elif sess.get("video_path"):
+        raw_path = str(sess["video_path"])
+    if not raw_path:
         raise HTTPException(status_code=404, detail="该会话没有关联的原视频文件")
-    vp = Path(sess["video_path"])
+    vp = Path(raw_path)
     if not vp.exists() or not vp.is_file():
         raise HTTPException(status_code=404, detail=f"原视频文件不存在或已被移动：{vp}")
     return FileResponse(vp)
+
+
+@app.post("/api/sessions/consolidate")
+def api_consolidate_sessions(gap_minutes: int = 90, game_id: int | None = None) -> dict[str, Any]:
+    """Merge nearby historical video & screenshot sessions of the same game into unified sessions."""
+    return db.consolidate_nearby_sessions(gap_minutes=gap_minutes, game_id=game_id)
 
 
 @app.get("/api/media/shot/{shot_id}")

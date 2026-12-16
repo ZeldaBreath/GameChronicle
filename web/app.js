@@ -36,6 +36,8 @@ const state = {
   lightboxIdx: -1,
   shotMap: {},
   sessionShotsMap: {},
+  sessionVideosMap: {},
+  sessionActiveClip: {},
   sessionNoteMap: {},
   sessionStartedMap: {},
   discoverSources: [],
@@ -565,6 +567,7 @@ function switchView(view) {
   $$(".view").forEach((v) => v.classList.remove("active"));
   const target = $(`#view-${view}`);
   if (target) target.classList.add("active");
+  window.scrollTo(0, 0);
 
   $$("#mainNav .nav-item").forEach((btn) => {
     const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
@@ -781,7 +784,7 @@ function renderGroupDrawerContent(gid) {
   const filter = state.groupFilters[gid] || "all";
   const limit = state.groupLimits[gid] || 8;
   const filtered = grp.sessions.filter((s) => {
-    if (filter === "video") return Boolean(s.video_path);
+    if (filter === "video") return Boolean((s.videos && s.videos.length) || s.video_path);
     if (filter === "ai") return s.ai_status === "done";
     return true;
   });
@@ -911,19 +914,32 @@ function renderDashboardSessions() {
     g.sessions.push(s);
     g.total_seconds += Number(s.duration_seconds || 0);
     const shs = s.screenshots || [];
+    const sVids = Array.isArray(s.videos) && s.videos.length
+      ? s.videos
+      : (s.video_path ? [{ path: s.video_path, name: s.video_path.split(/[\\/]/).pop(), started_at: s.started_at, duration_seconds: s.duration_seconds }] : []);
     g.total_shots += shs.length;
-    if (s.video_path) g.video_count += 1;
+    g.video_count += sVids.length;
     if (s.ai_status === "done") g.ai_done_count += 1;
     state.sessionShotsMap[s.id] = shs;
+    state.sessionVideosMap[s.id] = sVids;
     state.sessionNoteMap[s.id] = s.user_note || "";
     state.sessionStartedMap[s.id] = s.started_at || "";
     if (g.preview_shots.length < 14) {
-      if (s.video_path && shs.length) {
-        const rep = shs[Math.min(1, shs.length - 1)];
-        g.preview_shots.push({ sh: rep, sid: s.id, isVideo: true, dur: Number(s.duration_seconds || 0) });
+      if (sVids.length && shs.length) {
+        sVids.forEach((vc, ci) => {
+          if (g.preview_shots.length >= 14) return;
+          const vkey = (vc.path || "").toLowerCase();
+          const clipShots = shs.filter((x) => x.capture_type === "video" && (!x.video_path || x.video_path.toLowerCase() === vkey));
+          const rep = clipShots[Math.min(1, Math.max(0, clipShots.length - 1))] || shs[0];
+          if (rep) g.preview_shots.push({ sh: rep, sid: s.id, isVideo: true, dur: Number(vc.duration_seconds || s.duration_seconds || 0), clipIdx: ci });
+        });
+        for (const sh of shs) {
+          if (g.preview_shots.length >= 14) break;
+          if (sh.capture_type !== "video") g.preview_shots.push({ sh, sid: s.id, isVideo: false, dur: 0, clipIdx: 0 });
+        }
       } else {
         for (const sh of shs) {
-          if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id, isVideo: false, dur: 0 });
+          if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id, isVideo: false, dur: 0, clipIdx: 0 });
         }
       }
     }
@@ -967,7 +983,7 @@ function renderDashboardSessions() {
     const earliest = (grp.sessions[grp.sessions.length - 1]?.started_at || "").slice(0, 10);
     const spanTxt = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : latest;
     const thumbs = grp.preview_shots.map((it) =>
-      it.isVideo ? renderVideoPreviewThumbHtml(it.sh, it.sid, it.dur) : renderShotThumbHtml(it.sh, it.sid)
+      it.isVideo ? renderVideoPreviewThumbHtml(it.sh, it.sid, it.dur, it.clipIdx || 0) : renderShotThumbHtml(it.sh, it.sid)
     ).join("");
     const firstShot = grp.preview_shots[0]?.sh || null;
     const covSrc = getGameCoverThumb(grp.game_id, firstShot);
@@ -1100,12 +1116,12 @@ function renderShotThumbHtml(sh, sid) {
   `;
 }
 
-function renderVideoPreviewThumbHtml(sh, sid, durSec) {
+function renderVideoPreviewThumbHtml(sh, sid, durSec, clipIdx = 0) {
   state.shotMap[sh.id] = sh;
   return `
     <div class="shot-thumb is-video-thumb" data-vsid="${sid}"
-         onmouseenter="startHoverVideo(this, ${sid})" onmouseleave="stopHoverVideo(this)"
-         onclick="openVideoPlayer(${sid})" title="悬停静音预览 · 点击大屏播放视频">
+         onmouseenter="startHoverVideo(this, ${sid}, ${clipIdx})" onmouseleave="stopHoverVideo(this)"
+         onclick="openVideoPlayer(${sid}, ${clipIdx})" title="悬停静音预览 · 点击大屏播放视频">
       <img src="${shotUrl(sh)}" loading="lazy" alt="" />
       <span class="shot-vid-badge">▶ 录像</span>
       <span class="shot-play-pill">▶</span>
@@ -1114,19 +1130,42 @@ function renderVideoPreviewThumbHtml(sh, sid, durSec) {
   `;
 }
 
-function renderVideoKeyframeThumbHtml(sh, sid, seekSec) {
+function renderVideoKeyframeThumbHtml(sh, sid, seekSec, clipIdx = 0, showClipNum = false) {
   state.shotMap[sh.id] = sh;
+  const clipTag = showClipNum ? `#${clipIdx + 1} · ` : "";
   return `
-    <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="playInlineVideo(${sid}, ${seekSec})" title="点击跳转到约 ${fmtDuration(seekSec)} 处播放">
+    <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="playInlineVideo(${sid}, ${seekSec}, ${clipIdx})" title="点击跳转到片段 ${clipIdx + 1} 约 ${fmtDuration(seekSec)} 处播放">
       <img src="${shotUrl(sh)}" loading="lazy" alt="" />
       <button type="button" class="shot-zoom-btn" onclick="event.stopPropagation();openLightboxById(${sh.id}, ${sid})" title="放大查看此帧原图">⤢</button>
-      <span class="shot-time">▶ ${fmtDuration(seekSec)}</span>
+      <span class="shot-time">▶ ${clipTag}${fmtDuration(seekSec)}</span>
     </div>
   `;
 }
 
+function resolveShotClipIdx(sh, videos) {
+  if (!videos || !videos.length) return 0;
+  const vp = (sh.video_path || "").toLowerCase();
+  if (vp) {
+    const found = videos.findIndex((v) => (v.path || "").toLowerCase() === vp);
+    if (found >= 0) return found;
+  }
+  return 0;
+}
+
+function renderMixedShotThumbHtml(sh, sid, videos, idx, totalShots, fallbackDur) {
+  if (videos && videos.length > 0 && sh.capture_type === "video") {
+    const ci = resolveShotClipIdx(sh, videos);
+    let seek = Math.round(Number(sh.video_offset || 0));
+    if (seek === 0 && !sh.video_path && idx > 0 && fallbackDur > 0) {
+      seek = Math.round((idx / Math.max(1, totalShots)) * fallbackDur);
+    }
+    return renderVideoKeyframeThumbHtml(sh, sid, seek, ci, videos.length > 1);
+  }
+  return renderShotThumbHtml(sh, sid);
+}
+
 const _hoverVidTimers = new WeakMap();
-window.startHoverVideo = (el, sid) => {
+window.startHoverVideo = (el, sid, clipIdx = 0) => {
   // Don't start muted hover preview if user is actively watching a real video on the page
   const activeRealVid = Array.from(document.querySelectorAll("video:not(.hover-vid)")).some((v) => !v.paused);
   if (activeRealVid) return;
@@ -1136,7 +1175,7 @@ window.startHoverVideo = (el, sid) => {
     if (!el.matches(":hover") || el.querySelector("video.hover-vid")) return;
     const v = document.createElement("video");
     v.className = "hover-vid";
-    v.src = `/api/media/video/${sid}`;
+    v.src = `/api/media/video/${sid}?clip=${clipIdx}`;
     v.muted = true;
     v.loop = true;
     v.playsInline = true;
@@ -1159,13 +1198,21 @@ window.stopHoverVideo = (el) => {
   }
 };
 
-window.playInlineVideo = (sid, seekSec = 0) => {
+window.playInlineVideo = (sid, seekSec = 0, clipIdx = null) => {
+  const targetClip = clipIdx != null ? Number(clipIdx) : Number(state.sessionActiveClip[sid] || 0);
+  state.sessionActiveClip[sid] = targetClip;
+  const clipsBar = $(`#iv-clips-${sid}`);
+  if (clipsBar) {
+    clipsBar.querySelectorAll(".iv-clip-pill").forEach((b, i) => b.classList.toggle("active", i === targetClip));
+  }
+
   const stage = $(`#iv-stage-${sid}`);
   if (!stage) {
-    openVideoPlayer(sid);
+    openVideoPlayer(sid, targetClip);
     return;
   }
   let v = stage.querySelector("video");
+  const needSwitch = !v || Number(v.dataset.clip ?? -1) !== targetClip;
   if (!v) {
     stage.innerHTML = "";
     stage.style.cursor = "default";
@@ -1173,8 +1220,11 @@ window.playInlineVideo = (sid, seekSec = 0) => {
     v.controls = true;
     v.playsInline = true;
     v.preload = "auto";
-    v.src = `/api/media/video/${sid}`;
     stage.appendChild(v);
+  }
+  if (needSwitch) {
+    v.dataset.clip = String(targetClip);
+    v.src = `/api/media/video/${sid}?clip=${targetClip}`;
     if (seekSec > 0) {
       v.addEventListener("loadedmetadata", () => {
         try { v.currentTime = Math.min(seekSec, Math.max(0, (v.duration || seekSec) - 0.5)); } catch { }
@@ -1191,18 +1241,12 @@ window.playInlineVideo = (sid, seekSec = 0) => {
 
 window.expandSessionShots = (sid) => {
   const shots = state.sessionShotsMap[sid] || [];
+  const videos = state.sessionVideosMap[sid] || [];
   const strip = $(`#filmstrip-${sid}`);
   if (!strip) return;
   const card = strip.closest(".session-card");
-  if (card && card.classList.contains("is-video")) {
-    const dur = Number(card.dataset.dur || 0);
-    strip.innerHTML = shots.map((sh, i) => {
-      const seek = dur > 0 ? Math.round((i / Math.max(1, shots.length)) * dur) : 0;
-      return renderVideoKeyframeThumbHtml(sh, sid, seek);
-    }).join("");
-  } else {
-    strip.innerHTML = shots.map((sh) => renderShotThumbHtml(sh, sid)).join("");
-  }
+  const dur = Number((card && card.dataset.dur) || 0);
+  strip.innerHTML = shots.map((sh, i) => renderMixedShotThumbHtml(sh, sid, videos, i, shots.length, dur)).join("");
   window.updateFilmstripNav(strip);
 };
 
@@ -1213,39 +1257,68 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     return;
   }
   box.innerHTML = sessions.map((s) => {
-    const shots = s.screenshots || [];
+    const videos = Array.isArray(s.videos) && s.videos.length
+      ? s.videos
+      : (s.video_path ? [{ path: s.video_path, name: s.video_path.split(/[\\/]/).pop(), started_at: s.started_at, duration_seconds: s.duration_seconds }] : []);
+    const isVid = videos.length > 0;
+    const rawShots = s.screenshots || [];
+    // Keep mixed video+screenshot sessions in clean chronological order along the timeline
+    const shots = isVid
+      ? [...rawShots].sort((a, b) => (a.captured_at || "").localeCompare(b.captured_at || "") || (a.id - b.id))
+      : rawShots;
     state.sessionShotsMap[s.id] = shots;
+    state.sessionVideosMap[s.id] = videos;
+    state.sessionActiveClip[s.id] = 0;
     state.sessionNoteMap[s.id] = s.user_note || "";
     state.sessionStartedMap[s.id] = s.started_at || "";
-    const isVid = Boolean(s.video_path);
+
     const durSec = Number(s.duration_seconds || 0);
+    const firstClipDur = Number((videos[0] && videos[0].duration_seconds) || durSec);
+    const imgOnlyCount = shots.filter((x) => x.capture_type !== "video").length;
     const previewLimit = 14;
-    const thumbs = shots.slice(0, previewLimit).map((sh, idx) => {
-      if (isVid) {
-        const seek = durSec > 0 ? Math.round((idx / Math.max(1, shots.length)) * durSec) : 0;
-        return renderVideoKeyframeThumbHtml(sh, s.id, seek);
-      }
-      return renderShotThumbHtml(sh, s.id);
-    }).join("")
+    const thumbs = shots.slice(0, previewLimit).map((sh, idx) =>
+      renderMixedShotThumbHtml(sh, s.id, videos, idx, shots.length, firstClipDur)
+    ).join("")
       + (shots.length > previewLimit
         ? `<button class="btn btn-outline" style="flex-shrink:0;height:90px;min-width:110px" onclick="expandSessionShots(${s.id})">+ 全部 ${shots.length} 帧</button>`
         : "");
 
-    const posterShot = shots[Math.min(1, Math.max(0, shots.length - 1))] || null;
+    const firstClipShots = isVid
+      ? shots.filter((x) => x.capture_type === "video" && (!x.video_path || x.video_path.toLowerCase() === (videos[0].path || "").toLowerCase()))
+      : [];
+    const posterShot = firstClipShots[Math.min(1, Math.max(0, firstClipShots.length - 1))]
+      || shots[Math.min(1, Math.max(0, shots.length - 1))]
+      || null;
+
+    const clipsBarHtml = videos.length > 1
+      ? `<div class="iv-clips-bar" id="iv-clips-${s.id}">${videos.map((vc, ci) => {
+        const t = (vc.started_at || "").slice(11, 16);
+        const d = vc.duration_seconds ? fmtDuration(vc.duration_seconds) : "";
+        return `<button type="button" class="iv-clip-pill ${ci === 0 ? "active" : ""}" onclick="playInlineVideo(${s.id}, 0, ${ci})" title="${esc(vc.name || "")}">▶ 片段 ${ci + 1}${t ? ` · ${t}` : ""}${d ? ` (${d})` : ""}</button>`;
+      }).join("")}</div>`
+      : "";
+
+    const kfHeadText = imgOnlyCount > 0
+      ? `混合时间轴（${imgOnlyCount} 张截图 + ${videos.length} 段录像帧 · 点录像帧跳转播放，点截图看大图）`
+      : `关键帧时间轴（点击任意帧直接跳转播放，点 ⤢ 看原图）`;
+
     const mediaHtml = isVid
       ? `
         <div class="inline-video-layout">
-          <div class="inline-video-stage" id="iv-stage-${s.id}" onclick="playInlineVideo(${s.id}, 0)">
-            ${posterShot ? `<img class="iv-poster" src="${shotUrl(posterShot)}" loading="lazy" alt="" />` : ""}
-            <div class="iv-overlay">
-              <div class="iv-play-circle">▶</div>
-              <div class="iv-overlay-label">点击直接在页内播放</div>
+          <div class="iv-left-col">
+            <div class="inline-video-stage" id="iv-stage-${s.id}" onclick="playInlineVideo(${s.id}, 0, state.sessionActiveClip[${s.id}] || 0)">
+              ${posterShot ? `<img class="iv-poster" src="${shotUrl(posterShot)}" loading="lazy" alt="" />` : ""}
+              <div class="iv-overlay">
+                <div class="iv-play-circle">▶</div>
+                <div class="iv-overlay-label">${videos.length > 1 ? `点击播放（共 ${videos.length} 段录像）` : "点击直接在页内播放"}</div>
+              </div>
+              <span class="iv-dur-pill">${fmtDuration(firstClipDur)}</span>
             </div>
-            <span class="iv-dur-pill">${fmtDuration(durSec)}</span>
+            ${clipsBarHtml}
           </div>
           <div class="iv-keyframes-col">
             <div class="iv-kf-head">
-              <span>关键帧时间轴（点击任意帧直接跳转播放，点 ⤢ 看原图）</span>
+              <span>${kfHeadText}</span>
               <span>${shots.length} 帧</span>
             </div>
             ${shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : `<div class="muted">暂无抽帧缩略图</div>`}
@@ -1253,6 +1326,13 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
         </div>
       `
       : (shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : "");
+
+    const vidBadge = videos.length > 1
+      ? `<span class="badge badge-cyan">${videos.length} 段录像</span>`
+      : (videos.length === 1 ? `<span class="badge badge-cyan">录像</span>` : "");
+    const mediaMetaText = isVid && imgOnlyCount > 0
+      ? `${imgOnlyCount} 图 + ${videos.length} 录像 (${shots.length} 帧)`
+      : `${shots.length} 帧`;
 
     const eventsArr = Array.isArray(s.ai_events) ? s.ai_events : [];
     const eventsHtml = eventsArr.length
@@ -1275,13 +1355,13 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
         <div class="session-head">
           <div class="session-meta-row">
             ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
-            ${isVid ? `<span class="badge badge-cyan">录像</span>` : ""}
-            <span class="session-title">${esc(s.ai_title || (isVid ? "录像游玩片段" : "游玩历程记录"))}</span>
-            <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${shots.length} 帧</span>
+            ${vidBadge}
+            <span class="session-title">${esc(s.ai_title || (isVid && !imgOnlyCount ? "录像游玩片段" : "游玩历程记录"))}</span>
+            <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${mediaMetaText}</span>
             ${aiBadge}
           </div>
           <div class="session-actions">
-            ${isVid ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id})">⛶ 剧场大屏</button>` : ""}
+            ${isVid ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id}, state.sessionActiveClip[${s.id}] || 0)">⛶ 剧场大屏</button>` : ""}
             <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
             ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
             <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})" title="修改游玩时间或添加个人笔记">时间/笔记</button>
@@ -1370,10 +1450,29 @@ window.clearSessionAI = async (sid) => {
   } catch (e) { toast(e.message, true); }
 };
 
-window.openVideoPlayer = (sid) => {
+window.openVideoPlayer = (sid, clipIdx = null) => {
+  const videos = state.sessionVideosMap[sid] || [];
+  const ci = clipIdx != null ? Number(clipIdx) : Number(state.sessionActiveClip[sid] || 0);
+  const activeClip = videos[ci] || null;
   const vp = $("#vpPlayer");
-  $("#vpTitle").textContent = `会话 #${sid} 关联游戏录像`;
-  vp.src = `/api/media/video/${sid}`;
+  $("#vpTitle").textContent = activeClip
+    ? `片段 ${ci + 1}/${Math.max(1, videos.length)} · ${activeClip.name || ""}${activeClip.started_at ? ` (${activeClip.started_at.slice(0, 16)})` : ""}`
+    : `会话 #${sid} 关联游戏录像`;
+  const bar = $("#vpClipsBar");
+  if (bar) {
+    if (videos.length > 1) {
+      bar.style.display = "flex";
+      bar.innerHTML = videos.map((vc, idx) => {
+        const t = (vc.started_at || "").slice(11, 16);
+        const d = vc.duration_seconds ? fmtDuration(vc.duration_seconds) : "";
+        return `<button type="button" class="iv-clip-pill ${idx === ci ? "active" : ""}" onclick="openVideoPlayer(${sid}, ${idx})">▶ 片段 ${idx + 1}${t ? ` · ${t}` : ""}${d ? ` (${d})` : ""}</button>`;
+      }).join("");
+    } else {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+    }
+  }
+  vp.src = `/api/media/video/${sid}?clip=${ci}`;
   openModal("videoPlayerModal");
   vp.play().catch(() => { });
 };
