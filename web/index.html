@@ -134,6 +134,7 @@
           </select>
           <div class="spacer"></div>
           <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
+          <button class="btn btn-outline" id="btnOpenPlatformSync">🔄 平台时长/数据校准</button>
           <button class="btn btn-outline" id="btnBatchFetchCovers">🖼 一键联网补全封面</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
           <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
@@ -435,6 +436,15 @@
                 <div class="field-hint">切换顺序后立即生效且不会丢失已下载的网络封面；可在游戏库点「一键联网补全封面」或单游戏页「联网换封面」。</div>
               </div>
             </div>
+
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+              <div class="row-inline" style="margin-bottom:8px">
+                <h3 style="margin:0">🔄 多平台时长 / 成就 / 元数据校准</h3>
+                <div class="spacer"></div>
+                <button type="button" class="btn btn-sm btn-accent" id="btnSettingsOpenSync">打开校准面板</button>
+              </div>
+              <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (OpenXBL) / Exophase；双轨校准，绝不伪造每日会话污染热力图。</div>
+            </div>
           </div>
 
           <div class="panel">
@@ -722,6 +732,17 @@
           <div>
             <label class="field-label">封面图（可选，保存后即时生效）</label>
             <input type="file" id="gmCoverFile" class="input input-sm" accept="image/*" />
+          </div>
+          <div class="span-2 interval-box" style="padding:10px 12px">
+            <div class="row-inline" style="gap:10px;flex-wrap:wrap">
+              <label class="field-label" style="margin:0">官方 / 实机校准总时长（小时，适合 Switch / NS 手动录入或修正挂机时长）</label>
+              <div class="spacer"></div>
+              <label class="checkbox-label"><input type="checkbox" id="gmUsePlatTime" checked /> 启用官方时长校准</label>
+            </div>
+            <div class="row-inline" style="gap:10px;margin-top:8px;flex-wrap:wrap">
+              <input type="number" id="gmPlatHours" class="input input-sm" style="width:130px" min="0" step="0.1" placeholder="如 65.5" />
+              <span class="muted" id="gmPlatSourceHint">关闭校准将仅按本机记录会话统计；手动修改将锁定为「手动校准」不被自动覆盖</span>
+            </div>
           </div>
           <div class="span-2">
             <label class="field-label">玩家备忘（写小作文时 AI 会参考）</label>
@@ -1091,6 +1112,75 @@
         <span class="muted">点击任意封面卡片即可下载缓存到本机并立即生效</span>
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="coverPickerModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MULTI-PLATFORM CALIBRATION (SCHEME B: LOCAL + CLOUD APIS) -->
+  <div class="modal-backdrop" id="platformSyncModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>🔄 全平台游戏时长、成就与元数据校准</h3>
+        <button class="icon-btn" data-close="platformSyncModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-top:0">
+          双轨校准机制：官方平台总时长、成就/白金、发行年份与类型将校准游戏档案，<strong>绝不伪造每日会话污染年度热力图</strong>。
+        </p>
+
+        <div id="psSourceList" class="steam-list" style="margin-bottom:14px">
+          <div class="muted">正在检测本机与云端平台可用状态...</div>
+        </div>
+
+        <div class="interval-box" style="margin-bottom:14px">
+          <div class="toggle-stack" style="margin-top:0;gap:7px">
+            <label class="checkbox-label">
+              <input type="checkbox" id="psExistingOnly" checked />
+              仅校准已有游戏库（推荐：只更新库里已有游戏，不导入未截过图的囤积游戏）
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="psEnrichMeta" checked />
+              顺带通过 Steam 商店免费补全缺失的发行年份与游戏类型（点亮回顾年代环与六维雷达图）
+            </label>
+          </div>
+          <div id="psImportThresholdRow" class="row-inline" style="gap:8px;margin-top:8px;display:none">
+            <label class="field-label" style="margin:0">导入新游戏最低游玩时长（小时）：</label>
+            <input type="number" id="psMinHours" class="input input-sm" style="width:90px" min="0" step="0.5" value="1" />
+            <span class="muted">低于此时长的未入库游戏将被跳过</span>
+          </div>
+        </div>
+
+        <details class="adv-details" id="psCredsDetails">
+          <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Xbox OpenXBL / Exophase，仅存本机 SQLite）</summary>
+          <div class="form-grid-2" style="margin-top:12px">
+            <div>
+              <label class="field-label">Steam Web API Key（steamcommunity.com/dev/apikey）</label>
+              <input type="password" id="psSteamKey" class="input input-sm" placeholder="可选：拉取云端实时成就与稀有度" />
+            </div>
+            <div>
+              <label class="field-label">SteamID64（已自动从本机 Steam 账号推算）</label>
+              <input type="text" id="psSteamId" class="input input-sm" placeholder="17位数字 SteamID64" />
+            </div>
+            <div class="span-2">
+              <label class="field-label">PlayStation npsso Cookie（PS4/PS5 精确分钟时长 + 奖杯/白金）</label>
+              <input type="password" id="psPsnNpsso" class="input input-sm" placeholder="浏览器登录 store.playstation.com 后打开 ca.account.sony.com/api/v1/ssocookie 复制 npsso" />
+            </div>
+            <div>
+              <label class="field-label">Xbox / XGP OpenXBL API Key（xbl.io 免费获取）</label>
+              <input type="password" id="psXboxKey" class="input input-sm" placeholder="可选：拉取 Xbox / PC Game Pass 成就与时长" />
+            </div>
+            <div>
+              <label class="field-label">Exophase 公开用户名（跨平台聚合备用）</label>
+              <input type="text" id="psExophaseUser" class="input input-sm" placeholder="如：你的 Exophase 用户名或主页链接" />
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-foot">
+        <span class="muted">Switch / NS 实机时长可在各游戏「编辑」中直接填入校准锚点</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="platformSyncModal">取消</button>
+        <button class="btn btn-accent" id="btnStartPlatformSync">✦ 保存凭证并开始校准</button>
       </div>
     </div>
   </div>

@@ -195,6 +195,11 @@ def init_db() -> None:
             ("screenshots", "video_offset", "REAL NOT NULL DEFAULT 0"),
             ("games", "cover_source", "TEXT NOT NULL DEFAULT ''"),
             ("games", "online_cover_path", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "platform_playtime_seconds", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "playtime_source", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "playtime_synced_at", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "use_platform_playtime", "INTEGER NOT NULL DEFAULT 1"),
+            ("games", "platform_last_played", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -252,6 +257,11 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
             d[field] = []
     d["auto_capture"] = bool(d["auto_capture"])
     d["capture_in_background"] = bool(d.get("capture_in_background", 0))
+    d["use_platform_playtime"] = bool(d.get("use_platform_playtime", 1))
+    d["platform_playtime_seconds"] = int(d.get("platform_playtime_seconds") or 0)
+    d["playtime_source"] = str(d.get("playtime_source") or "")
+    d["playtime_synced_at"] = str(d.get("playtime_synced_at") or "")
+    d["platform_last_played"] = str(d.get("platform_last_played") or "")
     try:
         crop = d.get("capture_crop")
         d["capture_crop"] = json.loads(crop) if isinstance(crop, str) else (crop or {})
@@ -300,10 +310,18 @@ def list_games() -> list[dict[str, Any]]:
         result = []
         for row in rows:
             gid = row["id"]
+            rec_sec = int(s_map.get(gid, {}).get("total_seconds", 0) or 0)
+            plat_sec = int(row["platform_playtime_seconds"] or 0)
+            use_plat = bool(row["use_platform_playtime"]) if row["use_platform_playtime"] is not None else True
+            eff_sec = max(rec_sec, plat_sec) if use_plat else rec_sec
+            local_lp = s_map.get(gid, {}).get("last_played_at") or ""
+            plat_lp = str(row["platform_last_played"] or "")
+            best_lp = max(local_lp, plat_lp) if (local_lp or plat_lp) else ""
             st = {
                 "session_count": s_map.get(gid, {}).get("session_count", 0),
-                "total_seconds": s_map.get(gid, {}).get("total_seconds", 0),
-                "last_played_at": s_map.get(gid, {}).get("last_played_at") or "",
+                "recorded_seconds": rec_sec,
+                "total_seconds": eff_sec,
+                "last_played_at": best_lp,
                 "screenshot_count": sh_map.get(gid, {}).get("screenshot_count", 0),
                 "highlight_count": sh_map.get(gid, {}).get("highlight_count", 0) or 0,
                 "fallback_shot_id": sh_map.get(gid, {}).get("fallback_shot_id"),
@@ -342,12 +360,19 @@ def get_game(game_id: int) -> dict[str, Any] | None:
             (game_id,),
         ).fetchone()
         rc = conn.execute("SELECT COUNT(*) FROM reviews WHERE game_id = ?", (game_id,)).fetchone()[0]
+        rec_sec = int(s["total_seconds"] or 0)
+        plat_sec = int(row["platform_playtime_seconds"] or 0)
+        use_plat = bool(row["use_platform_playtime"]) if row["use_platform_playtime"] is not None else True
+        eff_sec = max(rec_sec, plat_sec) if use_plat else rec_sec
+        local_lp = s["last_played_at"] or ""
+        plat_lp = str(row["platform_last_played"] or "")
         return _hydrate_game(
             row,
             {
                 "session_count": s["session_count"],
-                "total_seconds": s["total_seconds"],
-                "last_played_at": s["last_played_at"] or "",
+                "recorded_seconds": rec_sec,
+                "total_seconds": eff_sec,
+                "last_played_at": max(local_lp, plat_lp) if (local_lp or plat_lp) else "",
                 "screenshot_count": sh["screenshot_count"],
                 "highlight_count": sh["highlight_count"] or 0,
                 "fallback_shot_id": sh["fallback_shot_id"],
@@ -443,10 +468,17 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "achievements_unlocked",
         "achievements_total",
         "rare_achievements",
+        "platform_playtime_seconds",
+        "playtime_source",
+        "playtime_synced_at",
+        "platform_last_played",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
             values.append(patch[k])
+    if "use_platform_playtime" in patch:
+        fields.append("use_platform_playtime = ?")
+        values.append(1 if patch["use_platform_playtime"] else 0)
     if "cover_path" in patch and "cover_source" not in patch:
         fields.append("cover_source = ?")
         values.append("local" if patch["cover_path"] else "")
@@ -562,6 +594,12 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
     merged_ach_u = max(int(dst.get("achievements_unlocked") or 0), int(src.get("achievements_unlocked") or 0))
     merged_ach_t = max(int(dst.get("achievements_total") or 0), int(src.get("achievements_total") or 0))
     merged_ach_r = max(int(dst.get("rare_achievements") or 0), int(src.get("rare_achievements") or 0))
+    dst_pt = int(dst.get("platform_playtime_seconds") or 0)
+    src_pt = int(src.get("platform_playtime_seconds") or 0)
+    merged_pt = max(dst_pt, src_pt)
+    merged_pt_src = (dst.get("playtime_source") if dst_pt >= src_pt else src.get("playtime_source")) or dst.get("playtime_source") or src.get("playtime_source") or ""
+    merged_pt_sync = max(str(dst.get("playtime_synced_at") or ""), str(src.get("playtime_synced_at") or ""))
+    merged_pt_lp = max(str(dst.get("platform_last_played") or ""), str(src.get("platform_last_played") or ""))
 
     with get_db() as conn:
         # Find custom sources that only had records for source_game_id so re-scanning won't recreate the duplicate
@@ -594,6 +632,7 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
                 release_year = ?, rating = ?, capture_interval = ?,
                 auto_capture = ?, capture_in_background = ?, capture_crop = ?,
                 achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?,
+                platform_playtime_seconds = ?, playtime_source = ?, playtime_synced_at = ?, platform_last_played = ?,
                 updated_at = ?
             WHERE id = ?
             """,
@@ -616,6 +655,10 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
                 merged_ach_u,
                 merged_ach_t,
                 merged_ach_r,
+                merged_pt,
+                merged_pt_src,
+                merged_pt_sync,
+                merged_pt_lp,
                 now_iso(),
                 target_game_id,
             ),

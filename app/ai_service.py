@@ -729,6 +729,13 @@ def generate_game_review(
     all_shots = db.list_screenshots(game_id=game_id)
     perf_summary = db.get_game_perf_summary(game_id)
     total_hours = round((game.get("total_seconds") or 0) / 3600.0, 1)
+    rec_hours = round((game.get("recorded_seconds") or 0) / 3600.0, 1)
+    plat_hours = round((game.get("platform_playtime_seconds") or 0) / 3600.0, 1)
+    playtime_detail = (
+        f"{total_hours} 小时（官方平台「{game.get('playtime_source') or '校准'}」实测 {plat_hours}h / 本机记录 {rec_hours}h）"
+        if (game.get("use_platform_playtime") and plat_hours > rec_hours)
+        else f"{total_hours} 小时"
+    )
 
     chrono = sorted(all_shots, key=lambda x: x.get("captured_at") or "")
     use_deep_scan = bool(include_images and deep_scan and len(chrono) > 24)
@@ -785,13 +792,14 @@ def generate_game_review(
         f"- 标签：{', '.join(game.get('genres') or []) or '未分类'}",
         f"- 发行年份：{game.get('release_year') or '未知'}",
         f"- 当前状态：{STATUS_LABELS.get(game.get('status', 'playing'), game.get('status', ''))}",
-        f"- 累计游玩：{total_hours} 小时 / 共 {game.get('session_count', 0)} 次游玩会话 / 共 {len(chrono)} 帧截图与录像帧",
+        f"- 累计游玩：{playtime_detail} / 共 {game.get('session_count', 0)} 次游玩会话 / 共 {len(chrono)} 帧截图与录像帧",
     ]
     if game.get("rating") is not None:
         lines.append(f"- 玩家主观打分：{game['rating']} / 10")
     if game.get("achievements_total"):
+        rare_txt = f"（含 {game.get('rare_achievements', 0)} 个稀有成就）" if game.get("rare_achievements") else ""
         lines.append(
-            f"- 成就进度：{game.get('achievements_unlocked', 0)} / {game.get('achievements_total', 0)}"
+            f"- 成就/奖杯进度：{game.get('achievements_unlocked', 0)} / {game.get('achievements_total', 0)}{rare_txt}"
         )
     if game.get("notes"):
         lines.append(f"- 玩家整体感受/备忘：{game['notes']}")

@@ -5,11 +5,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 COVERS_DIR = DATA_DIR / "covers"
+THUMBS_DIR = DATA_DIR / "thumbs"
 EXPORTS_DIR = DATA_DIR / "exports"
 WEB_DIR = BASE_DIR / "web"
 DB_PATH = DATA_DIR / "chronicle.db"
 
-for _d in (DATA_DIR, SCREENSHOTS_DIR, COVERS_DIR, EXPORTS_DIR):
+for _d in (DATA_DIR, SCREENSHOTS_DIR, COVERS_DIR, THUMBS_DIR, EXPORTS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 HOST = "127.0.0.1"
@@ -56,6 +57,12 @@ DEFAULT_SETTINGS = {
     "ai_send_all_frames": True,              # try to include all deduped frames up to max_grid_images*4
     "ai_max_raw_images": 40,                 # when 2x2 grid is OFF, max raw images per call
     "ai_timeout_seconds": 180,
+    # Multi-platform Calibration Credentials (all stored locally in SQLite)
+    "sync_steam_api_key": "",
+    "sync_steam_id": "",
+    "sync_psn_npsso": "",
+    "sync_xbox_api_key": "",
+    "sync_exophase_username": "",
 }
 
 GENRE_PRESETS = [

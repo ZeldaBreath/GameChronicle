@@ -377,12 +377,6 @@ def compute_recap(
             prev_games_count = int(p_row["gc"] or 0)
             prev_hours = round((p_row["sec"] or 0) / 3600.0, 1)
 
-    total_seconds = sum(int(s["duration_seconds"] or 0) for s in sessions)
-    total_hours = round(total_seconds / 3600.0, 1)
-    total_sessions = len(sessions)
-    ai_logs_count = sum(1 for s in sessions if s.get("ai_status") == "done" and s.get("ai_summary"))
-    longest_session_sec = max((int(s["duration_seconds"] or 0) for s in sessions), default=0)
-
     # Per-game aggregation
     per_game_sec: dict[int, int] = defaultdict(int)
     per_game_sess: dict[int, int] = defaultdict(int)
@@ -390,6 +384,19 @@ def compute_recap(
         gid = s["game_id"]
         per_game_sec[gid] += int(s["duration_seconds"] or 0)
         per_game_sess[gid] += 1
+
+    # For All-Time Recap ('all'), reflect dual-track official playtime calibration on played games without fabricating daily sessions
+    if pt == "all":
+        for gid in list(per_game_sec.keys()):
+            g = game_map.get(gid)
+            if g and g.get("use_platform_playtime") and int(g.get("platform_playtime_seconds") or 0) > per_game_sec[gid]:
+                per_game_sec[gid] = int(g["platform_playtime_seconds"])
+
+    total_seconds = sum(per_game_sec.values())
+    total_hours = round(total_seconds / 3600.0, 1)
+    total_sessions = len(sessions)
+    ai_logs_count = sum(1 for s in sessions if s.get("ai_status") == "done" and s.get("ai_summary"))
+    longest_session_sec = max((int(s["duration_seconds"] or 0) for s in sessions), default=0)
 
     played_gids = list(per_game_sec.keys())
     games_played = len(played_gids)

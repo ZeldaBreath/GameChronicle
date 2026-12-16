@@ -23,8 +23,7 @@
 html, body {
   margin: 0;
   padding: 0;
-  background: radial-gradient(circle at 14% 8%, #153620 0%, #09140d 46%, #050b08 100%);
-  background-attachment: fixed;
+  background-color: #07110b;
   color: var(--text);
   font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   font-size: 14px;
@@ -32,6 +31,16 @@ html, body {
   min-height: 100vh;
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
+}
+/* GPU-composited fixed radial background (avoids Chrome's slow background-attachment: fixed scroll repaints!) */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(circle at 14% 8%, #153620 0%, #09140d 46%, #050b08 100%);
+  transform: translateZ(0);
 }
 
 /* Global Sleek Dark Scrollbars */
@@ -63,13 +72,13 @@ html, body {
   height: 100vh;
   overflow-y: auto;
   z-index: 50;
-  background: rgba(7, 15, 11, 0.94);
+  background: rgba(7, 15, 11, 0.98);
   border-right: 1px solid var(--border);
   padding: 20px 14px;
   display: flex;
   flex-direction: column;
   gap: 18px;
-  backdrop-filter: blur(12px);
+  contain: layout style paint;
 }
 
 .brand {
@@ -2068,4 +2077,31 @@ select.input option { background: #0c1912; color: var(--text); }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Smooth 60/120fps scroll performance: skip off-screen layout & paint */
+.game-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 230px 340px;
+}
+.game-group-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 210px;
+}
+.session-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 190px;
+}
+.review-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+.scroll-sentinel {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  color: var(--text-muted);
+  font-size: 12.5px;
 }

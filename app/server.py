@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_service, capture, cover_fetcher, db, folder_import, library_scanner, perf_monitor, poster, recap, steam_import, video_import
+from app import ai_service, capture, cover_fetcher, db, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EXPORTS_DIR,
@@ -25,6 +25,7 @@ from app.config import (
     PLATFORM_PRESETS,
     SCREENSHOTS_DIR,
     STATUS_LABELS,
+    THUMBS_DIR,
     WEB_DIR,
 )
 from app.task_manager import TaskReporter, task_manager
@@ -94,7 +95,17 @@ class GameUpdate(BaseModel):
     achievements_unlocked: int | None = None
     achievements_total: int | None = None
     rare_achievements: int | None = None
+    platform_playtime_seconds: int | None = None
+    playtime_source: str | None = None
+    use_platform_playtime: bool | None = None
     notes: str | None = None
+
+
+class PlatformSyncReq(BaseModel):
+    sources: list[str] = Field(default_factory=list)
+    existing_only: bool = True
+    min_import_hours: float = 1.0
+    enrich_steam_meta: bool = True
 
 
 class OnlineCoverReq(BaseModel):
@@ -248,6 +259,40 @@ def api_status() -> dict[str, Any]:
 @app.get("/api/perf/capabilities")
 def api_perf_capabilities() -> dict[str, Any]:
     return perf_monitor.get_perf_capabilities()
+
+
+@app.get("/api/sync/status")
+def api_sync_status() -> dict[str, Any]:
+    return platform_sync.get_sync_sources_status()
+
+
+@app.post("/api/sync/run")
+def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, Any]:
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return platform_sync.run_platform_sync(
+                sources=body.sources or None,
+                existing_only=body.existing_only,
+                min_import_hours=body.min_import_hours,
+                enrich_steam_meta=body.enrich_steam_meta,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="platform_sync",
+            title="全平台游戏时长与元数据校准",
+            fn=_job,
+            detail="正在连接已选平台并读取时长/成就/元数据...",
+            indeterminate=False,
+            refresh_hint="games",
+        )
+        return {"ok": True, "async": True, "task": task}
+    return platform_sync.run_platform_sync(
+        sources=body.sources or None,
+        existing_only=body.existing_only,
+        min_import_hours=body.min_import_hours,
+        enrich_steam_meta=body.enrich_steam_meta,
+    )
 
 
 @app.post("/api/tracker/toggle")
@@ -1007,15 +1052,38 @@ def api_cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, A
 
 
 @app.get("/api/media/shot/{shot_id}")
-def api_serve_screenshot(shot_id: int) -> FileResponse:
-    """Serve either built-in or zero-copy external historical folder screenshots safely."""
+def api_serve_screenshot(shot_id: int, w: int | None = None) -> FileResponse:
+    """Serve built-in or external screenshots; when `w` is specified, serve a disk-cached WebP thumbnail (500x lighter than 4K PNGs!)."""
     shot = db.get_screenshot(shot_id)
     if not shot:
         raise HTTPException(status_code=404, detail="截图不存在")
     p = db.resolve_screenshot_path(shot)
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="原图文件不存在或已被移动")
-    return FileResponse(p)
+    if w is not None and 80 <= int(w) <= 960:
+        tw = min(960, max(120, int(w)))
+        # Snap width to clean buckets so cache hits stay near 100%
+        bucket = 360 if tw <= 420 else (640 if tw <= 720 else 960)
+        thumb_path = THUMBS_DIR / f"s{shot_id}_{bucket}.webp"
+        try:
+            src_mtime = p.stat().st_mtime
+            if not thumb_path.exists() or thumb_path.stat().st_mtime < src_mtime:
+                with Image.open(p) as im:
+                    im = im.convert("RGB")
+                    if im.width > bucket:
+                        h = max(1, int(round(im.height * (bucket / float(im.width)))))
+                        im = im.resize((bucket, h), Image.Resampling.BILINEAR)
+                    tmp_out = THUMBS_DIR / f"s{shot_id}_{bucket}_{secrets.token_hex(3)}.tmp.webp"
+                    im.save(tmp_out, format="WEBP", quality=76, method=0)
+                    os.replace(tmp_out, thumb_path)
+            return FileResponse(
+                thumb_path,
+                media_type="image/webp",
+                headers={"Cache-Control": "public, max-age=604800"},
+            )
+        except Exception:
+            pass
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
 
 
 # --- Sessions & Screenshots ---

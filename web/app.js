@@ -270,14 +270,17 @@ function toggleTaskDockCollapsed() {
 
 /* --- Reusable Searchable Combobox (enhances native <select> with live search) --- */
 const _sselectRegistry = new Map();
+let _openSearchSelectId = null;
 
 function _closeAllSearchSelects(exceptId = null) {
+  if (!_openSearchSelectId && exceptId === null) return;
   for (const [id, ctx] of _sselectRegistry.entries()) {
     if (id !== exceptId) {
       ctx.wrap.classList.remove("open");
       ctx.menu.classList.remove("open");
     }
   }
+  _openSearchSelectId = exceptId;
 }
 
 function enhanceSearchSelect(selectId, placeholder = "输入关键词搜索或下拉选择...") {
@@ -365,6 +368,7 @@ function enhanceSearchSelect(selectId, placeholder = "输入关键词搜索或�
 
   function openMenu(clearQuery = false) {
     _closeAllSearchSelects(selectId);
+    _openSearchSelectId = selectId;
     wrap.classList.add("open");
     menu.classList.add("open");
     positionMenu();
@@ -450,10 +454,11 @@ document.addEventListener("click", (e) => {
   }
 });
 window.addEventListener("scroll", (e) => {
-  // Never close the searchable dropdown while the user is scrolling inside the dropdown menu itself!
+  // Zero work on scroll unless a searchable dropdown is actually open!
+  if (!_openSearchSelectId) return;
   if (e.target && e.target.closest && e.target.closest(".sselect-menu")) return;
   _closeAllSearchSelects();
-}, true);
+}, { capture: true, passive: true });
 
 async function api(url, opts = {}) {
   const res = await fetch(url, opts);
@@ -544,8 +549,8 @@ function coverUrl(path) {
   return `/media/covers/${encodeURIComponent(path)}`;
 }
 
-function resolveGameCoverUrl(g, extraFallbackShot = null) {
-  if (!g) return extraFallbackShot ? shotUrl(extraFallbackShot) : "";
+function resolveGameCoverUrl(g, extraFallbackShot = null, thumbWidth = 360) {
+  if (!g) return extraFallbackShot ? shotThumbUrl(extraFallbackShot, thumbWidth) : "";
   // Explicit user-uploaded or user-picked cover always wins
   if (g.cover_source === "manual" && g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
     return coverUrl(g.cover_path);
@@ -561,8 +566,8 @@ function resolveGameCoverUrl(g, extraFallbackShot = null) {
       return coverUrl(g.online_cover_path);
     }
     if (slot === "screenshot") {
-      if (g.fallback_shot_id) return `/api/media/shot/${g.fallback_shot_id}`;
-      if (extraFallbackShot) return shotUrl(extraFallbackShot);
+      if (g.fallback_shot_id) return `/api/media/shot/${g.fallback_shot_id}?w=${thumbWidth}`;
+      if (extraFallbackShot) return shotThumbUrl(extraFallbackShot, thumbWidth);
     }
   }
   return "";
@@ -576,9 +581,16 @@ function shotUrl(shotOrPath) {
   return `/media/screenshots/${String(shotOrPath).split("/").map(encodeURIComponent).join("/")}`;
 }
 
+function shotThumbUrl(shotOrPath, w = 360) {
+  if (shotOrPath && typeof shotOrPath === "object" && shotOrPath.id) {
+    return `/api/media/shot/${shotOrPath.id}?w=${w}`;
+  }
+  return shotUrl(shotOrPath);
+}
+
 function topGameCoverUrl(g) {
   if (!g) return "";
-  if (g.cover_shot_id) return `/api/media/shot/${g.cover_shot_id}`;
+  if (g.cover_shot_id) return `/api/media/shot/${g.cover_shot_id}?w=640`;
   if (g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) return coverUrl(g.cover_path);
   return "";
 }
@@ -657,6 +669,12 @@ function closeModal(id) {
   }
 }
 
+function setLiveRightHtml(sig, html) {
+  if (state._lastLiveRightSig === sig) return;
+  state._lastLiveRightSig = sig;
+  $("#liveRight").innerHTML = html;
+}
+
 /* --- Live Tracker Status --- */
 function renderStatus(st) {
   state.status = st;
@@ -676,7 +694,7 @@ function renderStatus(st) {
     sbPause.textContent = "恢复";
     $("#liveTitle").textContent = "自动游戏追踪已暂停";
     $("#liveSub").textContent = st.last_event || "已暂停进程监听与自动截屏";
-    $("#liveRight").innerHTML = `<button class="btn btn-accent" onclick="toggleTrackerPause()">▶ 恢复追踪</button>`;
+    setLiveRightHtml("paused", `<button class="btn btn-accent" onclick="toggleTrackerPause()">▶ 恢复追踪</button>`);
     return;
   }
 
@@ -695,11 +713,11 @@ function renderStatus(st) {
     if (pf.gpu_util_avg != null) pfBits.push(`GPU ${pf.gpu_util_avg}%${pf.gpu_temp_max != null ? ` ${pf.gpu_temp_max}℃` : ""}`);
     const pfTxt = pfBits.length ? ` · 性能 ${pfBits.join(" / ")}` : "";
     $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· ${hk}${pfTxt}`;
-    $("#liveRight").innerHTML = `
+    setLiveRightHtml(`active:${g.id}`, `
       <button class="btn btn-accent" onclick="triggerHighlight()">📷 抓拍高光</button>
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
       <button class="btn btn-ghost" onclick="stopActiveSession()">⏹ 结束本次</button>
-    `;
+    `);
   } else {
     dot.className = "pulse-dot idle";
     lDot.className = "pulse-dot idle";
@@ -709,10 +727,10 @@ function renderStatus(st) {
     $("#sbMeta").textContent = `默认每 ${defIv}s 截屏 · ${hk}`;
     $("#liveTitle").textContent = "自动追踪运行中 · 等待已登记的游戏启动";
     $("#liveSub").textContent = `${st.last_event || "纯窗口截图模式（无注入/反作弊安全）"} · 默认每 ${defIv} 秒截屏 + 智能画面去重`;
-    $("#liveRight").innerHTML = `
+    setLiveRightHtml("idle", `
       <button class="btn btn-accent" onclick="openAddGameModal()">+ 添加游戏</button>
       <button class="btn btn-outline" onclick="openSteamModal()">扫描全平台 PC 游戏</button>
-    `;
+    `);
   }
 }
 
@@ -1037,11 +1055,12 @@ function renderDashboardSessions() {
   for (const grp of list) state.gameGroupsMap[grp.game_id] = grp;
 
   if (!list.length) {
+    if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
     box.innerHTML = `<div class="empty-state">没有找到匹配「${esc(state.dashMergeQuery)}」的游戏</div>`;
     return;
   }
 
-  box.innerHTML = list.map((grp) => {
+  const renderGroupCardHtml = (grp) => {
     const isExp = !state.dashMergeMode && Boolean(state.expandedGameGroups[grp.game_id]);
     const isSel = state.dashMergeMode && state.dashMergeSelected.has(grp.game_id);
     const latest = (grp.sessions[0]?.started_at || "").slice(0, 10);
@@ -1053,7 +1072,7 @@ function renderDashboardSessions() {
     const firstShot = grp.preview_shots[0]?.sh || null;
     const covSrc = getGameCoverThumb(grp.game_id, firstShot);
     const covHtml = covSrc
-      ? `<img src="${covSrc}" loading="lazy" alt="" />`
+      ? `<img src="${covSrc}" loading="lazy" decoding="async" alt="" />`
       : `<span>${esc(grp.game_name.slice(0, 2))}</span>`;
     const headerClick = state.dashMergeMode
       ? `toggleDashMergeSelect(${grp.game_id})`
@@ -1105,17 +1124,46 @@ function renderDashboardSessions() {
         </div>
       </div>
     `;
-  }).join("");
+  };
 
-  // Populate already-expanded groups
-  if (!state.dashMergeMode) {
-    for (const grp of list) {
-      if (state.expandedGameGroups[grp.game_id] && grp.sessions.length) {
-        renderGroupDrawerContent(grp.game_id);
+  if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
+  const chunkSize = 18;
+  let rendered = 0;
+  box.innerHTML = "";
+
+  const appendDashChunk = () => {
+    const oldSent = box.querySelector(".scroll-sentinel");
+    if (oldSent) oldSent.remove();
+    const slice = list.slice(rendered, rendered + chunkSize);
+    if (!slice.length) return;
+    const frag = document.createElement("div");
+    frag.innerHTML = slice.map(renderGroupCardHtml).join("");
+    const nodes = Array.from(frag.children);
+    for (const n of nodes) box.appendChild(n);
+    rendered += slice.length;
+    if (!state.dashMergeMode) {
+      for (const grp of slice) {
+        if (state.expandedGameGroups[grp.game_id] && grp.sessions.length) {
+          renderGroupDrawerContent(grp.game_id);
+        }
       }
     }
+    refreshAllFilmstrips(box);
+    if (rendered < list.length) {
+      const sent = document.createElement("div");
+      sent.className = "scroll-sentinel";
+      sent.textContent = `已加载 ${rendered} / ${list.length} 款游戏历程，下滑自动加载更多...`;
+      box.appendChild(sent);
+      if (state._dashObs) state._dashObs.observe(sent);
+    }
+  };
+
+  if (typeof IntersectionObserver !== "undefined") {
+    state._dashObs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) appendDashChunk();
+    }, { rootMargin: "500px 0px" });
   }
-  refreshAllFilmstrips(box);
+  appendDashChunk();
 }
 
 window.toggleGameGroup = (gid) => {
@@ -1174,7 +1222,7 @@ function renderShotThumbHtml(sh, sid) {
   state.shotMap[sh.id] = sh;
   return `
     <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="openLightboxById(${sh.id}, ${sid})">
-      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
       ${sh.is_highlight ? `<span class="shot-tag">★ 高光</span>` : (sh.is_ai_picked ? `<span class="shot-tag">AI精选</span>` : "")}
       <span class="shot-time">${esc((sh.captured_at || "").slice(11, 16))}</span>
     </div>
@@ -1187,7 +1235,7 @@ function renderVideoPreviewThumbHtml(sh, sid, durSec, clipIdx = 0) {
     <div class="shot-thumb is-video-thumb" data-vsid="${sid}"
          onmouseenter="startHoverVideo(this, ${sid}, ${clipIdx})" onmouseleave="stopHoverVideo(this)"
          onclick="openVideoPlayer(${sid}, ${clipIdx})" title="悬停静音预览 · 点击大屏播放视频">
-      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
       <span class="shot-vid-badge">▶ 录像</span>
       <span class="shot-play-pill">▶</span>
       <span class="shot-time">${fmtDuration(durSec)}</span>
@@ -1200,7 +1248,7 @@ function renderVideoKeyframeThumbHtml(sh, sid, seekSec, clipIdx = 0, showClipNum
   const clipTag = showClipNum ? `#${clipIdx + 1} · ` : "";
   return `
     <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="playInlineVideo(${sid}, ${seekSec}, ${clipIdx})" title="点击跳转到片段 ${clipIdx + 1} 约 ${fmtDuration(seekSec)} 处播放">
-      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
       <button type="button" class="shot-zoom-btn" onclick="event.stopPropagation();openLightboxById(${sh.id}, ${sid})" title="放大查看此帧原图">⤢</button>
       <span class="shot-time">▶ ${clipTag}${fmtDuration(seekSec)}</span>
     </div>
@@ -1372,7 +1420,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
         <div class="inline-video-layout">
           <div class="iv-left-col">
             <div class="inline-video-stage" id="iv-stage-${s.id}" onclick="playInlineVideo(${s.id}, 0, state.sessionActiveClip[${s.id}] || 0)">
-              ${posterShot ? `<img class="iv-poster" src="${shotUrl(posterShot)}" loading="lazy" alt="" />` : ""}
+              ${posterShot ? `<img class="iv-poster" src="${shotThumbUrl(posterShot, 640)}" loading="lazy" decoding="async" alt="" />` : ""}
               <div class="iv-overlay">
                 <div class="iv-play-circle">▶</div>
                 <div class="iv-overlay-label">${videos.length > 1 ? `点击播放（共 ${videos.length} 段录像）` : "点击直接在页内播放"}</div>
@@ -1618,15 +1666,16 @@ function renderGamesGrid() {
   });
 
   const grid = $("#gamesGrid");
+  if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!list.length) {
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">还没有登记的游戏。点击右上角「+ 添加游戏」或「从本地 Steam 导入」开始你的游戏编年史！</div>`;
     return;
   }
 
-  grid.innerHTML = list.map((g) => {
-    const covSrc = resolveGameCoverUrl(g);
+  const renderOneGameCard = (g) => {
+    const covSrc = resolveGameCoverUrl(g, null, 360);
     const cov = covSrc
-      ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" />`
+      ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
     const stLabel = state.presets.status_labels[g.status] || g.status;
     const ivText = !g.auto_capture
@@ -1635,6 +1684,10 @@ function renderGamesGrid() {
     const ivCls = !g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green");
     const isSel = state.libMergeMode && state.libMergeSelected.has(g.id);
     const cardClick = state.libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
+    const hasCal = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
+    const timeTitle = hasCal
+      ? `官方校准 ${fmtHours(g.platform_playtime_seconds)}h（${g.playtime_source || "平台"}）· 本机实录 ${fmtHours(g.recorded_seconds)}h`
+      : `本机累计 ${fmtHours(g.total_seconds)}h`;
 
     return `
       <div class="game-card ${isSel ? "merge-selected" : ""}" onclick="${cardClick}">
@@ -1650,11 +1703,11 @@ function renderGamesGrid() {
         <div class="game-card-body">
           <div class="game-card-title" title="${esc(g.name)}">${esc(g.name)}</div>
           <div class="game-card-meta">
-            <span>⏱ ${fmtHours(g.total_seconds)}h</span>
+            <span title="${esc(timeTitle)}">⏱ ${fmtHours(g.total_seconds)}h${hasCal ? `<sup style="color:var(--accent);font-size:9px;margin-left:1px">✓</sup>` : ""}</span>
             <span>🎲 ${g.session_count} 次</span>
             <span>📷 ${g.screenshot_count} 帧</span>
           </div>
-          <div class="muted">${esc(g.platform)}${g.release_year ? ` · ${g.release_year}` : ""}${g.rating ? ` · ★${g.rating}` : ""}</div>
+          <div class="muted">${esc(g.platform)}${g.release_year ? ` · ${g.release_year}` : ""}${g.achievements_total ? ` · 🏆${g.achievements_unlocked}/${g.achievements_total}` : ""}${g.rating ? ` · ★${g.rating}` : ""}</div>
         </div>
         <div class="game-card-foot" onclick="event.stopPropagation()">
           <button class="btn btn-sm btn-outline" style="flex:1" onclick="startManualTrack(${g.id})">▶ 记录</button>
@@ -1662,7 +1715,36 @@ function renderGamesGrid() {
         </div>
       </div>
     `;
-  }).join("");
+  };
+
+  const pageSize = 48;
+  let rendered = 0;
+  grid.innerHTML = "";
+
+  const appendGamesChunk = () => {
+    const oldSent = grid.querySelector(".scroll-sentinel");
+    if (oldSent) oldSent.remove();
+    const slice = list.slice(rendered, rendered + pageSize);
+    if (!slice.length) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = slice.map(renderOneGameCard).join("");
+    for (const node of Array.from(tmp.children)) grid.appendChild(node);
+    rendered += slice.length;
+    if (rendered < list.length) {
+      const sent = document.createElement("div");
+      sent.className = "scroll-sentinel";
+      sent.textContent = `已加载 ${rendered} / ${list.length} 款游戏，下滑自动加载更多...`;
+      grid.appendChild(sent);
+      if (state._gamesObs) state._gamesObs.observe(sent);
+    }
+  };
+
+  if (typeof IntersectionObserver !== "undefined") {
+    state._gamesObs = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) appendGamesChunk();
+    }, { rootMargin: "500px 0px" });
+  }
+  appendGamesChunk();
 }
 
 window.startManualTrack = async (gameId) => {
@@ -1693,10 +1775,15 @@ window.openGameDetail = async (gameId) => {
     $("#btnDetailImportSteam").style.display = g.steam_appid ? "" : "none";
     $("#revGameName").textContent = g.name;
 
-    const covSrc = resolveGameCoverUrl(g);
+    const covSrc = resolveGameCoverUrl(g, null, 640);
     const covHtml = covSrc
-      ? `<img src="${covSrc}" alt="${esc(g.name)}" />`
+      ? `<img src="${covSrc}" decoding="async" alt="${esc(g.name)}" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
+
+    const hasCalTime = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
+    const timeDetailHtml = hasCalTime
+      ? `<strong>${fmtHours(g.total_seconds)} 小时</strong> <span class="badge badge-green" style="font-size:10px;padding:1px 6px" title="官方校准 ${fmtHours(g.platform_playtime_seconds)}h · 本机实录 ${fmtHours(g.recorded_seconds)}h">${esc(g.playtime_source || "平台")}校准 · 本机 ${fmtHours(g.recorded_seconds)}h</span>`
+      : `<strong>${fmtHours(g.total_seconds)} 小时</strong>`;
 
     const foldersHtml = linkedSources.length
       ? `<div class="linked-folders-row"><span class="muted">📁 已关联历史目录 (${linkedSources.length} 个)：</span>${linkedSources.map((src) => `<span class="badge badge-cyan" title="${esc(src.folder_path)}">${esc(src.label)} (${src.file_count}帧)</span>`).join("")}</div>`
@@ -1716,8 +1803,8 @@ window.openGameDetail = async (gameId) => {
           ${(g.genres || []).map((t) => `<span class="badge">${esc(t)}</span>`).join("")}
         </div>
         <div class="muted" style="margin-bottom:6px">
-          累计 <strong>${fmtHours(g.total_seconds)} 小时</strong> · ${g.session_count} 次会话 · ${g.screenshot_count} 张截图（高光 ${g.highlight_count} 张）· ${g.review_count} 篇评测
-          ${g.achievements_total ? ` · 成就 ${g.achievements_unlocked}/${g.achievements_total}` : ""}
+          累计 ${timeDetailHtml} · ${g.session_count} 次会话 · ${g.screenshot_count} 张截图（高光 ${g.highlight_count} 张）· ${g.review_count} 篇评测
+          ${g.achievements_total ? ` · 🏆 成就 ${g.achievements_unlocked}/${g.achievements_total}${g.rare_achievements ? ` (稀有 ${g.rare_achievements})` : ""}` : ""}
         </div>
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
         ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
@@ -1835,6 +1922,13 @@ function populateGameModal(game = null) {
   $("#obsPreviewHint").textContent = "请先点上方「从当前运行窗口一键选取」选中 OBS 窗口";
   $("#gmAchUnlocked").value = game ? (game.achievements_unlocked || 0) : "";
   $("#gmAchTotal").value = game ? (game.achievements_total || 0) : "";
+  const platSec = game ? Number(game.platform_playtime_seconds || 0) : 0;
+  $("#gmPlatHours").value = platSec > 0 ? (platSec / 3600).toFixed(1) : "";
+  $("#gmPlatHours").dataset.origVal = $("#gmPlatHours").value;
+  $("#gmUsePlatTime").checked = game ? (game.use_platform_playtime !== false) : true;
+  $("#gmPlatSourceHint").textContent = game && game.playtime_source
+    ? `当前校准来源：${game.playtime_source}${game.playtime_synced_at ? `（${game.playtime_synced_at.slice(0, 16)}）` : ""} · 关闭校准可恢复仅按本机记录计算`
+    : "关闭校准将仅按本机记录会话统计；手动填写将锁定为「手动校准」不被自动覆盖";
   $("#gmNotes").value = game ? (game.notes || "") : "";
   $("#gmCoverFile").value = "";
 
@@ -2824,6 +2918,154 @@ function bindEvents() {
   $("#gameFilterPlatform").addEventListener("change", renderGamesGrid);
   $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
   $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
+
+  // Multi-Platform Calibration Modal (Scheme B: Local Steam/GOG + Cloud Steam/PSN/Xbox/Exophase)
+  window.openPlatformSyncModal = async () => {
+    openModal("platformSyncModal");
+    $("#psSourceList").innerHTML = `<div class="muted">正在检测本机 Steam / GOG 库与云端凭证状态...</div>`;
+    $("#psExistingOnly").checked = true;
+    $("#psEnrichMeta").checked = true;
+    $("#psImportThresholdRow").style.display = "none";
+    const s = state.settings || {};
+    $("#psSteamKey").value = s.sync_steam_api_key || "";
+    $("#psSteamId").value = s.sync_steam_id || "";
+    $("#psPsnNpsso").value = s.sync_psn_npsso || "";
+    $("#psXboxKey").value = s.sync_xbox_api_key || "";
+    $("#psExophaseUser").value = s.sync_exophase_username || "";
+    try {
+      const st = await api("/api/sync/status");
+      if (!$("#psSteamId").value && st.steam_api && st.steam_api.detected_steam_id) {
+        $("#psSteamId").value = st.steam_api.detected_steam_id;
+      }
+      const rows = [
+        {
+          key: "steam_local",
+          name: "Steam 本机配置 (localconfig.vdf)",
+          ready: Boolean(st.steam_local?.available),
+          checked: Boolean(st.steam_local?.available),
+          badge: st.steam_local?.available ? `✓ 实时可用 · ${st.steam_local.games_with_playtime} 款` : "未检测到",
+          badgeCls: st.steam_local?.available ? "badge-green" : "",
+          desc: st.steam_local?.available
+            ? `最近更新：${st.steam_local.updated_at}（零配置秒读精准分钟级游玩时长与最后游玩时间）`
+            : "本机未找到 Steam userdata 配置",
+        },
+        {
+          key: "gog_local",
+          name: "GOG Galaxy 2.0 本机跨平台库",
+          ready: Boolean(st.gog_local?.available),
+          checked: Boolean(st.gog_local?.available),
+          badge: st.gog_local?.available ? `✓ 已发现 · ${st.gog_local.total_games} 款` : "未检测到",
+          badgeCls: st.gog_local?.available ? "badge-green" : "",
+          desc: st.gog_local?.available
+            ? `最近更新：${st.gog_local.updated_at}（跨 GOG/Steam/PSN/Epic/Xbox/Ubisoft 补全发行年、类型、成就稀有度与历史时长）`
+            : "本机未安装 GOG Galaxy 2.0",
+        },
+        {
+          key: "steam_api",
+          name: "Steam Web API（云端实时成就 + 稀有度 + 全库时长）",
+          ready: Boolean(st.steam_api?.configured),
+          checked: Boolean(st.steam_api?.configured),
+          badge: st.steam_api?.configured ? "✓ 已配置" : "需在下方填 API Key",
+          badgeCls: st.steam_api?.configured ? "badge-cyan" : "",
+          desc: "同步最新云端成就进度、全球稀有成就（≤10%）与 100% 全成就自动标记",
+        },
+        {
+          key: "psn",
+          name: "PlayStation Network (PS4 / PS5 实时时长 + 奖杯/白金)",
+          ready: Boolean(st.psn?.configured),
+          checked: Boolean(st.psn?.configured),
+          badge: st.psn?.configured ? "✓ 已配置 npsso" : "需在下方填 npsso",
+          badgeCls: st.psn?.configured ? "badge-cyan" : "",
+          desc: "拉取 PS4/PS5 精确游玩时长、奖杯进度，已拿白金奖杯自动标记为「全成就」",
+        },
+        {
+          key: "xbox",
+          name: "Xbox / PC Game Pass (OpenXBL 成就与时长)",
+          ready: Boolean(st.xbox?.configured),
+          checked: Boolean(st.xbox?.configured),
+          badge: st.xbox?.configured ? "✓ 已配置" : "需在下方填 Key",
+          badgeCls: st.xbox?.configured ? "badge-cyan" : "",
+          desc: "通过 xbl.io 同步 Xbox 主机与 PC Game Pass 成就进度与游玩统计",
+        },
+        {
+          key: "exophase",
+          name: "Exophase 公开主页（多平台聚合备选）",
+          ready: Boolean(st.exophase?.configured),
+          checked: Boolean(st.exophase?.configured),
+          badge: st.exophase?.configured ? `✓ ${st.exophase.username}` : "可选填写用户名",
+          badgeCls: st.exophase?.configured ? "badge-cyan" : "",
+          desc: "填 Exophase 公开用户名即可同步其聚合的 PSN/Xbox/Steam/Switch/Epic 记录",
+        },
+      ];
+      $("#psSourceList").innerHTML = rows.map((r) => `
+        <label class="steam-row" style="align-items:flex-start;cursor:pointer">
+          <input type="checkbox" class="ps-src-chk" value="${r.key}" ${r.checked ? "checked" : ""} style="margin-top:4px" />
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>${esc(r.name)}</strong>
+              <span class="badge ${r.badgeCls}">${esc(r.badge)}</span>
+            </div>
+            <div class="muted" style="margin-top:2px">${esc(r.desc)}</div>
+          </div>
+        </label>
+      `).join("");
+    } catch (e) {
+      $("#psSourceList").innerHTML = `<div class="muted">检测失败：${esc(e.message)}</div>`;
+    }
+  };
+
+  $("#btnOpenPlatformSync").addEventListener("click", openPlatformSyncModal);
+  $("#btnSettingsOpenSync").addEventListener("click", openPlatformSyncModal);
+  $("#psExistingOnly").addEventListener("change", () => {
+    $("#psImportThresholdRow").style.display = $("#psExistingOnly").checked ? "none" : "flex";
+  });
+
+  $("#btnStartPlatformSync").addEventListener("click", async () => {
+    const btn = $("#btnStartPlatformSync");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "提交中...";
+    try {
+      // Save any entered cloud credentials to local settings first
+      const credPatch = {
+        sync_steam_api_key: $("#psSteamKey").value.trim(),
+        sync_steam_id: $("#psSteamId").value.trim(),
+        sync_psn_npsso: $("#psPsnNpsso").value.trim(),
+        sync_xbox_api_key: $("#psXboxKey").value.trim(),
+        sync_exophase_username: $("#psExophaseUser").value.trim(),
+      };
+      state.settings = await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(credPatch),
+      });
+
+      const chosen = $$(".ps-src-chk:checked").map((c) => c.value);
+      // Auto-include newly configured cloud sources if user just pasted credentials
+      if (credPatch.sync_steam_api_key && credPatch.sync_steam_id && !chosen.includes("steam_api")) chosen.push("steam_api");
+      if (credPatch.sync_psn_npsso && !chosen.includes("psn")) chosen.push("psn");
+      if (credPatch.sync_xbox_api_key && !chosen.includes("xbox")) chosen.push("xbox");
+      if (credPatch.sync_exophase_username && !chosen.includes("exophase")) chosen.push("exophase");
+      if (!chosen.length) throw new Error("请至少勾选一个校准来源");
+
+      const res = await api("/api/sync/run?async_mode=true", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sources: chosen,
+          existing_only: $("#psExistingOnly").checked,
+          min_import_hours: Number($("#psMinHours").value || 1),
+          enrich_steam_meta: $("#psEnrichMeta").checked,
+        }),
+      });
+      closeModal("platformSyncModal");
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("已开始后台多平台校准，完成后自动刷新并淡出浮窗");
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
   $("#btnBatchFetchCovers").addEventListener("click", async () => {
     try {
       const res = await api("/api/covers/batch-fetch?async_mode=true", { method: "POST" });
@@ -3006,8 +3248,16 @@ function bindEvents() {
       genres: [...new Set([...activeGenres, ...extraGenres])],
       achievements_unlocked: Number($("#gmAchUnlocked").value || 0),
       achievements_total: Number($("#gmAchTotal").value || 0),
+      use_platform_playtime: $("#gmUsePlatTime").checked,
       notes: $("#gmNotes").value.trim(),
     };
+    const newPlatH = ($("#gmPlatHours").value || "").trim();
+    const origPlatH = $("#gmPlatHours").dataset.origVal || "";
+    if (newPlatH !== origPlatH) {
+      const secVal = newPlatH !== "" ? Math.max(0, Math.round(Number(newPlatH) * 3600)) : 0;
+      payload.platform_playtime_seconds = secVal;
+      payload.playtime_source = secVal > 0 ? "手动校准" : "";
+    }
 
     try {
       const saved = id
