@@ -66,6 +66,18 @@ DEFAULT_SETTINGS = {
     "sync_exophase_username": "",
     # Emulator & ROM Library Directories
     "emulator_scan_roots": [],
+    # UI Theme & Custom Anime Wallpaper
+    "ui_theme": "emerald-dark",
+    "ui_theme_custom": {
+        "mode": "dark",
+        "accent": "#ff7eb6",
+        "cyan": "#7dd3fc",
+        "bg": "#150e1c",
+        "card_alpha": 0.84,
+    },
+    "ui_theme_bg_image": "",
+    "ui_theme_bg_opacity": 0.28,
+    "ui_theme_bg_blur": 4,
 }
 
 GENRE_PRESETS = [

@@ -56,8 +56,181 @@ const state = {
   unmatchedEmuCurrent: null,
   sources: [],
   recapSourcesExpanded: false,
+  allReviewsCache: [],
+  hubComposerCollapsed: false,
+  reviewExpandedMap: {},
+  themeDraft: {
+    ui_theme: "emerald-dark",
+    ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
+    ui_theme_bg_image: "",
+    ui_theme_bg_opacity: 0.28,
+    ui_theme_bg_blur: 4,
+  },
   pickedHwnd: 0,
 };
+
+const THEME_PRESETS = [
+  {
+    id: "emerald-dark",
+    name: "翡翠暗夜",
+    mode: "dark",
+    desc: "经典 Steam Replay 暗绿霓虹",
+    grad: "linear-gradient(135deg, #153620, #050b08)",
+    dots: ["#7cf24e", "#4ad8f4", "#f2ca4e"],
+  },
+  {
+    id: "sakura-anime",
+    name: "樱花物语",
+    mode: "dark",
+    desc: "二次元夜樱紫粉柔光",
+    grad: "linear-gradient(135deg, #4b1d3d, #160e18)",
+    dots: ["#ff7eb6", "#ffb8d9", "#ffd166"],
+  },
+  {
+    id: "blue-archive",
+    name: "蔚蓝星穹",
+    mode: "light",
+    desc: "清透学院浅蓝二次元风",
+    grad: "linear-gradient(135deg, #d4ecff, #f6faff)",
+    dots: ["#0099ff", "#00b8d9", "#15253c"],
+  },
+  {
+    id: "cyber-neon",
+    name: "赛博夜霓",
+    mode: "dark",
+    desc: "电光品红 × 霓虹青夜之城",
+    grad: "linear-gradient(135deg, #34135c, #070512)",
+    dots: ["#ff4fd8", "#38f2ff", "#ffe45e"],
+  },
+  {
+    id: "peach-cream",
+    name: "蜜桃奶油",
+    mode: "light",
+    desc: "萌系暖白草莓奶油手账",
+    grad: "linear-gradient(135deg, #ffe0d6, #fff8f5)",
+    dots: ["#ff6b8b", "#ff9a62", "#3a2328"],
+  },
+  {
+    id: "moonlight-violet",
+    name: "幻夜月咏",
+    mode: "dark",
+    desc: "蓝紫星空物语柔光暗夜",
+    grad: "linear-gradient(135deg, #272462, #080b18)",
+    dots: ["#a78bfa", "#7dd3fc", "#fcd34d"],
+  },
+];
+
+function hexToRgbTriplet(hex) {
+  const m = String(hex || "").trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return "124, 242, 78";
+  const n = parseInt(m[1], 16);
+  return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+}
+
+function darkenHex(hex, factor = 0.78) {
+  const m = String(hex || "").trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return "#4bb83a";
+  const n = parseInt(m[1], 16);
+  const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((n & 255) * factor)));
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+function isLightHex(hex) {
+  const m = String(hex || "").trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const lum = 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return lum > 155;
+}
+
+const _CUSTOM_CSS_VARS = [
+  "--bg", "--bg-elev", "--bg-card", "--bg-card-2", "--sidebar-bg", "--bg-grad",
+  "--accent", "--accent-dim", "--accent-rgb", "--accent-ink",
+  "--cyan", "--cyan-rgb", "--border", "--border-strong",
+  "--text", "--text-muted", "--text-dim", "--shadow",
+];
+
+function applyThemeConfig(cfg) {
+  const root = document.documentElement;
+  const themeId = cfg.ui_theme || "emerald-dark";
+  const custom = cfg.ui_theme_custom || {};
+
+  // Clear previous inline custom overrides first
+  for (const v of _CUSTOM_CSS_VARS) root.style.removeProperty(v);
+
+  if (themeId === "custom") {
+    const isLight = custom.mode === "light";
+    const acc = custom.accent || "#ff7eb6";
+    const cya = custom.cyan || "#7dd3fc";
+    const bg = custom.bg || (isLight ? "#f4f7fc" : "#150e1c");
+    const accRgb = hexToRgbTriplet(acc);
+    const cyaRgb = hexToRgbTriplet(cya);
+    const bgRgb = hexToRgbTriplet(bg);
+    root.dataset.theme = "custom";
+    root.dataset.themeMode = isLight ? "light" : "dark";
+    root.style.setProperty("--bg", bg);
+    root.style.setProperty("--bg-elev", isLight ? "#ffffff" : darkenHex(bg, 1.25));
+    root.style.setProperty("--bg-card", isLight ? "rgba(255, 255, 255, 0.86)" : `rgba(${bgRgb}, 0.84)`);
+    root.style.setProperty("--bg-card-2", isLight ? "rgba(255, 255, 255, 0.94)" : `rgba(${bgRgb}, 0.92)`);
+    root.style.setProperty("--sidebar-bg", isLight ? "rgba(255, 255, 255, 0.94)" : `rgba(${bgRgb}, 0.95)`);
+    root.style.setProperty("--bg-grad", `radial-gradient(circle at 16% 10%, rgba(${accRgb}, ${isLight ? 0.16 : 0.24}) 0%, ${bg} 50%, ${darkenHex(bg, isLight ? 0.95 : 0.72)} 100%)`);
+    root.style.setProperty("--accent", acc);
+    root.style.setProperty("--accent-dim", darkenHex(acc, 0.78));
+    root.style.setProperty("--accent-rgb", accRgb);
+    root.style.setProperty("--accent-ink", isLightHex(acc) ? "#101820" : "#ffffff");
+    root.style.setProperty("--cyan", cya);
+    root.style.setProperty("--cyan-rgb", cyaRgb);
+    root.style.setProperty("--border", `rgba(${accRgb}, ${isLight ? 0.2 : 0.22})`);
+    root.style.setProperty("--border-strong", `rgba(${accRgb}, 0.48)`);
+    if (isLight) {
+      root.style.setProperty("--text", "#1a2536");
+      root.style.setProperty("--text-muted", "#556880");
+      root.style.setProperty("--text-dim", "#8294ab");
+      root.style.setProperty("--shadow", "0 10px 28px rgba(20, 40, 80, 0.08)");
+    }
+  } else {
+    const preset = THEME_PRESETS.find((p) => p.id === themeId) || THEME_PRESETS[0];
+    if (preset.id === "emerald-dark") {
+      delete root.dataset.theme;
+      root.dataset.themeMode = "dark";
+    } else {
+      root.dataset.theme = preset.id;
+      root.dataset.themeMode = preset.mode;
+    }
+  }
+
+  // Apply optional uploaded anime wallpaper background
+  const bgEl = $("#themeBgLayer");
+  if (bgEl) {
+    const bgFile = (cfg.ui_theme_bg_image || "").trim();
+    const opa = Math.max(0.05, Math.min(0.85, Number(cfg.ui_theme_bg_opacity ?? 0.28)));
+    const blur = Math.max(0, Math.min(24, Number(cfg.ui_theme_bg_blur ?? 4)));
+    bgEl.style.setProperty("--theme-bg-opacity", String(opa));
+    bgEl.style.setProperty("--theme-bg-blur", `${blur}px`);
+    if (bgFile) {
+      bgEl.style.backgroundImage = `url("${coverUrl(bgFile)}")`;
+      bgEl.classList.add("active");
+    } else {
+      bgEl.style.backgroundImage = "";
+      bgEl.classList.remove("active");
+    }
+  }
+
+  const lbl = $("#sbThemeName");
+  if (lbl) {
+    const found = THEME_PRESETS.find((p) => p.id === themeId);
+    lbl.textContent = themeId === "custom" ? "自定义" : (found ? found.name : "翡翠暗夜");
+  }
+  try { localStorage.setItem("gc_theme_cache", JSON.stringify(cfg)); } catch { }
+}
+
+// Instant pre-bootstrap theme restore from localStorage to prevent flash on reload
+try {
+  const cachedTheme = JSON.parse(localStorage.getItem("gc_theme_cache") || "null");
+  if (cachedTheme && cachedTheme.ui_theme) applyThemeConfig(cachedTheme);
+} catch { }
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -684,6 +857,8 @@ function closeModal(id) {
   if (id === "videoPlayerModal") {
     const vp = $("#vpPlayer");
     if (vp) { vp.pause(); vp.removeAttribute("src"); vp.load(); }
+  } else if (id === "themeModal") {
+    applyThemeConfig(state.settings);
   }
 }
 
@@ -2041,36 +2216,78 @@ window.openGameDetail = async (gameId) => {
 
     renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
-    renderReviewCards("#detailReviewsList", reviews);
+    renderReviewCards("#detailReviewsList", reviews, { defaultCollapsed: false, collapseAfterFirst: true });
   } catch (e) { toast(e.message, true); }
 };
 
-function renderReviewCards(sel, reviews) {
+function makeReviewExcerpt(md) {
+  return String(md || "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_`>#]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 150);
+}
+
+function renderReviewCards(sel, reviews, opts = {}) {
   const box = $(sel);
+  if (!box) return;
   if (!reviews.length) {
     box.innerHTML = `<div class="empty-state">还没有评测文章，在上方挑一种文风让 AI 帮你写出专属小作文吧！</div>`;
     return;
   }
-  box.innerHTML = reviews.map((r) => `
-    <div class="review-card">
-      <div class="session-head">
-        <div>
-          <span class="badge badge-green" style="margin-right:8px">${esc(state.presets.review_styles[r.style] || r.style)}</span>
-          ${r.game_name ? `<span class="muted" style="margin-right:8px">《${esc(r.game_name)}》</span>` : ""}
+  const defaultCollapsed = Boolean(opts.defaultCollapsed);
+  const collapseAfterFirst = Boolean(opts.collapseAfterFirst);
+  box.innerHTML = reviews.map((r, idx) => {
+    const hasExplicit = Object.prototype.hasOwnProperty.call(state.reviewExpandedMap, r.id);
+    const isExpanded = hasExplicit
+      ? Boolean(state.reviewExpandedMap[r.id])
+      : (defaultCollapsed ? false : !(collapseAfterFirst && idx > 0));
+    const excerpt = makeReviewExcerpt(r.content);
+    return `
+    <div class="review-card ${isExpanded ? "" : "collapsed"}" data-rid="${r.id}">
+      <div class="review-card-head" onclick="toggleReviewCard(${r.id})">
+        <div class="review-card-head-left">
+          <span class="review-chev">▾</span>
+          <span class="badge badge-green">${esc(state.presets.review_styles[r.style] || r.style)}</span>
+          ${r.game_name ? `<span class="muted">《${esc(r.game_name)}》</span>` : ""}
           <span class="session-title">${esc(r.title)}</span>
-          ${r.rating_suggested != null ? `<span class="badge badge-gold" style="margin-left:8px">建议评分 ${r.rating_suggested}/10</span>` : ""}
+          ${r.rating_suggested != null ? `<span class="badge badge-gold">建议评分 ${r.rating_suggested}/10</span>` : ""}
         </div>
-        <div class="row-inline" style="gap:6px">
+        <div class="row-inline" style="gap:6px" onclick="event.stopPropagation()">
           <span class="muted">${esc((r.created_at || "").slice(0, 16))}</span>
-          <button class="btn btn-sm btn-outline" onclick="copyReview(${r.id})">复制</button>
+          <button type="button" class="btn btn-sm btn-ghost rev-toggle-btn" onclick="toggleReviewCard(${r.id})">${isExpanded ? "收起" : "展开"}</button>
+          <button type="button" class="btn btn-sm btn-outline" onclick="copyReview(${r.id})">复制</button>
           <a class="btn btn-sm btn-ghost" href="/api/reviews/${r.id}/export">导出 .md</a>
-          <button class="btn btn-sm btn-danger" onclick="deleteReview(${r.id})">删</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="deleteReview(${r.id})">删</button>
         </div>
       </div>
+      ${excerpt ? `<div class="review-preview">${esc(excerpt)}...</div>` : ""}
       <div class="review-body" id="rev-body-${r.id}">${renderMarkdown(r.content)}</div>
       <textarea id="rev-raw-${r.id}" style="display:none">${esc(r.content)}</textarea>
     </div>
-  `).join("");
+  `;
+  }).join("");
+}
+
+window.toggleReviewCard = (rid) => {
+  const card = document.querySelector(`.review-card[data-rid="${rid}"]`);
+  if (!card) return;
+  const nowCollapsed = card.classList.toggle("collapsed");
+  state.reviewExpandedMap[rid] = !nowCollapsed;
+  const btn = card.querySelector(".rev-toggle-btn");
+  if (btn) btn.textContent = nowCollapsed ? "展开" : "收起";
+};
+
+function renderFilteredAllReviews() {
+  const q = ($("#reviewsSearch") ? $("#reviewsSearch").value : "").trim().toLowerCase();
+  const list = (state.allReviewsCache || []).filter((r) => {
+    if (!q) return true;
+    return `${r.game_name || ""} ${r.title || ""} ${r.content || ""}`.toLowerCase().includes(q);
+  });
+  const cntBadge = $("#reviewsCountBadge");
+  if (cntBadge) cntBadge.textContent = `${list.length} 篇`;
+  renderReviewCards("#allReviewsList", list, { defaultCollapsed: true });
 }
 
 window.copyReview = async (id) => {
@@ -2118,7 +2335,16 @@ async function loadAllReviews() {
       syncSearchSelect("hubRevGameSelect");
     }
 
-    renderReviewCards("#allReviewsList", reviews);
+    state.allReviewsCache = reviews;
+    // Default-collapse composer when user already has saved reviews so essays are immediately visible
+    if (reviews.length > 0 && !state._hubComposerTouched) {
+      state.hubComposerCollapsed = true;
+    }
+    const comp = $("#hubReviewComposer");
+    const cBtn = $("#btnToggleHubComposer");
+    if (comp) comp.classList.toggle("collapsed", state.hubComposerCollapsed);
+    if (cBtn) cBtn.textContent = state.hubComposerCollapsed ? "+ 展开写新评测" : "收起创作面板";
+    renderFilteredAllReviews();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -4430,6 +4656,164 @@ function bindEvents() {
   $("#emuCatOnlyPlayed").addEventListener("change", () => { state.emuCatPage = 1; loadEmuCatalogPage(); });
   $("#emuCatPrev").addEventListener("click", () => { if (state.emuCatPage > 1) { state.emuCatPage -= 1; loadEmuCatalogPage(); } });
   $("#emuCatNext").addEventListener("click", () => { if (state.emuCatPage < state.emuCatTotalPages) { state.emuCatPage += 1; loadEmuCatalogPage(); } });
+
+  // Collapsible Review Composer & Expand/Collapse All Reviews
+  const toggleHubComposer = () => {
+    state._hubComposerTouched = true;
+    state.hubComposerCollapsed = !state.hubComposerCollapsed;
+    const comp = $("#hubReviewComposer");
+    const cBtn = $("#btnToggleHubComposer");
+    if (comp) comp.classList.toggle("collapsed", state.hubComposerCollapsed);
+    if (cBtn) cBtn.textContent = state.hubComposerCollapsed ? "+ 展开写新评测" : "收起创作面板";
+  };
+  if ($("#hubReviewComposerHead")) $("#hubReviewComposerHead").addEventListener("click", toggleHubComposer);
+  if ($("#btnToggleHubComposer")) $("#btnToggleHubComposer").addEventListener("click", toggleHubComposer);
+  if ($("#reviewsSearch")) $("#reviewsSearch").addEventListener("input", renderFilteredAllReviews);
+  if ($("#btnExpandAllReviews")) {
+    $("#btnExpandAllReviews").addEventListener("click", () => {
+      for (const r of state.allReviewsCache || []) state.reviewExpandedMap[r.id] = true;
+      renderFilteredAllReviews();
+    });
+  }
+  if ($("#btnCollapseAllReviews")) {
+    $("#btnCollapseAllReviews").addEventListener("click", () => {
+      for (const r of state.allReviewsCache || []) state.reviewExpandedMap[r.id] = false;
+      renderFilteredAllReviews();
+    });
+  }
+
+  // Theme Studio Modal (Anime Presets + Custom Colors + Wallpaper)
+  function renderThemePresetCards() {
+    const grid = $("#themePresetGrid");
+    if (!grid) return;
+    const curId = state.themeDraft.ui_theme || "emerald-dark";
+    grid.innerHTML = THEME_PRESETS.map((p) => `
+      <button type="button" class="theme-swatch-card ${curId === p.id ? "active" : ""}" onclick="pickThemePreset('${p.id}')">
+        <div class="theme-swatch-preview" style="background:${p.grad}">
+          <div class="theme-swatch-dots">
+            ${p.dots.map((c) => `<span class="theme-swatch-dot" style="background:${c}"></span>`).join("")}
+          </div>
+        </div>
+        <div class="theme-swatch-name">${esc(p.name)}</div>
+        <div class="theme-swatch-desc">${esc(p.desc)}</div>
+      </button>
+    `).join("");
+  }
+
+  window.pickThemePreset = (presetId) => {
+    state.themeDraft.ui_theme = presetId;
+    renderThemePresetCards();
+    applyThemeConfig(state.themeDraft);
+  };
+
+  function syncThemeModalControls() {
+    const d = state.themeDraft;
+    const c = d.ui_theme_custom || {};
+    $("#thCustomMode").value = c.mode || "dark";
+    $("#thCustomAccent").value = c.accent || "#ff7eb6";
+    $("#thCustomCyan").value = c.cyan || "#7dd3fc";
+    $("#thCustomBg").value = c.bg || "#150e1c";
+    const opaPct = Math.round(Number(d.ui_theme_bg_opacity ?? 0.28) * 100);
+    const blurPx = Math.round(Number(d.ui_theme_bg_blur ?? 4));
+    $("#thBgOpacity").value = String(opaPct);
+    $("#thBgOpacityVal").textContent = `${opaPct}%`;
+    $("#thBgBlur").value = String(blurPx);
+    $("#thBgBlurVal").textContent = `${blurPx}px`;
+    $("#thBgStatus").textContent = d.ui_theme_bg_image ? `已加载壁纸：${d.ui_theme_bg_image}` : "当前未使用背景图";
+    renderThemePresetCards();
+  }
+
+  function openThemeModal() {
+    state.themeDraft = {
+      ui_theme: state.settings.ui_theme || "emerald-dark",
+      ui_theme_custom: { ...(state.settings.ui_theme_custom || { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 }) },
+      ui_theme_bg_image: state.settings.ui_theme_bg_image || "",
+      ui_theme_bg_opacity: state.settings.ui_theme_bg_opacity ?? 0.28,
+      ui_theme_bg_blur: state.settings.ui_theme_bg_blur ?? 4,
+    };
+    syncThemeModalControls();
+    openModal("themeModal");
+  }
+
+  $("#btnOpenThemeModal").addEventListener("click", openThemeModal);
+
+  const onCustomColorChange = () => {
+    state.themeDraft.ui_theme = "custom";
+    state.themeDraft.ui_theme_custom = {
+      mode: $("#thCustomMode").value || "dark",
+      accent: $("#thCustomAccent").value || "#ff7eb6",
+      cyan: $("#thCustomCyan").value || "#7dd3fc",
+      bg: $("#thCustomBg").value || "#150e1c",
+      card_alpha: 0.84,
+    };
+    renderThemePresetCards();
+    applyThemeConfig(state.themeDraft);
+  };
+  $("#thCustomMode").addEventListener("change", onCustomColorChange);
+  $("#thCustomAccent").addEventListener("input", onCustomColorChange);
+  $("#thCustomCyan").addEventListener("input", onCustomColorChange);
+  $("#thCustomBg").addEventListener("input", onCustomColorChange);
+
+  $("#thBgOpacity").addEventListener("input", () => {
+    const pct = Number($("#thBgOpacity").value || 28);
+    $("#thBgOpacityVal").textContent = `${pct}%`;
+    state.themeDraft.ui_theme_bg_opacity = pct / 100;
+    applyThemeConfig(state.themeDraft);
+  });
+  $("#thBgBlur").addEventListener("input", () => {
+    const px = Number($("#thBgBlur").value || 4);
+    $("#thBgBlurVal").textContent = `${px}px`;
+    state.themeDraft.ui_theme_bg_blur = px;
+    applyThemeConfig(state.themeDraft);
+  });
+
+  $("#btnUploadThemeBg").addEventListener("click", () => $("#thBgFile").click());
+  $("#thBgFile").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    try {
+      const res = await api("/api/settings/theme-bg", { method: "POST", body: fd });
+      state.themeDraft.ui_theme_bg_image = res.filename;
+      state.settings.ui_theme_bg_image = res.filename;
+      $("#thBgStatus").textContent = `已加载壁纸：${res.filename}`;
+      applyThemeConfig(state.themeDraft);
+      toast("自定义壁纸已上传并实时预览！");
+    } catch (err) { toast(err.message, true); }
+    e.target.value = "";
+  });
+
+  $("#btnClearThemeBg").addEventListener("click", async () => {
+    try {
+      await api("/api/settings/theme-bg", { method: "DELETE" });
+      state.themeDraft.ui_theme_bg_image = "";
+      state.settings.ui_theme_bg_image = "";
+      $("#thBgStatus").textContent = "当前未使用背景图";
+      applyThemeConfig(state.themeDraft);
+      toast("已清除背景壁纸");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("#btnSaveTheme").addEventListener("click", async () => {
+    try {
+      const patch = {
+        ui_theme: state.themeDraft.ui_theme,
+        ui_theme_custom: state.themeDraft.ui_theme_custom,
+        ui_theme_bg_image: state.themeDraft.ui_theme_bg_image,
+        ui_theme_bg_opacity: state.themeDraft.ui_theme_bg_opacity,
+        ui_theme_bg_blur: state.themeDraft.ui_theme_bg_blur,
+      };
+      state.settings = await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      applyThemeConfig(state.settings);
+      closeModal("themeModal");
+      toast("主题与外观设置已保存！");
+    } catch (err) { toast(err.message, true); }
+  });
 }
 
 async function init() {
@@ -4437,6 +4821,7 @@ async function init() {
     const boot = await api("/api/bootstrap");
     state.settings = boot.settings || {};
     state.presets = boot.presets || state.presets;
+    applyThemeConfig(state.settings);
     renderStatus(boot.status);
 
     // Populate dropdowns & preset chips

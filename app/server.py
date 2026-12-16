@@ -1745,6 +1745,44 @@ async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
     return {"ok": True, "user_avatar": fname}
 
 
+@app.post("/api/settings/theme-bg")
+async def api_upload_theme_bg(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Upload a custom wallpaper/anime illustration for the UI background."""
+    raw = await file.read()
+    old_bg = str(db.get_all_settings().get("ui_theme_bg_image") or "").strip()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((2560, 1440), Image.Resampling.LANCZOS)
+            fname = f"theme_bg_{secrets.token_hex(4)}.webp"
+            im.save(COVERS_DIR / fname, format="WEBP", quality=86)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"壁纸图片解析失败: {exc}")
+    db.update_settings({"ui_theme_bg_image": fname})
+    if old_bg and old_bg != fname and old_bg.startswith("theme_bg_"):
+        old_p = COVERS_DIR / old_bg
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+    return {"ok": True, "filename": fname, "url": f"/media/covers/{fname}"}
+
+
+@app.delete("/api/settings/theme-bg")
+def api_clear_theme_bg() -> dict[str, Any]:
+    old_bg = str(db.get_all_settings().get("ui_theme_bg_image") or "").strip()
+    db.update_settings({"ui_theme_bg_image": ""})
+    if old_bg and old_bg.startswith("theme_bg_"):
+        old_p = COVERS_DIR / old_bg
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+    return {"ok": True}
+
+
 # --- Static Media & Frontend ---
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
