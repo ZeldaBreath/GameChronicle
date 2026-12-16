@@ -423,15 +423,83 @@ def _parse_pegasus_metadata_file(meta_path: Path) -> tuple[str, list[dict[str, s
     return collection, entries
 
 
-def _load_pegasus_activity(peg_root: Path) -> tuple[dict[str, dict[str, Any]], set[str], dict[str, tuple[str, str]]]:
+def _classify_pegasus_rel_path(rel_path: str) -> tuple[str, str, bool]:
+    """Classify a `Roms/`-relative path into `(sub_platform, folder_variant, is_hack)`."""
+    parts = [p for p in Path(rel_path.replace("\\", "/")).parts[:-1] if p]
+    is_hack = any("hack" in p.lower() for p in parts)
+    for part in reversed(parts):
+        sub, var, _emu = classify_pegasus_folder(part)
+        if sub != "Atari / 其它":
+            return sub, var, is_hack
+    if parts:
+        sub, var, _emu = classify_pegasus_folder(parts[-1])
+        return sub, var, is_hack
+    return "Atari / 其它", "", is_hack
+
+
+def _infer_save_subdir_platform(rel_dir_parts: tuple[str, ...]) -> str:
+    """Map RetroArch core save/state subfolder names to canonical sub_platform, or '' if flat/generic."""
+    if not rel_dir_parts:
+        return ""
+    joined = "/".join(p.lower() for p in rel_dir_parts)
+    if any(k in joined for k in ("fbneo", "mame", "fba", "arcade")):
+        return "街机 Arcade"
+    if any(k in joined for k in ("reicast", "flycast")):
+        return "DC"
+    if any(k in joined for k in ("yabasanshiro", "yabause", "kronos", "saturn")):
+        return "SS"
+    if any(k in joined for k in ("duckstation", "swanstation", "pcsx_rearmed", "beetle_psx", "mednafen_psx")):
+        return "PS1"
+    if any(k in joined for k in ("pcsx2", "lrps2")):
+        return "PS2"
+    if "ppsspp" in joined:
+        return "PSP"
+    if any(k in joined for k in ("citra", "lime3ds")):
+        return "3DS"
+    if any(k in joined for k in ("desmume", "melonds")):
+        return "NDS"
+    if any(k in joined for k in ("mupen64", "parallel_n64")):
+        return "N64"
+    if any(k in joined for k in ("mgba", "vba", "gpsp")):
+        return "GBA"
+    if any(k in joined for k in ("gambatte", "sameboy", "bgb")):
+        return "GB / GBC"
+    if any(k in joined for k in ("snes9x", "bsnes", "mesen-s")):
+        return "SFC"
+    if any(k in joined for k in ("fceumm", "nestopia", "mesen")):
+        return "FC"
+    if any(k in joined for k in ("genesis_plus", "picodrive")):
+        return "MD"
+    return ""
+
+
+def _merge_stat_rec(dst: dict[str, Any] | None, dur: int, cnt: int, lp_iso: str) -> dict[str, Any]:
+    if not dst:
+        return {
+            "playtime_seconds": max(0, int(dur or 0)),
+            "play_count": max(0, int(cnt or 0)),
+            "last_played": lp_iso,
+        }
+    return {
+        "playtime_seconds": int(dst["playtime_seconds"]) + max(0, int(dur or 0)),
+        "play_count": int(dst["play_count"]) + max(0, int(cnt or 0)),
+        "last_played": max(str(dst.get("last_played") or ""), lp_iso),
+    }
+
+
+def _load_pegasus_activity(peg_root: Path) -> dict[str, Any]:
     """Read Pegasus G `config/stats.db`, `config/favorites.txt`, and `RetroArch/saves|states`.
 
-    Returns:
-        stats_by_key: rel_key or filename_lower -> {playtime_seconds, play_count, last_played}
-        fav_keys: set of rel_key / filename_lower
-        saves_by_stem: stem_lower -> (save_path, updated_at_iso)
+    Key guarantees:
+    - Multi-drive aggregation: identical `Roms/...` relative paths from moved drives (D:/, I:/, F:/) are SUMMED.
+    - Platform isolation: filename fallbacks & favorites are strictly scoped to `(sub_platform, filename_lower)` so
+      same-name ROMs across consoles (e.g. Arcade `1943.zip` vs FC `1943.zip`, PS2 `076.chd` vs SS `076.chd`) never collide.
+    - Save isolation: core subfolders bind to their console, DOSBox Pure pre-shipped `.save.zip`/`.pure.zip` templates
+      are excluded from console matching, and flat `states/*.state` files respect `stats.db` platform ownership.
     """
-    stats_by_key: dict[str, dict[str, Any]] = {}
+    stats_by_rel: dict[str, dict[str, Any]] = {}
+    stats_by_plat_fn: dict[tuple[str, str, str], dict[str, Any]] = {}
+    stats_plats_by_stem: dict[str, set[str]] = {}
     stats_db = peg_root / "config" / "stats.db"
     if stats_db.exists():
         try:
@@ -448,25 +516,27 @@ def _load_pegasus_activity(peg_root: Path) -> tuple[dict[str, dict[str, Any]], s
             for rpath, cnt, dur, lp in rows:
                 s = str(rpath or "").replace("\\", "/")
                 lp_iso = datetime.fromtimestamp(int(lp)).strftime("%Y-%m-%d %H:%M:%S") if lp else ""
-                rec = {
-                    "playtime_seconds": max(0, int(dur or 0)),
-                    "play_count": max(1, int(cnt or 0)),
-                    "last_played": lp_iso,
-                }
-                # Key by relative "roms/<subpath>" (survives drive letter moves I: -> F:!) AND filename
+                dur_i = max(0, int(dur or 0))
+                cnt_i = max(1, int(cnt or 0)) if (cnt or dur_i) else 0
+                if dur_i <= 0 and cnt_i <= 0:
+                    continue
                 idx_r = s.lower().find("/roms/")
                 if idx_r >= 0:
                     rk = s[idx_r + 6 :].lower()
-                    stats_by_key[rk] = rec
-                fname = Path(s).name.lower()
-                if fname:
-                    old = stats_by_key.get(fname)
-                    if not old or rec["playtime_seconds"] > old["playtime_seconds"]:
-                        stats_by_key[fname] = rec
+                    stats_by_rel[rk] = _merge_stat_rec(stats_by_rel.get(rk), dur_i, cnt_i, lp_iso)
+                    sub_p, fvar, is_hack = _classify_pegasus_rel_path(rk)
+                    stem_l = Path(rk).stem.lower()
+                    if stem_l:
+                        stats_plats_by_stem.setdefault(stem_l, set()).add(sub_p)
+                    fname = Path(rk).name.lower()
+                    if fname and not is_hack:
+                        pk = (sub_p, fvar.lower(), fname)
+                        stats_by_plat_fn[pk] = _merge_stat_rec(stats_by_plat_fn.get(pk), dur_i, cnt_i, lp_iso)
         except Exception:
             pass
 
-    fav_keys: set[str] = set()
+    fav_rel_keys: set[str] = set()
+    fav_plat_fn: set[tuple[str, str, str]] = set()
     fav_file = peg_root / "config" / "favorites.txt"
     if fav_file.exists():
         try:
@@ -476,40 +546,71 @@ def _load_pegasus_activity(peg_root: Path) -> tuple[dict[str, dict[str, Any]], s
                     continue
                 idx_r = s.lower().find("roms/")
                 if idx_r >= 0:
-                    fav_keys.add(s[idx_r + 5 :].lower())
-                fav_keys.add(Path(s).name.lower())
+                    rk = s[idx_r + 5 :].lower()
+                    fav_rel_keys.add(rk)
+                    sub_p, fvar, is_hack = _classify_pegasus_rel_path(rk)
+                    fname = Path(rk).name.lower()
+                    if fname and not is_hack:
+                        fav_plat_fn.add((sub_p, fvar.lower(), fname))
         except Exception:
             pass
 
-    saves_by_stem: dict[str, tuple[str, str]] = {}
+    saves_by_plat_stem: dict[tuple[str, str], tuple[str, str]] = {}
+    saves_flat_by_stem: dict[str, tuple[str, str]] = {}
     ra_dir = peg_root / "RetroArch"
     for sub in ("saves", "states"):
         sd = ra_dir / sub
         if not sd.exists():
             continue
         try:
-            for root_d, _, files in os.walk(sd):
+            for root_d, dirnames, files in os.walk(sd):
+                # Skip Dolphin / cache / shader internal trees inside RetroArch/saves
+                dirnames[:] = [
+                    d for d in dirnames
+                    if d.lower() not in ("user", "duckstation_cache", "cache", "shaders", "config", "logs", "same_cdi")
+                ]
+                rel_parts = Path(root_d).relative_to(sd).parts
+                core_plat = _infer_save_subdir_platform(rel_parts)
                 for fn in files:
+                    fn_l = fn.lower()
+                    # Skip DOSBox Pure pre-shipped template zips so they never falsely match console ROMs
+                    if fn_l.endswith((".save.zip", ".pure.zip")):
+                        continue
                     ext = Path(fn).suffix.lower()
-                    if ext in (".srm", ".sav", ".state", ".nv", ".mcr", ".eep", ".fla", ".zip") or ".state" in fn.lower():
+                    if ext in (".srm", ".sav", ".state", ".nv", ".mcr", ".eep", ".fla") or ".state" in fn_l:
                         fp = Path(root_d) / fn
                         stem = fn
-                        for suf in (".save.zip", ".pure.zip", ".state.auto", ".state", ".srm", ".sav"):
+                        for suf in (".state.auto", ".state", ".srm", ".sav", ".nv", ".mcr", ".eep", ".fla"):
                             if stem.lower().endswith(suf):
                                 stem = stem[: -len(suf)]
                                 break
                         else:
                             stem = Path(fn).stem
                         k = stem.strip().lower()
-                        if k and len(k) >= 2:
-                            mt = datetime.fromtimestamp(fp.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                            old = saves_by_stem.get(k)
+                        if not k or len(k) < 2 or k in ("backup", "mednafen_saturn_libretro_shared"):
+                            continue
+                        mt = datetime.fromtimestamp(fp.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                        if core_plat:
+                            pk = (core_plat, k)
+                            old = saves_by_plat_stem.get(pk)
                             if not old or mt > old[1]:
-                                saves_by_stem[k] = (str(fp), mt)
+                                saves_by_plat_stem[pk] = (str(fp), mt)
+                        elif not rel_parts:
+                            old = saves_flat_by_stem.get(k)
+                            if not old or mt > old[1]:
+                                saves_flat_by_stem[k] = (str(fp), mt)
         except Exception:
             pass
 
-    return stats_by_key, fav_keys, saves_by_stem
+    return {
+        "stats_by_rel": stats_by_rel,
+        "stats_by_plat_fn": stats_by_plat_fn,
+        "stats_plats_by_stem": stats_plats_by_stem,
+        "fav_rel_keys": fav_rel_keys,
+        "fav_plat_fn": fav_plat_fn,
+        "saves_by_plat_stem": saves_by_plat_stem,
+        "saves_flat_by_stem": saves_flat_by_stem,
+    }
 
 
 def scan_pegasus_root(
@@ -533,11 +634,18 @@ def scan_pegasus_root(
     if not rom_dirs and (peg_root / "Roms").is_dir():
         rom_dirs = [Path(e.path) for e in os.scandir(peg_root / "Roms") if e.is_dir()]
 
-    stats_by_key, fav_keys, saves_by_stem = _load_pegasus_activity(peg_root)
+    activity = _load_pegasus_activity(peg_root)
+    stats_by_rel: dict[str, dict[str, Any]] = activity["stats_by_rel"]
+    stats_by_plat_fn: dict[tuple[str, str, str], dict[str, Any]] = activity["stats_by_plat_fn"]
+    stats_plats_by_stem: dict[str, set[str]] = activity["stats_plats_by_stem"]
+    fav_rel_keys: set[str] = activity["fav_rel_keys"]
+    fav_plat_fn: set[tuple[str, str, str]] = activity["fav_plat_fn"]
+    saves_by_plat_stem: dict[tuple[str, str], tuple[str, str]] = activity["saves_by_plat_stem"]
+    saves_flat_by_stem: dict[str, tuple[str, str]] = activity["saves_flat_by_stem"]
 
     active_items: list[dict[str, Any]] = []
     catalog_items: list[dict[str, Any]] = []
-    seen_catalog_keys: set[tuple[str, str, str]] = set()
+    seen_catalog_idx: dict[tuple[str, str, str], int] = {}
     roms_base = (peg_root / "Roms").resolve()
 
     total_dirs = max(1, len(rom_dirs))
@@ -570,8 +678,10 @@ def scan_pegasus_root(
             if not ident["region_tag"] and fn_ident["region_tag"]:
                 ident["region_tag"] = fn_ident["region_tag"]
 
-            # Match Pegasus activity: exact relative path first; only fall back to bare filename/save stem on non-Hack folders
-            # (prevents arcade hack folders sharing "captcomm.zip" from inheriting the original game's playtime/save!)
+            # Match Pegasus activity strictly within the same sub-platform:
+            # 1. Exact `Roms/...` relative path (handles multi-drive summed history & hack folders precisely).
+            # 2. Same-platform filename fallback ONLY for non-hack folders (handles Arcade curated copies like
+            #    `Arcade/FBNEO ACT HOT/captcomm.zip` vs `FBNEO ACT/captcomm.zip`, while preventing cross-console leaks).
             try:
                 rel_key = rom_fp.resolve().relative_to(roms_base).as_posix().lower()
             except Exception:
@@ -581,9 +691,22 @@ def scan_pegasus_root(
             title_low = title_raw.lower()
             is_hack_dir = "hack" in folder_var.lower() or "hack" in rdir.name.lower()
 
-            st_rec = stats_by_key.get(rel_key) or (None if is_hack_dir else stats_by_key.get(fn_low))
-            is_fav = (rel_key in fav_keys) or (not is_hack_dir and fn_low in fav_keys)
-            save_hit = None if is_hack_dir else (saves_by_stem.get(stem_low) or saves_by_stem.get(title_low))
+            st_rec = stats_by_rel.get(rel_key) or (None if is_hack_dir else stats_by_plat_fn.get((sub_plat, folder_var.lower(), fn_low)))
+            is_fav = (rel_key in fav_rel_keys) or (not is_hack_dir and (sub_plat, folder_var.lower(), fn_low) in fav_plat_fn)
+
+            save_hit = None
+            if not is_hack_dir:
+                save_hit = saves_by_plat_stem.get((sub_plat, stem_low))
+                if not save_hit:
+                    # Only bind a flat RetroArch save/state when stats.db does not attribute that stem exclusively to another console
+                    for cand_k in (stem_low, title_low):
+                        cand_sv = saves_flat_by_stem.get(cand_k)
+                        if not cand_sv:
+                            continue
+                        owned_plats = stats_plats_by_stem.get(cand_k)
+                        if not owned_plats or sub_plat in owned_plats:
+                            save_hit = cand_sv
+                            break
 
             cover_path = _find_pegasus_cover(rdir, fn, title_raw)
             pt_sec = int(st_rec["playtime_seconds"]) if st_rec else 0
@@ -620,9 +743,17 @@ def scan_pegasus_root(
             }
 
             ck_dedup = (ident["canon_key"], sub_plat, ident["variant_sig"])
-            if ck_dedup not in seen_catalog_keys:
-                seen_catalog_keys.add(ck_dedup)
+            prev_idx = seen_catalog_idx.get(ck_dedup)
+            if prev_idx is None:
+                seen_catalog_idx[ck_dedup] = len(catalog_items)
                 catalog_items.append(item)
+            else:
+                # Keep whichever duplicate copy carries richer activity / cover
+                prev_it = catalog_items[prev_idx]
+                new_score = (item["playtime_seconds"], 1 if item["save_path"] else 0, 1 if item["is_favorite"] else 0, 1 if item["cover_local_path"] else 0)
+                old_score = (prev_it["playtime_seconds"], 1 if prev_it["save_path"] else 0, 1 if prev_it["is_favorite"] else 0, 1 if prev_it["cover_local_path"] else 0)
+                if new_score > old_score:
+                    catalog_items[prev_idx] = item
 
             if st_rec or is_fav or save_hit:
                 active_items.append(item)

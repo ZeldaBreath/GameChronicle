@@ -1716,6 +1716,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
 
     const hasAi = s.ai_status === "done" || s.ai_status === "error" || Boolean(s.ai_summary) || Boolean(s.ai_title);
     const sumBtnTxt = s.ai_status === "done" ? "↻ 重新总结" : "✦ AI 总结";
+    const durMetaText = (durSec <= 0 && s.source === "folder") ? "单帧截图" : fmtDuration(s.duration_seconds);
 
     return `
       <div class="session-card ${isVid ? "is-video" : ""}" data-sid="${s.id}" data-dur="${durSec}">
@@ -1724,7 +1725,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
             ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
             ${vidBadge}
             <span class="session-title">${esc(s.ai_title || (isVid && !imgOnlyCount ? "录像游玩片段" : "游玩历程记录"))}</span>
-            <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${mediaMetaText}</span>
+            <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${durMetaText} · ${mediaMetaText}</span>
             ${aiBadge}
           </div>
           <div class="session-actions">

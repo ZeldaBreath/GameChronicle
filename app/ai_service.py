@@ -555,11 +555,12 @@ def summarize_session(session_id: int) -> dict[str, Any]:
         frames_sent = 0
         images_sent = 0
 
-        dur_min = max(1, int(round((sess.get("duration_seconds") or 0) / 60.0)))
+        dur_sec = int(sess.get("duration_seconds") or 0)
+        dur_text = f"约 {max(1, int(round(dur_sec / 60.0)))} 分钟" if dur_sec > 0 else "未计入时长（单帧历史截图）"
         header = (
             f"你是玩家的专属游戏历程记录官。下面是一次《{game['name']}》（平台：{game['platform']}）的游玩截图记录。\n"
             f"- 开始时间：{sess['started_at']}\n"
-            f"- 游玩时长：约 {dur_min} 分钟\n"
+            f"- 游玩时长：{dur_text}\n"
             f"- 截屏总数：{len(shots)} 张（其中玩家手动标记高光 {len(highlights)} 张）\n"
         )
         if sess.get("user_note"):
@@ -820,9 +821,10 @@ def generate_game_review(
     lines.append("【历次游玩历程时间线】")
     if sessions:
         for idx, s in enumerate(sessions, 1):
-            mins = max(1, int(round((s.get("duration_seconds") or 0) / 60.0)))
+            dsec = int(s.get("duration_seconds") or 0)
+            dur_lbl = f"{max(1, int(round(dsec / 60.0)))}分钟" if dsec > 0 else "未计入时长"
             title = s.get("ai_title") or f"第 {idx} 次游玩"
-            lines.append(f"{idx}. [{s['started_at'][:16]}] ({mins}分钟) {title}")
+            lines.append(f"{idx}. [{s['started_at'][:16]}] ({dur_lbl}) {title}")
             if s.get("ai_summary"):
                 lines.append(f"   AI日志：{s['ai_summary']}")
             if s.get("user_note"):

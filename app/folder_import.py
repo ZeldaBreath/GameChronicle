@@ -995,7 +995,8 @@ def _scan_screenshot_source_locked(
             total_vdur = sum(int(v["duration"]) for v in cl_vids)
 
             if cl_imgs:
-                est_dur = max(900, span + 600, total_vdur) if (len(cl) > 1 or cl_vids) else 900
+                # Single standalone screenshot has no duration span -> record 0s instead of fabricating 15 min
+                est_dur = max(900, span + 600, total_vdur) if (len(cl) > 1 or cl_vids) else 0
             else:
                 last_vd = int(cl_vids[-1]["duration"]) if cl_vids else 0
                 est_dur = max(total_vdur, span + last_vd) if span <= 1800 else max(total_vdur, span)
