@@ -716,8 +716,11 @@ def api_ai_merge_cached() -> dict[str, Any]:
 
 
 @app.post("/api/games/ai-merge/clear-cache")
-def api_ai_merge_clear_cache(clear_exclusions: bool = True) -> dict[str, Any]:
-    return ai_merge.clear_ai_merge_cache(clear_exclusions=clear_exclusions)
+def api_ai_merge_clear_cache(clear_exclusions: bool = True, preserve_user_exclusions: bool = True) -> dict[str, Any]:
+    return ai_merge.clear_ai_merge_cache(
+        clear_exclusions=clear_exclusions,
+        preserve_user_exclusions=preserve_user_exclusions,
+    )
 
 
 @app.post("/api/games/ai-merge/reset-merged")
@@ -804,6 +807,11 @@ def api_ai_merge_apply(body: AiMergeApplyReq, async_mode: bool = True) -> dict[s
 @app.post("/api/games/ai-merge/exclude")
 def api_ai_merge_exclude(body: AiMergeExcludeReq) -> dict[str, Any]:
     return ai_merge.add_manual_exclusion(body.game_ids, category=body.category, reason=body.reason)
+
+
+@app.post("/api/games/ai-merge/unexclude")
+def api_ai_merge_unexclude(body: AiMergeExcludeReq) -> dict[str, Any]:
+    return ai_merge.remove_exclusion(body.game_ids)
 
 
 # --- Game Editions ("一游多版" with independent per-edition progress) ---

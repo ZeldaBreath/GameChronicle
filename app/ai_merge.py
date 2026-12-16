@@ -432,6 +432,105 @@ def _adjudicate_batch(
     return []
 
 
+def _load_exclusion_map() -> dict[tuple[int, int], dict[str, Any]]:
+    """Load persisted Remake/Independent pair exclusions keyed by sorted (a, b)."""
+    raw = db.get_all_settings().get("ai_merge_exclusions", [])
+    if not isinstance(raw, list):
+        return {}
+    out: dict[tuple[int, int], dict[str, Any]] = {}
+    for item in raw:
+        if isinstance(item, dict):
+            a, b = int(item.get("a") or 0), int(item.get("b") or 0)
+            if a > 0 and b > 0 and a != b:
+                k = (min(a, b), max(a, b))
+                reason = str(item.get("reason") or "")
+                src = str(item.get("source") or "").strip().lower()
+                if src not in ("user", "ai"):
+                    src = "user" if ("用户手动" in reason or "用户标记" in reason) else "ai"
+                out[k] = {
+                    "a": k[0],
+                    "b": k[1],
+                    "category": str(item.get("category") or "remake"),
+                    "reason": reason,
+                    "source": src,
+                }
+        elif isinstance(item, list) and len(item) >= 2:
+            a, b = int(item[0] or 0), int(item[1] or 0)
+            if a > 0 and b > 0 and a != b:
+                k = (min(a, b), max(a, b))
+                out[k] = {"a": k[0], "b": k[1], "category": "remake", "reason": "", "source": "ai"}
+    return out
+
+
+def _split_excluded_group(
+    gids: list[int],
+    excl_map: dict[tuple[int, int], dict[str, Any]],
+    games_by_id: dict[int, dict[str, Any]] | None = None,
+) -> tuple[list[int], list[tuple[int, int, dict[str, Any]]]]:
+    """Filter a merge group against excluded pairs.
+
+    Returns (allowed_gids, hit_excluded_pairs). For a 2-game excluded group, allowed_gids is [].
+    For >2-game groups where only a subset conflicts, keeps the largest conflict-free subset (>=2).
+    """
+    uniq = sorted({int(x) for x in gids if int(x) > 0})
+    if len(uniq) < 2 or not excl_map:
+        return uniq, []
+    hits: list[tuple[int, int, dict[str, Any]]] = []
+    conflict_adj: dict[int, set[int]] = {gid: set() for gid in uniq}
+    for i in range(len(uniq)):
+        for j in range(i + 1, len(uniq)):
+            k = (uniq[i], uniq[j])
+            if k in excl_map:
+                hits.append((k[0], k[1], excl_map[k]))
+                conflict_adj[k[0]].add(k[1])
+                conflict_adj[k[1]].add(k[0])
+    if not hits:
+        return uniq, []
+    if len(uniq) == 2:
+        return [], hits
+    # Greedily keep the largest mutually compatible subset (preferring higher-playtime titles)
+    order = sorted(
+        uniq,
+        key=lambda gid: (
+            len(conflict_adj[gid]),
+            -(int((games_by_id or {}).get(gid, {}).get("total_seconds") or 0)),
+            gid,
+        ),
+    )
+    kept: list[int] = []
+    for gid in order:
+        if all((min(gid, other), max(gid, other)) not in excl_map for other in kept):
+            kept.append(gid)
+    kept.sort()
+    return (kept if len(kept) >= 2 else []), hits
+
+
+def _make_blocked_entry(
+    gids: list[int],
+    games_by_id: dict[int, dict[str, Any]],
+    category: str = "remake",
+    reason: str = "",
+    source: str = "ai",
+) -> dict[str, Any]:
+    sids = sorted({int(x) for x in gids if int(x) in games_by_id})
+    cat = category if category in ("remake", "different") else "remake"
+    if source == "user":
+        label = "用户标记保留独立"
+        default_reason = "已手动标记为独立作品/重制版，不再自动建议合并。"
+    else:
+        label = "完全重制版 (Remake)" if cat == "remake" else "不同作品 / 试玩版"
+        default_reason = "AI 判定为独立作品或完全重制版，不建议合并。"
+    return {
+        "id": f"b_{'_'.join(str(x) for x in sids)}",
+        "game_ids": sids,
+        "category": cat,
+        "category_label": label,
+        "source": source,
+        "reason": (reason or default_reason).strip(),
+        "games": [_game_brief(games_by_id[gid]) for gid in sids],
+    }
+
+
 def load_cached_analysis() -> dict[str, Any] | None:
     if not CACHE_PATH.exists():
         return None
@@ -439,31 +538,73 @@ def load_cached_analysis() -> dict[str, Any] | None:
         data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return None
-        # Hydrate against current DB so deleted/already-merged games are cleanly filtered out!
+        # Hydrate against current DB & active exclusions so deleted/merged/independent pairs never resurface!
         games_by_id = {int(g["id"]): g for g in db.list_games()}
-        clean_merges: list[dict[str, Any]] = []
-        for grp in data.get("merge_suggestions") or []:
-            gids = [int(x) for x in (grp.get("game_ids") or []) if int(x) in games_by_id]
-            if len(gids) < 2:
-                continue
-            members = [games_by_id[gid] for gid in gids]
-            entry = dict(grp)
-            entry["game_ids"] = gids
-            entry["games"] = [_game_brief(m) for m in members]
-            if int(entry.get("target_id") or 0) not in gids:
-                entry["target_id"] = _pick_default_target_id(members)
-            clean_merges.append(entry)
+        excl_map = _load_exclusion_map()
 
         clean_blocked: list[dict[str, Any]] = []
+        seen_block_keys: set[tuple[int, ...]] = set()
         for blk in data.get("blocked_groups") or []:
-            gids = [int(x) for x in (blk.get("game_ids") or []) if int(x) in games_by_id]
+            gids = sorted({int(x) for x in (blk.get("game_ids") or []) if int(x) in games_by_id})
             if len(gids) < 2:
                 continue
+            key = tuple(gids)
+            if key in seen_block_keys:
+                continue
+            seen_block_keys.add(key)
+            # Detect whether any pair in this blocked card is user-marked
+            blk_source = str(blk.get("source") or "").strip().lower()
+            blk_reason = str(blk.get("reason") or "")
+            if blk_source not in ("user", "ai"):
+                blk_source = "user" if ("用户手动" in blk_reason or "用户标记" in blk_reason) else "ai"
+            for i in range(len(gids)):
+                for j in range(i + 1, len(gids)):
+                    ex = excl_map.get((gids[i], gids[j]))
+                    if ex and ex.get("source") == "user":
+                        blk_source = "user"
+                        if ex.get("reason"):
+                            blk_reason = ex["reason"]
             entry = dict(blk)
             entry["game_ids"] = gids
+            entry["source"] = blk_source
+            entry["reason"] = blk_reason
+            if blk_source == "user":
+                entry["category_label"] = "用户标记保留独立"
             entry["games"] = [_game_brief(games_by_id[gid]) for gid in gids]
             clean_blocked.append(entry)
 
+        clean_merges: list[dict[str, Any]] = []
+        for grp in data.get("merge_suggestions") or []:
+            gids = sorted({int(x) for x in (grp.get("game_ids") or []) if int(x) in games_by_id})
+            if len(gids) < 2:
+                continue
+            kept_gids, hit_excl = _split_excluded_group(gids, excl_map, games_by_id)
+            for a, b, ex in hit_excl:
+                bkey = (a, b)
+                if bkey not in seen_block_keys and a in games_by_id and b in games_by_id:
+                    seen_block_keys.add(bkey)
+                    clean_blocked.insert(
+                        0 if ex.get("source") == "user" else len(clean_blocked),
+                        _make_blocked_entry(
+                            [a, b],
+                            games_by_id,
+                            category=str(ex.get("category") or "remake"),
+                            reason=str(ex.get("reason") or ""),
+                            source=str(ex.get("source") or "ai"),
+                        ),
+                    )
+            if len(kept_gids) < 2:
+                continue
+            members = [games_by_id[gid] for gid in kept_gids]
+            entry = dict(grp)
+            entry["game_ids"] = kept_gids
+            entry["games"] = [_game_brief(m) for m in members]
+            if int(entry.get("target_id") or 0) not in kept_gids:
+                entry["target_id"] = _pick_default_target_id(members)
+            clean_merges.append(entry)
+
+        # Put user-marked blocked groups first for visibility
+        clean_blocked.sort(key=lambda x: (0 if x.get("source") == "user" else 1, 0 if x.get("category") == "remake" else 1))
         data["merge_suggestions"] = clean_merges
         data["blocked_groups"] = clean_blocked
         return data
@@ -481,13 +622,12 @@ def _save_cache(payload: dict[str, Any]) -> None:
 def _persist_exclusions(
     blocked_groups: list[dict[str, Any]],
     merge_suggestions: list[dict[str, Any]] | None = None,
+    source: str = "ai",
 ) -> int:
-    """Persist AI-detected Remake/Different pairs into settings['ai_merge_exclusions'] so live library respects them."""
-    existing = db.get_all_settings().get("ai_merge_exclusions", [])
-    if not isinstance(existing, list):
-        existing = []
+    """Persist AI-detected or user-marked Remake/Different pairs into settings['ai_merge_exclusions']."""
+    seen = _load_exclusion_map()
     # Never block two IDs that AI explicitly placed into the same merge_group
-    # (e.g. RE2 Remake Steam + PS5 merge together, while PS1 RE2 is blocked against BOTH of them).
+    # (unless the user explicitly marked them independent — user rules always win!).
     allowed_merge_pairs: set[tuple[int, int]] = set()
     for mg in (merge_suggestions or []):
         mids = sorted({int(x) for x in (mg.get("game_ids") or []) if int(x) > 0})
@@ -495,32 +635,26 @@ def _persist_exclusions(
             for j in range(i + 1, len(mids)):
                 allowed_merge_pairs.add((mids[i], mids[j]))
 
-    seen: dict[tuple[int, int], dict[str, Any]] = {}
-    for item in existing:
-        if isinstance(item, dict):
-            a, b = int(item.get("a") or 0), int(item.get("b") or 0)
-            if a > 0 and b > 0 and a != b:
-                k = (min(a, b), max(a, b))
-                seen[k] = {"a": k[0], "b": k[1], "category": str(item.get("category") or "remake"), "reason": str(item.get("reason") or "")}
-        elif isinstance(item, list) and len(item) >= 2:
-            a, b = int(item[0] or 0), int(item[1] or 0)
-            if a > 0 and b > 0 and a != b:
-                k = (min(a, b), max(a, b))
-                seen[k] = {"a": k[0], "b": k[1], "category": "remake", "reason": ""}
-
     added = 0
     for blk in blocked_groups:
         gids = sorted({int(x) for x in (blk.get("game_ids") or []) if int(x) > 0})
         cat = str(blk.get("category") or "remake")
         reason = str(blk.get("reason") or "")
+        blk_src = str(blk.get("source") or source or "ai").strip().lower()
+        if blk_src not in ("user", "ai"):
+            blk_src = "ai"
         for i in range(len(gids)):
             for j in range(i + 1, len(gids)):
                 k = (gids[i], gids[j])
-                if k in allowed_merge_pairs:
+                if blk_src != "user" and k in allowed_merge_pairs:
                     continue
-                if k not in seen:
+                prev = seen.get(k)
+                # Never allow an AI run to overwrite a manual user exclusion!
+                if prev and prev.get("source") == "user" and blk_src != "user":
+                    continue
+                if prev is None:
                     added += 1
-                seen[k] = {"a": k[0], "b": k[1], "category": cat, "reason": reason}
+                seen[k] = {"a": k[0], "b": k[1], "category": cat, "reason": reason, "source": blk_src}
 
     # Prune pairs referencing deleted games
     valid_ids = {int(g["id"]) for g in db.list_games()}
@@ -529,12 +663,49 @@ def _persist_exclusions(
     return added
 
 
-def add_manual_exclusion(game_ids: list[int], category: str = "remake", reason: str = "用户标记保留独立") -> dict[str, Any]:
+def add_manual_exclusion(game_ids: list[int], category: str = "remake", reason: str = "用户手动判定为独立作品/重制版") -> dict[str, Any]:
     ids = sorted({int(x) for x in game_ids if int(x) > 0})
     if len(ids) < 2:
         return {"ok": False, "count": 0}
-    added = _persist_exclusions([{"game_ids": ids, "category": category, "reason": reason}])
+    added = _persist_exclusions(
+        [{"game_ids": ids, "category": category, "reason": reason, "source": "user"}],
+        source="user",
+    )
+    # Immediately sync on-disk AI cache so reopening the modal never shows this group again!
+    cached = load_cached_analysis()
+    if cached is not None:
+        _save_cache(cached)
     return {"ok": True, "added": added}
+
+
+def remove_exclusion(game_ids: list[int]) -> dict[str, Any]:
+    """Remove exclusion rules for the given game_ids pair(s) so they may be merged or reconsidered."""
+    ids = sorted({int(x) for x in game_ids if int(x) > 0})
+    if len(ids) < 2:
+        return {"ok": False, "removed": 0}
+    drop_pairs = {(ids[i], ids[j]) for i in range(len(ids)) for j in range(i + 1, len(ids))}
+    seen = _load_exclusion_map()
+    removed = 0
+    for k in drop_pairs:
+        if k in seen:
+            del seen[k]
+            removed += 1
+    db.update_settings({"ai_merge_exclusions": [v for _, v in sorted(seen.items())]})
+
+    # Also remove matching blocked_groups card from on-disk cache
+    if CACHE_PATH.exists():
+        try:
+            data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("blocked_groups"), list):
+                id_set = set(ids)
+                data["blocked_groups"] = [
+                    blk for blk in data["blocked_groups"]
+                    if set(int(x) for x in (blk.get("game_ids") or [])) != id_set
+                ]
+                _save_cache(data)
+        except Exception:
+            pass
+    return {"ok": True, "removed": removed}
 
 
 def run_ai_merge_analysis(
@@ -621,22 +792,59 @@ def run_ai_merge_analysis(
         _prog(100, "分析完成：未发现可合并的多平台重复游戏")
         return payload
 
-    batch_size = 18
-    batches = [
-        [(idx, final_clusters[idx]) for idx in range(i, min(i + batch_size, len(final_clusters)))]
-        for i in range(0, len(final_clusters), batch_size)
-    ]
-
+    # Respect previously persisted exclusion rules (both user-marked "设为独立" and already-blocked pairs):
+    # Skip sending clusters whose every pair is already excluded so we never waste tokens or flip-flop!
+    excl_map = _load_exclusion_map()
+    clusters_for_ai: list[list[dict[str, Any]]] = []
     merge_suggestions: list[dict[str, Any]] = []
     blocked_groups: list[dict[str, Any]] = []
     seen_merge_keys: set[tuple[int, ...]] = set()
     seen_block_keys: set[tuple[int, ...]] = set()
 
+    for ms in final_clusters:
+        c_ids = sorted(int(m["id"]) for m in ms)
+        all_excluded = True
+        first_ex: dict[str, Any] | None = None
+        any_user = False
+        for i in range(len(c_ids)):
+            for j in range(i + 1, len(c_ids)):
+                ex = excl_map.get((c_ids[i], c_ids[j]))
+                if not ex:
+                    all_excluded = False
+                    break
+                if first_ex is None or (ex.get("source") == "user" and not any_user):
+                    first_ex = ex
+                if ex.get("source") == "user":
+                    any_user = True
+            if not all_excluded:
+                break
+        if all_excluded and first_ex is not None:
+            bkey = tuple(c_ids)
+            if bkey not in seen_block_keys:
+                seen_block_keys.add(bkey)
+                blocked_groups.append(
+                    _make_blocked_entry(
+                        c_ids,
+                        games_by_id,
+                        category=str(first_ex.get("category") or "remake"),
+                        reason=str(first_ex.get("reason") or ""),
+                        source="user" if any_user else str(first_ex.get("source") or "ai"),
+                    )
+                )
+        else:
+            clusters_for_ai.append(ms)
+
+    batch_size = 18
+    batches = [
+        [(idx, clusters_for_ai[idx]) for idx in range(i, min(i + batch_size, len(clusters_for_ai)))]
+        for i in range(0, len(clusters_for_ai), batch_size)
+    ]
+
     for b_idx, batch in enumerate(batches):
         if cancel_check and cancel_check():
             raise RuntimeError("用户已取消 AI 多平台分析")
         pct = 32 + int((b_idx / max(1, len(batches))) * 60)
-        _prog(pct, f"AI ({cfg['model']}) 正在甄别移植/复刻与重制版（第 {b_idx + 1}/{len(batches)} 批，共 {len(final_clusters)} 组）...")
+        _prog(pct, f"AI ({cfg['model']}) 正在甄别移植/复刻与重制版（第 {b_idx + 1}/{len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
         batch_results = _adjudicate_batch(batch, cfg)
         cluster_member_ids = {cid: {int(m["id"]) for m in ms} for cid, ms in batch}
 
@@ -655,6 +863,24 @@ def run_ai_merge_analysis(
                 })
                 if len(gids) < 2:
                     continue
+                # Hard guard: NEVER suggest merging any pair that is in excl_map (especially user-marked "设为独立")!
+                kept_gids, hit_excl = _split_excluded_group(gids, excl_map, games_by_id)
+                for a, b, ex in hit_excl:
+                    bkey = (a, b)
+                    if bkey not in seen_block_keys and a in games_by_id and b in games_by_id:
+                        seen_block_keys.add(bkey)
+                        blocked_groups.append(
+                            _make_blocked_entry(
+                                [a, b],
+                                games_by_id,
+                                category=str(ex.get("category") or "remake"),
+                                reason=str(ex.get("reason") or ""),
+                                source=str(ex.get("source") or "ai"),
+                            )
+                        )
+                if len(kept_gids) < 2:
+                    continue
+                gids = kept_gids
                 key = tuple(gids)
                 if key in seen_merge_keys:
                     continue
@@ -694,20 +920,33 @@ def run_ai_merge_analysis(
                 cat = str(bg.get("category") or "remake").strip().lower()
                 if cat not in ("remake", "different"):
                     cat = "remake"
-                members = [games_by_id[gid] for gid in gids]
                 blocked_groups.append(
-                    {
-                        "id": f"b_{'_'.join(str(x) for x in gids)}",
-                        "game_ids": gids,
-                        "category": cat,
-                        "category_label": "完全重制版 (Remake)" if cat == "remake" else "不同作品 / 试玩版",
-                        "reason": str(bg.get("reason") or "AI 判定为独立作品或完全重制版，不建议合并。").strip(),
-                        "games": [_game_brief(m) for m in members],
-                    }
+                    _make_blocked_entry(
+                        gids,
+                        games_by_id,
+                        category=cat,
+                        reason=str(bg.get("reason") or ""),
+                        source="ai",
+                    )
+                )
+
+    # Also ensure every active user-marked exclusion appears in blocked_groups (even if discovery changed)
+    for (a, b), ex in excl_map.items():
+        if ex.get("source") == "user" and a in games_by_id and b in games_by_id:
+            if (a, b) not in seen_block_keys and not any(a in bg["game_ids"] and b in bg["game_ids"] for bg in blocked_groups):
+                seen_block_keys.add((a, b))
+                blocked_groups.append(
+                    _make_blocked_entry(
+                        [a, b],
+                        games_by_id,
+                        category=str(ex.get("category") or "remake"),
+                        reason=str(ex.get("reason") or ""),
+                        source="user",
+                    )
                 )
 
     _prog(95, "正在保存分析结果并同步重制版防误合并规则...")
-    exclusions_added = _persist_exclusions(blocked_groups, merge_suggestions)
+    exclusions_added = _persist_exclusions(blocked_groups, merge_suggestions, source="ai")
 
     # Sort suggestions: port_remaster & high-playtime groups first, then same_game
     merge_suggestions.sort(
@@ -717,7 +956,7 @@ def run_ai_merge_analysis(
             -sum(g["total_seconds"] for g in x["games"]),
         )
     )
-    blocked_groups.sort(key=lambda x: (0 if x["category"] == "remake" else 1, -len(x["games"])))
+    blocked_groups.sort(key=lambda x: (0 if x.get("source") == "user" else 1, 0 if x["category"] == "remake" else 1, -len(x["games"])))
 
     payload = {
         "analyzed_at": db.now_iso(),
@@ -793,8 +1032,8 @@ def count_merged_multiplat_games() -> int:
     return int(row[0] or 0) if row else 0
 
 
-def clear_ai_merge_cache(clear_exclusions: bool = True) -> dict[str, Any]:
-    """Delete cached AI merge analysis report and optionally clear persisted Remake/Independent exclusion rules."""
+def clear_ai_merge_cache(clear_exclusions: bool = True, preserve_user_exclusions: bool = True) -> dict[str, Any]:
+    """Delete cached AI merge analysis report and clear AI-generated exclusion rules (preserving manual user rules by default)."""
     removed_cache = False
     if CACHE_PATH.exists():
         try:
@@ -803,14 +1042,22 @@ def clear_ai_merge_cache(clear_exclusions: bool = True) -> dict[str, Any]:
         except Exception:
             pass
     cleared_excl = 0
+    preserved_user = 0
     if clear_exclusions:
-        cur = db.get_all_settings().get("ai_merge_exclusions", [])
-        cleared_excl = len(cur) if isinstance(cur, list) else 0
-        db.update_settings({"ai_merge_exclusions": []})
+        cur_map = _load_exclusion_map()
+        if preserve_user_exclusions:
+            kept = [v for _, v in sorted(cur_map.items()) if v.get("source") == "user"]
+            cleared_excl = len(cur_map) - len(kept)
+            preserved_user = len(kept)
+            db.update_settings({"ai_merge_exclusions": kept})
+        else:
+            cleared_excl = len(cur_map)
+            db.update_settings({"ai_merge_exclusions": []})
     return {
         "ok": True,
         "removed_cache": removed_cache,
         "cleared_exclusions": cleared_excl,
+        "preserved_user_exclusions": preserved_user,
     }
 
 

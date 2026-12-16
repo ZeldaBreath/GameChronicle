@@ -3657,7 +3657,8 @@ function renderAiMergeModal() {
       return;
     }
     listEl.innerHTML = blocked.map((blk) => {
-      const catCls = blk.category === "remake" ? "badge-danger" : "badge-gold";
+      const isUser = blk.source === "user";
+      const catCls = isUser ? "badge-cyan" : (blk.category === "remake" ? "badge-danger" : "badge-gold");
       const memberChips = (blk.games || []).map((gm) => {
         const pBadge = renderPlatformBadgeHtml(
           { platform: gm.platform, sub_platform: gm.sub_platform || "", seconds: gm.total_seconds || 0 },
@@ -3668,10 +3669,12 @@ function renderAiMergeModal() {
       return `
         <div class="aim-card aim-card-blocked">
           <div class="aim-card-head">
-            <span class="badge ${catCls}">🚫 ${esc(blk.category_label || "不可合并")}</span>
+            <span class="badge ${catCls}">${isUser ? "👤" : "🚫"} ${esc(blk.category_label || "不可合并")}</span>
             <span class="muted">${(blk.games || []).length} 款保持独立</span>
+            <div class="spacer"></div>
+            <button type="button" class="btn btn-sm btn-ghost" onclick='unexcludeAiMergeGroup(${JSON.stringify(blk.game_ids)}, "${esc(blk.id)}")' title="移除该组防合并规则，下次分析或手动合并时可重新归并">解除拦截</button>
           </div>
-          <div class="aim-reason">🛡 AI 拦截理由：${esc(blk.reason || "")}</div>
+          <div class="aim-reason">${isUser ? "📌 独立规则：" : "🛡 AI 拦截理由："}${esc(blk.reason || "")}</div>
           <div class="aim-blocked-list">${memberChips}</div>
         </div>
       `;
@@ -3709,7 +3712,8 @@ window.excludeAiMergeGroup = async (gameIds, grpId) => {
           game_ids: moved.game_ids,
           category: "remake",
           category_label: "用户标记保留独立",
-          reason: "已手动标记为独立作品/重制版，不再自动合并。",
+          source: "user",
+          reason: "已手动标记为独立作品/重制版，后续分析不再建议合并。",
           games: moved.games,
         });
       }
@@ -3717,7 +3721,27 @@ window.excludeAiMergeGroup = async (gameIds, grpId) => {
     state.settings = await api("/api/settings");
     renderAiMergeModal();
     renderGamesGrid();
-    toast("已移入独立作品拦截列表");
+    toast("已永久设为独立，后续打开或重新分析均不再提示合并");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.unexcludeAiMergeGroup = async (gameIds, blkId) => {
+  try {
+    await api("/api/games/ai-merge/unexclude", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_ids: gameIds }),
+    });
+    if (state.aiMergeData && Array.isArray(state.aiMergeData.blocked_groups)) {
+      const idKey = [...(gameIds || [])].map(Number).sort((a, b) => a - b).join(",");
+      state.aiMergeData.blocked_groups = state.aiMergeData.blocked_groups.filter(
+        (x) => x.id !== blkId && [...(x.game_ids || [])].map(Number).sort((a, b) => a - b).join(",") !== idKey
+      );
+    }
+    state.settings = await api("/api/settings");
+    renderAiMergeModal();
+    renderGamesGrid();
+    toast("已解除该组独立拦截，重新分析后可重新评估");
   } catch (e) { toast(e.message, true); }
 };
 
@@ -3777,18 +3801,19 @@ async function applySelectedAiMerges() {
 
 async function clearAiMergeCacheAndRules() {
   const ok = await showConfirm(
-    "将清空上次 AI 多平台合并分析结果缓存与已记录的重制版/独立作品防误合并规则（不会改动游戏库中的任何游戏或已合并档案）。确定继续吗？",
-    { title: "清空 AI 分析缓存与规则", okText: "确认清空", danger: false }
+    "将清空上次 AI 分析缓存及 AI 自动生成的拦截规则，同时自动保留你手动点击「设为独立」的规则（不会改动游戏库中的任何游戏或已合并档案）。确定继续吗？",
+    { title: "清空 AI 分析缓存", okText: "确认清空", danger: false }
   );
   if (!ok) return;
   try {
-    const res = await api("/api/games/ai-merge/clear-cache?clear_exclusions=true", { method: "POST" });
+    const res = await api("/api/games/ai-merge/clear-cache?clear_exclusions=true&preserve_user_exclusions=true", { method: "POST" });
     state.aiMergeData = null;
     state.aiMergeSelectedIds.clear();
     state.settings = await api("/api/settings");
     renderAiMergeModal();
     renderGamesGrid();
-    toast(`已清空 AI 合并分析缓存${res.cleared_exclusions ? `及 ${res.cleared_exclusions} 条防误合并规则` : ""}！`);
+    const keepTxt = res.preserved_user_exclusions ? `（已保留 ${res.preserved_user_exclusions} 条手动设为独立规则）` : "";
+    toast(`已清空 AI 合并分析缓存${res.cleared_exclusions ? `及 ${res.cleared_exclusions} 条 AI 拦截规则` : ""}${keepTxt}`);
   } catch (e) { toast("清空失败：" + e.message, true); }
 }
 
