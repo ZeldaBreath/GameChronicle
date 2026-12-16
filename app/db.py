@@ -642,23 +642,65 @@ def _canon_name_key(name: str) -> str:
     return re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）/\\]+", "", s)
 
 
-def find_or_create_game(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Thread-safe atomic game lookup/creation by steam_appid, lowercase name, or canonical name.
+def _game_platform_family(platform: str, sub_platform: str = "") -> str:
+    sub = (sub_platform or "").strip().lower()
+    if sub:
+        return f"emu:{sub}"
+    pl = (platform or "").strip().lower()
+    if not pl or pl == "windows":
+        return "pc_generic"
+    if "switch" in pl or "ns" in pl:
+        return "switch"
+    if "playstation" in pl or pl in ("ps", "ps4", "ps5"):
+        return "playstation"
+    if "xbox" in pl or "xgp" in pl:
+        return "xbox"
+    if "steam" in pl:
+        return "steam"
+    if "gog" in pl:
+        return "gog"
+    if "epic" in pl:
+        return "epic"
+    if "ubisoft" in pl or "育碧" in pl:
+        return "ubisoft"
+    if "ea" in pl:
+        return "ea"
+    if "模拟" in pl:
+        return "emulator"
+    if "掌机" in pl:
+        return "handheld"
+    return pl
 
-    Prevents duplicate game rows when two background directory scans run concurrently.
+
+_PC_STORE_FAMILIES = {"pc_generic", "steam", "gog", "epic", "ubisoft", "ea"}
+
+
+def find_or_create_game(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Thread-safe atomic game lookup/creation by steam_appid or (canonical name + platform family).
+
+    Strictly keeps different platform versions separate (e.g. Switch vs 3DS vs PlayStation vs Steam vs PS2),
+    while preventing duplicate game rows when concurrent directory scans hit the same platform.
     Returns (game_dict, created_bool).
     """
     name = str(data.get("name") or "").strip() or "未命名游戏"
     appid = str(data.get("steam_appid") or "").strip()
+    req_fam = _game_platform_family(str(data.get("platform") or ""), str(data.get("sub_platform") or ""))
     key_l = name.lower()
     key_c = _canon_name_key(name)
 
     with _LOCK:
         with get_db() as conn:
-            rows = conn.execute("SELECT id, name, steam_appid FROM games").fetchall()
+            rows = conn.execute("SELECT id, name, steam_appid, platform, sub_platform FROM games").fetchall()
             for r in rows:
                 if appid and r["steam_appid"] and str(r["steam_appid"]).strip() == appid:
                     return get_game(r["id"]), False  # type: ignore
+                row_fam = _game_platform_family(str(r["platform"] or ""), str(r["sub_platform"] or ""))
+                same_plat = (row_fam == req_fam) or (
+                    (req_fam == "pc_generic" and row_fam in _PC_STORE_FAMILIES)
+                    or (row_fam == "pc_generic" and req_fam in _PC_STORE_FAMILIES)
+                )
+                if not same_plat:
+                    continue
                 rn = (r["name"] or "").strip()
                 if rn.lower() == key_l:
                     return get_game(r["id"]), False  # type: ignore

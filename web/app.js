@@ -1081,6 +1081,9 @@ async function pollStatus() {
   try {
     const st = await api("/api/status");
     renderStatus(st);
+    if (st && Number(st.active_bg_tasks || 0) > 0 && !state.taskPollTimer) {
+      pollBgTasks(false);
+    }
   } catch { }
 }
 
@@ -3791,9 +3794,9 @@ function bindEvents() {
       const btn = $("#btnSwConfirmImport");
       const oldTxt = btn.textContent;
       btn.disabled = true;
-      btn.textContent = "导入中...";
+      btn.textContent = "提交后台任务...";
       try {
-        const res = await api("/api/sync/switch/import", {
+        const res = await api("/api/sync/switch/import?async_mode=true", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3802,8 +3805,12 @@ function bindEvents() {
           }),
         });
         closeModal("switchImportModal");
-        toast(res.summary_text || `Switch / NS2 导入完成：校准 ${res.updated} 款 · 新入库 ${res.created} 款`);
-        await loadGames();
+        if (res.async && res.task) {
+          if (attachSubmittedTask(res.task, true)) toast(`已转入后台导入 ${chosen.length} 款 Switch / NS2 记录，可在右下角查看进度`);
+        } else {
+          toast(res.summary_text || `Switch / NS2 导入完成：校准 ${res.updated} 款 · 新入库 ${res.created} 款`);
+          await loadGames();
+        }
       } catch (err) {
         toast("导入失败：" + err.message, true);
       } finally {
@@ -4019,25 +4026,22 @@ function bindEvents() {
       const btn = $("#btnPcImportSelected");
       const oldTxt = btn.textContent;
       btn.disabled = true;
-      btn.textContent = "批量入库中...";
+      btn.textContent = "提交后台任务...";
       try {
-        const res = await api("/api/sync/catalog/import", {
+        const res = await api("/api/sync/catalog/import?async_mode=true", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ items: chosen }),
         });
-        const ids = res.game_ids || [];
-        chosen.forEach((it, idx) => {
-          it.in_library = true;
-          if (ids[idx]) it.matched_game_id = ids[idx];
-          state.pcSelectedKeys.delete(it.key);
-        });
-        if (state.platformCatalog) {
-          state.platformCatalog.not_in_library_count = allItems.filter((x) => !x.in_library).length;
+        state.pcSelectedKeys.clear();
+        state.platformCatalog = null;
+        closeModal("platformCatalogModal");
+        if (res.async && res.task) {
+          if (attachSubmittedTask(res.task, true)) toast(`已转入后台批量入库 ${chosen.length} 款平台游戏，可在右下角浮窗查看进度或撤销`);
+        } else {
+          toast(`批量入库完成：新增 ${res.created} 款 · 更新 ${res.updated} 款`);
+          await loadGames();
         }
-        renderPlatformCatalogModal();
-        toast(`批量入库完成：新增 ${res.created} 款 · 更新 ${res.updated} 款（可在游戏库点「一键联网补全封面」批量拉取封面）`);
-        await loadGames();
       } catch (e) {
         toast("批量入库失败：" + e.message, true);
       } finally {
@@ -4937,6 +4941,7 @@ function bindEvents() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(collectSettingsPatch()),
       });
+      if ($("#sbAutoSumToggle")) $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
       toast("全部设置已保存生效！");
       pollStatus();
     } catch (e) { toast(e.message, true); }
@@ -5501,6 +5506,24 @@ async function init() {
     state.settings = boot.settings || {};
     state.presets = boot.presets || state.presets;
     applyThemeConfig(state.settings);
+    if ($("#sbAutoSumToggle")) {
+      $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
+      $("#sbAutoSumToggle").addEventListener("change", async (e) => {
+        const on = Boolean(e.target.checked);
+        try {
+          state.settings = await api("/api/settings", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auto_summarize_on_exit: on }),
+          });
+          if ($("#setAutoSum")) $("#setAutoSum").checked = on;
+          toast(on ? "已开启：游戏退出后自动 AI 总结" : "已关闭：游戏退出后不再自动 AI 总结（可随时手动点「AI 总结」）");
+        } catch (err) {
+          e.target.checked = !on;
+          toast("保存失败：" + err.message, true);
+        }
+      });
+    }
     renderStatus(boot.status);
 
     // Populate dropdowns & preset chips

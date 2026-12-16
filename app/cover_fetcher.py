@@ -59,8 +59,9 @@ _LIBRETRO_REPOS: dict[str, list[str]] = {
     "Atari / 其它": ["Atari_-_2600", "Atari_-_5200", "Atari_-_7800", "Atari_-_Lynx"],
 }
 
-# Map canonical sub_platform -> Bangumi v0 `meta_tags` primary query tags & acceptable tag aliases
+# Map canonical sub_platform OR modern platform -> Bangumi v0 `meta_tags` query tags & acceptable aliases
 _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
+    # Retro / Emulator sub-platforms
     "PS1": ["PS", "PS1", "PSX"],
     "PS2": ["PS2"],
     "PS3": ["PS3"],
@@ -81,13 +82,52 @@ _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
     "Wii U": ["WiiU", "Wii U"],
     "Xbox / 360": ["Xbox360", "X360", "Xbox", "XBOX"],
     "街机 Arcade": ["街机", "ARC", "Arcade"],
-    "Switch 模拟": ["NS", "Switch"],
+    "Switch 模拟": ["NS", "Switch", "NS2", "Switch 2"],
+    # Modern Consoles & PC platforms (strict platform lock — never mix 3DS/mobile/old-gen covers!)
+    "Switch / NS2": ["NS", "Switch", "NS2", "Switch 2"],
+    "PlayStation": ["PS5", "PS4"],
+    "Xbox / XGP": ["XSX", "XboxOne", "Xbox", "PC"],
+    "Steam": ["PC", "Windows"],
+    "GOG": ["PC", "Windows"],
+    "Epic Games": ["PC", "Windows"],
+    "Ubisoft": ["PC", "Windows"],
+    "EA App": ["PC", "Windows"],
+    "Windows": ["PC", "Windows"],
+    "掌机实机": ["3DS", "NDS", "PSP", "PSV", "GBA", "GBC", "GB", "NS"],
+}
+
+# Detect Bangumi entries whose cover image is almost certainly an OLDER console's physical boxart
+# (e.g. Miitopia 2016 3DS boxart tagged ['3DS', 'NS'], or TWEWY 2007 NDS boxart tagged ['NDS', 'NS'])
+_LEGACY_CONSOLE_TAGS_LOWER: set[str] = {
+    "3ds", "nds", "ds", "wii", "wiiu", "wii u", "gba", "gb", "gbc", "ngc", "gc", "gamecube",
+    "n64", "fc", "nes", "fds", "sfc", "snes", "ps", "ps1", "psx", "ps2", "ps3", "psp", "psv", "psvita",
+    "ss", "saturn", "dc", "dreamcast", "md", "megadrive", "genesis", "xbox", "xbox360", "x360",
+}
+_MODERN_LEGACY_CUTOFF: dict[str, str] = {
+    "Switch / NS2": "2017-03-03",
+    "Switch 模拟": "2017-03-03",
+    "PlayStation": "2013-11-15",
+    "Xbox / XGP": "2013-11-22",
+    "Steam": "2010-01-01",
+    "GOG": "2010-01-01",
+    "Epic Games": "2018-01-01",
+    "Ubisoft": "2010-01-01",
+    "EA App": "2010-01-01",
+    "Windows": "2010-01-01",
+}
+
+# Generic or truncated folder/edition fragments that should NEVER get an unrelated auto-fetched cover in batch mode
+_AMBIGUOUS_TITLES_LOWER: set[str] = {
+    "其他", "其它", "other", "misc", "unknown", "game", "games", "screenshots",
+    "definitive edition", "eternal collection", "deluxe edition", "complete edition",
+    "ultimate edition", "goty edition", "gold edition", "special edition",
+    "remastered", "hd collection", "hd", "demo", "trial",
 }
 
 # Complete vocabulary of Bangumi hardware platform tags used to detect cross-platform conflicts
 _ALL_BGM_PLATFORM_TAGS_LOWER: set[str] = {
     "pc", "windows", "mac", "linux", "web", "android", "ios", "mobile", "手游",
-    "ns", "switch", "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
+    "ns", "switch", "ns2", "switch 2", "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
     "ss", "saturn", "dc", "dreamcast", "md", "megadrive", "genesis",
     "fc", "nes", "fds", "sfc", "snes", "gb", "gbc", "gba", "nds", "ds", "3ds",
     "n64", "ngc", "gc", "gamecube", "wii", "wiiu", "wii u",
@@ -135,16 +175,60 @@ def _extract_sequel_nums(s: str) -> set[str]:
     return nums
 
 
+def _normalize_fullwidth(s: str) -> str:
+    """Normalize fullwidth Latin/digits/Roman numerals (Ⅱ -> II, ３Ｄ -> 3D, ＋ -> +) for accurate cross-source matching."""
+    import unicodedata
+
+    t = (s or "").replace("™", "").replace("®", "").replace("©", "")
+    return unicodedata.normalize("NFKC", t)
+
+
 def _clean_search_name(name: str) -> str:
-    s = (name or "").strip()
+    s = _normalize_fullwidth(name).strip()
     s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:Disc|Disk|CD)\s*[A-D1-9]\b.*$", "", s, flags=re.IGNORECASE)
+    # Strip build / patch / demo / trial noise so "MONSTER HUNTER RISE DEMO Version2" matches "MONSTER HUNTER RISE"
+    s = re.sub(r"\s*[-–—]?\s*\b(?:Ver\.?\s*[\d.]+|v\d+[\d.]*(?:\s*build\s*[\d._]+)?)\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+\b(?:DEMO(?:\s+Version\s*\d*)?|Trial(?:\s+Version)?|Beta)\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*(?:特别体验版|体験版|体验版|試遊版|试玩版)\s*$", "", s)
+    s = re.sub(r"\s+Nintendo\s+Switch\s+Ver\.?\s*$", "", s, flags=re.IGNORECASE)
     if " _ " in s:
         s = s.split(" _ ", 1)[0].strip()
     if " / " in s and len(s) > 22:
         s = s.split(" / ", 1)[0].strip()
-    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip(" -–—_")
     return s
+
+
+def _extract_query_variants(raw_name: str) -> list[str]:
+    """Extract clean primary & parenthetical bilingual variants, e.g. 'Splatoon 3（斯普拉遁 3）' -> ['Splatoon 3', '斯普拉遁 3']."""
+    cleaned = _clean_search_name(raw_name)
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(v: str) -> None:
+        v = re.sub(r"\s+", " ", (v or "").strip(" -–—_"))
+        if v and len(v) >= 2 and v.lower() not in seen:
+            seen.add(v.lower())
+            out.append(v)
+
+    m = re.search(r"\(([^()]{2,50})\)\s*$", cleaned)
+    if m:
+        outer = cleaned[: m.start()].strip(" -–—_")
+        inner = m.group(1).strip(" -–—_")
+        _add(outer)
+        _add(inner)
+    _add(cleaned)
+    return out
+
+
+def _is_ambiguous_title(name: str) -> bool:
+    c = _clean_search_name(name).lower()
+    if not c or c in _AMBIGUOUS_TITLES_LOWER:
+        return True
+    if re.match(r"^\d{3,8}$", c):
+        return True
+    return False
 
 
 def _extract_disc_serial(editions: list[dict[str, Any]] | None = None) -> str:
@@ -178,9 +262,14 @@ def _match_score(query: str, candidate: str) -> float:
     if nq == nc:
         return 1.0
 
-    # Sequel-number mismatch penalty (prevents "俄罗斯方块4D" matching "俄罗斯方块" or "恐龙危机" matching "恐龙危机2")
+    # Sequel-number mismatch penalty (prevents "俄罗斯方块4D" matching "俄罗斯方块" or "妖怪ウォッチ4" matching "妖怪ウォッチ1")
     nums_q = _extract_sequel_nums(nq)
     nums_c = _extract_sequel_nums(nc)
+    # If one side has a sequel number (>1) and the other explicitly says "1", treat "1" as a conflicting sequel number too!
+    if nums_q and not nums_c and re.search(r"(?:^|\D)1(?:\D|$)", nc):
+        nums_c = {"1"}
+    elif nums_c and not nums_q and re.search(r"(?:^|\D)1(?:\D|$)", nq):
+        nums_q = {"1"}
     num_penalty = 1.0
     if nums_q != nums_c:
         if nums_q and nums_c:
@@ -231,7 +320,12 @@ def _match_score(query: str, candidate: str) -> float:
     tc = {_norm_tok(w) for w in nc.split() if (len(w) >= 2 or w.isdigit()) and w not in ("the", "of", "and", "to", "in")}
     if tq and tc:
         jacc = len(tq & tc) / float(len(tq | tc))
-        return round(max(seq_ratio, 0.58 * jacc + 0.42 * seq_ratio) * num_penalty, 3)
+        blended = 0.62 * jacc + 0.38 * seq_ratio
+        # When both multi-word titles share a series prefix ("Monster Hunter ...") but differ in distinct
+        # qualifier words ("XX" vs "Rise" vs "Sanctuary"), NEVER let raw prefix seq_ratio inflate the score!
+        if len(tq) >= 2 and len(tc) >= 2 and (tq - tc) and (tc - tq):
+            return round(blended * num_penalty, 3)
+        return round(max(seq_ratio, blended) * num_penalty, 3)
     return round(seq_ratio * num_penalty, 3)
 
 
@@ -813,27 +907,254 @@ def _resolve_retro_english_aliases_ai(
     return result
 
 
+def _search_nintendo_switch(
+    client: httpx.Client,
+    queries: list[str],
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """Search official Nintendo Switch / Switch 2 eShop APIs (EU + JP).
+
+    Strictly hardware-locked to Nintendo Switch / NS2 (`nintendoswitch*` on EU, `1_HAC`/`1_BEE` on JP),
+    guaranteeing ZERO 3DS (`2_CTR`) / NDS (`2_NTR`) / Wii U (`1_WUP`) / Mobile boxart contamination.
+    """
+    clean_qs: list[str] = []
+    seen_q: set[str] = set()
+    for raw_q in queries:
+        q = _clean_search_name(raw_q)
+        if q and len(q) >= 2 and q.lower() not in seen_q:
+            seen_q.add(q.lower())
+            clean_qs.append(q)
+    if not clean_qs:
+        return []
+
+    scored: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    # 1. Nintendo Official eShop EU (handles pure English/Latin titles + Switch & Switch 2!)
+    # NEVER send a Chinese title that only has an English suffix like "宵星传奇 REMASTER" to EU Solr!
+    latin_qs = [q for q in clean_qs if re.search(r"[A-Za-z]{2,}", q) and not re.search(r"[\u4e00-\u9fff\u3040-\u30ff]", q)]
+    for q in latin_qs[:3]:
+        # Escape Apache Solr operators (e.g. "-Final" in "-Final Remix" otherwise means NOT Final!)
+        solr_q = re.sub(r"[-+!():^\"~*?\\/\[\]{}]+", " ", q)
+        solr_q = re.sub(r"\s+", " ", solr_q).strip()
+        if not solr_q:
+            continue
+        try:
+            r = client.get(
+                "https://search.nintendo-europe.com/en/select",
+                params={
+                    "q": solr_q,
+                    "fq": "type:GAME AND system_type:nintendoswitch*",
+                    "rows": 8,
+                    "wt": "json",
+                },
+                timeout=6.5,
+            )
+            if r.status_code != 200:
+                continue
+            docs = ((r.json() or {}).get("response") or {}).get("docs") or []
+            for d in docs:
+                title = _normalize_fullwidth(str(d.get("title") or "")).strip()
+                if not title:
+                    continue
+                tl = title.lower()
+                if any(k in tl for k in ("dlc", "expansion pass", "upgrade pack", "demo version")):
+                    if not any(k in q.lower() for k in ("dlc", "expansion", "upgrade")):
+                        continue
+                img_url = str(d.get("image_url_h2x1_s") or d.get("image_url_sq_s") or d.get("image_url") or "").strip()
+                if not img_url or img_url in seen_urls:
+                    continue
+                if img_url.startswith("//"):
+                    img_url = "https:" + img_url
+                sc = max(_match_score(q, title), _match_score(q, _clean_search_name(title)))
+                if sc < 0.62:
+                    continue
+                seen_urls.add(img_url)
+                sys_types = d.get("system_type") or []
+                is_ns2 = any("switch2" in str(st).lower() or "switch_2" in str(st).lower() for st in sys_types)
+                scored.append(
+                    {
+                        "title": title,
+                        "source": "Nintendo eShop · NS2" if is_ns2 else "Nintendo eShop · Switch",
+                        "url": img_url,
+                        "steam_appid": "",
+                        "score": round(min(0.99, sc + 0.06), 3),
+                        "platform_matched": True,
+                    }
+                )
+        except Exception:
+            continue
+        if any(x["score"] >= 0.92 for x in scored):
+            break
+
+    # 2. Nintendo Official eShop JP (STRICTLY `hard in ('1_HAC', '1_BEE')`, HARD-REJECTS 3DS `2_CTR`!)
+    jp_qs = [q for q in clean_qs if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", q)]
+    if not scored:
+        jp_qs = clean_qs[:2]
+    for q in jp_qs[:3]:
+        try:
+            r = client.get(
+                "https://search.nintendo.jp/nintendo_soft/search.json",
+                params={"q": q, "limit": 8},
+                timeout=6.5,
+            )
+            if r.status_code != 200:
+                continue
+            items = ((r.json() or {}).get("result") or {}).get("items") or []
+            for it in items:
+                hard = str(it.get("hard") or "").strip()
+                # ONLY Switch (*_HAC) and Switch 2 (*_BEE); reject 3DS (2_CTR), DS (2_NTR), Wii U (1_WUP), etc.
+                if not hard.endswith(("_HAC", "_BEE")):
+                    continue
+                title = _normalize_fullwidth(str(it.get("title") or "")).strip()
+                iurl = str(it.get("iurl") or "").strip()
+                if not title or not iurl:
+                    continue
+                if any(k in title for k in ("アップグレード", "エキスパンション", "追加コンテンツ", "体験版", "試遊版", "シーズンパス", "参戦", "ファイターパス")):
+                    continue
+                if iurl.startswith("http"):
+                    img_url = iurl
+                elif iurl.startswith("/"):
+                    img_url = f"https://www.nintendo.co.jp{iurl}"
+                else:
+                    img_url = f"https://img-eshop.cdn.nintendo.net/i/{iurl}.jpg"
+                if img_url in seen_urls:
+                    continue
+                sc = max(_match_score(q, title), _match_score(q, _clean_search_name(title)))
+                if sc < 0.62:
+                    continue
+                seen_urls.add(img_url)
+                scored.append(
+                    {
+                        "title": title,
+                        "source": "Nintendo eShop JP · NS2" if hard.endswith("_BEE") else "Nintendo eShop JP · Switch",
+                        "url": img_url,
+                        "steam_appid": "",
+                        "score": round(min(0.99, sc + 0.06), 3),
+                        "platform_matched": True,
+                    }
+                )
+        except Exception:
+            continue
+        if any(x["score"] >= 0.92 for x in scored):
+            break
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored[:limit]
+
+
+def _search_playstation_store(
+    client: httpx.Client,
+    queries: list[str],
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """Search official PlayStation Store catalog (HK/zh + US/en + JP/ja), hardware-locked to PS4/PS5."""
+    clean_qs: list[str] = []
+    seen_q: set[str] = set()
+    for raw_q in queries:
+        q = _clean_search_name(raw_q)
+        if q and len(q) >= 2 and q.lower() not in seen_q:
+            seen_q.add(q.lower())
+            clean_qs.append(q)
+    if not clean_qs:
+        return []
+
+    scored: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    skip_types = ("地图", "虚拟货币", "头像", "主题", "追加内容", "avatar", "theme", "add-on", "virtual currency", "costume", "level")
+    full_types = ("制品版游戏", "完整游戏", "full game", "game bundle", "套装", "bundle", "psn game")
+
+    def _probe_region(region_lang: str, q: str) -> None:
+        try:
+            r = client.get(
+                f"https://store.playstation.com/store/api/chihiro/00_09_000/tumbler/{region_lang}/19/{urllib.parse.quote(q)}",
+                params={"size": 6},
+                timeout=6.5,
+            )
+            if r.status_code != 200:
+                return
+            links = (r.json() or {}).get("links") or []
+            for lk in links:
+                if not isinstance(lk, dict):
+                    continue
+                plats = [str(p or "").upper() for p in (lk.get("playable_platform") or [])]
+                has_modern_ps = any(("PS5" in p or "PS4" in p) for p in plats)
+                if plats and not has_modern_ps:
+                    continue
+                ctype = str(lk.get("game_contentType") or lk.get("top_category") or "").strip().lower()
+                if any(st in ctype for st in skip_types):
+                    continue
+                title = _normalize_fullwidth(str(lk.get("name") or "")).strip()
+                imgs = lk.get("images") or []
+                img_url = str((imgs[0].get("url") if imgs and isinstance(imgs[0], dict) else "") or "").strip()
+                if not title or not img_url or img_url in seen_urls:
+                    continue
+                sc = max(_match_score(q, title), _match_score(q, _clean_search_name(title)))
+                if sc < 0.60:
+                    continue
+                bonus = 0.06 if any(ft in ctype for ft in full_types) else 0.02
+                if "ps5" in " ".join(plats).lower():
+                    p_lbl = "PS5"
+                elif "ps4" in " ".join(plats).lower():
+                    p_lbl = "PS4"
+                else:
+                    p_lbl = "PS"
+                seen_urls.add(img_url)
+                scored.append(
+                    {
+                        "title": title,
+                        "source": f"PlayStation Store · {p_lbl}",
+                        "url": img_url,
+                        "steam_appid": "",
+                        "score": round(min(0.99, sc + bonus), 3),
+                        "platform_matched": True,
+                    }
+                )
+        except Exception:
+            return
+
+    for q in clean_qs[:2]:
+        _probe_region("HK/zh", q)
+        if any(x["score"] >= 0.90 for x in scored):
+            break
+        if re.search(r"[\u3040-\u30ff]", q):
+            _probe_region("JP/ja", q)
+        elif re.search(r"[A-Za-z]{3,}", q):
+            _probe_region("US/en", q)
+        if any(x["score"] >= 0.90 for x in scored):
+            break
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored[:limit]
+
+
 def _search_bangumi(
     client: httpx.Client,
     query: str,
     sub_platform: str = "",
     batch_mode: bool = False,
     extra_queries: list[str] | None = None,
+    platform_key: str = "",
 ) -> list[dict[str, Any]]:
-    """Search Bangumi v0 Game DB (`type=4`) with strict console platform isolation.
+    """Search Bangumi v0 Game DB (`type=4`) with strict platform isolation across ALL platforms (retro + modern).
 
-    For retro games (`sub_platform` set):
-    - Pass 1 queries Bangumi directly with `filter.meta_tags = [console_tag]` (e.g. `DC`, `SS`, `PS`, `PS2`).
+    - Pass 1 queries Bangumi directly with `filter.meta_tags = [platform_tag]` (e.g. `NS`, `PS5`, `PS4`, `DC`, `PS2`).
     - Pass 2 (unfiltered fallback) HARD-REJECTS any entry whose declared platform tags belong exclusively
-      to another console (e.g. GBC / FC / Wii / NDS / PC / Android on a DC game) in `batch_mode`.
+      to another platform (e.g. Android/iOS mobile games on Switch, or 3DS-only on PC/Switch) in `batch_mode`.
+    - Legacy-Origin Boxart Guard: for modern platforms (Switch/NS2, PlayStation, PC), if a multi-platform
+      Bangumi entry's original release date predates the target console AND carries older-console tags
+      (e.g. Miitopia 2016 `['3DS', 'NS']`), it is heavily penalized so official Switch/PS Store covers win,
+      while still exposing `orig_title` for cross-store bridging.
     """
     out: list[dict[str, Any]] = []
     if not query:
         return out
 
-    variants = [query]
-    no_de = re.sub(r"[的之]", "", query).strip()
-    if no_de and no_de != query and len(no_de) >= 3:
+    eff_plat = (platform_key or sub_platform or "").strip()
+
+    variants = _extract_query_variants(query)
+    no_de = re.sub(r"[的之]", "", variants[0]).strip() if variants else ""
+    if no_de and no_de not in variants and len(no_de) >= 3:
         variants.append(no_de)
     # Split long CJK subtitled titles (e.g. "烙印战士 千年帝国之鹰篇-丧失花之章" -> "丧失花之章");
     # NEVER split an English title into a single generic word like "Unite" or "Idea"!
@@ -846,10 +1167,11 @@ def _search_bangumi(
         if eqc and eqc not in variants and len(eqc) >= 3:
             variants.append(eqc)
 
-    target_tags = _BANGUMI_PLATFORM_TAGS.get(sub_platform, []) if sub_platform else []
+    target_tags = _BANGUMI_PLATFORM_TAGS.get(eff_plat, []) if eff_plat else []
     target_lower = {t.lower() for t in target_tags}
+    legacy_cutoff = _MODERN_LEGACY_CUTOFF.get(eff_plat, "")
     # Dreamcast Atomiswave/NAOMI arcade ports (e.g. "三国战纪 七星转生") share exact hardware with Arcade
-    arcade_compat = sub_platform == "DC"
+    arcade_compat = eff_plat == "DC"
     seen_ids: set[int] = set()
 
     def _consume_items(items: list[dict[str, Any]], qv: str, forced_platform_match: bool) -> None:
@@ -866,6 +1188,7 @@ def _search_bangumi(
             cn = str(it.get("name_cn") or "").strip()
             orig = str(it.get("name") or "").strip()
             title = cn or orig
+            rel_date = str(it.get("date") or "").strip()
 
             sc = max(
                 _match_score(query, cn),
@@ -883,22 +1206,36 @@ def _search_bangumi(
             is_dc_atomiswave = arcade_compat and bool(item_plat_lower & {"街机", "arc", "arcade"}) and not (
                 item_plat_lower - {"街机", "arc", "arcade"}
             )
+            # Detect legacy-origin console port boxart (e.g. 2016 3DS Miitopia or 2007 NDS TWEWY tagged with NS)
+            legacy_tags_present = item_plat_lower & (_LEGACY_CONSOLE_TAGS_LOWER - target_lower)
+            is_legacy_boxart = False
+            if legacy_cutoff and legacy_tags_present and rel_date and len(rel_date) >= 7:
+                if rel_date < legacy_cutoff:
+                    is_legacy_boxart = True
+                elif eff_plat in ("Switch / NS2", "Switch 模拟") and "3ds" in legacy_tags_present and rel_date < "2017-08-25":
+                    # Catches 3DS-first titles like MHXX (2017-03-18 3DS, Switch port 2017-08-25)
+                    is_legacy_boxart = True
+
             if target_lower:
                 if plat_matched:
-                    adj_sc = min(0.98, sc + 0.08)
-                    src_lbl = f"Bangumi · {sub_platform}"
+                    if is_legacy_boxart:
+                        adj_sc = max(0.32, sc - 0.30)
+                        src_lbl = f"Bangumi · 旧平台盒绘({'/'.join(item_plats[:2])})"
+                    else:
+                        adj_sc = min(0.96, sc + 0.06)
+                        src_lbl = f"Bangumi · {eff_plat}"
                 elif is_dc_atomiswave and sc >= 0.80:
                     adj_sc = min(0.92, sc)
                     src_lbl = "Bangumi · 街机移植"
                 elif not item_plat_lower:
-                    if batch_mode and sc < 0.70:
+                    if batch_mode and sc < 0.72:
                         continue
-                    adj_sc = max(0.0, sc - 0.04)
+                    adj_sc = max(0.0, sc - 0.06)
                     src_lbl = "Bangumi"
                 else:
                     if batch_mode:
                         continue
-                    adj_sc = max(0.22, sc - 0.36)
+                    adj_sc = max(0.20, sc - 0.38)
                     src_lbl = f"Bangumi · 仅{'/'.join(item_plats[:2])}"
             else:
                 adj_sc = sc
@@ -910,17 +1247,21 @@ def _search_bangumi(
                 {
                     "title": title,
                     "orig_title": orig,
+                    "cn_title": cn,
+                    "date": rel_date,
                     "source": src_lbl,
                     "url": img_url,
                     "steam_appid": "",
                     "score": round(adj_sc, 3),
+                    "raw_score": round(sc, 3),
                     "platform_matched": plat_matched,
+                    "legacy_boxart": is_legacy_boxart,
                 }
             )
 
-    # Pass 1: Platform-filtered Bangumi search (exact console first!)
+    # Pass 1: Platform-filtered Bangumi search (exact platform first!)
     if target_tags:
-        filter_tags = target_tags[:2] if sub_platform == "GB / GBC" else target_tags[:1]
+        filter_tags = target_tags[:2] if eff_plat in ("GB / GBC", "PlayStation") else target_tags[:1]
         for ptag in filter_tags:
             for qv in variants[:3]:
                 try:
@@ -933,12 +1274,12 @@ def _search_bangumi(
                         _consume_items((r.json() or {}).get("data") or [], qv, forced_platform_match=True)
                 except Exception:
                     continue
-                if any(x["platform_matched"] and x["score"] >= 0.80 for x in out):
+                if any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.80 for x in out):
                     break
-            if any(x["platform_matched"] and x["score"] >= 0.80 for x in out):
+            if any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.80 for x in out):
                 break
 
-    # Pass 2: Unfiltered Bangumi search ONLY if Pass 1 didn't already find a strong console-exact match
+    # Pass 2: Unfiltered Bangumi search ONLY if Pass 1 didn't already find a strong platform-exact match
     if not any(x.get("platform_matched") and x["score"] >= 0.72 for x in out):
         for qv in variants[:2]:
             try:
@@ -1001,41 +1342,50 @@ def search_online_covers(
     limit: int = 8,
     batch_mode: bool = False,
 ) -> list[dict[str, Any]]:
-    """Search authentic game covers using platform-aware source routing."""
+    """Search authentic game covers using strictly platform-locked source routing for ALL platforms."""
     cleaned = _clean_search_name(query)
     if not cleaned and not steam_appid:
         return []
+    if batch_mode and not steam_appid and _is_ambiguous_title(query):
+        return []
 
-    is_retro = (platform == "模拟器") or bool(sub_platform)
-    is_console_or_cn = (
-        is_retro
-        or platform in ("Switch / NS2", "PlayStation", "掌机实机")
-        or bool(re.search(r"[\u4e00-\u9fff]", cleaned))
-    )
+    variants = _extract_query_variants(query)
+    primary_q = variants[0] if variants else cleaned
+
+    is_switch = (platform == "Switch / NS2") or (sub_platform == "Switch 模拟")
+    is_retro = ((platform == "模拟器") or bool(sub_platform)) and not is_switch
+    is_ps = platform == "PlayStation"
+    is_xbox = platform == "Xbox / XGP"
+    eff_plat = sub_platform or platform or "Windows"
 
     results: list[dict[str, Any]] = []
 
     # 1. For retro / emulator games: check authentic LOCAL Pegasus G boxarts FIRST (0ms offline!)
     if is_retro:
         alt_qs = [Path(str(e.get("rom_path") or "")).stem for e in (editions or []) if e.get("rom_path")]
-        local_hits = _search_pegasus_local(cleaned, sub_platform=sub_platform, alt_queries=alt_qs, limit=4)
+        local_hits = _search_pegasus_local(primary_q, sub_platform=sub_platform, alt_queries=alt_qs, limit=4)
         results.extend(local_hits)
         if batch_mode and any(x["score"] >= 0.85 for x in local_hits):
             return local_hits[:limit]
 
+    # Check disk-cached AI alias (works for ALL platforms!)
+    cached_aliases: list[str] = []
+    cached_raw = _load_retro_alias_cache().get(f"{eff_plat}|{cleaned.lower()}")
+    if isinstance(cached_raw, dict):
+        for fld in ("en", "cn"):
+            v = str(cached_raw.get(fld) or "").strip()
+            if v and v not in cached_aliases:
+                cached_aliases.append(v)
+    elif isinstance(cached_raw, str) and cached_raw.strip():
+        cached_aliases.append(cached_raw.strip())
+
     with _build_client(timeout=8.5) as client:
         if is_retro:
             # 2. Official Libretro Thumbnails (cached exact-console boxart index!)
-            extra_en: list[str] = []
-            # Check disk-cached title alias if available (0ms)
-            if sub_platform:
-                cached_raw = _load_retro_alias_cache().get(f"{sub_platform}|{cleaned.lower()}")
-                cached_en = str(cached_raw.get("en") or "") if isinstance(cached_raw, dict) else str(cached_raw or "")
-                if cached_en:
-                    extra_en.append(cached_en)
+            extra_en = [x for x in cached_aliases if re.search(r"[A-Za-z]{3,}", x)]
             lib_hits = _search_libretro(
                 client,
-                cleaned,
+                primary_q,
                 sub_platform=sub_platform,
                 editions=editions,
                 extra_titles=extra_en or None,
@@ -1052,10 +1402,10 @@ def search_online_covers(
             ]
             bgm_hits = _search_bangumi(
                 client,
-                cleaned,
-                sub_platform=sub_platform,
+                primary_q,
+                platform_key=sub_platform,
                 batch_mode=batch_mode,
-                extra_queries=rom_cn_hints[:2],
+                extra_queries=rom_cn_hints[:2] + cached_aliases[:1],
             )
             results.extend(bgm_hits)
 
@@ -1065,7 +1415,6 @@ def search_online_covers(
                 for b in bgm_hits
                 if b.get("platform_matched") and b.get("score", 0) >= 0.65 and re.search(r"[A-Za-z]{3,}", str(b.get("orig_title") or ""))
             ]
-            # 4b. Single-game manual picker: if still no strong hit on a retro title, resolve official English title via AI
             if (
                 not batch_mode
                 and not extra_en
@@ -1095,20 +1444,158 @@ def search_online_covers(
 
             # 5. In manual picker only, allow strict-match Steam fallback (NEVER pollute batch retro fetch with Steam!)
             if not batch_mode:
-                results.extend(_search_steam(client, cleaned, steam_appid="", strict=True))
-        else:
+                results.extend(_search_steam(client, primary_q, steam_appid="", strict=True))
+
+        elif is_switch:
+            # 1. Official Nintendo Switch / NS2 eShop APIs (EU + JP, hardware-locked to Switch/NS2 ONLY!)
+            sw_queries = list(dict.fromkeys(variants + cached_aliases))
+            ns_hits = _search_nintendo_switch(client, sw_queries, limit=4)
+            results.extend(ns_hits)
+            if batch_mode and any(x["score"] >= 0.88 for x in ns_hits):
+                return results[:limit]
+
+            # 2. Switch-locked Bangumi (penalizes 3DS/NDS/Wii legacy-origin boxarts, rejects Android/iOS!)
+            bgm_hits = _search_bangumi(
+                client,
+                primary_q,
+                platform_key="Switch / NS2",
+                batch_mode=batch_mode,
+                extra_queries=variants[1:] + cached_aliases,
+            )
+            results.extend(bgm_hits)
+
+            # 3. Bangumi -> Nintendo eShop Bridge!
+            # Turns Chinese Switch titles like "迷托邦" -> "Miitopia" -> authentic 2021 Switch eShop artwork
+            # instead of Bangumi's 2016 Nintendo 3DS boxart!
+            bridge_sw: list[tuple[str, float]] = []
+            seen_br: set[str] = set()
+            q_has_cjk = bool(re.search(r"[\u4e00-\u9fff]", primary_q))
+            q_seq_nums = _extract_sequel_nums(primary_q)
+            # Strict floor: require high title similarity (>=0.68) so "宝可梦 紫" NEVER bridges via "Pokémon UNITE"!
+            # Allow 0.45 ONLY when a numbered sequel CJK title matches the exact same sequel number (e.g. "妖怪手表4++").
+            bridge_floor = 0.45 if (q_has_cjk and q_seq_nums) else (0.68 if q_has_cjk else 0.80)
+            top_raw = float(bgm_hits[0].get("raw_score") or bgm_hits[0].get("score") or 0) if bgm_hits else 0.0
+            # When Bangumi #1 is already a near-exact title match (e.g. "宝可梦 紫" == 1.0), ONLY bridge #1
+            # so franchise siblings ("宝可梦 大集结" / Pokémon UNITE) never hijack the bridge!
+            bgm_bridge_pool = bgm_hits[:1] if (bgm_hits and bgm_hits[0].get("platform_matched") and top_raw >= 0.90) else bgm_hits
+            for b in bgm_bridge_pool:
+                raw_sc = float(b.get("raw_score") or b.get("score") or 0)
+                if b.get("platform_matched") and raw_sc >= bridge_floor:
+                    ot = str(b.get("orig_title") or "").strip()
+                    if not ot:
+                        continue
+                    if q_seq_nums and _extract_sequel_nums(ot) != q_seq_nums:
+                        continue
+                    if " " in ot and re.search(r"[\u3040-\u30ff]", ot):
+                        head = ot.split(" ", 1)[0].strip()
+                        if len(head) >= 4 and head not in sw_queries and head.lower() not in seen_br:
+                            seen_br.add(head.lower())
+                            bridge_sw.append((head, raw_sc))
+                    if ot not in sw_queries and ot.lower() not in seen_br:
+                        seen_br.add(ot.lower())
+                        bridge_sw.append((ot, raw_sc))
+            if bridge_sw and not any(x["score"] >= 0.90 for x in ns_hits):
+                for br_q, br_src_sc in bridge_sw[:3]:
+                    bridged_ns = _search_nintendo_switch(client, [br_q], limit=2)
+                    for item in bridged_ns:
+                        # Cap bridged confidence by source Bangumi similarity (plus generous boost for verified CJK->JP/EN match)
+                        cap = 0.99 if br_src_sc >= 0.68 else min(0.96, br_src_sc + 0.48)
+                        item["score"] = round(min(item["score"], cap), 3)
+                        results.append(item)
+
+            # 4. Strict borderless Steam fallback ONLY if no Switch-native eShop artwork >= 0.80 was found
+            if not any(x.get("platform_matched") and not x.get("legacy_boxart") and x["score"] >= 0.80 for x in results):
+                br_qs = [x[0] for x in bridge_sw[:1]]
+                for sq in list(dict.fromkeys(variants + br_qs))[:2]:
+                    results.extend(_search_steam(client, sq, strict=True))
+                    if any(x["score"] >= 0.82 for x in results):
+                        break
+
+        elif is_ps:
+            # 1. Official PlayStation Store Catalog (HK/zh + US/en + JP/ja, locked to PS4/PS5!)
+            ps_queries = list(dict.fromkeys(variants + cached_aliases))
+            ps_hits = _search_playstation_store(client, ps_queries, limit=4)
+            results.extend(ps_hits)
+            if batch_mode and any(x["score"] >= 0.88 for x in ps_hits):
+                return results[:limit]
+
+            # 2. PlayStation-locked Bangumi (penalizes pre-2013 legacy PS1/PS2/PS3/3DS boxarts!)
+            bgm_hits = _search_bangumi(
+                client,
+                primary_q,
+                platform_key="PlayStation",
+                batch_mode=batch_mode,
+                extra_queries=variants[1:] + cached_aliases,
+            )
+            results.extend(bgm_hits)
+
+            # 3. Bangumi -> PlayStation Store Bridge for alternate CN/JP/EN titles
+            bridge_ps: list[str] = []
+            for b in bgm_hits:
+                if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.65:
+                    ot = str(b.get("orig_title") or "").strip()
+                    if ot and ot not in ps_queries and ot not in bridge_ps:
+                        bridge_ps.append(ot)
+            if bridge_ps and not any(x["score"] >= 0.88 for x in ps_hits):
+                results.extend(_search_playstation_store(client, bridge_ps[:2], limit=2))
+
+            # 4. Strict borderless Steam fallback for multi-platform titles
+            if not any(x.get("platform_matched") and not x.get("legacy_boxart") and x["score"] >= 0.80 for x in results):
+                results.extend(_search_steam(client, primary_q, strict=True))
+
+        elif is_xbox:
+            # Xbox / PC Game Pass: strict borderless Steam CDN + GOG + Xbox/PC-locked Bangumi
             if steam_appid:
-                results.extend(_search_steam(client, cleaned, steam_appid=steam_appid))
-            if is_console_or_cn:
-                results.extend(_search_bangumi(client, cleaned, sub_platform="", batch_mode=batch_mode))
+                results.extend(_search_steam(client, primary_q, steam_appid=steam_appid))
+            if not steam_appid:
+                for sq in variants[:2]:
+                    results.extend(_search_steam(client, sq, strict=batch_mode))
+                    if any(x["score"] >= 0.82 for x in results):
+                        break
+            results.extend(_search_gog(client, primary_q))
+            results.extend(
+                _search_bangumi(
+                    client,
+                    primary_q,
+                    platform_key="Xbox / XGP",
+                    batch_mode=batch_mode,
+                    extra_queries=variants[1:] + cached_aliases,
+                )
+            )
+
+        else:
+            # Modern PC platforms (Steam / GOG / Epic Games / Ubisoft / EA App / Windows)
+            if steam_appid:
+                results.extend(_search_steam(client, primary_q, steam_appid=steam_appid))
+            has_cjk = bool(re.search(r"[\u4e00-\u9fff]", primary_q))
+            if has_cjk:
+                results.extend(
+                    _search_bangumi(
+                        client,
+                        primary_q,
+                        platform_key=eff_plat,
+                        batch_mode=batch_mode,
+                        extra_queries=variants[1:] + cached_aliases,
+                    )
+                )
                 if not steam_appid:
-                    results.extend(_search_steam(client, cleaned, strict=batch_mode and platform in ("Switch / NS2", "PlayStation")))
-                results.extend(_search_gog(client, cleaned))
+                    for sq in variants[:2]:
+                        results.extend(_search_steam(client, sq, strict=batch_mode))
+                results.extend(_search_gog(client, primary_q))
             else:
                 if not steam_appid:
-                    results.extend(_search_steam(client, cleaned))
-                results.extend(_search_gog(client, cleaned))
-                results.extend(_search_bangumi(client, cleaned, sub_platform="", batch_mode=batch_mode))
+                    for sq in variants[:2]:
+                        results.extend(_search_steam(client, sq, strict=batch_mode))
+                results.extend(_search_gog(client, primary_q))
+                results.extend(
+                    _search_bangumi(
+                        client,
+                        primary_q,
+                        platform_key=eff_plat,
+                        batch_mode=batch_mode,
+                        extra_queries=variants[1:] + cached_aliases,
+                    )
+                )
 
     seen_urls: set[str] = set()
     deduped: list[dict[str, Any]] = []
@@ -1254,7 +1741,7 @@ def batch_fetch_missing_covers(
         if has_online and not overwrite_online:
             continue
         nm = (g.get("name") or "").strip()
-        if not nm or nm.startswith("Steam App ") or nm in ("历史截图集", "录像游玩记录"):
+        if not nm or nm.startswith("Steam App ") or nm in ("历史截图集", "录像游玩记录") or _is_ambiguous_title(nm):
             continue
         targets.append(g)
 
@@ -1288,27 +1775,37 @@ def batch_fetch_missing_covers(
                 limit=4,
                 batch_mode=True,
             )
-            min_score = 0.56 if (g.get("platform") == "模拟器" or g.get("sub_platform")) else 0.50
-            best = next((c for c in cands if c.get("score", 0) >= min_score), None)
-            if not best:
-                if not re.match(r"^\d{3,8}$", _clean_search_name(g["name"])):
+            min_score = 0.58 if (g.get("platform") in ("模拟器", "Switch / NS2", "PlayStation") or g.get("sub_platform")) else 0.54
+            valid_cands = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
+            if not valid_cands:
+                if not _is_ambiguous_title(g["name"]):
                     unmatched_for_ai.append(g)
                 else:
                     failed += 1
                 continue
             if progress_cb:
                 progress_cb(pct, f"[{idx}/{total}] 正在保存封面：《{g['name'][:24]}》")
-            if best.get("local_path"):
-                _save_cover_from_local_file(g["id"], Path(best["local_path"]), as_manual=False)
-                local_hits += 1
+            saved_ok = False
+            for cand in valid_cands[:3]:
+                try:
+                    if cand.get("local_path"):
+                        _save_cover_from_local_file(g["id"], Path(cand["local_path"]), as_manual=False)
+                        local_hits += 1
+                    else:
+                        download_and_save_cover(
+                            game_id=g["id"],
+                            image_url=cand["url"],
+                            as_manual=False,
+                            steam_appid=cand.get("steam_appid") or "",
+                        )
+                    saved_ok = True
+                    break
+                except Exception:
+                    continue
+            if saved_ok:
+                fetched += 1
             else:
-                download_and_save_cover(
-                    game_id=g["id"],
-                    image_url=best["url"],
-                    as_manual=False,
-                    steam_appid=best.get("steam_appid") or "",
-                )
-            fetched += 1
+                failed += 1
         except Exception:
             failed += 1
 

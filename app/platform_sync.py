@@ -1600,8 +1600,13 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
     }
 
 
-def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]:
+def import_platform_catalog_items(
+    items: list[dict[str, Any]],
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
     """Import or calibrate user-selected games from the cloud/non-local platform catalog into the library."""
+    if progress_cb:
+        progress_cb(2, "正在读取现有游戏库索引...")
     existing_games = db.list_games()
     by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
@@ -1615,9 +1620,13 @@ def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]
     created_count = 0
     updated_count = 0
     imported_ids: list[int] = []
+    total = len(items)
 
-    for rec in items:
+    for idx, rec in enumerate(items, 1):
         nm = str(rec.get("name") or "").strip()
+        if progress_cb and (idx == 1 or idx % 5 == 0 or idx == total):
+            pct = int(5 + (idx / max(1, total)) * 93)
+            progress_cb(pct, f"[{idx}/{total}] 正在入库《{nm[:26]}》...")
         if not nm:
             continue
         aid = str(rec.get("steam_appid") or "").strip()
@@ -1673,7 +1682,7 @@ def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]
                 if (is_plat or (ach_t >= 3 and ach_u >= ach_t))
                 else ("playing" if pt_sec > 0 else "wishlist")
             )
-            created, is_new = db.find_or_create_game(
+            created = db.create_game(
                 {
                     "name": nm,
                     "platform": plat,
@@ -1698,10 +1707,7 @@ def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]
                     "platform_last_played": lp,
                 },
             )
-            if is_new:
-                created_count += 1
-            else:
-                updated_count += 1
+            created_count += 1
             imported_ids.append(int(created["id"]))
             if aid:
                 by_appid[aid] = created
@@ -1710,11 +1716,15 @@ def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]
             if ck:
                 by_canon_plat[(ck, pfam)] = created
 
+    summary = f"云端平台库入库完成：新增 {created_count} 款 · 更新 {updated_count} 款"
+    if progress_cb:
+        progress_cb(100, summary)
     return {
         "ok": True,
         "created": created_count,
         "updated": updated_count,
         "game_ids": imported_ids,
+        "summary_text": summary,
     }
 
 
@@ -1904,7 +1914,11 @@ def parse_switch_playtime_file(filename: str, content: bytes) -> dict[str, Any]:
     return {"ok": True, "count": len(items), "items": items}
 
 
-def apply_switch_playtime_records(items: list[dict[str, Any]], import_missing: bool = True) -> dict[str, Any]:
+def apply_switch_playtime_records(
+    items: list[dict[str, Any]],
+    import_missing: bool = True,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
     """Apply parsed Switch / NS2 playtime records: calibrate existing games & optionally import non-local Switch games."""
     now_ts = db.now_iso()
     existing = db.list_games()
@@ -1917,8 +1931,11 @@ def apply_switch_playtime_records(items: list[dict[str, Any]], import_missing: b
 
     updated = 0
     created = 0
-    for it in items:
+    total = len(items)
+    for idx, it in enumerate(items, 1):
         nm = str(it.get("name") or "").strip()
+        if progress_cb and (idx == 1 or idx % 3 == 0 or idx == total):
+            progress_cb(int(5 + (idx / max(1, total)) * 93), f"[{idx}/{total}] 正在导入 Switch 记录：《{nm[:24]}》")
         if not nm:
             continue
         try:

@@ -36,8 +36,28 @@ db.init_db()
 
 
 def _auto_summarize_callback(session_id: int) -> None:
+    """Run post-exit AI summary inside task_manager so it shows in the bottom-right dock & can be cancelled."""
     try:
-        ai_service.summarize_session(session_id)
+        sess = db.get_session(session_id)
+        if not sess:
+            return
+        gname = sess.get("game_name") or "游戏"
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            rep.update(detail=f"正在自动分析《{gname}》本次截图并生成历程日志...")
+            res = ai_service.summarize_session(session_id)
+            res["summary_text"] = f"《{gname}》自动 AI 总结完成（分析 {res.get('frames_sent', 0)} 帧）"
+            return res
+
+        task_manager.submit(
+            kind="summarize",
+            title=f"自动 AI 总结《{gname}》",
+            fn=_job,
+            detail="游玩已结束，正在自动调用视觉 AI 总结本次历程...",
+            indeterminate=True,
+            refresh_hint="sessions",
+            dedup_key=f"summarize:{session_id}",
+        )
     except Exception:
         pass
 
@@ -326,7 +346,11 @@ def api_bootstrap() -> dict[str, Any]:
 
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
-    return tracker.get_status()
+    st = tracker.get_status()
+    st["active_bg_tasks"] = sum(
+        1 for t in task_manager.list_tasks() if t.get("status") in ("queued", "running")
+    )
+    return st
 
 
 @app.get("/api/perf/capabilities")
@@ -379,9 +403,28 @@ def api_sync_catalog(body: PlatformCatalogReq) -> dict[str, Any]:
 
 
 @app.post("/api/sync/catalog/import")
-def api_sync_catalog_import(body: PlatformCatalogImportReq) -> dict[str, Any]:
+def api_sync_catalog_import(body: PlatformCatalogImportReq, async_mode: bool = False) -> dict[str, Any]:
     if not body.items:
         raise HTTPException(status_code=400, detail="请至少选择一款要入库的平台游戏")
+    if async_mode:
+        items_copy = list(body.items)
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return platform_sync.import_platform_catalog_items(
+                items_copy,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="catalog_import",
+            title=f"导入平台云端库 ({len(items_copy)} 款)",
+            fn=_job,
+            detail=f"正在后台批量入库 {len(items_copy)} 款平台游戏...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="platform_catalog_import",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return platform_sync.import_platform_catalog_items(body.items)
     except Exception as exc:
@@ -415,9 +458,30 @@ async def api_sync_switch_parse_file(file: UploadFile = File(...)) -> dict[str, 
 
 
 @app.post("/api/sync/switch/import")
-def api_sync_switch_import(body: SwitchImportApplyReq) -> dict[str, Any]:
+def api_sync_switch_import(body: SwitchImportApplyReq, async_mode: bool = False) -> dict[str, Any]:
     if not body.items:
         raise HTTPException(status_code=400, detail="请至少保留一条 Switch / NS2 游玩记录")
+    if async_mode:
+        items_copy = list(body.items)
+        imp_missing = body.import_missing
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return platform_sync.apply_switch_playtime_records(
+                items_copy,
+                import_missing=imp_missing,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="switch_import",
+            title=f"导入 Switch / NS2 记录 ({len(items_copy)} 款)",
+            fn=_job,
+            detail="正在后台校准并入库 Switch / NS2 游玩记录...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="switch_playtime_import",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return platform_sync.apply_switch_playtime_records(body.items, import_missing=body.import_missing)
     except Exception as exc:
