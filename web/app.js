@@ -2490,17 +2490,17 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
 
   const fPlat = meta.filterPlatform || "";
   const fSub = meta.filterSubPlatform || "";
-  const mergedGroupsCnt = Number(meta.mergedGroupsCount || 0);
+  const multiPlatCnt = Number(meta.multiPlatCount || 0);
   let platModeControlHtml = "";
   if (fPlat) {
     const pm = getPlatformMeta(fPlat, fSub);
     platModeControlHtml = `<span class="pager-plat-mode-pill" style="--plat-c:${pm.color}" title="当前筛选单一平台，所有游戏卡片仅统计该平台的独立时长">${pm.svg} 仅计 ${esc(pm.fullLabel)} 独立时长</span>`;
   } else if (!state.libMergeMode) {
     platModeControlHtml = `
-      <label class="pager-merge-toggle" title="开启：同名多平台游戏合为一张卡片并汇总全平台总时长；关闭：各平台分别显示独立卡片与独立时长">
+      <label class="pager-merge-toggle" title="开启：多平台游戏合为一张卡片并汇总全平台总时长；关闭：按平台拆开展示独立卡片与各自独立时长（对已合并的多版本游戏同样生效）">
         <input type="checkbox" ${state.libMergePlatforms ? "checked" : ""} onchange="toggleLibMergePlatforms(this.checked)" />
-        <span>合并同名多平台</span>
-        ${state.libMergePlatforms && mergedGroupsCnt > 0 ? `<span class="pager-merge-cnt">${mergedGroupsCnt} 组</span>` : ""}
+        <span>合并多平台展示</span>
+        ${state.libMergePlatforms && multiPlatCnt > 0 ? `<span class="pager-merge-cnt">${multiPlatCnt} 款多平台</span>` : (!state.libMergePlatforms && multiPlatCnt > 0 ? `<span class="pager-merge-cnt">已展开 ${multiPlatCnt} 组</span>` : "")}
       </label>
     `;
   }
@@ -2586,10 +2586,11 @@ function renderGamesGrid() {
   }
 
   // Build display entries:
-  // - All Platforms + libMergePlatforms ON (and not manual merge mode): unify same-title multi-platform cards & sum distinct platforms
+  // - All Platforms + libMergePlatforms ON (and not manual merge mode): unify multi-platform cards & sum distinct platforms
+  // - All Platforms + libMergePlatforms OFF (and not manual merge mode): virtually expand multi-platform games (including AI-merged editions!) into independent per-platform cards!
   // - Specific Platform fPlat (and not manual merge mode): deduplicate same-title rows matching fPlat & display STRICTLY fPlat's independent playtime
-  // - Manual merge mode or libMergePlatforms OFF under All Platforms: show individual DB rows
-  let mergedGroupsCount = 0;
+  // - Manual merge mode: 1:1 raw DB rows so selection checkboxes map directly to DB IDs
+  let multiPlatCount = 0;
   const displayList = [];
 
   if (!state.libMergeMode && (fPlat || state.libMergePlatforms)) {
@@ -2627,10 +2628,8 @@ function renderGamesGrid() {
     for (const subLists of groupedBuckets.values()) {
       for (const grp of subLists) {
         if (!fPlat && grp.length > 1) {
-          // Only visually combine under All Platforms if spanning >1 distinct platform (or same-name duplicates with distinct platform slots)
           const distinctPlats = new Set(grp.map((x) => `${x.platform}:${x.sub_platform || ""}`));
           if (distinctPlats.size > 1) {
-            mergedGroupsCount += 1;
             allGroups.push(grp);
           } else {
             for (const x of grp) allGroups.push([x]);
@@ -2650,6 +2649,10 @@ function renderGamesGrid() {
         : grp;
       const fullMerged = _mergeBreakdowns(siblingPool, fPlat, fSub);
       const groupMerged = _mergeBreakdowns(grp, fPlat, fSub);
+
+      if (!fPlat && groupMerged.breakdown.length > 1) {
+        multiPlatCount += 1;
+      }
 
       let displaySeconds = groupMerged.totalSeconds;
       if (fPlat) {
@@ -2676,9 +2679,64 @@ function renderGamesGrid() {
         displayScreenshots: grp.reduce((acc, x) => acc + Number(x.screenshot_count || 0), 0),
         sortKey: maxLp,
         isGroupedMulti: grp.length > 1,
+        focusPlatform: fPlat,
+        focusSub: fSub,
+        focusEditionId: null,
+        focusStatus: primary.status,
       });
     }
     displayList.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || ""));
+  } else if (!state.libMergeMode && !fPlat && !state.libMergePlatforms) {
+    // Unmerged / expanded mode under All Platforms: virtually expand EVERY multi-platform game
+    // (including already AI-merged game_editions!) into independent per-platform cards with independent hours!
+    for (const g of filteredRaw) {
+      const bd = _getGameBreakdown(g);
+      const fullTot = bd.reduce((acc, x) => acc + x.seconds, 0);
+      if (bd.length > 1) {
+        multiPlatCount += 1;
+        const eds = g.editions || [];
+        for (const b of bd) {
+          const matchedEd = eds.find(
+            (e) => (e.platform || "") === b.platform && (e.sub_platform || "") === (b.sub_platform || "")
+          );
+          displayList.push({
+            primary: g,
+            members: [g],
+            coverGame: g,
+            displaySeconds: b.seconds,
+            fullBreakdown: bd,
+            fullTotalSeconds: fullTot,
+            groupBreakdown: bd,
+            displaySessions: matchedEd && Number(matchedEd.play_count || 0) > 0 ? Number(matchedEd.play_count) : Number(g.session_count || 0),
+            displayScreenshots: Number(g.screenshot_count || 0),
+            sortKey: (matchedEd && matchedEd.last_played) || g.last_played_at || g.updated_at || "",
+            isGroupedMulti: false,
+            focusPlatform: b.platform,
+            focusSub: b.sub_platform || "",
+            focusEditionId: matchedEd ? matchedEd.id : null,
+            focusStatus: (matchedEd && matchedEd.status) || g.status,
+          });
+        }
+      } else {
+        displayList.push({
+          primary: g,
+          members: [g],
+          coverGame: g,
+          displaySeconds: Number(g.total_seconds || 0),
+          fullBreakdown: bd,
+          fullTotalSeconds: fullTot,
+          groupBreakdown: bd,
+          displaySessions: Number(g.session_count || 0),
+          displayScreenshots: Number(g.screenshot_count || 0),
+          sortKey: g.last_played_at || g.updated_at || "",
+          isGroupedMulti: false,
+          focusPlatform: "",
+          focusSub: "",
+          focusEditionId: null,
+          focusStatus: g.status,
+        });
+      }
+    }
   } else {
     for (const g of filteredRaw) {
       const bd = _getGameBreakdown(g);
@@ -2694,6 +2752,10 @@ function renderGamesGrid() {
         displayScreenshots: Number(g.screenshot_count || 0),
         sortKey: g.last_played_at || g.updated_at || "",
         isGroupedMulti: false,
+        focusPlatform: "",
+        focusSub: "",
+        focusEditionId: null,
+        focusStatus: g.status,
       });
     }
   }
@@ -2720,7 +2782,8 @@ function renderGamesGrid() {
     const cov = covSrc
       ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
-    const stLabel = state.presets.status_labels[g.status] || g.status;
+    const cardStatus = item.focusStatus || g.status;
+    const stLabel = state.presets.status_labels[cardStatus] || cardStatus;
     const isCloudNonLocal = item.members.every((m) =>
       !m.auto_capture
       && !(m.process_names && m.process_names.length)
@@ -2738,13 +2801,15 @@ function renderGamesGrid() {
     const isSel = state.libMergeMode && state.libMergeSelected.has(g.id);
     const cardClick = state.libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
 
+    const activeP = item.focusPlatform || fPlat || "";
+    const activeS = item.focusSub || fSub || "";
     const hasCal = item.members.some((m) => m.use_platform_playtime && Number(m.platform_playtime_seconds || 0) > Number(m.recorded_seconds || 0));
     const bdSummary = item.fullBreakdown
       .map((b) => `${getPlatformMeta(b.platform, b.sub_platform).fullLabel} ${fmtHours(b.seconds)}h${b.source ? `(${b.source})` : ""}`)
       .join(" · ");
     let timeTitle = "";
-    if (fPlat) {
-      const pm = getPlatformMeta(fPlat, fSub);
+    if (activeP) {
+      const pm = getPlatformMeta(activeP, activeS);
       timeTitle = item.fullBreakdown.length > 1
         ? `${pm.fullLabel} 独立时长 ${fmtHours(item.displaySeconds)}h（全平台合计 ${fmtHours(item.fullTotalSeconds)}h：${bdSummary}）`
         : `${pm.fullLabel} 时长 ${fmtHours(item.displaySeconds)}h${g.playtime_source ? `（${g.playtime_source}）` : ""}`;
@@ -2757,8 +2822,8 @@ function renderGamesGrid() {
     }
 
     const platStripHtml = renderPlatformStripHtml(
-      fPlat ? item.fullBreakdown : item.groupBreakdown,
-      { activePlatform: fPlat, activeSub: fSub }
+      activeP ? item.fullBreakdown : item.groupBreakdown,
+      { activePlatform: activeP, activeSub: activeS }
     );
     const bestAch = item.members.reduce(
       (best, m) => (Number(m.achievements_total || 0) > Number(best.t || 0)
@@ -2768,11 +2833,13 @@ function renderGamesGrid() {
     );
     const bestYear = g.release_year || (item.members.find((m) => m.release_year) || {}).release_year || "";
     const extraMeta = [
-      g.edition_count > 1 ? `<span style="color:var(--accent);font-weight:700">🗂 ${g.edition_count}版</span>` : "",
+      (!activeP && g.edition_count > 1) ? `<span style="color:var(--accent);font-weight:700">🗂 ${g.edition_count}版</span>` : "",
+      (activeP && !fPlat && item.fullBreakdown.length > 1) ? `<span style="color:var(--cyan);font-weight:700">单平台展开</span>` : "",
       bestYear ? `${bestYear}` : "",
       bestAch.t ? `🏆${bestAch.u}/${bestAch.t}` : "",
       g.rating ? `★${g.rating}` : "",
     ].filter(Boolean).join(" · ");
+    const trackCall = item.focusEditionId ? `startManualTrack(${g.id}, ${item.focusEditionId})` : `startManualTrack(${g.id})`;
 
     return `
       <div class="game-card ${isSel ? "merge-selected" : ""}" data-gid="${g.id}" onclick="${cardClick}">
@@ -2782,7 +2849,7 @@ function renderGamesGrid() {
             <div class="gc-check-overlay" onclick="event.stopPropagation()">
               <input type="checkbox" class="merge-chk" ${isSel ? "checked" : ""} onchange="toggleLibMergeSelect(${g.id})" />
             </div>
-          ` : `<span class="badge badge-tl ${g.status === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>`}
+          ` : `<span class="badge badge-tl ${cardStatus === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>`}
           <span class="badge badge-tr ${ivCls}">${esc(ivText)}</span>
         </div>
         <div class="game-card-body">
@@ -2798,7 +2865,7 @@ function renderGamesGrid() {
           ${extraMeta ? `<div class="muted game-card-extra">${extraMeta}</div>` : ""}
         </div>
         <div class="game-card-foot" onclick="event.stopPropagation()">
-          <button class="btn btn-sm btn-outline" style="flex:1" onclick="startManualTrack(${g.id})">▶ 记录</button>
+          <button class="btn btn-sm btn-outline" style="flex:1" onclick="${trackCall}">▶ 记录</button>
           <button class="btn btn-sm btn-ghost" onclick="openEditGameModal(${g.id})">编辑</button>
         </div>
       </div>
@@ -2809,7 +2876,7 @@ function renderGamesGrid() {
   renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
     filterPlatform: fPlat,
     filterSubPlatform: fSub,
-    mergedGroupsCount,
+    multiPlatCount,
   });
 }
 
