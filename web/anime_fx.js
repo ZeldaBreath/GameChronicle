@@ -668,18 +668,23 @@
       window.playAnimeSfx("gacha_ssr");
       _fireConfetti(count > 1 ? 85 : 55);
 
-      stage.innerHTML = `<div class="gacha-results-grid">${picks.map((g, idx) => {
+      stage.innerHTML = `<div class="gacha-results-grid${picks.length === 1 ? " is-single" : ""}">${picks.map((g, idx) => {
         const isSsr = idx === 0 || Number(g.rating || 0) >= 8.5 || Number(g.total_seconds || 0) > 36000;
         const rarity = isSsr ? "SSR" : (idx === 1 ? "SR" : "R");
         const rCls = rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : "");
         const tagCls = rarity === "SSR" ? "" : (rarity === "SR" ? "sr" : "r");
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
-        const covHtml = cov ? `<img src="${cov}" alt="" />` : `<span>${_esc((g.name || "?").slice(0, 2))}</span>`;
+        const covHtml = cov
+          ? `<div class="gacha-cov-bg" style="background-image:url('${cov}')"></div><img class="gacha-cov-img" src="${cov}" alt="" />`
+          : `<span>${_esc((g.name || "?").slice(0, 2))}</span>`;
         const platHtml = typeof window.renderPlatformBadgeHtml === "function"
           ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
           : `<span class="badge">${_esc(g.platform)}</span>`;
         const quotes = isSsr ? GACHA_QUOTES_SSR : GACHA_QUOTES_SR;
         const quote = quotes[(g.id + idx) % quotes.length];
+        const retryBtn = picks.length === 1
+          ? `<button type="button" class="btn btn-sm btn-ghost" onclick="triggerGachaPull(1)">🎲 再抽</button>`
+          : "";
         return `
           <div class="gacha-card ${rCls}" style="animation-delay:${idx * 0.11}s">
             <div class="gacha-card-cov">
@@ -696,6 +701,7 @@
               <div class="gacha-card-acts">
                 <button type="button" class="btn btn-sm btn-accent" style="flex:1" onclick="closeModal('gachaModal');startManualTrack(${g.id})">▶ 立刻开玩</button>
                 <button type="button" class="btn btn-sm btn-outline" onclick="closeModal('gachaModal');openGameDetail(${g.id})">详情</button>
+                ${retryBtn}
               </div>
             </div>
           </div>
@@ -1097,7 +1103,9 @@
               `;
             }
             const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
-            const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
+            const covHtml = cov
+              ? `<div class="gacha-cov-bg" style="background-image:url('${cov}')"></div><img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" alt="" />`
+              : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
             return `
               <div class="hof-slot filled" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情">
                 <span class="hof-slot-idx">${idx + 1}</span>
