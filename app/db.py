@@ -787,6 +787,42 @@ def add_screenshot(
     return dict(row)
 
 
+def add_screenshots_bulk(items: list[dict[str, Any]]) -> int:
+    """Insert many screenshot rows in a single SQLite transaction (orders of magnitude faster)."""
+    if not items:
+        return 0
+    default_ts = now_iso()
+    rows = [
+        (
+            it["game_id"],
+            it.get("session_id"),
+            it.get("file_path", ""),
+            it.get("captured_at") or default_ts,
+            it.get("capture_type", "folder"),
+            1 if it.get("is_highlight") else 0,
+            it.get("dhash", ""),
+            int(it.get("width") or 0),
+            int(it.get("height") or 0),
+            int(it.get("file_size") or 0),
+            it.get("caption", ""),
+            it.get("source_id"),
+            it.get("external_path", ""),
+        )
+        for it in items
+    ]
+    with get_db() as conn:
+        conn.executemany(
+            """
+            INSERT INTO screenshots (
+                game_id, session_id, file_path, captured_at, capture_type,
+                is_highlight, dhash, width, height, file_size, caption, source_id, external_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    return len(rows)
+
+
 def get_screenshot(shot_id: int) -> dict[str, Any] | None:
     with get_db() as conn:
         row = conn.execute("SELECT * FROM screenshots WHERE id = ?", (shot_id,)).fetchone()

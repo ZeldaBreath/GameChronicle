@@ -378,20 +378,56 @@ def _infer_game_name_and_appid(
     return source_label or root.name or "历史截图集", ""
 
 
-def _iter_media(root: Path, recursive: bool, include_videos: bool = True) -> tuple[list[Path], list[Path]]:
+def _norm_path_key(p: Path | str) -> str:
+    try:
+        return str(Path(p).resolve()).lower()
+    except Exception:
+        return str(p).strip().lower()
+
+
+def _is_strict_subpath(child: Path, parent: Path) -> bool:
+    try:
+        cr = child.resolve()
+        pr = parent.resolve()
+        if cr == pr:
+            return False
+        cr.relative_to(pr)
+        return True
+    except Exception:
+        return False
+
+
+def _iter_media(
+    root: Path,
+    recursive: bool,
+    include_videos: bool = True,
+    exclude_dirs: set[str] | None = None,
+) -> tuple[list[Path], list[Path]]:
     images: list[Path] = []
     videos: list[Path] = []
     if not root.exists() or not root.is_dir():
         return images, videos
+    ex_set = exclude_dirs or set()
     if recursive:
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() != "thumbnails"]
+            dp = Path(dirpath)
+            if _norm_path_key(dp) in ex_set:
+                dirnames[:] = []
+                continue
+            kept_dirs = []
+            for d in dirnames:
+                if d.startswith(".") or d.lower() == "thumbnails":
+                    continue
+                if _norm_path_key(dp / d) in ex_set:
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
             for fn in filenames:
                 suf = Path(fn).suffix.lower()
                 if suf in IMAGE_EXTS:
-                    images.append(Path(dirpath) / fn)
+                    images.append(dp / fn)
                 elif include_videos and suf in VIDEO_EXTS:
-                    videos.append(Path(dirpath) / fn)
+                    videos.append(dp / fn)
     else:
         try:
             with os.scandir(root) as it:
@@ -653,7 +689,48 @@ def scan_screenshot_source(
 
     include_videos = bool(src.get("include_videos", True))
     time_mode = str(src.get("time_mode") or "auto")
-    images, videos = _iter_media(root, recursive=bool(src.get("recursive", True)), include_videos=include_videos)
+
+    # 1. Nested/overlapping directory deduplication:
+    #    - If a more-specific child folder is already registered as its own source (e.g.
+    #      "ns游戏截图\集合啦！动物森友会" inside "ns游戏截图"), skip that subfolder here so
+    #      nothing is ever duplicated!
+    #    - Also load external_path / video_path already indexed by OTHER sources as a file-level safety net.
+    other_sources = [
+        s for s in db.list_screenshot_sources()
+        if not s.get("is_builtin") and s["id"] != source_id
+    ]
+    exclude_dirs: set[str] = set()
+    for os_item in other_sources:
+        op = Path(os_item["folder_path"])
+        if _is_strict_subpath(op, root):
+            exclude_dirs.add(_norm_path_key(op))
+
+    claimed_files: set[str] = set()
+    with db.get_db() as conn:
+        for r in conn.execute(
+            "SELECT external_path FROM screenshots WHERE external_path != '' AND (source_id IS NULL OR source_id != ?)",
+            (source_id,),
+        ).fetchall():
+            claimed_files.add(_norm_path_key(r["external_path"]))
+        for r in conn.execute(
+            "SELECT video_path FROM sessions WHERE video_path != '' AND (source_id IS NULL OR source_id != ?)",
+            (source_id,),
+        ).fetchall():
+            claimed_files.add(_norm_path_key(r["video_path"]))
+
+    images, videos = _iter_media(
+        root,
+        recursive=bool(src.get("recursive", True)),
+        include_videos=include_videos,
+        exclude_dirs=exclude_dirs,
+    )
+
+    skipped_overlap = 0
+    if claimed_files:
+        before_i, before_v = len(images), len(videos)
+        images = [p for p in images if _norm_path_key(p) not in claimed_files]
+        videos = [p for p in videos if _norm_path_key(p) not in claimed_files]
+        skipped_overlap = (before_i - len(images)) + (before_v - len(videos))
 
     # Filter out obvious non-game desktop/browser recordings when scanning Windows Game Bar Captures
     is_xbox_captures = (
@@ -690,9 +767,9 @@ def scan_screenshot_source(
         if not g:
             cover_name = ""
             if appid and steam_path:
-                cov_src = steam_import._find_steam_cover(steam_path, appid)
+                cov_src = steam_import._find_local_cover(steam_path, appid)
                 if cov_src:
-                    cover_name = steam_import.copy_steam_cover(cov_src, appid)
+                    cover_name = steam_import.copy_steam_cover(str(cov_src), appid)
             g = db.create_game(
                 {
                     "name": gname,
@@ -713,7 +790,9 @@ def scan_screenshot_source(
 
     # Group discovered images by target game_id
     per_game_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    img_weight = 40 if videos else 82
+    # Realistic time weights: ffmpeg video extraction dominates when videos exist
+    img_end_pct = 20 if videos else 90
+    img_weight = img_end_pct - 10
     n_imgs = len(images)
 
     for idx_i, fp in enumerate(images, start=1):
@@ -740,14 +819,16 @@ def scan_screenshot_source(
         )
         if n_imgs and (idx_i % 25 == 0 or idx_i == n_imgs):
             pct = 10 + int(img_weight * idx_i / n_imgs)
-            _report(pct, f"「{src['label']}」已索引截图 {idx_i}/{n_imgs}")
+            _report(pct, f"「{src['label']}」已读取截图 {idx_i}/{n_imgs}")
 
     # Rebuild indexed rows cleanly for this source
+    _report(img_end_pct + 1, f"「{src['label']}」正在写入 {len(per_game_items)} 款游戏的截图聚类...")
     db.clear_source_records(source_id)
 
     total_sessions = 0
     total_files = 0
     gap_sec = max(10, int(gap_minutes)) * 60
+    bulk_shots: list[dict[str, Any]] = []
 
     for gid, items in per_game_items.items():
         items.sort(key=lambda x: x["ts"])
@@ -809,27 +890,34 @@ def scan_screenshot_source(
 
             mark_hl = len(cl) <= 12
             for item in cl:
-                db.add_screenshot(
-                    game_id=gid,
-                    session_id=sess["id"],
-                    file_path="",
-                    capture_type="folder",
-                    is_highlight=mark_hl,
-                    width=item["width"],
-                    height=item["height"],
-                    file_size=item["file_size"],
-                    captured_at=item["ts"].strftime("%Y-%m-%d %H:%M:%S"),
-                    source_id=source_id,
-                    external_path=str(item["path"]),
+                bulk_shots.append(
+                    {
+                        "game_id": gid,
+                        "session_id": sess["id"],
+                        "file_path": "",
+                        "capture_type": "folder",
+                        "is_highlight": mark_hl,
+                        "width": item["width"],
+                        "height": item["height"],
+                        "file_size": item["file_size"],
+                        "captured_at": item["ts"].strftime("%Y-%m-%d %H:%M:%S"),
+                        "source_id": source_id,
+                        "external_path": str(item["path"]),
+                    }
                 )
                 total_files += 1
+
+    if bulk_shots:
+        db.add_screenshots_bulk(bulk_shots)
 
     # Also parse saved gameplay videos in this folder (Switch clips / Xbox Game Bar / OBS)
     matched_gids = set(per_game_items.keys())
     videos_parsed = 0
     n_vids = len(videos)
+    vid_start_pct = img_end_pct + 2
+    vid_span_pct = max(1, 99 - vid_start_pct)
     for idx_v, vp in enumerate(videos, start=1):
-        pct = 52 + int(45 * (idx_v - 1) / max(1, n_vids))
+        pct = vid_start_pct + int(vid_span_pct * (idx_v - 1) / max(1, n_vids))
         _report(pct, f"「{src['label']}」抽帧录像 {idx_v}/{n_vids}：{vp.name[:32]}")
         try:
             gid = _resolve_gid(vp)
@@ -877,7 +965,10 @@ def scan_screenshot_source(
         source_id,
         {"last_scanned_at": db.now_iso(), "file_count": total_files},
     )
-    _report(100, f"「{src['label']}」完成：{total_files} 帧 · {total_sessions} 次历程")
+    dedup_note = ""
+    if exclude_dirs or skipped_overlap:
+        dedup_note = f"（已自动去重 {len(exclude_dirs)} 个子目录 / {skipped_overlap} 个重叠文件）"
+    _report(100, f"「{src['label']}」完成：{total_files} 帧 · {total_sessions} 次历程{dedup_note}")
     return {
         "ok": True,
         "source": updated_src,
@@ -885,6 +976,8 @@ def scan_screenshot_source(
         "videos_parsed": videos_parsed,
         "sessions_created": total_sessions,
         "games_matched": len(matched_gids),
+        "excluded_subfolders": len(exclude_dirs),
+        "skipped_overlap": skipped_overlap,
     }
 
 

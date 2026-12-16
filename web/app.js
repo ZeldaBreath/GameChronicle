@@ -108,10 +108,15 @@ function renderTaskDock() {
     ? "pulse-dot active"
     : (errCnt > 0 ? "pulse-dot paused" : "pulse-dot idle");
 
-  const lead = active[0];
+  const running = tasks.filter((t) => t.status === "running");
+  const lead = running[0] || active[0];
   let titleTxt = "后台任务";
   if (active.length > 0) {
-    const pctStr = lead && !lead.indeterminate ? ` · ${lead.progress}%` : "";
+    const avgPct = running.length
+      ? Math.round(running.reduce((acc, x) => acc + (x.indeterminate ? 0 : (x.progress || 0)), 0) / running.length)
+      : (lead ? lead.progress : 0);
+    const hasDet = running.some((x) => !x.indeterminate);
+    const pctStr = hasDet ? ` · ${avgPct}%` : "";
     titleTxt = active.length === 1
       ? `进行中${pctStr} · ${lead.title}`
       : `后台任务 · ${active.length} 个进行中${pctStr}`;
