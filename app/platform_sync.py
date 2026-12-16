@@ -18,6 +18,8 @@ Online Real-Time Connectors (credentials stored strictly in local SQLite):
 from __future__ import annotations
 
 import base64
+import csv
+import io
 import json
 import os
 import re
@@ -282,6 +284,7 @@ def get_sync_sources_status() -> dict[str, Any]:
                 "path": str(GOG_GALAXY_DB_PATH),
             }
 
+    sw_cnt = sum(1 for g in db.list_games() if (g.get("platform") or "") == "Switch / NS2")
     return {
         "steam_local": steam_local_info,
         "gog_local": gog_info,
@@ -299,6 +302,11 @@ def get_sync_sources_status() -> dict[str, Any]:
         "exophase": {
             "configured": bool(str(settings.get("sync_exophase_username") or "").strip()),
             "username": str(settings.get("sync_exophase_username") or "").strip(),
+        },
+        "switch": {
+            "available": True,
+            "existing_games": sw_cnt,
+            "ai_ready": bool(str(settings.get("ai_api_key") or "").strip()),
         },
     }
 
@@ -567,23 +575,28 @@ def _collect_steam_api(
         return [], {"ok": False, "source": "Steam Web API", "message": "未配置 Steam Web API Key 或 SteamID64"}
 
     records: list[dict[str, Any]] = []
-    with _build_client(timeout=14.0) as client:
-        r = client.get(
-            "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/",
-            params={
-                "key": key,
-                "steamid": sid,
-                "include_appinfo": "1",
-                "include_played_free_games": "1",
-                "format": "json",
-            },
-        )
-        if r.status_code != 200:
-            return [], {"ok": False, "source": "Steam Web API", "message": f"HTTP {r.status_code}（请检查 API Key 与资料公开设置）"}
-        games_raw = ((r.json() or {}).get("response") or {}).get("games") or []
-        if not games_raw:
-            return [], {"ok": False, "source": "Steam Web API", "message": "返回空库（请确认 Steam 隐私设置中「游戏详情」为公开）"}
+    try:
+        with _build_client(timeout=6.0) as client:
+            r = client.get(
+                "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/",
+                params={
+                    "key": key,
+                    "steamid": sid,
+                    "include_appinfo": "1",
+                    "include_played_free_games": "1",
+                    "format": "json",
+                },
+            )
+            if r.status_code != 200:
+                return [], {"ok": False, "source": "Steam Web API", "message": f"HTTP {r.status_code}（请检查 API Key 与资料公开设置）"}
+            games_raw = ((r.json() or {}).get("response") or {}).get("games") or []
+    except Exception as exc:
+        return [], {"ok": False, "source": "Steam Web API", "message": f"网络超时或连接失败：{exc}"}
 
+    if not games_raw:
+        return [], {"ok": False, "source": "Steam Web API", "message": "返回空库（请确认 Steam 隐私设置中「游戏详情」为公开）"}
+
+    with _build_client(timeout=12.0) as client:
         for it in games_raw:
             aid = str(it.get("appid") or "")
             if not aid:
@@ -1143,43 +1156,57 @@ def run_platform_sync(
     for idx, src_key in enumerate(sources):
         base_pct = int(5 + idx * 65 / n_src)
         _rep(base_pct, f"正在读取同步源：{src_key}...")
-        if src_key == "steam_local":
-            recs, rep = _collect_steam_local()
-        elif src_key == "gog_local":
-            recs, rep = _collect_gog_local()
-        elif src_key == "steam_api":
-            recs, rep = _collect_steam_api(
-                str(settings.get("sync_steam_api_key") or ""),
-                str(settings.get("sync_steam_id") or ""),
-                matched_appids_hint=set(by_appid.keys()),
-                progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-            )
-        elif src_key == "psn":
-            recs, rep = _collect_psn(
-                str(settings.get("sync_psn_npsso") or ""),
-                progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-            )
-        elif src_key == "xbox":
-            recs, rep = _collect_xbox(
-                str(settings.get("sync_xbox_api_key") or ""),
-                progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-            )
-        elif src_key == "exophase":
-            recs, rep = _collect_exophase(
-                str(settings.get("sync_exophase_username") or ""),
-                progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-            )
-        else:
-            continue
+        try:
+            if src_key == "steam_local":
+                recs, rep = _collect_steam_local()
+            elif src_key == "gog_local":
+                recs, rep = _collect_gog_local()
+            elif src_key == "steam_api":
+                recs, rep = _collect_steam_api(
+                    str(settings.get("sync_steam_api_key") or ""),
+                    str(settings.get("sync_steam_id") or ""),
+                    matched_appids_hint=set(by_appid.keys()),
+                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                )
+            elif src_key == "psn":
+                recs, rep = _collect_psn(
+                    str(settings.get("sync_psn_npsso") or ""),
+                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                )
+            elif src_key == "xbox":
+                recs, rep = _collect_xbox(
+                    str(settings.get("sync_xbox_api_key") or ""),
+                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                )
+            elif src_key == "exophase":
+                recs, rep = _collect_exophase(
+                    str(settings.get("sync_exophase_username") or ""),
+                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                )
+            else:
+                continue
+        except Exception as exc:
+            recs, rep = [], {"ok": False, "source": src_key, "message": f"读取异常：{exc}"}
         all_records.extend(recs)
         source_reports.append(rep)
 
     _rep(72, f"已收集 {len(all_records)} 条平台记录，正在合并匹配并校准游戏库...")
 
+    # Cross-fill unnamed Steam AppIDs (uninstalled localconfig.vdf entries) using GOG Galaxy / Steam API / Exophase names
+    steam_names_lookup: dict[str, str] = {}
+    for r in all_records:
+        aid_l = str(r.get("steam_appid") or "").strip()
+        nm_l = str(r.get("name") or "").strip()
+        if aid_l and nm_l and not nm_l.startswith("Steam App "):
+            steam_names_lookup.setdefault(aid_l, nm_l)
+
     # Merge multi-source records per (game + platform_family) so Steam & PlayStation editions of the same title stay distinct
     merged_map: dict[str, dict[str, Any]] = {}
-    for rec in all_records:
+    for raw_rec in all_records:
+        rec = dict(raw_rec)
         aid = str(rec.get("steam_appid") or "").strip()
+        if aid and not rec.get("name") and aid in steam_names_lookup:
+            rec["name"] = steam_names_lookup[aid]
         ck = _canon_key(rec.get("name") or "")
         ext = str(rec.get("external_id") or "").strip().lower()
         pfam = _platform_family(rec.get("platform") or "")
@@ -1362,4 +1389,580 @@ def run_platform_sync(
         "games_imported": games_imported,
         "source_reports": source_reports,
         "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated} / 元数据 {metadata_updated}{imp_txt}）",
+    }
+
+
+def _get_installed_steam_appids() -> set[str]:
+    out: set[str] = set()
+    sp = steam_import.find_steam_path()
+    if not sp:
+        return out
+    for lib in steam_import.get_steam_library_folders(sp):
+        sapps = lib / "steamapps"
+        if not sapps.exists():
+            continue
+        for acf in sapps.glob("appmanifest_*.acf"):
+            m = re.match(r"appmanifest_(\d+)\.acf$", acf.name, re.I)
+            if m:
+                out.add(m.group(1))
+    return out
+
+
+def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]:
+    """Collect & return ALL games across connected platforms — including games NOT installed on this PC.
+
+    Cross-fills unnamed Steam localconfig AppIDs using GOG Galaxy 2.0's local DB so uninstalled
+    Steam / PlayStation / Epic / GOG / Xbox / Ubisoft / EA games display with full titles & stats.
+    """
+    settings = db.get_all_settings()
+    if not sources:
+        sources = []
+        if _find_steam_localconfigs():
+            sources.append("steam_local")
+        if GOG_GALAXY_DB_PATH.exists():
+            sources.append("gog_local")
+        if settings.get("sync_steam_api_key"):
+            sources.append("steam_api")
+        if settings.get("sync_psn_npsso"):
+            sources.append("psn")
+        if settings.get("sync_xbox_api_key"):
+            sources.append("xbox")
+        if settings.get("sync_exophase_username"):
+            sources.append("exophase")
+
+    existing_games = db.list_games()
+    installed_steam_ids = _get_installed_steam_appids()
+    by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
+    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
+    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    for g in existing_games:
+        ck_g = _canon_key(g["name"])
+        if ck_g:
+            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
+            by_canon_all.setdefault(ck_g, []).append(g)
+
+    all_records: list[dict[str, Any]] = []
+    source_reports: list[dict[str, Any]] = []
+    for src_key in sources:
+        try:
+            if src_key == "steam_local":
+                recs, rep = _collect_steam_local()
+            elif src_key == "gog_local":
+                recs, rep = _collect_gog_local()
+            elif src_key == "steam_api":
+                recs, rep = _collect_steam_api(
+                    str(settings.get("sync_steam_api_key") or ""),
+                    str(settings.get("sync_steam_id") or ""),
+                    matched_appids_hint=set(),
+                )
+            elif src_key == "psn":
+                recs, rep = _collect_psn(str(settings.get("sync_psn_npsso") or ""))
+            elif src_key == "xbox":
+                recs, rep = _collect_xbox(str(settings.get("sync_xbox_api_key") or ""))
+            elif src_key == "exophase":
+                recs, rep = _collect_exophase(str(settings.get("sync_exophase_username") or ""))
+            else:
+                continue
+        except Exception as exc:
+            recs, rep = [], {"ok": False, "source": src_key, "message": f"读取异常：{exc}"}
+        all_records.extend(recs)
+        source_reports.append(rep)
+
+    # Cross-fill unnamed Steam AppIDs from GOG Galaxy / Steam API records
+    steam_names_lookup: dict[str, str] = {}
+    for r in all_records:
+        aid = str(r.get("steam_appid") or "").strip()
+        nm = str(r.get("name") or "").strip()
+        if aid and nm and not nm.startswith("Steam App "):
+            steam_names_lookup.setdefault(aid, nm)
+
+    merged_map: dict[str, dict[str, Any]] = {}
+    for raw_rec in all_records:
+        rec = dict(raw_rec)
+        aid = str(rec.get("steam_appid") or "").strip()
+        if aid and not rec.get("name") and aid in steam_names_lookup:
+            rec["name"] = steam_names_lookup[aid]
+        nm = str(rec.get("name") or "").strip()
+        if not nm or nm.startswith("Steam App "):
+            continue
+        if is_non_game_or_launcher(name=nm, steam_appid=aid):
+            continue
+        ck = _canon_key(nm)
+        ext = str(rec.get("external_id") or "").strip().lower()
+        pfam = _platform_family(rec.get("platform") or "")
+        key = f"steam:{aid}" if aid else (f"name:{ck}:{pfam}" if ck else f"ext:{ext}")
+        if not key or key.endswith(":"):
+            continue
+
+        prev = merged_map.get(key)
+        if prev is None:
+            merged_map[key] = rec
+            continue
+
+        r_pt = int(rec.get("playtime_seconds") or 0)
+        p_pt = int(prev.get("playtime_seconds") or 0)
+        if r_pt > 0 and (p_pt == 0 or rec["source_rank"] > prev["source_rank"] or (rec["source_rank"] == prev["source_rank"] and r_pt > p_pt)):
+            prev["playtime_seconds"] = r_pt
+            prev["playtime_source"] = rec["playtime_source"]
+            prev["source_rank"] = rec["source_rank"]
+        if not prev["steam_appid"] and aid:
+            prev["steam_appid"] = aid
+        if not prev["external_id"] and rec["external_id"]:
+            prev["external_id"] = rec["external_id"]
+        if (rec.get("last_played") or "") > (prev.get("last_played") or ""):
+            prev["last_played"] = rec["last_played"]
+        prev["achievements_unlocked"] = max(int(prev.get("achievements_unlocked") or 0), int(rec.get("achievements_unlocked") or 0))
+        prev["achievements_total"] = max(int(prev.get("achievements_total") or 0), int(rec.get("achievements_total") or 0))
+        prev["rare_achievements"] = max(int(prev.get("rare_achievements") or 0), int(rec.get("rare_achievements") or 0))
+        prev["is_platinum"] = bool(prev.get("is_platinum") or rec.get("is_platinum"))
+        if not prev.get("release_year") and rec.get("release_year"):
+            prev["release_year"] = rec["release_year"]
+        if not prev.get("genres") and rec.get("genres"):
+            prev["genres"] = rec["genres"]
+        if not prev.get("cover_url") and rec.get("cover_url"):
+            prev["cover_url"] = rec["cover_url"]
+
+    items: list[dict[str, Any]] = []
+    plat_counts: dict[str, int] = {}
+    not_local_count = 0
+    for key, rec in merged_map.items():
+        aid = str(rec.get("steam_appid") or "").strip()
+        ext = str(rec.get("external_id") or "").strip().lower()
+        ck = _canon_key(rec.get("name") or "")
+        pfam = _platform_family(rec.get("platform") or "")
+        matched = (
+            (by_appid.get(aid) if aid else None)
+            or (by_ext.get(ext) if ext else None)
+            or (by_canon_plat.get((ck, pfam)) if ck else None)
+        )
+        if not matched and ck:
+            cands = by_canon_all.get(ck) or []
+            if len(cands) == 1:
+                matched = cands[0]
+
+        is_local = False
+        if aid and aid in installed_steam_ids:
+            is_local = True
+        elif matched and (matched.get("process_names") or matched.get("editions")):
+            is_local = True
+
+        in_lib = matched is not None
+        if not is_local:
+            not_local_count += 1
+        plat = rec.get("platform") or "Windows"
+        plat_counts[plat] = plat_counts.get(plat, 0) + 1
+
+        items.append(
+            {
+                "key": key,
+                "name": rec["name"],
+                "platform": plat,
+                "steam_appid": aid,
+                "external_id": rec.get("external_id") or "",
+                "playtime_seconds": int(rec.get("playtime_seconds") or 0),
+                "playtime_source": rec.get("playtime_source") or "",
+                "last_played": rec.get("last_played") or "",
+                "achievements_unlocked": int(rec.get("achievements_unlocked") or 0),
+                "achievements_total": int(rec.get("achievements_total") or 0),
+                "rare_achievements": int(rec.get("rare_achievements") or 0),
+                "is_platinum": bool(rec.get("is_platinum")),
+                "release_year": rec.get("release_year"),
+                "genres": rec.get("genres") or [],
+                "cover_url": rec.get("cover_url") or "",
+                "in_library": in_lib,
+                "matched_game_id": matched["id"] if matched else None,
+                "installed_locally": is_local,
+            }
+        )
+
+    items.sort(
+        key=lambda x: (
+            -(x["playtime_seconds"]),
+            0 if not x["in_library"] else 1,
+            x["name"].lower(),
+        )
+    )
+    plat_order = ["Steam", "PlayStation", "Switch / NS2", "Xbox / XGP", "Epic Games", "GOG", "Ubisoft", "EA App", "Windows"]
+    ordered_plats = [{"platform": p, "count": plat_counts[p]} for p in plat_order if p in plat_counts]
+    for p, cnt in sorted(plat_counts.items()):
+        if p not in plat_order:
+            ordered_plats.append({"platform": p, "count": cnt})
+
+    return {
+        "ok": True,
+        "total": len(items),
+        "not_local_count": not_local_count,
+        "not_in_library_count": sum(1 for x in items if not x["in_library"]),
+        "platforms": ordered_plats,
+        "source_reports": source_reports,
+        "items": items,
+    }
+
+
+def import_platform_catalog_items(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Import or calibrate user-selected games from the cloud/non-local platform catalog into the library."""
+    existing_games = db.list_games()
+    by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
+    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
+    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    for g in existing_games:
+        ck_g = _canon_key(g["name"])
+        if ck_g:
+            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
+
+    now_ts = db.now_iso()
+    created_count = 0
+    updated_count = 0
+    imported_ids: list[int] = []
+
+    for rec in items:
+        nm = str(rec.get("name") or "").strip()
+        if not nm:
+            continue
+        aid = str(rec.get("steam_appid") or "").strip()
+        if is_non_game_or_launcher(name=nm, steam_appid=aid):
+            continue
+        plat = str(rec.get("platform") or "Windows").strip()
+        ext = str(rec.get("external_id") or "").strip()
+        ck = _canon_key(nm)
+        pfam = _platform_family(plat)
+
+        pt_sec = max(0, int(rec.get("playtime_seconds") or 0))
+        ach_u = max(0, int(rec.get("achievements_unlocked") or 0))
+        ach_t = max(0, int(rec.get("achievements_total") or 0))
+        ach_r = max(0, int(rec.get("rare_achievements") or 0))
+        is_plat = bool(rec.get("is_platinum"))
+        lp = str(rec.get("last_played") or "")
+        src_lbl = str(rec.get("playtime_source") or f"{plat} 云端库")
+        rel_yr = rec.get("release_year")
+        genres = rec.get("genres") if isinstance(rec.get("genres"), list) else []
+
+        target = (
+            (by_appid.get(aid) if aid else None)
+            or (by_ext.get(ext.lower()) if ext else None)
+            or (by_canon_plat.get((ck, pfam)) if ck else None)
+        )
+        if target:
+            patch: dict[str, Any] = {}
+            if pt_sec > int(target.get("platform_playtime_seconds") or 0) and target.get("playtime_source") != "手动校准":
+                patch["platform_playtime_seconds"] = pt_sec
+                patch["playtime_source"] = src_lbl
+                patch["playtime_synced_at"] = now_ts
+            if lp and lp > str(target.get("platform_last_played") or ""):
+                patch["platform_last_played"] = lp
+            if ach_u > int(target.get("achievements_unlocked") or 0) or ach_t > int(target.get("achievements_total") or 0):
+                patch["achievements_unlocked"] = max(ach_u, int(target.get("achievements_unlocked") or 0))
+                patch["achievements_total"] = max(ach_t, int(target.get("achievements_total") or 0))
+                patch["rare_achievements"] = max(ach_r, int(target.get("rare_achievements") or 0))
+            if (is_plat or (ach_t >= 3 and ach_u >= ach_t)) and target.get("status") != "perfect":
+                patch["status"] = "perfect"
+            if rel_yr and not target.get("release_year"):
+                patch["release_year"] = int(rel_yr)
+            if genres and not (target.get("genres") or []):
+                patch["genres"] = genres
+            if aid and not target.get("steam_appid"):
+                patch["steam_appid"] = aid
+            if patch:
+                db.update_game(target["id"], patch)
+                updated_count += 1
+            imported_ids.append(int(target["id"]))
+        else:
+            status = (
+                "perfect"
+                if (is_plat or (ach_t >= 3 and ach_u >= ach_t))
+                else ("playing" if pt_sec > 0 else "wishlist")
+            )
+            created, is_new = db.find_or_create_game(
+                {
+                    "name": nm,
+                    "platform": plat,
+                    "genres": genres,
+                    "release_year": int(rel_yr) if rel_yr else None,
+                    "status": status,
+                    "auto_capture": False,
+                    "steam_appid": aid,
+                    "external_id": ext,
+                    "achievements_unlocked": ach_u,
+                    "achievements_total": ach_t,
+                    "rare_achievements": ach_r,
+                    "notes": f"云端 / 非本机平台同步（{src_lbl}）",
+                }
+            )
+            db.update_game(
+                created["id"],
+                {
+                    "platform_playtime_seconds": pt_sec,
+                    "playtime_source": src_lbl,
+                    "playtime_synced_at": now_ts,
+                    "platform_last_played": lp,
+                },
+            )
+            if is_new:
+                created_count += 1
+            else:
+                updated_count += 1
+            imported_ids.append(int(created["id"]))
+            if aid:
+                by_appid[aid] = created
+            if ext:
+                by_ext[ext.lower()] = created
+            if ck:
+                by_canon_plat[(ck, pfam)] = created
+
+    return {
+        "ok": True,
+        "created": created_count,
+        "updated": updated_count,
+        "game_ids": imported_ids,
+    }
+
+
+# --- Nintendo Switch / NS2 Playtime Import (AI Screenshot OCR + NX-Activity-Log JSON / CSV) ---
+
+def _match_switch_records_against_db(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    existing = db.list_games()
+    by_canon: dict[str, dict[str, Any]] = {}
+    for g in existing:
+        ck = _canon_key(g["name"])
+        if ck:
+            # Prefer existing Switch / NS2 row if multiple platforms share a name
+            if ck not in by_canon or (g.get("platform") or "") == "Switch / NS2":
+                by_canon[ck] = g
+
+    dedup: dict[str, dict[str, Any]] = {}
+    for it in raw_items:
+        nm = str(it.get("name") or "").strip()
+        if not nm or len(nm) < 2:
+            continue
+        try:
+            hrs = max(0.0, round(float(it.get("hours") or 0.0), 1))
+        except Exception:
+            hrs = 0.0
+        ck = _canon_key(nm) or nm.lower()
+        prev = dedup.get(ck)
+        if prev:
+            if hrs > prev["hours"]:
+                prev["hours"] = hrs
+            if not prev.get("note") and it.get("note"):
+                prev["note"] = str(it["note"])
+            continue
+        matched = by_canon.get(ck)
+        dedup[ck] = {
+            "name": nm,
+            "hours": hrs,
+            "note": str(it.get("note") or "").strip(),
+            "in_library": matched is not None,
+            "matched_game_id": matched["id"] if matched else None,
+            "matched_game_name": matched["name"] if matched else "",
+            "existing_hours": round((matched.get("total_seconds") or 0) / 3600.0, 1) if matched else 0.0,
+        }
+
+    out = list(dedup.values())
+    out.sort(key=lambda x: (-x["hours"], x["name"]))
+    return out
+
+
+def parse_switch_playtime_screenshots(image_items: list[tuple[str, bytes]]) -> dict[str, Any]:
+    """Use the configured multimodal Vision AI to extract game titles & playtime hours from Switch / NS2 screenshots."""
+    if not image_items:
+        raise ValueError("请先上传至少 1 张 Switch / NS2 游玩记录截图")
+    from app import ai_service
+
+    settings = db.get_all_settings()
+    cfg = ai_service._resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        raise RuntimeError("请先在「设置与 AI」中配置 AI API Key，即可自动识别 Switch 游玩记录截图")
+
+    prompt_parts: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                "你是任天堂 Switch / Switch 2 游戏记录识别助手。\n"
+                "下面上传了玩家手机或主机拍摄/截取的 Switch「用户主页 → 游玩记录」、「Nintendo Switch App」、「任天堂家长控制 App」或「任天堂年度回顾」画面。\n"
+                "请逐条准确识别截图中出现的每一款游戏名称与游玩时长：\n"
+                "- 将「游玩 145 小时以上」「Played for 60 hours or more」「120時間以上」统一换算为数字小时（如 145、60、120）；\n"
+                "- 若显示「初次游玩于 X 天前」「游玩了一会儿」「A little while」等无具体小时数，hours 填 0.5 并在 note 保留原文；\n"
+                "- 忽略系统按钮、用户名、日期标题，仅输出真实游戏条目，相同游戏在多张截图中重复出现时自动合并保留最大时长。\n"
+                "返回严格 JSON：\n"
+                '{"items": [{"name": "塞尔达传说：王国之泪", "hours": 145.0, "note": "游玩 145 小时以上"}]}'
+            ),
+        }
+    ]
+    used_imgs = 0
+    for fname, raw_bytes in image_items[:10]:
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=88)
+                prompt_parts.append({"type": "text", "text": f"截图：{fname}"})
+                prompt_parts.append({"type": "image", "bytes": buf.getvalue(), "mime": "image/jpeg"})
+                used_imgs += 1
+        except Exception:
+            continue
+    if used_imgs == 0:
+        raise ValueError("未能读取上传的图片，请确认格式为 PNG / JPG / WebP")
+
+    res = ai_service._call_llm(cfg, prompt_parts, expect_json=True, temperature=0.1)
+    parsed = ai_service._extract_json(res.get("text") or "") or {}
+    raw_list = parsed.get("items") if isinstance(parsed, dict) else None
+    if not isinstance(raw_list, list):
+        raise RuntimeError("未能从截图中识别出 Switch 游戏时长列表，请确认截图包含游戏名称与游玩时间")
+
+    items = _match_switch_records_against_db(raw_list)
+    return {
+        "ok": True,
+        "images_analyzed": used_imgs,
+        "count": len(items),
+        "items": items,
+    }
+
+
+def parse_switch_playtime_file(filename: str, content: bytes) -> dict[str, Any]:
+    """Parse NX-Activity-Log JSON, generic JSON, or CSV/TSV exports containing Switch game names & playtime."""
+    text = ""
+    for enc in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
+        try:
+            text = content.decode(enc)
+            break
+        except Exception:
+            continue
+    if not text.strip():
+        raise ValueError("文件内容为空")
+
+    raw_items: list[dict[str, Any]] = []
+    fn_l = (filename or "").lower()
+    if fn_l.endswith(".json") or text.lstrip().startswith(("{", "[")):
+        data = json.loads(text)
+        # Support NX-Activity-Log structure (`{"exportString": ..., "users": [{"titles": [...]}]}` or list of titles)
+        rows: list[Any] = []
+        if isinstance(data, list):
+            rows = data
+        elif isinstance(data, dict):
+            if isinstance(data.get("users"), list):
+                for u in data["users"]:
+                    if isinstance(u, dict) and isinstance(u.get("titles"), list):
+                        rows.extend(u["titles"])
+            for k in ("titles", "games", "items", "records", "data"):
+                if isinstance(data.get(k), list):
+                    rows.extend(data[k])
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            nm = str(row.get("name") or row.get("title") or row.get("game") or row.get("游戏名") or "").strip()
+            if not nm:
+                continue
+            hrs = 0.0
+            if row.get("hours") is not None or row.get("playtime_hours") is not None or row.get("时长") is not None:
+                val = row.get("hours") if row.get("hours") is not None else (row.get("playtime_hours") if row.get("playtime_hours") is not None else row.get("时长"))
+                try:
+                    hrs = float(re.sub(r"[^\d.]", "", str(val)) or 0)
+                except Exception:
+                    hrs = 0.0
+            elif row.get("playtime_minutes") is not None or row.get("minutes") is not None:
+                val = row.get("playtime_minutes") if row.get("playtime_minutes") is not None else row.get("minutes")
+                hrs = float(val or 0) / 60.0
+            elif row.get("playtime_seconds") is not None or row.get("playtime") is not None or row.get("summary") is not None:
+                # NX-Activity-Log stores `summary.playtime` in seconds
+                if isinstance(row.get("summary"), dict) and row["summary"].get("playtime") is not None:
+                    hrs = float(row["summary"]["playtime"] or 0) / 3600.0
+                else:
+                    raw_p = float(row.get("playtime_seconds") or row.get("playtime") or 0)
+                    hrs = raw_p / 3600.0 if raw_p > 500 else raw_p / 60.0
+            raw_items.append({"name": nm, "hours": hrs, "note": f"来自文件 {Path(filename).name}"})
+    else:
+        # CSV / TSV
+        delim = "\t" if "\t" in text.splitlines()[0] else ","
+        reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+        for row in reader:
+            if not isinstance(row, dict):
+                continue
+            nm = ""
+            hrs = 0.0
+            for k, v in row.items():
+                kl = (k or "").strip().lower()
+                vs = (v or "").strip()
+                if not vs:
+                    continue
+                if kl in ("name", "title", "game", "游戏", "游戏名", "名称") and not nm:
+                    nm = vs
+                elif any(x in kl for x in ("hour", "小时", "时长", "time", "minute", "分钟")):
+                    num_s = re.sub(r"[^\d.]", "", vs)
+                    if num_s:
+                        val = float(num_s)
+                        hrs = val / 60.0 if ("minute" in kl or "分钟" in kl) else val
+            if nm:
+                raw_items.append({"name": nm, "hours": hrs, "note": f"来自表格 {Path(filename).name}"})
+
+    if not raw_items:
+        raise ValueError("未在文件中识别出有效游戏记录（支持 NX-Activity-Log JSON 或含「游戏名/时长」列的 CSV）")
+    items = _match_switch_records_against_db(raw_items)
+    return {"ok": True, "count": len(items), "items": items}
+
+
+def apply_switch_playtime_records(items: list[dict[str, Any]], import_missing: bool = True) -> dict[str, Any]:
+    """Apply parsed Switch / NS2 playtime records: calibrate existing games & optionally import non-local Switch games."""
+    now_ts = db.now_iso()
+    existing = db.list_games()
+    by_id = {int(g["id"]): g for g in existing}
+    by_canon: dict[str, dict[str, Any]] = {}
+    for g in existing:
+        ck = _canon_key(g["name"])
+        if ck and (ck not in by_canon or (g.get("platform") or "") == "Switch / NS2"):
+            by_canon[ck] = g
+
+    updated = 0
+    created = 0
+    for it in items:
+        nm = str(it.get("name") or "").strip()
+        if not nm:
+            continue
+        try:
+            pt_sec = max(0, int(round(float(it.get("hours") or 0.0) * 3600)))
+        except Exception:
+            pt_sec = 0
+        mid = it.get("matched_game_id")
+        target = by_id.get(int(mid)) if mid else by_canon.get(_canon_key(nm))
+        if target:
+            patch: dict[str, Any] = {
+                "platform_playtime_seconds": pt_sec,
+                "playtime_source": "Switch / NS 记录",
+                "playtime_synced_at": now_ts,
+            }
+            if pt_sec > 0 and target.get("status") == "wishlist":
+                patch["status"] = "playing"
+            db.update_game(target["id"], patch)
+            updated += 1
+        elif import_missing:
+            g_obj, is_new = db.find_or_create_game(
+                {
+                    "name": nm,
+                    "platform": "Switch / NS2",
+                    "status": "playing" if pt_sec > 0 else "wishlist",
+                    "auto_capture": False,
+                    "notes": f"由 Switch / NS2 游玩记录导入{('（' + str(it.get('note')) + '）') if it.get('note') else ''}",
+                }
+            )
+            db.update_game(
+                g_obj["id"],
+                {
+                    "platform_playtime_seconds": pt_sec,
+                    "playtime_source": "Switch / NS 记录",
+                    "playtime_synced_at": now_ts,
+                },
+            )
+            if is_new:
+                created += 1
+            else:
+                updated += 1
+
+    return {
+        "ok": True,
+        "updated": updated,
+        "created": created,
+        "summary_text": f"Switch / NS2 导入完成：校准 {updated} 款 · 新入库 {created} 款",
     }

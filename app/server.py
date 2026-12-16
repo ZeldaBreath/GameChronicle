@@ -123,6 +123,19 @@ class PlatformSyncReq(BaseModel):
     enrich_steam_meta: bool = True
 
 
+class PlatformCatalogReq(BaseModel):
+    sources: list[str] = Field(default_factory=list)
+
+
+class PlatformCatalogImportReq(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SwitchImportApplyReq(BaseModel):
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    import_missing: bool = True
+
+
 class OnlineCoverReq(BaseModel):
     url: str
     as_manual: bool = True
@@ -354,6 +367,61 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
         min_import_hours=body.min_import_hours,
         enrich_steam_meta=body.enrich_steam_meta,
     )
+
+
+@app.post("/api/sync/catalog")
+def api_sync_catalog(body: PlatformCatalogReq) -> dict[str, Any]:
+    """List ALL games across configured/local stats platforms (including non-local / uninstalled / console games)."""
+    try:
+        return platform_sync.preview_platform_catalog(sources=body.sources or None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sync/catalog/import")
+def api_sync_catalog_import(body: PlatformCatalogImportReq) -> dict[str, Any]:
+    if not body.items:
+        raise HTTPException(status_code=400, detail="请至少选择一款要入库的平台游戏")
+    try:
+        return platform_sync.import_platform_catalog_items(body.items)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sync/switch/parse-screenshots")
+async def api_sync_switch_parse_screenshots(files: list[UploadFile] = File(...)) -> dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="请至少上传 1 张 Switch / NS2 游玩记录截图")
+    imgs: list[tuple[str, bytes]] = []
+    for f in files[:10]:
+        raw = await f.read()
+        if raw:
+            imgs.append((f.filename or "switch.jpg", raw))
+    try:
+        return platform_sync.parse_switch_playtime_screenshots(imgs)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sync/switch/parse-file")
+async def api_sync_switch_parse_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    try:
+        return platform_sync.parse_switch_playtime_file(file.filename or "switch.json", raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sync/switch/import")
+def api_sync_switch_import(body: SwitchImportApplyReq) -> dict[str, Any]:
+    if not body.items:
+        raise HTTPException(status_code=400, detail="请至少保留一条 Switch / NS2 游玩记录")
+    try:
+        return platform_sync.apply_switch_playtime_records(body.items, import_missing=body.import_missing)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/tracker/toggle")

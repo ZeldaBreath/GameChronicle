@@ -60,6 +60,11 @@ const state = {
   hubComposerCollapsed: false,
   reviewExpandedMap: {},
   reviewSelectedIds: new Set(),
+  platformCatalog: null,
+  pcFilterPlatform: "",
+  pcPage: 1,
+  pcSelectedKeys: new Set(),
+  switchImportItems: [],
   themeDraft: {
     ui_theme: "emerald-dark",
     ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
@@ -2078,10 +2083,18 @@ function renderGamesGrid() {
       ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
     const stLabel = state.presets.status_labels[g.status] || g.status;
-    const ivText = !g.auto_capture
-      ? "关闭截屏"
-      : (g.capture_interval ? `${g.capture_interval}s/帧` : `默认${defIv}s`);
-    const ivCls = !g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green");
+    const isCloudNonLocal = !g.auto_capture
+      && !(g.process_names && g.process_names.length)
+      && !(g.editions && g.editions.length)
+      && (Boolean(g.playtime_source) || (g.notes || "").includes("云端") || ["PlayStation", "Switch / NS2"].includes(g.platform));
+    const ivText = isCloudNonLocal
+      ? "☁ 非本机"
+      : (!g.auto_capture
+        ? "关闭截屏"
+        : (g.capture_interval ? `${g.capture_interval}s/帧` : `默认${defIv}s`));
+    const ivCls = isCloudNonLocal
+      ? "badge-cyan"
+      : (!g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green"));
     const isSel = state.libMergeMode && state.libMergeSelected.has(g.id);
     const cardClick = state.libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
     const hasCal = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
@@ -3611,6 +3624,10 @@ function bindEvents() {
           desc: "填 Exophase 公开用户名即可同步其聚合的 PSN/Xbox/Steam/Switch/Epic 记录",
         },
       ];
+      const sw = st.switch || {};
+      const swBadge = sw.existing_games
+        ? `📸 截图 AI 识别 / 文件导入 · 库内已有 ${sw.existing_games} 款`
+        : "📸 截图 AI 识别 / 文件导入";
       $("#psSourceList").innerHTML = rows.map((r) => `
         <label class="steam-row" style="align-items:flex-start;cursor:pointer">
           <input type="checkbox" class="ps-src-chk" value="${r.key}" ${r.checked ? "checked" : ""} style="margin-top:4px" />
@@ -3622,7 +3639,26 @@ function bindEvents() {
             <div class="muted" style="margin-top:2px">${esc(r.desc)}</div>
           </div>
         </label>
-      `).join("");
+      `).join("") + `
+        <div class="steam-row sw-card-box" style="align-items:flex-start">
+          <span style="font-size:16px;line-height:1.2;margin-top:2px">🎮</span>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>Nintendo Switch / NS2（实机游玩记录导入）</strong>
+              <span class="badge badge-cyan">${esc(swBadge)}</span>
+            </div>
+            <div class="muted" style="margin-top:3px">
+              任天堂未开放公开时长 API：可直接上传 Switch 主页 / Switch App / 家长控制 / 年度回顾截图由 AI 自动识别时长，或导入 NX-Activity-Log JSON / CSV（也可通过上方 Exophase 联动）。
+            </div>
+            <div class="row-inline" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-accent" id="btnSwPickShots">📸 上传游玩记录截图 (AI 识别)</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btnSwPickFile">📄 导入 JSON / CSV 文件</button>
+            </div>
+          </div>
+        </div>
+      `;
+      if ($("#btnSwPickShots")) $("#btnSwPickShots").addEventListener("click", () => $("#swShotsInput").click());
+      if ($("#btnSwPickFile")) $("#btnSwPickFile").addEventListener("click", () => $("#swFileInput").click());
     } catch (e) {
       $("#psSourceList").innerHTML = `<div class="muted">检测失败：${esc(e.message)}</div>`;
     }
@@ -3633,6 +3669,384 @@ function bindEvents() {
   $("#psExistingOnly").addEventListener("change", () => {
     $("#psImportThresholdRow").style.display = $("#psExistingOnly").checked ? "none" : "flex";
   });
+
+  // Nintendo Switch / NS2 Screenshot AI OCR & File Import
+  function renderSwitchImportModal(summaryText) {
+    const items = state.switchImportItems || [];
+    if ($("#swImportSummary")) $("#swImportSummary").textContent = summaryText || `共识别出 ${items.length} 条 Switch / NS2 游玩记录`;
+    const box = $("#swImportList");
+    if (!items.length) {
+      box.innerHTML = `<div class="empty-state">未识别到有效的游戏记录</div>`;
+      if ($("#btnSwConfirmImport")) {
+        $("#btnSwConfirmImport").disabled = true;
+        $("#btnSwConfirmImport").textContent = "✦ 确认校准并导入 (0)";
+      }
+      return;
+    }
+    box.innerHTML = items.map((it, idx) => {
+      const badge = it.in_library
+        ? `<span class="badge badge-green" title="当前库内时长 ${it.existing_hours}h">校准已有：${esc(it.matched_game_name || it.name)}</span>`
+        : `<span class="badge badge-cyan">新入库 · Switch / NS2</span>`;
+      return `
+        <div class="sw-import-row" data-idx="${idx}">
+          <input type="checkbox" class="sw-row-chk" data-idx="${idx}" ${it._checked !== false ? "checked" : ""} />
+          <input type="text" class="input input-sm sw-row-name" data-idx="${idx}" value="${esc(it.name)}" placeholder="游戏名称" style="flex:1;min-width:180px" />
+          <div class="row-inline" style="gap:4px">
+            <input type="number" class="input input-sm sw-row-hours" data-idx="${idx}" value="${Number(it.hours || 0)}" min="0" step="0.5" style="width:78px" />
+            <span class="muted">小时</span>
+          </div>
+          ${badge}
+          ${it.note ? `<span class="muted" style="font-size:11.5px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(it.note)}">${esc(it.note)}</span>` : ""}
+        </div>
+      `;
+    }).join("");
+    const updateCount = () => {
+      const n = items.filter((x) => x._checked !== false && (x.name || "").trim()).length;
+      if ($("#btnSwConfirmImport")) {
+        $("#btnSwConfirmImport").disabled = n === 0;
+        $("#btnSwConfirmImport").textContent = `✦ 确认校准并导入 (${n})`;
+      }
+      if ($("#swSelectAllChk")) {
+        $("#swSelectAllChk").checked = items.length > 0 && items.every((x) => x._checked !== false);
+      }
+    };
+    box.querySelectorAll(".sw-row-chk").forEach((el) => el.addEventListener("change", (e) => {
+      const i = Number(e.target.dataset.idx);
+      if (items[i]) items[i]._checked = e.target.checked;
+      updateCount();
+    }));
+    box.querySelectorAll(".sw-row-name").forEach((el) => el.addEventListener("input", (e) => {
+      const i = Number(e.target.dataset.idx);
+      if (items[i]) items[i].name = e.target.value;
+      updateCount();
+    }));
+    box.querySelectorAll(".sw-row-hours").forEach((el) => el.addEventListener("input", (e) => {
+      const i = Number(e.target.dataset.idx);
+      if (items[i]) items[i].hours = Math.max(0, Number(e.target.value || 0));
+    }));
+    updateCount();
+  }
+
+  if ($("#swSelectAllChk")) {
+    $("#swSelectAllChk").addEventListener("change", (e) => {
+      const ck = e.target.checked;
+      for (const it of state.switchImportItems || []) it._checked = ck;
+      renderSwitchImportModal($("#swImportSummary")?.textContent || "");
+    });
+  }
+
+  if ($("#swShotsInput")) {
+    $("#swShotsInput").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (!files.length) return;
+      const btn = $("#btnSwPickShots");
+      const oldTxt = btn ? btn.textContent : "";
+      if (btn) { btn.disabled = true; btn.textContent = "AI 识别截图中..."; }
+      toast(`正在使用视觉 AI 识别 ${Math.min(files.length, 10)} 张 Switch 截图，请稍候...`);
+      try {
+        const fd = new FormData();
+        files.slice(0, 10).forEach((f) => fd.append("files", f));
+        const res = await api("/api/sync/switch/parse-screenshots", { method: "POST", body: fd });
+        state.switchImportItems = (res.items || []).map((x) => ({ ...x, _checked: true }));
+        renderSwitchImportModal(`已从 ${res.images_analyzed} 张截图中识别出 ${state.switchImportItems.length} 款 Switch / NS2 游戏记录，请核对后导入：`);
+        openModal("switchImportModal");
+      } catch (err) {
+        toast("识别失败：" + err.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
+      }
+    });
+  }
+
+  if ($("#swFileInput")) {
+    $("#swFileInput").addEventListener("change", async (e) => {
+      const f = (e.target.files || [])[0];
+      e.target.value = "";
+      if (!f) return;
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const res = await api("/api/sync/switch/parse-file", { method: "POST", body: fd });
+        state.switchImportItems = (res.items || []).map((x) => ({ ...x, _checked: true }));
+        renderSwitchImportModal(`已从「${f.name}」解析出 ${state.switchImportItems.length} 款 Switch / NS2 游戏记录，请核对后导入：`);
+        openModal("switchImportModal");
+      } catch (err) {
+        toast("解析失败：" + err.message, true);
+      }
+    });
+  }
+
+  if ($("#btnSwConfirmImport")) {
+    $("#btnSwConfirmImport").addEventListener("click", async () => {
+      const chosen = (state.switchImportItems || [])
+        .filter((x) => x._checked !== false && (x.name || "").trim())
+        .map((x) => ({
+          name: (x.name || "").trim(),
+          hours: Math.max(0, Number(x.hours || 0)),
+          note: x.note || "",
+          matched_game_id: x.matched_game_id || null,
+        }));
+      if (!chosen.length) return toast("请至少勾选一条记录", true);
+      const btn = $("#btnSwConfirmImport");
+      const oldTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "导入中...";
+      try {
+        const res = await api("/api/sync/switch/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: chosen,
+            import_missing: $("#swImportMissingChk") ? $("#swImportMissingChk").checked : true,
+          }),
+        });
+        closeModal("switchImportModal");
+        toast(res.summary_text || `Switch / NS2 导入完成：校准 ${res.updated} 款 · 新入库 ${res.created} 款`);
+        await loadGames();
+      } catch (err) {
+        toast("导入失败：" + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
+    });
+  }
+
+  // Cloud / Non-Local Platform Catalog Browser
+  function getFilteredPlatformCatalog() {
+    const data = state.platformCatalog;
+    if (!data || !Array.isArray(data.items)) return [];
+    const q = ($("#pcSearch")?.value || "").trim().toLowerCase();
+    const onlyNotLocal = Boolean($("#pcOnlyNotLocal")?.checked);
+    const onlyNotInLib = Boolean($("#pcOnlyNotInLib")?.checked);
+    const onlyPlayed = Boolean($("#pcOnlyPlayed")?.checked);
+    const fPlat = state.pcFilterPlatform || "";
+    return data.items.filter((it) => {
+      if (fPlat && it.platform !== fPlat) return false;
+      if (onlyNotLocal && it.installed_locally) return false;
+      if (onlyNotInLib && it.in_library) return false;
+      if (onlyPlayed && Number(it.playtime_seconds || 0) <= 0) return false;
+      if (q && !`${it.name} ${it.platform} ${(it.genres || []).join(" ")}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function updatePcSelectionUI(filtered) {
+    const selN = state.pcSelectedKeys.size;
+    const btn = $("#btnPcImportSelected");
+    if (btn) {
+      btn.disabled = selN === 0;
+      btn.textContent = `✦ 导入选中游戏 (${selN})`;
+    }
+    const allChk = $("#pcSelectAllChk");
+    if (allChk) {
+      const importable = filtered.filter((x) => !x.in_library);
+      allChk.checked = importable.length > 0 && importable.every((x) => state.pcSelectedKeys.has(x.key));
+      allChk.indeterminate = !allChk.checked && importable.some((x) => state.pcSelectedKeys.has(x.key));
+    }
+  }
+
+  function renderPlatformCatalogModal() {
+    const data = state.platformCatalog;
+    if (!data) return;
+    const plats = data.platforms || [];
+    const platBar = $("#pcPlatBar");
+    if (platBar) {
+      platBar.innerHTML = [
+        `<button type="button" class="emu-sub-pill ${!state.pcFilterPlatform ? "active" : ""}" onclick="selectPcPlatform('')">全部平台 <span class="sub-cnt">${data.total || 0}</span></button>`,
+        ...plats.map((p) => `<button type="button" class="emu-sub-pill ${state.pcFilterPlatform === p.platform ? "active" : ""}" onclick="selectPcPlatform('${esc(p.platform)}')">${esc(p.platform)} <span class="sub-cnt">${p.count}</span></button>`),
+      ].join("");
+    }
+    const filtered = getFilteredPlatformCatalog();
+    const pageSize = 60;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    if (state.pcPage > totalPages) state.pcPage = totalPages;
+    if (state.pcPage < 1) state.pcPage = 1;
+    const startIdx = (state.pcPage - 1) * pageSize;
+    const slice = filtered.slice(startIdx, startIdx + pageSize);
+
+    if ($("#pcSummary")) {
+      $("#pcSummary").textContent = `当前筛选 ${filtered.length} 款（总计 ${data.total} 款 · 非本机 ${data.not_local_count} 款 · 未入库 ${data.not_in_library_count} 款）`;
+    }
+    if ($("#pcPageLbl")) $("#pcPageLbl").textContent = `第 ${state.pcPage} / ${totalPages} 页`;
+    if ($("#pcPrev")) $("#pcPrev").disabled = state.pcPage <= 1;
+    if ($("#pcNext")) $("#pcNext").disabled = state.pcPage >= totalPages;
+
+    const listEl = $("#pcList");
+    if (!slice.length) {
+      listEl.innerHTML = `<div class="empty-state">当前筛选条件下没有平台游戏，可取消上方勾选或切换平台标签查看。</div>`;
+      updatePcSelectionUI(filtered);
+      return;
+    }
+    listEl.innerHTML = slice.map((it) => {
+      const checked = state.pcSelectedKeys.has(it.key);
+      const hrs = (Number(it.playtime_seconds || 0) / 3600).toFixed(1);
+      const locBadge = it.installed_locally
+        ? `<span class="badge badge-green">💻 本机已装</span>`
+        : `<span class="badge badge-cyan">☁ 非本机</span>`;
+      const libBadge = it.in_library
+        ? `<span class="badge">✓ 已在游戏库</span>`
+        : "";
+      const achTxt = it.achievements_total
+        ? `🏆 ${it.achievements_unlocked}/${it.achievements_total}${it.is_platinum ? " · 白金" : ""}`
+        : "";
+      const metaParts = [
+        Number(it.playtime_seconds || 0) > 0 ? `⏱ ${hrs}h` : "0.0h",
+        achTxt,
+        it.release_year ? `${it.release_year} 年` : "",
+        it.last_played ? `最近 ${it.last_played.slice(0, 10)}` : "",
+        it.playtime_source || "",
+      ].filter(Boolean);
+      const safeKey = encodeURIComponent(it.key);
+      return `
+        <div class="pc-row ${checked ? "selected" : ""}">
+          <input type="checkbox" class="pc-row-chk" ${checked ? "checked" : ""} ${it.in_library ? "disabled" : ""} onchange="togglePcSelect('${safeKey}', this.checked)" />
+          <div style="flex:1;min-width:0">
+            <div class="row-inline" style="gap:7px;flex-wrap:wrap">
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px" title="${esc(it.name)}">${esc(it.name)}</strong>
+              <span class="badge">${esc(it.platform)}</span>
+              ${locBadge}
+              ${libBadge}
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:2px">${esc(metaParts.join(" · "))}</div>
+          </div>
+          ${it.in_library
+            ? `<button type="button" class="btn btn-sm btn-ghost" onclick="closeModal('platformCatalogModal');openGameDetail(${it.matched_game_id})">查看</button>`
+            : `<button type="button" class="btn btn-sm btn-outline" onclick="importSinglePcItem('${safeKey}', this)">+ 入库</button>`}
+        </div>
+      `;
+    }).join("");
+    updatePcSelectionUI(filtered);
+  }
+
+  window.selectPcPlatform = (p) => {
+    state.pcFilterPlatform = p || "";
+    state.pcPage = 1;
+    renderPlatformCatalogModal();
+  };
+
+  window.togglePcSelect = (encKey, checked) => {
+    const k = decodeURIComponent(encKey);
+    if (checked) state.pcSelectedKeys.add(k);
+    else state.pcSelectedKeys.delete(k);
+    updatePcSelectionUI(getFilteredPlatformCatalog());
+  };
+
+  window.importSinglePcItem = async (encKey, btn) => {
+    const k = decodeURIComponent(encKey);
+    const item = (state.platformCatalog?.items || []).find((x) => x.key === k);
+    if (!item) return;
+    if (btn) { btn.disabled = true; btn.textContent = "入库中..."; }
+    try {
+      const res = await api("/api/sync/catalog/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [item] }),
+      });
+      item.in_library = true;
+      item.matched_game_id = (res.game_ids || [])[0] || item.matched_game_id;
+      state.pcSelectedKeys.delete(k);
+      if (state.platformCatalog) {
+        state.platformCatalog.not_in_library_count = (state.platformCatalog.items || []).filter((x) => !x.in_library).length;
+      }
+      renderPlatformCatalogModal();
+      toast(`已将《${item.name}》(${item.platform}) 加入游戏库！`);
+      await loadGames();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "+ 入库"; }
+      toast("入库失败：" + e.message, true);
+    }
+  };
+
+  async function loadPlatformCatalog(force = false) {
+    if (state.platformCatalog && !force) {
+      renderPlatformCatalogModal();
+      return;
+    }
+    $("#pcList").innerHTML = `<div class="muted">正在聚合 Steam / GOG Galaxy / PlayStation / Epic / Xbox / Ubisoft 云端与历史平台库...</div>`;
+    try {
+      const res = await api("/api/sync/catalog", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sources: [] }),
+      });
+      state.platformCatalog = res;
+      state.pcSelectedKeys.clear();
+      state.pcPage = 1;
+      renderPlatformCatalogModal();
+    } catch (e) {
+      $("#pcList").innerHTML = `<div class="muted">加载平台云端库失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function openPlatformCatalogModal(forceRefresh = false) {
+    openModal("platformCatalogModal");
+    loadPlatformCatalog(forceRefresh);
+  }
+
+  if ($("#btnOpenPlatformCatalog")) $("#btnOpenPlatformCatalog").addEventListener("click", () => openPlatformCatalogModal(false));
+  if ($("#btnOpenCatalogFromSync")) {
+    $("#btnOpenCatalogFromSync").addEventListener("click", () => {
+      closeModal("platformSyncModal");
+      openPlatformCatalogModal(true);
+    });
+  }
+  if ($("#btnPcRefresh")) $("#btnPcRefresh").addEventListener("click", () => loadPlatformCatalog(true));
+  if ($("#pcSearch")) $("#pcSearch").addEventListener("input", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcOnlyNotLocal")) $("#pcOnlyNotLocal").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcOnlyNotInLib")) $("#pcOnlyNotInLib").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcOnlyPlayed")) $("#pcOnlyPlayed").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcPrev")) $("#pcPrev").addEventListener("click", () => { if (state.pcPage > 1) { state.pcPage -= 1; renderPlatformCatalogModal(); } });
+  if ($("#pcNext")) $("#pcNext").addEventListener("click", () => { state.pcPage += 1; renderPlatformCatalogModal(); });
+  if ($("#pcSelectAllChk")) {
+    $("#pcSelectAllChk").addEventListener("change", (e) => {
+      const ck = e.target.checked;
+      const filtered = getFilteredPlatformCatalog();
+      for (const it of filtered) {
+        if (it.in_library) continue;
+        if (ck) state.pcSelectedKeys.add(it.key);
+        else state.pcSelectedKeys.delete(it.key);
+      }
+      renderPlatformCatalogModal();
+    });
+  }
+  if ($("#btnPcImportSelected")) {
+    $("#btnPcImportSelected").addEventListener("click", async () => {
+      const allItems = state.platformCatalog?.items || [];
+      const chosen = allItems.filter((x) => state.pcSelectedKeys.has(x.key) && !x.in_library);
+      if (!chosen.length) return;
+      const btn = $("#btnPcImportSelected");
+      const oldTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "批量入库中...";
+      try {
+        const res = await api("/api/sync/catalog/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: chosen }),
+        });
+        const ids = res.game_ids || [];
+        chosen.forEach((it, idx) => {
+          it.in_library = true;
+          if (ids[idx]) it.matched_game_id = ids[idx];
+          state.pcSelectedKeys.delete(it.key);
+        });
+        if (state.platformCatalog) {
+          state.platformCatalog.not_in_library_count = allItems.filter((x) => !x.in_library).length;
+        }
+        renderPlatformCatalogModal();
+        toast(`批量入库完成：新增 ${res.created} 款 · 更新 ${res.updated} 款（可在游戏库点「一键联网补全封面」批量拉取封面）`);
+        await loadGames();
+      } catch (e) {
+        toast("批量入库失败：" + e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+        updatePcSelectionUI(getFilteredPlatformCatalog());
+      }
+    });
+  }
 
   $("#btnStartPlatformSync").addEventListener("click", async () => {
     const btn = $("#btnStartPlatformSync");

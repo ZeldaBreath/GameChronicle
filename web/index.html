@@ -156,6 +156,7 @@
           <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
           <button class="btn btn-outline" id="btnOpenEmuScan">🕹 扫描模拟器库</button>
           <button class="btn btn-outline" id="btnOpenEmuCatalog">📚 天马 ROM 图鉴</button>
+          <button class="btn btn-outline" id="btnOpenPlatformCatalog">☁ 平台云端库</button>
           <button class="btn btn-outline" id="btnOpenPlatformSync">🔄 平台时长/数据校准</button>
           <button class="btn btn-outline" id="btnBatchFetchCovers">🖼 一键联网补全封面</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
@@ -1221,7 +1222,7 @@
           <div class="toggle-stack" style="margin-top:0;gap:7px">
             <label class="checkbox-label">
               <input type="checkbox" id="psExistingOnly" checked />
-              仅校准已有游戏库（推荐：只更新库里已有游戏，不导入未截过图的囤积游戏）
+              仅校准已有游戏库（取消勾选可同步并入库未安装在本机 / 主机平台的游戏）
             </label>
             <label class="checkbox-label">
               <input type="checkbox" id="psEnrichMeta" checked />
@@ -1230,10 +1231,12 @@
           </div>
           <div id="psImportThresholdRow" class="row-inline" style="gap:8px;margin-top:8px;display:none">
             <label class="field-label" style="margin:0">导入新游戏最低游玩时长（小时）：</label>
-            <input type="number" id="psMinHours" class="input input-sm" style="width:90px" min="0" step="0.5" value="1" />
-            <span class="muted">低于此时长的未入库游戏将被跳过</span>
+            <input type="number" id="psMinHours" class="input input-sm" style="width:90px" min="0" step="0.5" value="0" />
+            <span class="muted">设为 0 可导入包含 0h 的完整云端 / 主机库（如 PlayStation / Epic / Steam 历史库）</span>
           </div>
         </div>
+        <input type="file" id="swShotsInput" accept="image/*" multiple style="display:none" />
+        <input type="file" id="swFileInput" accept=".json,.csv,.tsv,.txt" style="display:none" />
 
         <details class="adv-details" id="psCredsDetails">
           <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Xbox OpenXBL / Exophase，仅存本机 SQLite）</summary>
@@ -1280,10 +1283,80 @@
         </details>
       </div>
       <div class="modal-foot">
-        <span class="muted">Switch / NS 实机时长可在各游戏「编辑」中直接填入校准锚点</span>
+        <button type="button" class="btn btn-outline" id="btnOpenCatalogFromSync">☁ 浏览全部非本机平台游戏</button>
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="platformSyncModal">取消</button>
         <button class="btn btn-accent" id="btnStartPlatformSync">✦ 保存凭证并开始校准</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CLOUD / NON-LOCAL PLATFORM CATALOG BROWSER -->
+  <div class="modal-backdrop" id="platformCatalogModal">
+    <div class="modal modal-lg" style="max-width:1020px">
+      <div class="modal-head">
+        <h3>☁ 平台云端库（含未安装在本机 & 主机平台游戏）</h3>
+        <button class="icon-btn" data-close="platformCatalogModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <input type="text" id="pcSearch" class="input input-sm" style="flex:1;min-width:220px" placeholder="搜索任意平台游戏名（支持 Steam / PlayStation / Epic / GOG / Xbox / Ubisoft）..." />
+          <label class="checkbox-label" style="white-space:nowrap">
+            <input type="checkbox" id="pcOnlyNotLocal" /> 仅看不在本机
+          </label>
+          <label class="checkbox-label" style="white-space:nowrap">
+            <input type="checkbox" id="pcOnlyNotInLib" /> 仅看未入库
+          </label>
+          <label class="checkbox-label" style="white-space:nowrap">
+            <input type="checkbox" id="pcOnlyPlayed" /> 仅看有时长 (&gt;0h)
+          </label>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnPcRefresh" title="重新拉取各平台最新列表">↻ 刷新</button>
+        </div>
+        <div id="pcPlatBar" class="emu-subbar" style="margin-bottom:10px"></div>
+        <div class="row-inline" style="gap:10px;margin-bottom:8px;flex-wrap:wrap">
+          <label class="checkbox-label rev-select-all-wrap" style="margin:0">
+            <input type="checkbox" id="pcSelectAllChk" /> 全选当前筛选
+          </label>
+          <span id="pcSummary" class="muted"></span>
+        </div>
+        <div id="pcList" class="pc-list">
+          <div class="muted">正在聚合各平台游戏库（Steam / GOG Galaxy / PlayStation / Epic / Xbox / Ubisoft）...</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm btn-outline" id="pcPrev">◀ 上一页</button>
+        <span id="pcPageLbl" class="muted">第 1 / 1 页</span>
+        <button type="button" class="btn btn-sm btn-outline" id="pcNext">下一页 ▶</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="platformCatalogModal">关闭</button>
+        <button class="btn btn-accent" id="btnPcImportSelected" disabled>✦ 导入选中游戏 (0)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NINTENDO SWITCH / NS2 PLAYTIME IMPORT PREVIEW -->
+  <div class="modal-backdrop" id="switchImportModal">
+    <div class="modal modal-lg" style="max-width:820px">
+      <div class="modal-head">
+        <h3>🎮 Nintendo Switch / NS2 游玩记录确认导入</h3>
+        <button class="icon-btn" data-close="switchImportModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="swImportSummary" class="muted" style="margin-bottom:10px"></div>
+        <div class="row-inline" style="gap:10px;margin-bottom:8px;flex-wrap:wrap">
+          <label class="checkbox-label rev-select-all-wrap" style="margin:0">
+            <input type="checkbox" id="swSelectAllChk" checked /> 全选
+          </label>
+          <label class="checkbox-label" style="margin:0">
+            <input type="checkbox" id="swImportMissingChk" checked /> 未在库的游戏自动新建并归入「Switch / NS2」
+          </label>
+          <span class="muted" style="font-size:12px">可直接修改游戏名称或小时数后再确认导入</span>
+        </div>
+        <div id="swImportList" class="sw-import-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="switchImportModal">取消</button>
+        <button class="btn btn-accent" id="btnSwConfirmImport">✦ 确认校准并导入</button>
       </div>
     </div>
   </div>

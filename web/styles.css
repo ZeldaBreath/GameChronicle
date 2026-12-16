@@ -2926,3 +2926,50 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
   background: transparent;
   cursor: pointer;
 }
+
+/* =====================================================================
+   CLOUD / NON-LOCAL PLATFORM CATALOG & SWITCH IMPORT
+   ===================================================================== */
+.sw-card-box {
+  border-color: rgba(var(--cyan-rgb), 0.36);
+  background: rgba(var(--cyan-rgb), 0.06);
+}
+.pc-list,
+.sw-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.pc-row,
+.sw-import-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-card-2);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.pc-row:hover,
+.sw-import-row:hover {
+  border-color: var(--border-strong);
+}
+.pc-row.selected {
+  border-color: rgba(var(--accent-rgb), 0.72);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+.pc-row-chk,
+.sw-row-chk {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sw-import-row {
+  flex-wrap: wrap;
+}
