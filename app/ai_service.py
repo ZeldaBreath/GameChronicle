@@ -19,41 +19,77 @@ from typing import Any, Callable
 
 import httpx
 
-from app import capture, db
+from app import capture, db, review_research
 from app.config import SCREENSHOTS_DIR, STATUS_LABELS
 
 REVIEW_STYLES = {
     "deep": {
         "label": "深度长评",
         "instruction": (
-            "写一篇 900~1800 字的深度游戏评测（类似豆瓣高赞长评/知乎/游研社专栏风格）。"
-            "要求：有吸引人的标题、清晰的 Markdown 小标题分层（如核心体验、高光时刻、系统/节奏拆解、遗憾与不足、适合人群与总结），"
-            "结合玩家真实的游玩历程细节与时间跨度，言之有物，避免空泛套话和官腔。"
+            "写一篇 1000~2000 字的深度游戏评测（类似豆瓣高赞长评/知乎/游研社/机核专栏风格）。"
+            "要求：有吸引人的标题、清晰的 Markdown 小标题分层（建议覆盖：初见印象与画面美术表现、操作手感与战斗/核心玩法拆解、关卡节奏与演出配乐、游玩高光与遗憾不足、适合人群与总结），"
+            "把「本地截图看到的画面与个人历程」和「手感/战斗系统/业界共识」自然融合，言之有物，避免干巴巴的看图说话或空泛官腔。"
         ),
     },
     "short": {
         "label": "群聊安利短评",
         "instruction": (
             "写一篇 250~450 字的短评（适合直接发 QQ/微信群聊、朋友圈或小红书）。"
-            "要求：节奏明快、真诚接地气、开头一句定调，分点列出最上头的爽点和可能的劝退点，结尾给出一句话购买/入坑建议。"
+            "要求：节奏明快、真诚接地气、开头一句定调，既点出画面/氛围亮点，也直击手感、玩法爽点和劝退痛点，结尾给出一句话购买/入坑建议。"
         ),
     },
     "sharp": {
         "label": "毒舌锐评",
         "instruction": (
-            "写一篇 500~950 字的老玩家毒舌锐评。"
-            "要求：观点鲜明、辛辣幽默、拒绝端水；夸就夸到点子上，骂就结合实际游玩痛点狠狠吐槽，"
+            "写一篇 550~1000 字的老玩家毒舌锐评。"
+            "要求：观点鲜明、辛辣幽默、拒绝端水；夸就夸到设计点子上（画面、手感、机制亮点），骂就直戳核心痛点（数值、镜头、重复度、节奏崩坏等），"
             "语言有网感但不过度玩烂梗，读起来痛快过瘾。"
         ),
     },
     "memoir": {
         "label": "温情回忆录",
         "instruction": (
-            "写一篇 700~1400 字的第一人称私人游戏回忆录（类似翻看自己的旅行相册与冒险日记）。"
-            "要求：按游玩时间线串起从初见、沉迷、卡关/破防到难忘高光瞬间的真实体验，温柔细腻、有画面感与情绪余韵。"
+            "写一篇 750~1450 字的第一人称私人游戏回忆录（类似翻看自己的旅行相册与冒险日记）。"
+            "要求：按游玩时间线串起从初见、沉迷、卡关/破防到难忘高光瞬间的真实体验，兼顾画面记忆与操作沉浸感、音乐情绪余韵，温柔细腻。"
         ),
     },
 }
+
+
+def _build_review_synthesis_guidelines(
+    include_images: bool,
+    include_web_reviews: bool,
+    has_dossier: bool,
+    using_google_search: bool,
+) -> str:
+    """Build explicit prompt-injection rules separating visual screenshot evidence from non-visual gameplay critiques."""
+    lines = ["【评测信息分工与多维融合原则（重要）】"]
+    if include_images:
+        lines.append(
+            "1. 本地截图与视觉档案的价值定位：静态截图最直观、最可靠地呈现「画面细节、美术风格、光影与色彩构图、场景地貌、角色/Boss 造型、UI 质感，以及玩家真实打到的关卡与高光瞬间」。写美术、氛围与旅程细节时请紧扣画面真实所见。"
+        )
+    if include_web_reviews:
+        src_hint = []
+        if has_dossier:
+            src_hint.append("下方【网上专业评测与玩家口碑档案】")
+        if using_google_search:
+            src_hint.append("联网检索 IGN / Famitsu / GameSpot / 游研社 / 机核 / Metacritic / Steam 高赞长评等专业评价")
+        src_hint.append("你对该作品的可靠专业认知")
+        lines.append(
+            "2. 补全截图看不到的隐性维度：静态画面无法直接展现「操作手感与打击反馈、按键响应与动作帧节奏、战斗系统深层循环与 Build 构筑、关卡/探索节奏、难度曲线、音效与配乐表现、后期重复度与长线耐玩度」。"
+            f"请务必结合{'、'.join(src_hint)}，专业、具体地补齐这些核心游玩维度，绝不要把评测写成干巴巴的「看图说话」。"
+        )
+        lines.append(
+            "3. 自然融合与底线约束："
+            "（a）将专业系统拆解、外界口碑共识与玩家本人的截图/游玩记录融为一体，使用自然的专栏或玩家第一人称口吻，严禁生硬出现「根据维基百科/根据网上资料显示」等百科搬运腔；"
+            "（b）若玩家本人的笔记、评分或补充要求与主流网评有分歧，以玩家主观感受为主，可自然做对比点评（例如「虽说外界普遍盛赞……但实际打下来……」）；"
+            "（c）不要替玩家编造未在截图/日志中体现的虚假个人奇遇，也不要把网上的别人显卡跑分冒充为玩家本机实测 FPS（引用业界普遍优化口碑时需明确区分）。"
+        )
+    else:
+        lines.append(
+            "2. 本次未开启联网评测补充：请重点立足上方玩家的游玩记录、笔记、性能实测与截图画面进行点评。"
+        )
+    return "\n".join(lines)
 
 
 def _evenly_sample(items: list[Any], limit: int) -> list[Any]:
@@ -315,6 +351,7 @@ def _call_llm(
     prompt_parts: list[dict[str, Any]],
     expect_json: bool = False,
     temperature: float = 0.65,
+    use_google_search: bool = False,
 ) -> dict[str, Any]:
     """Unified multimodal caller for Gemini Native REST & OpenAI-Compatible APIs.
 
@@ -363,7 +400,10 @@ def _call_llm(
                     {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
                 ],
             }
-            if expect_json:
+            if use_google_search:
+                # Gemini native Google Search Grounding: omit responseMimeType so REST API accepts tool grounding cleanly
+                payload["tools"] = [{"google_search": {}}]
+            elif expect_json:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
 
             t_lvl = (cfg.get("thinking_level") or "").strip().upper()
@@ -380,9 +420,22 @@ def _call_llm(
                 headers={"Content-Type": "application/json"},
                 json=payload,
             )
-            # Auto-fallback if a specific model/relay rejects an unsupported thinkingLevel (e.g. XHIGH/MINIMAL)
-            if resp.status_code == 400 and "thinking" in resp.text.lower() and "thinkingConfig" in payload["generationConfig"]:
-                payload["generationConfig"].pop("thinkingConfig", None)
+            # Auto-fallback if a specific model/relay rejects unsupported thinkingConfig or google_search tools
+            for _ in range(2):
+                if resp.status_code != 400:
+                    break
+                err_l = resp.text.lower()
+                retried = False
+                if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
+                    payload["generationConfig"].pop("thinkingConfig", None)
+                    retried = True
+                if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
+                    payload.pop("tools", None)
+                    if expect_json:
+                        payload["generationConfig"]["responseMimeType"] = "application/json"
+                    retried = True
+                if not retried:
+                    break
                 resp = client.post(
                     endpoint,
                     params={"key": cfg["api_key"]},
@@ -405,12 +458,21 @@ def _call_llm(
             if not out_text:
                 fr = cands[0].get("finishReason", "UNKNOWN")
                 raise RuntimeError(f"Gemini 返回内容为空（finishReason={fr}）")
+            grounding_sources: list[str] = []
+            gm = cands[0].get("groundingMetadata") or {}
+            for ch in (gm.get("groundingChunks") or [])[:8]:
+                web_c = ch.get("web") if isinstance(ch, dict) else None
+                if isinstance(web_c, dict) and web_c.get("title"):
+                    t_str = str(web_c["title"]).strip()
+                    if t_str and t_str not in grounding_sources:
+                        grounding_sources.append(t_str)
             usage = data.get("usageMetadata") or {}
             return {
                 "text": out_text,
                 "tokens_in": int(usage.get("promptTokenCount") or 0),
                 "tokens_out": int(usage.get("candidatesTokenCount") or 0),
                 "model": model,
+                "grounding_sources": grounding_sources,
             }
 
         else:
@@ -711,9 +773,10 @@ def generate_game_review(
     custom_prompt: str = "",
     include_images: bool = True,
     deep_scan: bool = True,
+    include_web_reviews: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Generate a full game review essay ("小作文") using Map-Reduce visual digest + real perf telemetry."""
+    """Generate a full game review essay ("小作文") combining visual digest, perf telemetry & online critic consensus."""
     game = db.get_game(game_id)
     if not game:
         raise ValueError("Game not found")
@@ -725,6 +788,26 @@ def generate_game_review(
 
     if progress_cb:
         progress_cb(4, f"正在整理《{game['name']}》历程日志、截图与性能实测数据...")
+
+    web_dossier = ""
+    web_sources: list[str] = []
+    use_google_search = bool(include_web_reviews and cfg["provider"] == "gemini")
+    if include_web_reviews:
+        if progress_cb:
+            progress_cb(6, f"正在检索《{game['name']}》网上专业评测、核心玩法与媒体口碑...")
+        try:
+            rr = review_research.fetch_game_review_dossier(
+                game_name=game["name"],
+                platform=str(game.get("platform") or ""),
+                sub_platform=str(game.get("sub_platform") or ""),
+                steam_appid=str(game.get("steam_appid") or ""),
+                editions=game.get("editions") or [],
+            )
+            web_dossier = rr.get("dossier_text") or ""
+            web_sources = list(rr.get("sources_used") or [])
+        except Exception:
+            web_dossier = ""
+            web_sources = []
 
     sessions = list(reversed(db.list_sessions(game_id=game_id, limit=200)))  # chronological
     all_shots = db.list_screenshots(game_id=game_id)
@@ -839,6 +922,21 @@ def generate_game_review(
         )
         lines.append(digest_text)
 
+    if web_dossier:
+        lines.append("")
+        lines.append("【网上专业评测、核心玩法与业界口碑参考档案（用于补齐手感、战斗系统、节奏配乐等静态截图不可见维度）】")
+        lines.append(web_dossier)
+
+    lines.append("")
+    lines.append(
+        _build_review_synthesis_guidelines(
+            include_images=bool(include_images and chrono),
+            include_web_reviews=bool(include_web_reviews),
+            has_dossier=bool(web_dossier),
+            using_google_search=use_google_search,
+        )
+    )
+
     lines.append("")
     lines.append(f"【写作风格要求：{style_meta['label']}】")
     lines.append(style_meta["instruction"])
@@ -941,12 +1039,16 @@ def generate_game_review(
             frames_analyzed = len(chosen_shot_ids)
 
     if progress_cb:
+        search_hint = "（结合联网专业评测）" if include_web_reviews else ""
         progress_cb(
             85 if use_deep_scan else 55,
-            f"正在调用写作模型（{cfg['model']}）撰写《{game['name']}》{style_meta['label']}...",
+            f"正在调用写作模型（{cfg['model']}）撰写《{game['name']}》{style_meta['label']}{search_hint}...",
         )
 
-    res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8)
+    res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8, use_google_search=use_google_search)
+    for gs in (res.get("grounding_sources") or []):
+        if gs not in web_sources:
+            web_sources.append(gs)
     parsed = _extract_json(res["text"])
 
     if parsed and parsed.get("content"):
@@ -980,6 +1082,8 @@ def generate_game_review(
         "digest_cached": digest_cached,
         "frames_analyzed": frames_analyzed,
         "perf_included": bool(perf_summary),
+        "web_reviews_used": bool(include_web_reviews and (web_dossier or res.get("grounding_sources"))),
+        "web_sources": web_sources,
         "tokens_in": res["tokens_in"] + map_tokens_in,
         "tokens_out": res["tokens_out"] + map_tokens_out,
     }
@@ -993,6 +1097,7 @@ def generate_review_from_folder(
     custom_prompt: str = "",
     include_videos: bool = True,
     deep_scan: bool = True,
+    include_web_reviews: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Generate a game review essay directly from any local screenshot/video folder — with Map-Reduce deep scan!"""
@@ -1079,6 +1184,26 @@ def generate_review_from_folder(
         perf_summary = db.get_game_perf_summary(target_game["id"]) if target_game else {}
         perf_lines = _format_perf_lines(perf_summary)
 
+        web_dossier = ""
+        web_sources: list[str] = []
+        use_google_search = bool(include_web_reviews and cfg["provider"] == "gemini")
+        if include_web_reviews:
+            if progress_cb:
+                progress_cb(7, f"正在检索《{resolved_name}》网上专业评测、核心玩法与媒体口碑...")
+            try:
+                rr = review_research.fetch_game_review_dossier(
+                    game_name=resolved_name,
+                    platform=str((target_game or {}).get("platform") or ""),
+                    sub_platform=str((target_game or {}).get("sub_platform") or ""),
+                    steam_appid=str((target_game or {}).get("steam_appid") or ""),
+                    editions=(target_game or {}).get("editions") or [],
+                )
+                web_dossier = rr.get("dossier_text") or ""
+                web_sources = list(rr.get("sources_used") or [])
+            except Exception:
+                web_dossier = ""
+                web_sources = []
+
         use_deep_scan = bool(deep_scan and len(all_dated) > 24)
         digest_text = ""
         if use_deep_scan:
@@ -1136,6 +1261,21 @@ def generate_review_from_folder(
             )
             lines.append(digest_text)
 
+        if web_dossier:
+            lines.append("")
+            lines.append("【网上专业评测、核心玩法与业界口碑参考档案（用于补齐手感、战斗系统、节奏配乐等静态截图不可见维度）】")
+            lines.append(web_dossier)
+
+        lines.append("")
+        lines.append(
+            _build_review_synthesis_guidelines(
+                include_images=True,
+                include_web_reviews=bool(include_web_reviews),
+                has_dossier=bool(web_dossier),
+                using_google_search=use_google_search,
+            )
+        )
+
         lines.extend(
             [
                 "",
@@ -1146,7 +1286,7 @@ def generate_review_from_folder(
         if custom_prompt.strip():
             lines.append(f"【玩家补充感受与要求】：{custom_prompt.strip()}")
         lines.append(
-            "\n请仔细结合上方视觉档案与附带画面，基于你对这款游戏及截图中展现的具体场景、角色、系统、高光时刻的理解，返回严格 JSON：\n"
+            "\n请仔细融合上方视觉档案、附带画面以及专业评测口碑，从画面美术到操作手感、战斗系统与节奏体验全面展开，返回严格 JSON：\n"
             "{\n"
             '  "title": "评测文章主标题（简洁有感染力）",\n'
             '  "rating_suggested": 8.5,\n'
@@ -1171,11 +1311,15 @@ def generate_review_from_folder(
                 prompt_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
 
         if progress_cb:
+            search_hint = "（结合联网专业评测）" if include_web_reviews else ""
             progress_cb(
                 85 if use_deep_scan else 55,
-                f"正在调用写作模型（{cfg['model']}）撰写《{resolved_name}》{style_meta['label']}...",
+                f"正在调用写作模型（{cfg['model']}）撰写《{resolved_name}》{style_meta['label']}{search_hint}...",
             )
-        res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8)
+        res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8, use_google_search=use_google_search)
+        for gs in (res.get("grounding_sources") or []):
+            if gs not in web_sources:
+                web_sources.append(gs)
     finally:
         if temp_dir_obj is not None:
             temp_dir_obj.cleanup()
@@ -1212,6 +1356,8 @@ def generate_review_from_folder(
         "digest_cached": digest_cached,
         "frames_sent": len(sampled),
         "frames_analyzed": frames_analyzed,
+        "web_reviews_used": bool(include_web_reviews and (web_dossier or res.get("grounding_sources"))),
+        "web_sources": web_sources,
         "tokens_in": res["tokens_in"] + map_tokens_in,
         "tokens_out": res["tokens_out"] + map_tokens_out,
     }

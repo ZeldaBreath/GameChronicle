@@ -248,6 +248,10 @@
                   <input type="checkbox" id="revDeepScan" checked />
                   启用深度分批读图（超过 24 帧时自动分批扫描最多 288 帧并缓存视觉档案）
                 </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="revIncludeWeb" checked />
+                  结合网上专业评测与玩家口碑（补充手感、战斗系统、节奏配乐等截图看不到的维度）
+                </label>
               </div>
               <div class="spacer"></div>
               <button class="btn btn-accent" id="btnGenReview">✦ 开始生成评测小作文</button>
@@ -403,11 +407,17 @@
           <div class="form-row">
             <textarea id="hubRevCustomPrompt" class="input" rows="2" placeholder="可选补充感受，例如：我觉得前期探索超惊艳但后期迷宫有点重复，重点聊聊美术和 Boss 战..."></textarea>
           </div>
-          <div class="row-inline" style="flex-wrap:wrap;gap:10px">
-            <label class="checkbox-label">
-              <input type="checkbox" id="hubRevDeepScan" checked />
-              启用深度分批读图（超过 24 帧时分批扫描最多 288 帧并缓存视觉档案，多文风重写秒出）
-            </label>
+          <div class="row-inline" style="flex-wrap:wrap;gap:12px;align-items:flex-start">
+            <div class="toggle-stack" style="margin-top:0;gap:6px">
+              <label class="checkbox-label">
+                <input type="checkbox" id="hubRevDeepScan" checked />
+                启用深度分批读图（超过 24 帧时分批扫描最多 288 帧并缓存视觉档案，多文风重写秒出）
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="hubRevIncludeWeb" checked />
+                结合网上专业评测与玩家口碑（补充手感、战斗系统、节奏配乐等截图看不到的维度）
+              </label>
+            </div>
             <div class="spacer"></div>
             <button type="button" class="btn btn-accent" id="btnHubGenReview">✦ 开始生成评测小作文</button>
           </div>

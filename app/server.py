@@ -199,6 +199,7 @@ class ReviewGenerateReq(BaseModel):
     custom_prompt: str = ""
     include_images: bool = True
     deep_scan: bool = True
+    include_web_reviews: bool = True
 
 
 class FolderReviewReq(BaseModel):
@@ -210,6 +211,7 @@ class FolderReviewReq(BaseModel):
     custom_prompt: str = ""
     include_videos: bool = True
     deep_scan: bool = True
+    include_web_reviews: bool = True
 
 
 class RecapQuoteReq(BaseModel):
@@ -1437,18 +1439,24 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
                 custom_prompt=body.custom_prompt,
                 include_images=body.include_images,
                 deep_scan=body.deep_scan,
+                include_web_reviews=body.include_web_reviews,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
             )
             r_title = ((res.get("review") or {}).get("title") or "")[:28]
             frames_n = int(res.get("frames_analyzed") or 0)
-            extra = f"（分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}）" if frames_n else ""
+            parts_meta = []
+            if frames_n:
+                parts_meta.append(f"分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}")
+            if res.get("web_reviews_used"):
+                parts_meta.append("融合全网评测")
+            extra = f"（{' · '.join(parts_meta)}）" if parts_meta else ""
             return {"review": res.get("review"), "summary_text": f"《{g['name']}》评测已完成{extra}：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",
             title=f"AI 撰写《{g['name']}》评测",
             fn=_job,
-            detail="正在准备分批读图与评测素材...",
+            detail="正在检索网上专业评测、整理截图与历程素材...",
             indeterminate=False,
             refresh_hint="reviews",
         )
@@ -1460,6 +1468,7 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
             custom_prompt=body.custom_prompt,
             include_images=body.include_images,
             deep_scan=body.deep_scan,
+            include_web_reviews=body.include_web_reviews,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1487,18 +1496,24 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
                 custom_prompt=body.custom_prompt,
                 include_videos=body.include_videos,
                 deep_scan=body.deep_scan,
+                include_web_reviews=body.include_web_reviews,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
             )
             r_title = ((res.get("review") or {}).get("title") or "")[:28]
             frames_n = int(res.get("frames_analyzed") or 0)
-            extra = f"（分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}）" if frames_n else ""
+            parts_meta = []
+            if frames_n:
+                parts_meta.append(f"分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}")
+            if res.get("web_reviews_used"):
+                parts_meta.append("融合全网评测")
+            extra = f"（{' · '.join(parts_meta)}）" if parts_meta else ""
             return {"review": res.get("review"), "summary_text": f"评测已生成{extra}：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",
             title=f"AI 基于目录写《{title_name}》评测",
             fn=_job,
-            detail="正在读取目录截图与录像...",
+            detail="正在读取目录截图、检索专业评测与口碑...",
             indeterminate=False,
             refresh_hint="reviews",
         )
@@ -1512,6 +1527,7 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
             custom_prompt=body.custom_prompt,
             include_videos=body.include_videos,
             deep_scan=body.deep_scan,
+            include_web_reviews=body.include_web_reviews,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))

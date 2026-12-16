@@ -4057,6 +4057,7 @@ function bindEvents() {
             custom_prompt: $("#hubRevCustomPrompt").value.trim(),
             include_videos: $("#hubRevIncludeVideos").checked,
             deep_scan: $("#hubRevDeepScan").checked,
+            include_web_reviews: $("#hubRevIncludeWeb").checked,
           }),
         });
       } else {
@@ -4070,6 +4071,7 @@ function bindEvents() {
             custom_prompt: $("#hubRevCustomPrompt").value.trim(),
             include_images: $("#hubRevGameImages").checked,
             deep_scan: $("#hubRevDeepScan").checked,
+            include_web_reviews: $("#hubRevIncludeWeb").checked,
           }),
         });
       }
@@ -4108,6 +4110,7 @@ function bindEvents() {
           custom_prompt: $("#revCustomPrompt").value.trim(),
           include_images: $("#revIncludeImages").checked,
           deep_scan: $("#revIncludeImages").checked && $("#revDeepScan").checked,
+          include_web_reviews: $("#revIncludeWeb").checked,
         }),
       });
       if (res && res.async && res.task) {
