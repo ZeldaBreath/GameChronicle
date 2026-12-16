@@ -212,14 +212,18 @@ def _invoke_subprocess(mode: str, title: str = "", initial_dir: str = "") -> lis
             py_exe = str(cand)
     root_dir = str(Path(__file__).resolve().parent.parent)
     cmd = [py_exe, "-m", "app.win_dialogs", mode, title, initial_dir]
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     try:
         res = subprocess.run(
             cmd,
             cwd=root_dir,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="strict",
             creationflags=CREATE_NO_WINDOW,
             timeout=180,
         )
@@ -248,4 +252,5 @@ if __name__ == "__main__":
     _init = sys.argv[3] if len(sys.argv) > 3 else ""
     _dry = "--dry-run" in sys.argv
     out = _run_dialog_in_process(_mode, title=_title, initial_dir=_init, dry_run=_dry)
-    print(json.dumps(out, ensure_ascii=False))
+    # Use pure ASCII JSON (\uXXXX) so Windows GBK/CP936 stdout can never corrupt Chinese paths
+    print(json.dumps(out, ensure_ascii=True))
