@@ -283,6 +283,55 @@ def _build_source_clause(
     return ("1=0", [], [], [])
 
 
+def _spread_period_events(
+    gid: int,
+    delta_sec: int,
+    fp_date: str,
+    lp_date: str,
+    s_str: str,
+    e_str: str,
+) -> list[dict[str, Any]]:
+    """Build synthetic bucket events for a 100%-period-contained game across its [first_played, last_played] span."""
+    if delta_sec <= 0 or len(lp_date) < 10:
+        return []
+    try:
+        ed = min(date.fromisoformat(lp_date[:10]), date.fromisoformat(e_str))
+        sd = date.fromisoformat(fp_date[:10]) if len(fp_date) >= 10 else ed
+        sd = max(sd, date.fromisoformat(s_str))
+        if sd > ed:
+            sd = ed
+    except Exception:
+        return [{"game_id": gid, "started_at": f"{lp_date[:10]} 12:00:00", "duration_seconds": delta_sec}]
+
+    if sd.year == ed.year and sd.month == ed.month:
+        return [{"game_id": gid, "started_at": f"{ed.isoformat()} 12:00:00", "duration_seconds": delta_sec}]
+
+    # Spread proportionally across spanned calendar months by overlap days
+    month_weights: list[tuple[str, int]] = []
+    cy, cm = sd.year, sd.month
+    while (cy, cm) <= (ed.year, ed.month):
+        m_start = max(sd, date(cy, cm, 1))
+        m_end = min(ed, date(cy, cm, calendar.monthrange(cy, cm)[1]))
+        days_in = max(1, (m_end - m_start).days + 1)
+        mid = m_start + timedelta(days=days_in // 2)
+        month_weights.append((mid.isoformat(), days_in))
+        cm += 1
+        if cm > 12:
+            cm = 1
+            cy += 1
+
+    tot_w = sum(w for _, w in month_weights) or 1
+    out: list[dict[str, Any]] = []
+    rem = delta_sec
+    for idx, (d_iso, w) in enumerate(month_weights):
+        part = rem if idx == len(month_weights) - 1 else int(round(delta_sec * w / tot_w))
+        part = max(0, min(rem, part))
+        rem -= part
+        if part > 0:
+            out.append({"game_id": gid, "started_at": f"{d_iso} 12:00:00", "duration_seconds": part})
+    return out
+
+
 def compute_recap(
     period_type: str = "year",
     start_date: str | None = None,
@@ -383,23 +432,86 @@ def compute_recap(
             prev_games_count = int(p_row["gc"] or 0)
             prev_hours = round((p_row["sec"] or 0) / 3600.0, 1)
 
-    # Per-game aggregation
+    # Per-game aggregation: local sessions + authentic daily platform logs + 100%-contained multi-platform games
     per_game_sec: dict[int, int] = defaultdict(int)
     per_game_sess: dict[int, int] = defaultdict(int)
-    for s in sessions:
-        gid = s["game_id"]
-        per_game_sec[gid] += int(s["duration_seconds"] or 0)
-        per_game_sess[gid] += 1
+    local_day_sec: dict[tuple[int, str], int] = defaultdict(int)
+    bucket_events: list[dict[str, Any]] = list(sessions)
 
-    # For All-Time Recap ('all'), reflect multi-platform / official playtime calibration without fabricating daily sessions
-    if pt == "all":
-        for gid in list(per_game_sec.keys()):
-            g = game_map.get(gid)
-            if not g:
-                continue
-            eff_tot = int(g.get("total_seconds") or 0)
+    for s in sessions:
+        gid = int(s["game_id"])
+        dur = int(s["duration_seconds"] or 0)
+        per_game_sec[gid] += dur
+        per_game_sess[gid] += 1
+        d_str = (s.get("started_at") or "")[:10]
+        if len(d_str) == 10:
+            local_day_sec[(gid, d_str)] += dur
+
+    # 1. Merge authentic per-day platform logs (Nintendo recentPlayHistories, Pegasus stats.db, cross-sync deltas)
+    daily_rows = db.list_platform_daily_plays(s_str, e_str)
+    daily_agg: dict[tuple[int, str], int] = defaultdict(int)
+    for dr in daily_rows:
+        gid = int(dr["game_id"])
+        g = game_map.get(gid)
+        if not g:
+            continue
+        if hide_demos and is_demo_or_trial_game(str(g.get("name") or "")):
+            continue
+        daily_agg[(gid, dr["play_date"][:10])] += int(dr["seconds"] or 0)
+
+    for (gid, d_str), d_sec in daily_agg.items():
+        # Avoid double-counting when local capture already recorded that day
+        extra = max(0, d_sec - local_day_sec.get((gid, d_str), 0))
+        if extra > 0:
+            per_game_sec[gid] += extra
+            bucket_events.append({"game_id": gid, "started_at": f"{d_str} 12:00:00", "duration_seconds": extra})
+
+    # 2. Multi-platform calibration for all-time ('all') and 100%-period-contained games (exact first_played..last_played)
+    cross_period_active_gids: set[int] = set()
+    first_in_period_gids: set[int] = set()
+    start_year = int(s_str[:4])
+
+    for g in all_games:
+        gid = int(g["id"])
+        if hide_demos and is_demo_or_trial_game(str(g.get("name") or "")):
+            continue
+        eff_tot = int(g.get("total_seconds") or 0)
+        if eff_tot < 60:
+            continue
+
+        if pt == "all":
             if eff_tot > per_game_sec[gid]:
                 per_game_sec[gid] = eff_tot
+            continue
+
+        lp_date = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
+        if not (len(lp_date) == 10 and s_str <= lp_date <= e_str):
+            continue
+
+        # Gather earliest known first_played across game & editions
+        fp_candidates = [str(g.get("platform_first_played") or "")[:10]]
+        for ed in (g.get("editions") or []):
+            efp = str(ed.get("first_played") or "")[:10]
+            if len(efp) == 10:
+                fp_candidates.append(efp)
+        fp_candidates = [x for x in fp_candidates if len(x) == 10]
+        fp_date = min(fp_candidates) if fp_candidates else ""
+
+        ry = g.get("release_year")
+        released_in_window = isinstance(ry, int) and ry >= start_year and pt in ("year", "custom")
+
+        if (fp_date and s_str <= fp_date <= e_str) or (not fp_date and released_in_window):
+            # 100% of this game's official playtime occurred inside [s_str, e_str] — mathematically exact!
+            first_in_period_gids.add(gid)
+            existing_sec = per_game_sec[gid]
+            if eff_tot > existing_sec:
+                delta = eff_tot - existing_sec
+                per_game_sec[gid] = eff_tot
+                bucket_events.extend(_spread_period_events(gid, delta, fp_date, lp_date, s_str, e_str))
+        else:
+            # Cross-period game: started earlier (or unknown pre-window release) and played again in this period.
+            # Count it as played in this period WITHOUT misattributing pre-period lifetime hours!
+            cross_period_active_gids.add(gid)
 
     total_seconds = sum(per_game_sec.values())
     total_hours = round(total_seconds / 3600.0, 1)
@@ -407,10 +519,11 @@ def compute_recap(
     ai_logs_count = sum(1 for s in sessions if s.get("ai_status") == "done" and s.get("ai_summary"))
     longest_session_sec = max((int(s["duration_seconds"] or 0) for s in sessions), default=0)
 
-    played_gids = list(per_game_sec.keys())
+    played_gids = sorted(set(per_game_sec.keys()) | cross_period_active_gids)
     games_played = len(played_gids)
     first_time_games = sum(
-        1 for gid in played_gids if first_play_map.get(gid, "") >= start_ts
+        1 for gid in played_gids
+        if gid in first_in_period_gids or (first_play_map.get(gid, "") >= start_ts and gid not in cross_period_active_gids)
     )
     completed_count = sum(
         1 for gid in played_gids if game_map.get(gid, {}).get("status") in ("completed", "perfect")
@@ -466,7 +579,7 @@ def compute_recap(
                 "hours": round(sec / 3600.0, 1),
                 "sessions": per_game_sess[gid],
                 "share_pct": round((sec / total_seconds * 100.0), 1) if total_seconds > 0 else 0.0,
-                "is_first_time": first_play_map.get(gid, "") >= start_ts,
+                "is_first_time": gid in first_in_period_gids or (first_play_map.get(gid, "") >= start_ts and gid not in cross_period_active_gids),
             }
         )
 
@@ -559,7 +672,7 @@ def compute_recap(
     }
 
     # Time buckets (months / weeks / days)
-    bucket_title, buckets = _build_time_buckets(pt, s_str, e_str, sessions, game_map)
+    bucket_title, buckets = _build_time_buckets(pt, s_str, e_str, bucket_events, game_map)
     peak_bucket = next((b for b in buckets if b["is_peak"]), None)
 
     result = {
@@ -574,6 +687,7 @@ def compute_recap(
         "total_hours": total_hours,
         "total_sessions": total_sessions,
         "games_played": games_played,
+        "cross_period_active_count": len(cross_period_active_gids - set(per_game_sec.keys())),
         "games_delta": games_played - prev_games_count if prev else 0,
         "hours_delta": round(total_hours - prev_hours, 1) if prev else 0.0,
         "has_prev": prev is not None,
@@ -620,10 +734,28 @@ def get_year_heatmap(year: int | None = None) -> dict[str, Any]:
             """,
             (start_ts, end_ts),
         ).fetchall()
+        pdp_rows = conn.execute(
+            """
+            SELECT play_date AS day, COALESCE(SUM(seconds), 0) AS seconds, COUNT(*) AS entries
+            FROM platform_daily_plays
+            WHERE play_date >= ? AND play_date <= ?
+            GROUP BY play_date
+            """,
+            (f"{yr}-01-01", f"{yr}-12-31"),
+        ).fetchall()
         yr_rows = conn.execute(
             "SELECT DISTINCT CAST(substr(started_at, 1, 4) AS INTEGER) AS y FROM sessions WHERE length(started_at) >= 4 ORDER BY y DESC"
         ).fetchall()
-    days = {r["day"]: {"seconds": int(r["seconds"]), "sessions": int(r["sessions"])} for r in rows}
+    days: dict[str, dict[str, int]] = {r["day"]: {"seconds": int(r["seconds"]), "sessions": int(r["sessions"])} for r in rows}
+    for pr in pdp_rows:
+        d = pr["day"]
+        psec = int(pr["seconds"] or 0)
+        if psec <= 0:
+            continue
+        if d in days:
+            days[d]["seconds"] = max(days[d]["seconds"], psec)
+        else:
+            days[d] = {"seconds": psec, "sessions": int(pr["entries"] or 1)}
     cur_yr = date.today().year
     avail_years = sorted({cur_yr, cur_yr - 1, cur_yr - 2, *[int(r["y"]) for r in yr_rows if r["y"]]}, reverse=True)
     return {

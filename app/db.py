@@ -194,12 +194,33 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS platform_daily_plays (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                platform TEXT NOT NULL DEFAULT '',
+                play_date TEXT NOT NULL,
+                seconds INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                UNIQUE(game_id, platform, play_date, source)
+            );
+
+            CREATE TABLE IF NOT EXISTS playtime_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                platform TEXT NOT NULL DEFAULT '',
+                cumulative_seconds INTEGER NOT NULL DEFAULT 0,
+                recorded_at TEXT NOT NULL,
+                UNIQUE(game_id, platform)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sessions_game_start ON sessions(game_id, started_at);
             CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
             CREATE INDEX IF NOT EXISTS idx_screenshots_session ON screenshots(session_id, captured_at);
             CREATE INDEX IF NOT EXISTS idx_screenshots_game ON screenshots(game_id, captured_at);
             CREATE INDEX IF NOT EXISTS idx_editions_game ON game_editions(game_id);
             CREATE INDEX IF NOT EXISTS idx_editions_rom ON game_editions(rom_path);
+            CREATE INDEX IF NOT EXISTS idx_pdp_date ON platform_daily_plays(play_date, game_id);
             """
         )
         # Safe additive schema migrations for existing DBs
@@ -226,6 +247,8 @@ def init_db() -> None:
             ("games", "playtime_synced_at", "TEXT NOT NULL DEFAULT ''"),
             ("games", "use_platform_playtime", "INTEGER NOT NULL DEFAULT 1"),
             ("games", "platform_last_played", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "platform_first_played", "TEXT NOT NULL DEFAULT ''"),
+            ("game_editions", "first_played", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -288,6 +311,7 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
     d["playtime_source"] = str(d.get("playtime_source") or "")
     d["playtime_synced_at"] = str(d.get("playtime_synced_at") or "")
     d["platform_last_played"] = str(d.get("platform_last_played") or "")
+    d["platform_first_played"] = str(d.get("platform_first_played") or "")
     d["sub_platform"] = str(d.get("sub_platform") or "")
     try:
         crop = d.get("capture_crop")
@@ -416,6 +440,7 @@ def _hydrate_edition(row: sqlite3.Row) -> dict[str, Any]:
     d["region_tag"] = str(d.get("region_tag") or "")
     d["status"] = str(d.get("status") or "playing")
     d["last_played"] = str(d.get("last_played") or "")
+    d["first_played"] = str(d.get("first_played") or "")
     d["save_path"] = str(d.get("save_path") or "")
     d["save_updated_at"] = str(d.get("save_updated_at") or "")
     d["progress_note"] = str(d.get("progress_note") or "")
@@ -729,6 +754,7 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "playtime_source",
         "playtime_synced_at",
         "platform_last_played",
+        "platform_first_played",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
@@ -971,6 +997,7 @@ def update_game_edition(edition_id: int, patch: dict[str, Any]) -> dict[str, Any
         "region_tag",
         "status",
         "last_played",
+        "first_played",
         "save_path",
         "save_updated_at",
         "progress_note",
@@ -1630,11 +1657,138 @@ def clear_session_ai(session_id: int) -> dict[str, Any] | None:
     return get_session(session_id)
 
 
+def upsert_platform_daily_play(
+    game_id: int,
+    platform: str,
+    play_date: str,
+    seconds: int,
+    source: str,
+    accumulate: bool = False,
+) -> None:
+    """Record an authentic per-day playtime entry (from Nintendo daily API, Pegasus stats.db, or sync delta)."""
+    d = (play_date or "")[:10]
+    sec = max(0, int(seconds or 0))
+    if not game_id or len(d) < 10 or sec <= 0:
+        return
+    ts = now_iso()
+    plat = str(platform or "")
+    src = str(source or "sync_delta")
+    with get_db() as conn:
+        if accumulate:
+            conn.execute(
+                """
+                INSERT INTO platform_daily_plays (game_id, platform, play_date, seconds, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, platform, play_date, source)
+                DO UPDATE SET seconds = seconds + excluded.seconds, updated_at = excluded.updated_at
+                """,
+                (int(game_id), plat, d, sec, src, ts),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO platform_daily_plays (game_id, platform, play_date, seconds, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, platform, play_date, source)
+                DO UPDATE SET seconds = MAX(seconds, excluded.seconds), updated_at = excluded.updated_at
+                """,
+                (int(game_id), plat, d, sec, src, ts),
+            )
+
+
+def record_playtime_snapshot_delta(
+    game_id: int,
+    platform: str,
+    new_cumulative_seconds: int,
+    last_played_iso: str = "",
+) -> int:
+    """Store cumulative platform playtime baseline and emit exact daily delta on subsequent syncs."""
+    sec = max(0, int(new_cumulative_seconds or 0))
+    if not game_id or sec <= 0:
+        return 0
+    ts = now_iso()
+    plat = str(platform or "")
+    delta = 0
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT cumulative_seconds FROM playtime_snapshots WHERE game_id = ? AND platform = ?",
+            (int(game_id), plat),
+        ).fetchone()
+        if row is None:
+            # First observation establishes baseline only (never fabricates historical delta!)
+            conn.execute(
+                "INSERT INTO playtime_snapshots (game_id, platform, cumulative_seconds, recorded_at) VALUES (?, ?, ?, ?)",
+                (int(game_id), plat, sec, ts),
+            )
+            return 0
+        old_sec = int(row["cumulative_seconds"] or 0)
+        if sec > old_sec:
+            delta = sec - old_sec
+            conn.execute(
+                "UPDATE playtime_snapshots SET cumulative_seconds = ?, recorded_at = ? WHERE game_id = ? AND platform = ?",
+                (sec, ts, int(game_id), plat),
+            )
+    if delta > 0:
+        play_date = (last_played_iso or "")[:10]
+        if len(play_date) < 10:
+            play_date = ts[:10]
+        upsert_platform_daily_play(game_id, plat, play_date, delta, source="sync_delta", accumulate=True)
+    return delta
+
+
+def list_platform_daily_plays(start_date: str, end_date: str) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT game_id, platform, play_date, seconds, source
+            FROM platform_daily_plays
+            WHERE play_date >= ? AND play_date <= ?
+            ORDER BY play_date ASC
+            """,
+            (start_date[:10], end_date[:10]),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def delete_session(session_id: int) -> bool:
     with get_db() as conn:
+        srow = conn.execute(
+            "SELECT edition_id, duration_seconds FROM sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
         # Remove associated screenshot DB rows so no orphan ghost rows stay behind with session_id=NULL
         conn.execute("DELETE FROM screenshots WHERE session_id = ?", (session_id,))
         cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        if cur.rowcount > 0 and srow and srow["edition_id"]:
+            ed_id = int(srow["edition_id"])
+            dur = max(0, int(srow["duration_seconds"] or 0))
+            ed = conn.execute(
+                "SELECT playtime_seconds, play_count FROM game_editions WHERE id = ?",
+                (ed_id,),
+            ).fetchone()
+            if ed:
+                new_pt = max(0, int(ed["playtime_seconds"] or 0) - dur)
+                new_cnt = max(0, int(ed["play_count"] or 0) - 1)
+                rem = conn.execute(
+                    "SELECT MAX(COALESCE(NULLIF(ended_at, ''), started_at)) AS lp FROM sessions WHERE edition_id = ?",
+                    (ed_id,),
+                ).fetchone()
+                rem_lp = str((rem["lp"] if rem else "") or "")
+                if new_pt == 0 and not rem_lp:
+                    conn.execute(
+                        "UPDATE game_editions SET playtime_seconds = 0, play_count = ?, last_played = '', updated_at = ? WHERE id = ?",
+                        (new_cnt, now_iso(), ed_id),
+                    )
+                elif rem_lp:
+                    conn.execute(
+                        "UPDATE game_editions SET playtime_seconds = ?, play_count = ?, last_played = ?, updated_at = ? WHERE id = ?",
+                        (new_pt, new_cnt, rem_lp, now_iso(), ed_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE game_editions SET playtime_seconds = ?, play_count = ?, updated_at = ? WHERE id = ?",
+                        (new_pt, new_cnt, now_iso(), ed_id),
+                    )
         return cur.rowcount > 0
 
 

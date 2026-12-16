@@ -401,7 +401,7 @@ def _collect_steam_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
                         "playtime_seconds": pt_min * 60,
                         "playtime_source": "Steam 本地",
                         "source_rank": 9,
-                        "last_played": _unix_to_iso(lp_ts),
+                        "last_played": _unix_to_iso(lp_ts) if pt_min > 0 else "",
                         "achievements_unlocked": 0,
                         "achievements_total": 0,
                         "rare_achievements": 0,
@@ -629,7 +629,7 @@ def _collect_steam_api(
                     "playtime_seconds": pt_min * 60,
                     "playtime_source": "Steam API",
                     "source_rank": 10,
-                    "last_played": _unix_to_iso(lp),
+                    "last_played": _unix_to_iso(lp) if pt_min > 0 else "",
                     "achievements_unlocked": 0,
                     "achievements_total": 0,
                     "rare_achievements": 0,
@@ -791,7 +791,8 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                         "playtime_seconds": sec,
                         "playtime_source": "PlayStation",
                         "source_rank": 10,
-                        "last_played": _iso_utc_to_local(it.get("lastPlayedDateTime")),
+                        "last_played": _iso_utc_to_local(it.get("lastPlayedDateTime")) if sec > 0 else "",
+                        "first_played": _iso_utc_to_local(it.get("firstPlayedDateTime")) if sec > 0 else "",
                         "achievements_unlocked": 0,
                         "achievements_total": 0,
                         "rare_achievements": 0,
@@ -803,7 +804,10 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     ck = _canon_key(nm)
                     if ck in titles_by_key:
                         titles_by_key[ck]["playtime_seconds"] += sec
-                        titles_by_key[ck]["last_played"] = max(titles_by_key[ck]["last_played"], rec["last_played"])
+                        if rec["last_played"] > titles_by_key[ck]["last_played"]:
+                            titles_by_key[ck]["last_played"] = rec["last_played"]
+                        if rec["first_played"] and (not titles_by_key[ck].get("first_played") or rec["first_played"] < titles_by_key[ck]["first_played"]):
+                            titles_by_key[ck]["first_played"] = rec["first_played"]
                     else:
                         titles_by_key[ck] = rec
                 nxt = data.get("nextOffset")
@@ -1282,7 +1286,10 @@ def run_platform_sync(
 
         prev = merged_map.get(key)
         if prev is None:
-            merged_map[key] = dict(rec)
+            copy_rec = dict(rec)
+            if copy_rec.get("daily_plays"):
+                copy_rec["daily_plays"] = list(copy_rec["daily_plays"])
+            merged_map[key] = copy_rec
             continue
 
         # Playtime: higher source_rank wins when non-zero; same rank takes max
@@ -1300,8 +1307,13 @@ def run_platform_sync(
             prev["steam_appid"] = aid
         if not prev["external_id"] and rec["external_id"]:
             prev["external_id"] = rec["external_id"]
-        if rec["last_played"] > prev["last_played"]:
+        if rec.get("last_played") and int(rec.get("playtime_seconds") or 0) > 0 and rec["last_played"] > prev["last_played"]:
             prev["last_played"] = rec["last_played"]
+        if rec.get("first_played") and int(rec.get("playtime_seconds") or 0) > 0:
+            if not prev.get("first_played") or rec["first_played"] < prev["first_played"]:
+                prev["first_played"] = rec["first_played"]
+        if rec.get("daily_plays"):
+            prev.setdefault("daily_plays", []).extend(rec["daily_plays"])
         prev["achievements_unlocked"] = max(prev["achievements_unlocked"], rec["achievements_unlocked"])
         prev["achievements_total"] = max(prev["achievements_total"], rec["achievements_total"])
         prev["rare_achievements"] = max(prev["rare_achievements"], rec["rare_achievements"])
@@ -1338,8 +1350,10 @@ def run_platform_sync(
                 ed_patch["playtime_seconds"] = new_pt
                 ed_patch["source_label"] = rec.get("playtime_source") or ed_row.get("source_label") or ""
                 playtime_updated += 1
-            if rec.get("last_played") and rec["last_played"] > str(ed_row.get("last_played") or ""):
+            if new_pt > 0 and rec.get("last_played") and rec["last_played"] > str(ed_row.get("last_played") or ""):
                 ed_patch["last_played"] = rec["last_played"]
+            if new_pt > 0 and rec.get("first_played") and (not ed_row.get("first_played") or rec["first_played"] < str(ed_row.get("first_played") or "")):
+                ed_patch["first_played"] = rec["first_played"]
             if new_pt > 0 and ed_row.get("status") == "wishlist":
                 ed_patch["status"] = "playing"
             if rec.get("is_platinum") and ed_row.get("status") != "perfect":
@@ -1347,6 +1361,10 @@ def run_platform_sync(
             if ed_patch:
                 db.update_game_edition(int(ed_row["id"]), ed_patch)
                 games_calibrated += 1
+            if new_pt > 0:
+                db.record_playtime_snapshot_delta(int(ed_game["id"]), str(rec.get("platform") or ""), new_pt, str(rec.get("last_played") or ""))
+            for dp_date, dp_sec in (rec.get("daily_plays") or []):
+                db.upsert_platform_daily_play(int(ed_game["id"]), str(rec.get("platform") or ""), dp_date, dp_sec, source="nintendo_daily")
             # Do not also overwrite another platform's standalone row unless it's the exact same game row
             if _platform_family(ed_game.get("platform") or "") != pfam:
                 continue
@@ -1381,8 +1399,14 @@ def run_platform_sync(
                     playtime_updated += 1
                 if target.get("status") == "wishlist":
                     patch["status"] = "playing"
-            if rec.get("last_played") and rec["last_played"] > str(target.get("platform_last_played") or ""):
+            if new_pt > 0 and rec.get("last_played") and rec["last_played"] > str(target.get("platform_last_played") or ""):
                 patch["platform_last_played"] = rec["last_played"]
+            if new_pt > 0 and rec.get("first_played") and (not target.get("platform_first_played") or rec["first_played"] < str(target.get("platform_first_played") or "")):
+                patch["platform_first_played"] = rec["first_played"]
+            if new_pt > 0:
+                db.record_playtime_snapshot_delta(int(target["id"]), str(rec.get("platform") or target.get("platform") or ""), new_pt, str(rec.get("last_played") or ""))
+            for dp_date, dp_sec in (rec.get("daily_plays") or []):
+                db.upsert_platform_daily_play(int(target["id"]), str(rec.get("platform") or target.get("platform") or ""), dp_date, dp_sec, source="nintendo_daily")
 
             ach_u = max(int(target.get("achievements_unlocked") or 0), int(rec.get("achievements_unlocked") or 0))
             ach_t = max(int(target.get("achievements_total") or 0), int(rec.get("achievements_total") or 0))
@@ -2190,10 +2214,33 @@ def _collect_nintendo_switch(
 
             payload = resp.json() or {}
             raw_entries: list[dict[str, Any]] = []
+            daily_by_tid: dict[str, list[tuple[str, int]]] = {}
+
+            def _harvest_recent(arr: Any) -> None:
+                if not isinstance(arr, list):
+                    return
+                for day_obj in arr:
+                    if not isinstance(day_obj, dict):
+                        continue
+                    p_date = str(day_obj.get("playedDate") or "")[:10]
+                    if len(p_date) < 10:
+                        continue
+                    for d_item in (day_obj.get("dailyPlayHistories") or []):
+                        if not isinstance(d_item, dict):
+                            continue
+                        dtid = str(d_item.get("titleId") or d_item.get("title_id") or "").strip()
+                        try:
+                            dsec = max(0, int(round(float(d_item.get("totalPlayedMinutes") or 0) * 60)))
+                        except Exception:
+                            dsec = 0
+                        if dtid and dsec > 0:
+                            daily_by_tid.setdefault(dtid, []).append((p_date, dsec))
+
             if isinstance(payload, list):
                 raw_entries.extend([x for x in payload if isinstance(x, dict)])
             elif isinstance(payload, dict):
-                for list_key in ("playHistories", "archivedPlayHistories", "legacyPlayHistories", "recentPlayHistories", "items"):
+                _harvest_recent(payload.get("recentPlayHistories"))
+                for list_key in ("playHistories", "archivedPlayHistories", "legacyPlayHistories", "items"):
                     arr = payload.get(list_key)
                     if isinstance(arr, list):
                         raw_entries.extend([x for x in arr if isinstance(x, dict)])
@@ -2206,6 +2253,7 @@ def _collect_nintendo_switch(
                     if r_next.status_code != 200:
                         break
                     pj = r_next.json() or {}
+                    _harvest_recent(pj.get("recentPlayHistories"))
                     for list_key in ("playHistories", "archivedPlayHistories", "legacyPlayHistories", "items"):
                         arr = pj.get(list_key)
                         if isinstance(arr, list):
@@ -2237,7 +2285,8 @@ def _collect_nintendo_switch(
                 except Exception:
                     pt_sec = 0
 
-                lp = _iso_utc_to_local(row.get("lastPlayedAt") or row.get("lastUpdatedAt") or row.get("last_played_at") or "")
+                lp = _iso_utc_to_local(row.get("lastPlayedAt") or row.get("lastUpdatedAt") or row.get("last_played_at") or "") if pt_sec > 0 else ""
+                fp = _iso_utc_to_local(row.get("firstPlayedAt") or row.get("first_played_at") or "") if pt_sec > 0 else ""
                 cov = str(row.get("imageUrl") or row.get("iconUrl") or row.get("image_url") or "").strip()
                 ext_id = f"nintendo_{dev.lower()}_{tid}" if tid else ""
                 dkey = ext_id or f"{plat}:{sub_plat}:{_canon_key(title)}"
@@ -2247,6 +2296,8 @@ def _collect_nintendo_switch(
                         prev["playtime_seconds"] = pt_sec
                     if lp > prev["last_played"]:
                         prev["last_played"] = lp
+                    if fp and (not prev.get("first_played") or fp < prev["first_played"]):
+                        prev["first_played"] = fp
                     if not prev["cover_url"] and cov:
                         prev["cover_url"] = cov
                     continue
@@ -2261,6 +2312,8 @@ def _collect_nintendo_switch(
                     "playtime_source": "Nintendo 账号",
                     "source_rank": 10,
                     "last_played": lp,
+                    "first_played": fp,
+                    "daily_plays": list(daily_by_tid.get(tid, [])) if tid else [],
                     "achievements_unlocked": 0,
                     "achievements_total": 0,
                     "rare_achievements": 0,

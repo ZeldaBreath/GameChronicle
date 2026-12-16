@@ -1456,7 +1456,7 @@ function renderDashboardOverview() {
     if (rightTitleEl) rightTitleEl.textContent = activePlat ? `🕒 ${activePlat} 最近活跃` : "🕒 全平台最近活跃";
     if (rightSubEl) rightSubEl.textContent = "按最近游玩时间倒序 · 涵盖实录与云端同步记录";
     const recent = [...scopedItems]
-      .filter((x) => Boolean(x.lastPlayed))
+      .filter((x) => Boolean(x.lastPlayed) && (x.seconds >= 60 || Number(x.game.session_count || 0) > 0))
       .sort((a, b) => (b.lastPlayed || "").localeCompare(a.lastPlayed || ""))
       .slice(0, 8);
     if (!recent.length) {
