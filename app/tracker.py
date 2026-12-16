@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import os
 import threading
 import time
 from datetime import datetime
@@ -96,6 +97,9 @@ class GameTracker:
         # Active session runtime state
         self._active_game: dict[str, Any] | None = None
         self._active_session_id: int | None = None
+        self._active_edition_id: int | None = None
+        self._active_edition_label: str = ""
+        self._unmatched_emulator: dict[str, Any] | None = None
         self._session_start_mono: float = 0.0
         self._last_flush_mono: float = 0.0
         self._last_capture_mono: float = 0.0
@@ -237,6 +241,9 @@ class GameTracker:
                 "paused": self._paused,
                 "active_game": active_game,
                 "active_session_id": self._active_session_id,
+                "active_edition_id": self._active_edition_id,
+                "active_edition_label": self._active_edition_label,
+                "unmatched_emulator": self._unmatched_emulator if active_game is None else None,
                 "elapsed_seconds": elapsed,
                 "effective_interval": effective_interval,
                 "manual_session": self._manual_session,
@@ -249,15 +256,21 @@ class GameTracker:
                 "perf_stats": self._perf_collector.summary() if self._perf_collector else {},
             }
 
-    def force_start_session(self, game_id: int, hwnd: int | None = None) -> dict[str, Any]:
-        """Manually start tracking a game (ideal for OBS / capture cards / Switch / PS5)."""
+    def force_start_session(
+        self,
+        game_id: int,
+        hwnd: int | None = None,
+        edition_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Manually start tracking a game (ideal for OBS / capture cards / windowed emulators / Switch / PS5)."""
         game = db.get_game(game_id)
         if not game:
             raise ValueError("Game not found")
         with self._lock:
             if self._active_session_id is not None:
                 self._finalize_active_session_locked(trigger_ai=True)
-            self._start_session_locked(game, manual=True)
+            self._unmatched_emulator = None
+            self._start_session_locked(game, manual=True, edition_id=edition_id)
             if hwnd:
                 self._last_matched_hwnd = int(hwnd)
                 try:
@@ -274,11 +287,26 @@ class GameTracker:
                 self._finalize_active_session_locked(trigger_ai=trigger_ai)
         return self.get_status()
 
-    def _start_session_locked(self, game: dict[str, Any], manual: bool = False) -> None:
-        sess = db.create_session(game["id"], source="manual_track" if manual else "auto")
+    def _start_session_locked(
+        self,
+        game: dict[str, Any],
+        manual: bool = False,
+        edition_id: int | None = None,
+    ) -> None:
+        ed_label = ""
+        if edition_id is not None:
+            ed = db.get_game_edition(int(edition_id))
+            if ed and int(ed["game_id"]) == int(game["id"]):
+                ed_label = ed.get("edition_label") or ed.get("sub_platform") or ""
+            else:
+                edition_id = None
+        sess = db.create_session(game["id"], source="manual_track" if manual else "auto", edition_id=edition_id)
         now_m = time.monotonic()
         self._active_game = game
         self._active_session_id = sess["id"]
+        self._active_edition_id = edition_id
+        self._active_edition_label = ed_label
+        self._unmatched_emulator = None
         self._session_start_mono = now_m
         self._last_flush_mono = now_m
         # Trigger first capture ~5s after launch to avoid initial black splash screen
@@ -329,6 +357,7 @@ class GameTracker:
         min_sec = int(settings.get("min_session_seconds", 60))
         was_manual = self._manual_session
         highlights = self._session_highlights
+        ed_id = self._active_edition_id
 
         perf_summary: dict[str, Any] = {}
         if self._perf_collector:
@@ -339,6 +368,8 @@ class GameTracker:
         # Reset runtime pointers first
         self._active_game = None
         self._active_session_id = None
+        self._active_edition_id = None
+        self._active_edition_label = ""
         self._missing_since_mono = None
         self._unfocused_since_mono = None
         self._manual_session = False
@@ -366,13 +397,19 @@ class GameTracker:
                 self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
             return
 
+        ended_iso = db.now_iso()
         patch: dict[str, Any] = {
-            "ended_at": db.now_iso(),
+            "ended_at": ended_iso,
             "duration_seconds": duration,
         }
         if perf_summary:
             patch["perf_stats"] = perf_summary
         db.update_session(sid, patch)
+        if ed_id is not None:
+            try:
+                db.add_edition_session_time(ed_id, duration, last_played=ended_iso)
+            except Exception:
+                pass
         self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟)"
 
         if trigger_ai and settings.get("auto_summarize_on_exit", True) and settings.get("ai_api_key"):
@@ -417,11 +454,17 @@ class GameTracker:
                 )
             )
             if hwnd:
-                img = capture.capture_window_image(hwnd, crop=crop, allow_printwindow=allow_pw)
+                c_only, t_trim = self._window_capture_options(hwnd)
+                img = capture.capture_window_image(
+                    hwnd, crop=crop, allow_printwindow=allow_pw, client_area_only=c_only, top_trim_px=t_trim
+                )
             if img is None:
                 fg = capture.get_foreground_window_info()
                 if fg and fg.get("hwnd"):
-                    img = capture.capture_window_image(fg["hwnd"], crop=crop, allow_printwindow=allow_pw)
+                    c_only, t_trim = self._window_capture_options(fg["hwnd"])
+                    img = capture.capture_window_image(
+                        fg["hwnd"], crop=crop, allow_printwindow=allow_pw, client_area_only=c_only, top_trim_px=t_trim
+                    )
             if img is None:
                 img = capture.capture_primary_screen()
             if img is None:
@@ -454,22 +497,110 @@ class GameTracker:
             self._last_event = f"已抓拍《{target_game['name']}》高光瞬间！"
             return {"ok": True, "screenshot": shot}
 
+    def _window_capture_options(self, hwnd: int) -> tuple[bool, int]:
+        """Return (client_area_only, top_trim_px) for windowed / non-fullscreen & emulator captures."""
+        if not hwnd:
+            return False, 0
+        exe_l = ""
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid:
+                exe_l = capture._get_exe_name(pid).lower()
+        except Exception:
+            pass
+        if exe_l in config.KNOWN_EMULATOR_EXES:
+            return True, int(config.KNOWN_EMULATOR_EXES[exe_l][2])
+        if not capture.is_window_fullscreen(hwnd):
+            return True, 0
+        return False, 0
+
+    def _match_emulator_by_cmdline_or_edition(
+        self,
+        games: list[dict[str, Any]],
+        win: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, int | None]:
+        """3-tier emulator recognition: Tier 1 (title/edition stem) -> Tier 2 (safe read-only cmdline ROM path)."""
+        exe_l = (win.get("exe_name") or "").lower()
+        if exe_l not in config.KNOWN_EMULATOR_EXES:
+            return None, None
+        title = win.get("title") or ""
+        title_clean = config.clean_emulator_game_name(title).lower()
+        title_l = title.lower()
+
+        # Build fast lookup of games/editions
+        # Tier 1: match window title against edition ROM stem / game name / window_keywords
+        if title_clean and not config.is_non_game_or_launcher(name=title_clean):
+            for g in games:
+                for ed in g.get("editions") or []:
+                    rp = ed.get("rom_path") or ""
+                    stem = Path(rp).stem.lower() if rp else ""
+                    if stem and len(stem) >= 3 and (stem in title_l or stem in title_clean):
+                        return g, int(ed["id"])
+                if _match_window_to_game(g, exe_l, title):
+                    # Pick best matching edition for this emulator if any
+                    ed_id = None
+                    emu_sub = config.KNOWN_EMULATOR_EXES[exe_l][1]
+                    for ed in g.get("editions") or []:
+                        if emu_sub and ed.get("sub_platform") == emu_sub:
+                            ed_id = int(ed["id"])
+                            break
+                    return g, ed_id
+
+        # Tier 2: safe read-only process cmdline inspection (ONLY on known emulators, never anti-cheat games!)
+        pid = int(win.get("pid") or 0)
+        if pid:
+            try:
+                cmd_args = psutil.Process(pid).cmdline()
+                rom_candidates = [
+                    a for a in cmd_args[1:]
+                    if a and not a.startswith("-") and (os.sep in a or "/" in a or "." in a)
+                ]
+                for arg in rom_candidates:
+                    arg_l = arg.strip('"').lower()
+                    stem_l = Path(arg.strip('"')).stem.lower()
+                    for g in games:
+                        for ed in g.get("editions") or []:
+                            erp = (ed.get("rom_path") or "").lower()
+                            if erp and (erp == arg_l or (stem_l and len(stem_l) >= 3 and Path(erp).stem == stem_l)):
+                                return g, int(ed["id"])
+                        if stem_l and len(stem_l) >= 3 and (g["name"].lower() in stem_l or stem_l in g["name"].lower()):
+                            return g, None
+            except Exception:
+                pass
+        return None, None
+
     def _find_running_game_window(
         self,
         games: list[dict[str, Any]],
         fg: dict[str, Any] | None,
         windows: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any] | None, int, bool]:
-        """Return (matched_game, hwnd, is_foreground)."""
-        if fg:
-            for g in games:
-                if _match_window_to_game(g, fg["exe_name"], fg["title"]):
-                    return g, fg["hwnd"], True
-        for w in windows:
+    ) -> tuple[dict[str, Any] | None, int, bool, int | None, dict[str, Any] | None]:
+        """Return (matched_game, hwnd, is_foreground, edition_id, unmatched_emulator_info)."""
+        ordered = ([fg] if fg else []) + [w for w in windows if not fg or w["hwnd"] != fg["hwnd"]]
+        unmatched_emu: dict[str, Any] | None = None
+
+        for w in ordered:
+            exe_l = (w.get("exe_name") or "").lower()
+            is_fg = bool(fg and w["hwnd"] == fg["hwnd"])
+            if exe_l in config.KNOWN_EMULATOR_EXES:
+                mg, med = self._match_emulator_by_cmdline_or_edition(games, w)
+                if mg:
+                    return mg, w["hwnd"], is_fg, med, None
+                if unmatched_emu is None and w.get("width", 0) >= 200 and w.get("height", 0) >= 160:
+                    emu_lbl, emu_sub, _ = config.KNOWN_EMULATOR_EXES[exe_l]
+                    unmatched_emu = {
+                        "hwnd": w["hwnd"],
+                        "pid": w.get("pid", 0),
+                        "exe_name": w["exe_name"],
+                        "title": w.get("title") or emu_lbl,
+                        "emulator_label": emu_lbl,
+                        "sub_platform": emu_sub,
+                    }
+                continue
             for g in games:
                 if _match_window_to_game(g, w["exe_name"], w["title"]):
-                    return g, w["hwnd"], w["is_foreground"]
-        return None, 0, False
+                    return g, w["hwnd"], is_fg, None, None
+        return None, 0, False, None, unmatched_emu
 
     def _is_game_process_alive(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> tuple[bool, int, bool]:
         """Check whether an active game is still open (visible window OR running process)."""
@@ -600,11 +731,14 @@ class GameTracker:
                         genres=fresh.get("genres"),
                     )
                     allow_pw = not (ac_safe and is_protected)
+                    c_only, t_trim = self._window_capture_options(hwnd)
                     img = capture.capture_window_image(
                         hwnd,
                         crop=fresh.get("capture_crop"),
                         is_foreground=is_fg,
                         allow_printwindow=allow_pw,
+                        client_area_only=c_only,
+                        top_trim_px=t_trim,
                     )
                     if img is not None:
                         dh = capture.compute_dhash(img)
@@ -637,7 +771,10 @@ class GameTracker:
                 return
 
             # Case 2: No active session — look for any registered game running
-            matched, hwnd, _is_fg = self._find_running_game_window(games, fg, windows)
+            matched, hwnd, _is_fg, ed_id, unmatched_emu = self._find_running_game_window(games, fg, windows)
             if matched:
                 self._last_matched_hwnd = hwnd
-                self._start_session_locked(matched, manual=False)
+                self._unmatched_emulator = None
+                self._start_session_locked(matched, manual=False, edition_id=ed_id)
+            else:
+                self._unmatched_emulator = unmatched_emu

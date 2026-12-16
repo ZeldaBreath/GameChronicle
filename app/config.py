@@ -64,6 +64,8 @@ DEFAULT_SETTINGS = {
     "sync_psn_npsso": "",
     "sync_xbox_api_key": "",
     "sync_exophase_username": "",
+    # Emulator & ROM Library Directories
+    "emulator_scan_roots": [],
 }
 
 GENRE_PRESETS = [
@@ -282,6 +284,32 @@ _NON_GAME_EXACT = {
     "nvidia app",
     "geforce experience",
     "discord",
+    "全能模拟器",
+    "天马g",
+    "pegasus",
+    "retroarch",
+    "pcsx2",
+    "duckstation",
+    "dolphin",
+    "rpcs3",
+    "cemu",
+    "citra",
+    "flycast",
+    "xenia",
+    "xenia canary",
+    "xemu",
+    "project64",
+    "ares",
+    "medsat",
+    "bizhawk",
+    "emuhawk",
+    "sameboy",
+    "bgb",
+    "desmume",
+    "ppsspp",
+    "yuzu",
+    "ryujinx",
+    "teknoparrot",
 }
 
 _NON_GAME_SUBSTRINGS = (
@@ -310,6 +338,15 @@ _NON_GAME_REGEXES = (
     re.compile(r"\bproton\s+(?:\d|experimental|hotfix)", re.IGNORECASE),
     re.compile(r"\b(?:original\s+)?soundtrack\b", re.IGNORECASE),
     re.compile(r"\b(?:anti-?cheat|vanguard)\b", re.IGNORECASE),
+    # Old PCSX2 / emulator live FPS status-bar window titles (no game name present)
+    re.compile(r"^slot\s*[:_]\s*\d+\s*[_|]\s*speed\s*[:_]", re.IGNORECASE),
+    re.compile(r"speed\s*[:_]\s*\d+%.*(?:opengl|vulkan|d3d|dx11|dx12|interlaced|limiter\s*[:_])", re.IGNORECASE),
+    # Bare emulator window titles with only a version tag (e.g. "xemu _ v0.8.118", "Dolphin 5.0", "PCSX2 v1.7.2834")
+    re.compile(
+        r"^(?:全能模拟器|天马\s*g|pegasus|retroarch|pcsx2|duckstation|dolphin|rpcs3|cemu|citra|flycast|xenia(?:\s+canary)?|xemu|project64|ares|medsat|bizhawk|emuhawk|sameboy|bgb|desmume|ppsspp|yuzu|suyu|ryujinx|mgba|melonds)"
+        r"(?:\s*(?:[_|\-]|early\s+access)?\s*v?[\d.]+[\w.\-]*)*$",
+        re.IGNORECASE,
+    ),
 )
 
 _EMULATOR_PREFIX_RE = re.compile(
@@ -370,6 +407,72 @@ PLATFORM_PRESETS = [
     "Xbox 主机",
     "掌机实机",
 ]
+
+EMULATOR_SUBPLATFORMS = [
+    "FC",
+    "SFC",
+    "MD",
+    "GB / GBC",
+    "GBA",
+    "NDS",
+    "3DS",
+    "N64",
+    "NGC",
+    "Wii",
+    "Wii U",
+    "PS1",
+    "PS2",
+    "PS3",
+    "PSP",
+    "PSV",
+    "DC",
+    "SS",
+    "街机 Arcade",
+    "Xbox / 360",
+    "Switch 模拟",
+    "Atari / 其它",
+]
+
+# Known emulator executables -> (display_label, default_sub_platform, default_windowed_top_menu_px)
+KNOWN_EMULATOR_EXES: dict[str, tuple[str, str, int]] = {
+    "retroarch.exe": ("RetroArch", "", 0),
+    "pcsx2.exe": ("PCSX2", "PS2", 24),
+    "pcsx2x64.exe": ("PCSX2", "PS2", 24),
+    "pcsx2-qtx64.exe": ("PCSX2 Qt", "PS2", 24),
+    "pcsx2-qtx64-avx2.exe": ("PCSX2 Qt", "PS2", 24),
+    "pcsx2-qt.exe": ("PCSX2 Qt", "PS2", 24),
+    "duckstation-qt-x64-releaseltcg.exe": ("DuckStation", "PS1", 24),
+    "duckstation-qt-x64-release.exe": ("DuckStation", "PS1", 24),
+    "duckstation-nogui-x64-releaseltcg.exe": ("DuckStation", "PS1", 0),
+    "dolphin.exe": ("Dolphin", "Wii", 24),
+    "rpcs3.exe": ("RPCS3", "PS3", 0),
+    "cemu.exe": ("Cemu", "Wii U", 22),
+    "citra-qt.exe": ("Citra", "3DS", 24),
+    "citra.exe": ("Citra", "3DS", 0),
+    "lime3ds.exe": ("Lime3DS", "3DS", 24),
+    "azahar.exe": ("Azahar", "3DS", 24),
+    "flycast.exe": ("Flycast", "DC", 0),
+    "xenia.exe": ("Xenia", "Xbox / 360", 0),
+    "xenia_canary.exe": ("Xenia Canary", "Xbox / 360", 0),
+    "xemu.exe": ("xemu", "Xbox / 360", 22),
+    "ares.exe": ("ares", "N64", 22),
+    "project64.exe": ("Project64", "N64", 22),
+    "simple64-gui.exe": ("simple64", "N64", 22),
+    "medsat.exe": ("MedSat", "SS", 0),
+    "emuhawk.exe": ("BizHawk", "SS", 24),
+    "sameboy.exe": ("SameBoy", "GB / GBC", 0),
+    "bgb.exe": ("BGB", "GB / GBC", 0),
+    "bgb64.exe": ("BGB", "GB / GBC", 0),
+    "mgba.exe": ("mGBA", "GBA", 22),
+    "desmume.exe": ("DeSmuME", "NDS", 22),
+    "melonds.exe": ("melonDS", "NDS", 22),
+    "ppssppwindows64.exe": ("PPSSPP", "PSP", 22),
+    "ppssppwindows.exe": ("PPSSPP", "PSP", 22),
+    "yuzu.exe": ("yuzu", "Switch 模拟", 24),
+    "ryujinx.exe": ("Ryujinx", "Switch 模拟", 24),
+    "suyu.exe": ("suyu", "Switch 模拟", 24),
+    "eden.exe": ("Eden", "Switch 模拟", 24),
+}
 
 STATUS_LABELS = {
     "playing": "在玩",

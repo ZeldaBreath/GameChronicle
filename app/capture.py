@@ -207,14 +207,52 @@ def apply_crop(img: Image.Image, crop: dict[str, Any] | None) -> Image.Image:
     return img.crop((x0, y0, x1, y1))
 
 
+def get_window_client_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Return accurate screen-space client area (excluding Windows title bar & frame borders)."""
+    ensure_dpi_awareness()
+    if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+        return None
+    try:
+        cl, ct, cr, cb = win32gui.GetClientRect(hwnd)
+        cw, ch = cr - cl, cb - ct
+        if cw < 100 or ch < 100:
+            return None
+        sx, sy = win32gui.ClientToScreen(hwnd, (0, 0))
+        return (sx, sy, sx + cw, sy + ch)
+    except Exception:
+        return None
+
+
+def is_window_fullscreen(hwnd: int) -> bool:
+    """Return True if the given window covers practically its entire monitor (fullscreen / borderless)."""
+    rect = get_window_rect(hwnd)
+    if not rect:
+        return False
+    l, t, r, b = rect
+    w, h = r - l, b - t
+    try:
+        with mss.mss() as sct:
+            for mon in sct.monitors[1:]:
+                mw, mh = mon["width"], mon["height"]
+                if mw > 0 and mh > 0 and w >= mw * 0.97 and h >= mh * 0.97:
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 def capture_window_image(
     hwnd: int,
     crop: dict[str, Any] | None = None,
     is_foreground: bool = True,
     allow_printwindow: bool = True,
+    client_area_only: bool = False,
+    top_trim_px: int = 0,
 ) -> Image.Image | None:
     """Capture the given window safely.
 
+    - Supports pure client-area capture (`client_area_only=True`) to automatically strip Windows title
+      bars and optional `top_trim_px` (e.g. emulator menu bars) for non-fullscreen windowed games.
     - Foreground windows: MSS clamped to virtual screen (fast & works with DirectX/Vulkan fullscreen),
       falling back to PrintWindow only when `allow_printwindow=True`.
     - Background / unfocused windows (e.g. OBS covered by Chrome/QQ): try PrintWindow(PW_RENDERFULLCONTENT)
@@ -223,18 +261,40 @@ def capture_window_image(
       Win32 window messages are ever sent to the game window.
     """
     ensure_dpi_awareness()
-    rect = get_window_rect(hwnd)
-    if not rect:
+    full_rect = get_window_rect(hwnd)
+    if not full_rect:
         return None
-    left, top, right, bottom = rect
-    w, h = right - left, bottom - top
-    if w < 120 or h < 120:
+    fw, fh = full_rect[2] - full_rect[0], full_rect[3] - full_rect[1]
+    if fw < 120 or fh < 120:
         return None
 
+    client_rect = get_window_client_rect(hwnd) if client_area_only else None
+    target_rect = client_rect or full_rect
+    has_user_top_crop = bool(crop and isinstance(crop, dict) and float(crop.get("top") or 0) > 0)
+    eff_top_trim = int(top_trim_px) if (top_trim_px > 0 and not has_user_top_crop and not is_window_fullscreen(hwnd)) else 0
+
+    def _crop_pw_to_client(pw_img: Image.Image) -> Image.Image:
+        if not client_rect:
+            return pw_img
+        try:
+            wr = win32gui.GetWindowRect(hwnd)
+            dx0 = max(0, client_rect[0] - wr[0])
+            dy0 = max(0, client_rect[1] - wr[1] + eff_top_trim)
+            dx1 = min(pw_img.width, client_rect[2] - wr[0])
+            dy1 = min(pw_img.height, client_rect[3] - wr[1])
+            if dx1 - dx0 >= 120 and dy1 - dy0 >= 100:
+                return pw_img.crop((dx0, dy0, dx1, dy1))
+        except Exception:
+            pass
+        return pw_img
+
     if not is_foreground and allow_printwindow:
-        pw_img = _capture_via_printwindow(hwnd, w, h)
+        pw_img = _capture_via_printwindow(hwnd, fw, fh)
         if pw_img and not is_mostly_black(pw_img):
-            return apply_crop(pw_img, crop)
+            return apply_crop(_crop_pw_to_client(pw_img), crop)
+
+    left, top, right, bottom = target_rect
+    top_adj = top + eff_top_trim if (bottom - (top + eff_top_trim)) >= 120 else top
 
     with mss.mss() as sct:
         virt = sct.monitors[0]
@@ -242,7 +302,7 @@ def capture_window_image(
         vr, vb = vl + virt["width"], vt + virt["height"]
 
         cl = max(left, vl)
-        ct = max(top, vt)
+        ct = max(top_adj, vt)
         cr = min(right, vr)
         cb = min(bottom, vb)
         if cr - cl < 120 or cb - ct < 120:
@@ -253,9 +313,9 @@ def capture_window_image(
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
     if is_mostly_black(img) and allow_printwindow:
-        alt = _capture_via_printwindow(hwnd, w, h)
+        alt = _capture_via_printwindow(hwnd, fw, fh)
         if alt and not is_mostly_black(alt):
-            img = alt
+            img = _crop_pw_to_client(alt)
     return apply_crop(img, crop)
 
 

@@ -68,6 +68,20 @@
         </div>
       </header>
 
+      <!-- Non-Fullscreen / Unmatched Emulator Quick Manual Bind Banner -->
+      <div class="emu-bind-banner" id="emuBindBanner" style="display:none">
+        <div class="emu-bind-left">
+          <span class="badge badge-gold">🕹 窗口化模拟器</span>
+          <span id="emuBindTitle" class="emu-bind-title"></span>
+        </div>
+        <div class="emu-bind-controls">
+          <input type="text" id="emuBindSearch" class="input input-sm" placeholder="搜游戏名筛选..." style="width:160px" />
+          <select id="emuBindSelect" class="input input-sm" style="width:240px"></select>
+          <button type="button" class="btn btn-sm btn-accent" id="btnEmuBindStart">▶ 立刻挂钩此窗口记录</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnEmuBindDismiss" title="本次暂不提示">忽略</button>
+        </div>
+      </div>
+
       <!-- VIEW 1: DASHBOARD -->
       <section class="view active" id="view-dashboard">
         <div class="kpi-grid" id="dashKpis"></div>
@@ -134,11 +148,14 @@
           </select>
           <div class="spacer"></div>
           <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
+          <button class="btn btn-outline" id="btnOpenEmuScan">🕹 扫描模拟器库</button>
+          <button class="btn btn-outline" id="btnOpenEmuCatalog">📚 天马 ROM 图鉴</button>
           <button class="btn btn-outline" id="btnOpenPlatformSync">🔄 平台时长/数据校准</button>
           <button class="btn btn-outline" id="btnBatchFetchCovers">🖼 一键联网补全封面</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
           <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
         </div>
+        <div class="emu-subbar" id="emuSubPlatformBar" style="display:none"></div>
         <div class="merge-mode-bar" id="libMergeBar">
           <div class="merge-bar-top">
             <span class="muted" id="libMergeHint">使用上方搜索框筛选并勾选至少 2 款要合并的游戏（已勾选的跨搜索自动保留）</span>
@@ -168,6 +185,17 @@
         </div>
 
         <div class="game-hero" id="detailHero"></div>
+
+        <div class="panel editions-panel" id="detailEditionsPanel">
+          <div class="panel-head" style="margin-bottom:10px">
+            <div>
+              <h3>🗂 多版本与独立进度</h3>
+              <span class="muted">同款游戏的不同平台 / 改版 / 复刻版可在此各自独立记录通关状态、游玩时长与进度笔记</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline" id="btnAddEdition">+ 添加新版本</button>
+          </div>
+          <div id="detailEditionsList" class="editions-list"></div>
+        </div>
 
         <div class="subtabs">
           <button class="subtab active" data-sub="timeline">游玩历程时间轴</button>
@@ -663,6 +691,12 @@
             <select id="gmPlatform" class="input"></select>
           </div>
           <div>
+            <label class="field-label">模拟器子平台（FC / SFC / PS1 / PS2 / DC 等）</label>
+            <select id="gmSubPlatform" class="input">
+              <option value="">无（非模拟器 / 自动）</option>
+            </select>
+          </div>
+          <div>
             <label class="field-label">当前状态</label>
             <select id="gmStatus" class="input"></select>
           </div>
@@ -926,9 +960,16 @@
           <div class="merge-modal-search-list" id="mergeModalPickList"></div>
         </div>
 
-        <div class="form-row" style="margin-bottom:0">
+        <div class="form-row" style="margin-bottom:10px">
           <label class="field-label">2. 选择要保留作为「主条目」的游戏（其它勾选条目将合并进它）</label>
           <div class="merge-target-list" id="mergeTargetList"></div>
+        </div>
+
+        <div class="toggle-stack" style="margin-top:0">
+          <label class="checkbox-label">
+            <input type="checkbox" id="mergeKeepEditions" checked />
+            <span><strong>保留为「一游多版」子版本</strong>（不同平台/改版各自独立保留通关状态、时长与存档进度；纯重复条目取消勾选即可直接融为一体）</span>
+          </label>
         </div>
       </div>
       <div class="modal-foot">
@@ -1181,6 +1222,118 @@
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="platformSyncModal">取消</button>
         <button class="btn btn-accent" id="btnStartPlatformSync">✦ 保存凭证并开始校准</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EMULATOR DIRECTORIES SCANNER -->
+  <div class="modal-backdrop" id="emuScanModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>🕹 模拟器游戏库扫描与去重聚合</h3>
+        <button class="icon-btn" data-close="emuScanModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-top:0">
+          自动解析 <strong>天马 G 前端</strong>（<code>metadata.pegasus.txt</code> + <code>stats.db</code> 游玩时长 + RetroArch 存档 + 本地封面）与
+          <strong>独立模拟器快捷方式目录</strong>（DuckStation / PCSX2 / Dolphin / Cemu / Flycast / MedSat / BizHawk / Xenia / RPCS3 / BGB / SameBoy / RetroArch）。
+          <br />分层入库策略：独立模拟器全部去重入库；天马 G 仅把<strong>有游玩记录 / 存档 / 收藏</strong>的游戏直接入主库，其余 6,500+ ROM 自动收入「天马 ROM 图鉴」供随时搜索添加。
+        </p>
+
+        <div class="form-row">
+          <label class="field-label">已关联的模拟器根目录（可随时增删）</label>
+          <div id="emuRootsList" class="emu-roots-list"></div>
+          <div class="row-inline" style="gap:8px;margin-top:8px">
+            <input type="text" id="emuNewRootInput" class="input input-sm" style="flex:1" placeholder="粘贴天马 G 目录、独立模拟器快捷方式目录或 ROM 文件夹路径..." />
+            <button type="button" class="btn btn-sm btn-outline" id="btnEmuBrowseRoot">📂 浏览</button>
+            <button type="button" class="btn btn-sm btn-outline" id="btnEmuAddRoot">+ 添加目录</button>
+          </div>
+        </div>
+
+        <div id="emuScanCatSummary" class="muted" style="margin-top:6px"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-outline" id="btnJumpEmuCatalog">📚 打开天马 ROM 图鉴</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="emuScanModal">取消</button>
+        <button class="btn btn-accent" id="btnRunEmuScan">🚀 开始扫描并自动去重/聚合多版本</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PEGASUS G FULL ROM CATALOG -->
+  <div class="modal-backdrop" id="emuCatalogModal">
+    <div class="modal modal-lg" style="max-width:1040px">
+      <div class="modal-head">
+        <h3>📚 天马 G 完整 ROM 图鉴（随时搜索一键入库）</h3>
+        <button class="icon-btn" data-close="emuCatalogModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <input type="text" id="emuCatSearch" class="input input-sm" style="flex:1;min-width:220px" placeholder="搜索中文名、英文原名或平台（如：塞尔达、火焰纹章、恶魔城、魂斗罗）..." />
+          <label class="checkbox-label" style="white-space:nowrap">
+            <input type="checkbox" id="emuCatOnlyPlayed" /> 仅看已玩 / 有存档 / 收藏
+          </label>
+          <span id="emuCatInfo" class="muted"></span>
+        </div>
+        <div id="emuCatSubBar" class="emu-subbar" style="margin-bottom:12px"></div>
+        <div id="emuCatGrid" class="emu-cat-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm btn-outline" id="emuCatPrev">◀ 上一页</button>
+        <span id="emuCatPageLbl" class="muted">第 1 / 1 页</span>
+        <button type="button" class="btn btn-sm btn-outline" id="emuCatNext">下一页 ▶</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="emuCatalogModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD NEW EDITION TO GAME -->
+  <div class="modal-backdrop" id="addEditionModal">
+    <div class="modal modal-sm" style="max-width:500px">
+      <div class="modal-head">
+        <h3>+ 添加游戏版本（独立记录进度）</h3>
+        <button class="icon-btn" data-close="addEditionModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="aeGameId" />
+        <div class="form-grid-2">
+          <div class="span-2">
+            <label class="field-label">版本名称 *</label>
+            <input type="text" id="aeLabel" class="input input-sm" placeholder="如：Wii U · HD 汉化版 / FC · 原版 / PS2 · 日版" />
+          </div>
+          <div>
+            <label class="field-label">大平台</label>
+            <select id="aePlatform" class="input input-sm"></select>
+          </div>
+          <div>
+            <label class="field-label">模拟器子平台（可选）</label>
+            <select id="aeSubPlatform" class="input input-sm">
+              <option value="">无</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">此版本通关状态</label>
+            <select id="aeStatus" class="input input-sm"></select>
+          </div>
+          <div>
+            <label class="field-label">此版本游玩时长（小时）</label>
+            <input type="number" id="aeHours" class="input input-sm" min="0" step="0.1" value="0" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">使用模拟器（可选）</label>
+            <input type="text" id="aeEmulator" class="input input-sm" placeholder="如：PCSX2 / DuckStation / Cemu / RetroArch" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">当前版本进度笔记（可选）</label>
+            <input type="text" id="aeNote" class="input input-sm" placeholder="如：已推到第 3 章风之神殿 / 二周目全收集" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="addEditionModal">取消</button>
+        <button class="btn btn-accent" id="btnSaveNewEdition">保存版本</button>
       </div>
     </div>
   </div>

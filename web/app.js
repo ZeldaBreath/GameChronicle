@@ -46,6 +46,14 @@ const state = {
   discoverSources: [],
   steamScanItems: [],
   libFilterPlatform: "",
+  libFilterSubPlatform: "",
+  emuRoots: [],
+  emuCatSub: "",
+  emuCatPage: 1,
+  emuCatTotalPages: 1,
+  emuCatSearchTimer: null,
+  unmatchedEmuDismissedHwnd: 0,
+  unmatchedEmuCurrent: null,
   sources: [],
   pickedHwnd: 0,
 };
@@ -713,9 +721,10 @@ function renderStatus(st) {
     lDot.className = "pulse-dot active";
     lBar.classList.add("recording");
     const g = st.active_game;
-    $("#sbStateText").textContent = `记录中：${g.name}`;
+    const edTag = st.active_edition_label ? ` [${st.active_edition_label}]` : "";
+    $("#sbStateText").textContent = `记录中：${g.name}${edTag}`;
     $("#sbMeta").textContent = `每 ${st.effective_interval}s 截屏 · 已拍 ${st.session_captures} 张 (高光 ${st.session_highlights})`;
-    $("#liveTitle").textContent = `正在记录《${g.name}》 · ${fmtDuration(st.elapsed_seconds)}`;
+    $("#liveTitle").textContent = `正在记录《${g.name}》${edTag} · ${fmtDuration(st.elapsed_seconds)}`;
     const pf = st.perf_stats || {};
     const pfBits = [];
     if (pf.fps_avg) pfBits.push(`${pf.fps_avg} FPS`);
@@ -740,6 +749,55 @@ function renderStatus(st) {
       <button class="btn btn-accent" onclick="openAddGameModal()">+ 添加游戏</button>
       <button class="btn btn-outline" onclick="openSteamModal()">扫描全平台 PC 游戏</button>
     `);
+  }
+  renderUnmatchedEmuBanner(st);
+}
+
+function populateEmuBindOptions(filterText = "") {
+  const sel = $("#emuBindSelect");
+  if (!sel) return;
+  const q = (filterText || "").trim().toLowerCase();
+  const emu = state.unmatchedEmuCurrent || {};
+  const wantSub = (emu.sub_platform || "").toLowerCase();
+  const opts = [];
+  const sortedGames = [...(state.games || [])].sort((a, b) => {
+    const aMatch = (a.platform === "模拟器" || (wantSub && (a.sub_platforms || []).some((s) => s.toLowerCase() === wantSub))) ? 0 : 1;
+    const bMatch = (b.platform === "模拟器" || (wantSub && (b.sub_platforms || []).some((s) => s.toLowerCase() === wantSub))) ? 0 : 1;
+    return aMatch - bMatch;
+  });
+  for (const g of sortedGames) {
+    const hay = `${g.name} ${g.platform} ${g.sub_platform || ""} ${(g.sub_platforms || []).join(" ")}`.toLowerCase();
+    if (q && !hay.includes(q)) continue;
+    const eds = g.editions || [];
+    if (eds.length > 0) {
+      for (const ed of eds) {
+        opts.push(`<option value="${g.id}:${ed.id}">${esc(g.name)} · [${esc(ed.edition_label || ed.sub_platform || ed.platform)}]</option>`);
+      }
+    } else {
+      opts.push(`<option value="${g.id}:">${esc(g.name)} (${esc(g.sub_platform || g.platform)})</option>`);
+    }
+    if (opts.length >= 160) break;
+  }
+  sel.innerHTML = opts.length ? opts.join("") : `<option value="">未匹配到游戏（请清空搜索词）</option>`;
+}
+
+function renderUnmatchedEmuBanner(st) {
+  const banner = $("#emuBindBanner");
+  if (!banner) return;
+  const emu = (!st.paused && !st.active_game && st.unmatched_emulator) ? st.unmatched_emulator : null;
+  if (!emu || emu.hwnd === state.unmatchedEmuDismissedHwnd) {
+    banner.style.display = "none";
+    state.unmatchedEmuCurrent = null;
+    return;
+  }
+  const changed = !state.unmatchedEmuCurrent || state.unmatchedEmuCurrent.hwnd !== emu.hwnd;
+  state.unmatchedEmuCurrent = emu;
+  banner.style.display = "flex";
+  const subTxt = emu.sub_platform ? ` · ${emu.sub_platform}` : "";
+  $("#emuBindTitle").textContent = `检测到 ${emu.emulator_label}${subTxt}（${(emu.title || "").slice(0, 42)}）正在窗口运行，自动识别未命中，可直接绑定记录：`;
+  if (changed) {
+    $("#emuBindSearch").value = "";
+    populateEmuBindOptions("");
   }
 }
 
@@ -1675,17 +1733,62 @@ async function loadGames() {
   } catch (e) { toast(e.message, true); }
 }
 
+function renderEmuSubPlatformBar() {
+  const bar = $("#emuSubPlatformBar");
+  if (!bar) return;
+  const fPlat = $("#gameFilterPlatform").value;
+  if (fPlat !== "模拟器") {
+    bar.style.display = "none";
+    state.libFilterSubPlatform = "";
+    return;
+  }
+  const emuGames = state.games.filter((g) => (g.all_platforms || [g.platform]).includes("模拟器") || (g.sub_platforms || []).length > 0);
+  const counts = {};
+  for (const g of emuGames) {
+    const subs = (g.sub_platforms && g.sub_platforms.length) ? g.sub_platforms : (g.sub_platform ? [g.sub_platform] : ["Atari / 其它"]);
+    for (const sp of subs) counts[sp] = (counts[sp] || 0) + 1;
+  }
+  const presetOrder = state.presets.emulator_subplatforms || [];
+  const ordered = [
+    ...presetOrder.filter((sp) => counts[sp] > 0),
+    ...Object.keys(counts).filter((sp) => !presetOrder.includes(sp)),
+  ];
+  const pills = [
+    `<button type="button" class="emu-sub-pill ${!state.libFilterSubPlatform ? "active" : ""}" onclick="selectEmuSubPlatform('')">全部模拟器 <span class="sub-cnt">${emuGames.length}</span></button>`,
+    ...ordered.map((sp) => `<button type="button" class="emu-sub-pill ${state.libFilterSubPlatform === sp ? "active" : ""}" onclick="selectEmuSubPlatform('${esc(sp)}')">${esc(sp)} <span class="sub-cnt">${counts[sp]}</span></button>`),
+  ];
+  bar.innerHTML = pills.join("");
+  bar.style.display = "flex";
+}
+
+window.selectEmuSubPlatform = (sp) => {
+  state.libFilterSubPlatform = sp || "";
+  renderEmuSubPlatformBar();
+  renderGamesGrid();
+};
+
 function renderGamesGrid() {
+  renderEmuSubPlatformBar();
   const q = ($("#gameSearch").value || "").trim().toLowerCase();
   const fStatus = $("#gameFilterStatus").value;
   const fPlat = $("#gameFilterPlatform").value;
+  const fSub = fPlat === "模拟器" ? (state.libFilterSubPlatform || "") : "";
   const defIv = state.settings.default_capture_interval || 20;
 
   const list = state.games.filter((g) => {
     if (fStatus && g.status !== fStatus) return false;
-    if (fPlat && g.platform !== fPlat) return false;
+    if (fPlat) {
+      const plats = g.all_platforms && g.all_platforms.length ? g.all_platforms : [g.platform];
+      const hasEmuSub = fPlat === "模拟器" && (g.sub_platforms || []).length > 0;
+      if (!plats.includes(fPlat) && !hasEmuSub) return false;
+    }
+    if (fSub) {
+      const subs = g.sub_platforms && g.sub_platforms.length ? g.sub_platforms : (g.sub_platform ? [g.sub_platform] : ["Atari / 其它"]);
+      if (!subs.includes(fSub)) return false;
+    }
     if (q) {
-      const hay = `${g.name} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")}`.toLowerCase();
+      const edTxt = (g.editions || []).map((e) => `${e.edition_label} ${e.sub_platform} ${e.emulator_name}`).join(" ");
+      const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1733,7 +1836,9 @@ function renderGamesGrid() {
             <span>🎲 ${g.session_count} 次</span>
             <span>📷 ${g.screenshot_count} 帧</span>
           </div>
-          <div class="muted">${esc(g.platform)}${g.release_year ? ` · ${g.release_year}` : ""}${g.achievements_total ? ` · 🏆${g.achievements_unlocked}/${g.achievements_total}` : ""}${g.rating ? ` · ★${g.rating}` : ""}</div>
+          <div class="muted">
+            ${esc(g.sub_platform ? `${g.platform} · ${g.sub_platform}` : g.platform)}${g.edition_count > 1 ? ` · <span style="color:var(--accent);font-weight:700">🗂 ${g.edition_count}版本</span>` : ""}${g.release_year ? ` · ${g.release_year}` : ""}${g.achievements_total ? ` · 🏆${g.achievements_unlocked}/${g.achievements_total}` : ""}${g.rating ? ` · ★${g.rating}` : ""}
+          </div>
         </div>
         <div class="game-card-foot" onclick="event.stopPropagation()">
           <button class="btn btn-sm btn-outline" style="flex:1" onclick="startManualTrack(${g.id})">▶ 记录</button>
@@ -1773,11 +1878,103 @@ function renderGamesGrid() {
   appendGamesChunk();
 }
 
-window.startManualTrack = async (gameId) => {
+window.startManualTrack = async (gameId, editionId = null, hwnd = null) => {
   try {
-    const st = await api(`/api/tracker/start/${gameId}`, { method: "POST" });
+    const qs = new URLSearchParams();
+    if (editionId) qs.set("edition_id", String(editionId));
+    if (hwnd) qs.set("hwnd", String(hwnd));
+    const qstr = qs.toString() ? `?${qs.toString()}` : "";
+    const st = await api(`/api/tracker/start/${gameId}${qstr}`, { method: "POST" });
     renderStatus(st);
-    toast("已开始手动记录本次游玩！");
+    toast(editionId ? "已开始记录该版本的游玩历程！" : "已开始手动记录本次游玩！");
+  } catch (e) { toast(e.message, true); }
+};
+
+function renderGameEditionsPanel(g) {
+  const listEl = $("#detailEditionsList");
+  const panelEl = $("#detailEditionsPanel");
+  if (!listEl || !panelEl) return;
+  const eds = g.editions || [];
+  if (!eds.length) {
+    listEl.innerHTML = `<div class="muted" style="font-size:12.5px">当前仅有单一版本（${esc(g.sub_platform ? `${g.platform} · ${g.sub_platform}` : g.platform)}）。如果这款游戏你还玩过其它平台、汉化版、复刻版或 Hack 改版，点右上角「+ 添加新版本」或在游戏库勾选合并即可分别记录独立进度。</div>`;
+    return;
+  }
+  const stEntries = Object.entries(state.presets.status_labels || {});
+  listEl.innerHTML = eds.map((ed) => {
+    const platTag = ed.sub_platform ? `${ed.platform} · ${ed.sub_platform}` : ed.platform;
+    const hrsVal = (Number(ed.playtime_seconds || 0) / 3600).toFixed(1);
+    const saveBadge = ed.save_path
+      ? `<span class="badge badge-cyan" title="${esc(ed.save_path)}${ed.save_updated_at ? ` (${ed.save_updated_at})` : ""}">💾 有存档</span>`
+      : "";
+    const lpTxt = ed.last_played ? `最近游玩 ${ed.last_played.slice(0, 10)}` : "";
+    const metaParts = [ed.emulator_name, ed.region_tag, ed.source_label, lpTxt].filter(Boolean);
+    return `
+      <div class="edition-row" data-eid="${ed.id}">
+        <div class="ed-info">
+          <div class="ed-title-line">
+            <span class="badge badge-green">${esc(platTag)}</span>
+            <span>${esc(ed.edition_label || "原版")}</span>
+            ${saveBadge}
+          </div>
+          <div class="ed-meta-line" title="${esc(ed.rom_path || metaParts.join(" · "))}">${esc(metaParts.join(" · ") || "独立版本进度")}</div>
+        </div>
+        <select class="input input-sm" onchange="updateEditionField(${ed.id}, { status: this.value })" title="此版本独立状态">
+          ${stEntries.map(([k, v]) => `<option value="${k}" ${ed.status === k ? "selected" : ""}>${esc(v)}</option>`).join("")}
+        </select>
+        <div class="row-inline" style="gap:4px">
+          <input type="number" class="input input-sm" style="width:68px" min="0" step="0.1" value="${hrsVal}"
+            onchange="updateEditionField(${ed.id}, { playtime_seconds: Math.max(0, Math.round(Number(this.value || 0) * 3600)) })" title="此版本游玩时长(小时)" />
+          <span class="muted">h</span>
+        </div>
+        <input type="text" class="input input-sm" value="${esc(ed.progress_note || "")}" placeholder="此版本进度备注（如：第3章/二周目）..."
+          onchange="updateEditionField(${ed.id}, { progress_note: this.value.trim() })" />
+        <div class="ed-actions">
+          <button type="button" class="btn btn-sm btn-outline" onclick="startManualTrack(${g.id}, ${ed.id})" title="开始记录此版本的本次游玩">▶</button>
+          ${eds.length > 1 ? `<button type="button" class="btn btn-sm btn-ghost" onclick="splitEdition(${ed.id})" title="将该版本拆回独立游戏卡片">拆分</button>` : ""}
+          <button type="button" class="btn btn-sm btn-danger" onclick="deleteEdition(${ed.id})" title="移除此版本条目">删</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+window.updateEditionField = async (eid, patch) => {
+  try {
+    const res = await api(`/api/editions/${eid}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (res && res.game) syncCachedGame(res.game);
+    toast("版本进度已保存");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.splitEdition = async (eid) => {
+  const ok = await showConfirm("确定把这个版本从当前游戏拆出，变成游戏库里的一张独立游戏卡片吗？", {
+    title: "拆分游戏版本",
+    okText: "确认拆分",
+    danger: false,
+  });
+  if (!ok) return;
+  try {
+    const res = await api(`/api/editions/${eid}/split`, { method: "POST" });
+    toast(`已拆出独立游戏《${res.new_game ? res.new_game.name : ""}》！`);
+    if (state.activeGameId) openGameDetail(state.activeGameId);
+  } catch (e) { toast(e.message, true); }
+};
+
+window.deleteEdition = async (eid) => {
+  const ok = await showConfirm("确定移除这条版本进度记录吗？（不会删除硬盘里的 ROM 或存档文件）", {
+    title: "移除版本记录",
+    okText: "确认移除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/editions/${eid}`, { method: "DELETE" });
+    toast("已移除该版本记录");
+    if (state.activeGameId) openGameDetail(state.activeGameId);
   } catch (e) { toast(e.message, true); }
 };
 
@@ -1823,7 +2020,8 @@ window.openGameDetail = async (gameId) => {
         <div class="hero-pills">
           <span class="badge badge-green">${esc(state.presets.status_labels[g.status] || g.status)}</span>
           <span class="badge badge-cyan">${esc(ivBadge)}</span>
-          <span class="badge">${esc(g.platform)}</span>
+          <span class="badge">${esc(g.sub_platform ? `${g.platform} · ${g.sub_platform}` : g.platform)}</span>
+          ${g.edition_count > 1 ? `<span class="badge badge-cyan">🗂 ${g.edition_count} 个版本</span>` : ""}
           ${g.capture_in_background ? `<span class="badge badge-gold">📺 OBS 后台截屏</span>` : ""}
           ${g.release_year ? `<span class="badge">${g.release_year} 年</span>` : ""}
           ${g.rating != null ? `<span class="badge badge-gold">★ ${g.rating} / 10</span>` : ""}
@@ -1840,6 +2038,7 @@ window.openGameDetail = async (gameId) => {
       </div>
     `;
 
+    renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
     renderReviewCards("#detailReviewsList", reviews);
   } catch (e) { toast(e.message, true); }
@@ -1933,6 +2132,7 @@ function populateGameModal(game = null) {
   $("#gmProcs").value = game ? (game.process_names || []).join(", ") : "";
   $("#gmKeywords").value = game ? (game.window_keywords || []).join(", ") : "";
   $("#gmPlatform").value = game ? (game.platform || "Windows") : "Windows";
+  if ($("#gmSubPlatform")) $("#gmSubPlatform").value = game ? (game.sub_platform || "") : "";
   $("#gmStatus").value = game ? (game.status || "playing") : "playing";
   $("#gmYear").value = game && game.release_year ? game.release_year : "";
   $("#gmRating").value = game && game.rating != null ? game.rating : "";
@@ -2877,10 +3077,11 @@ function bindEvents() {
     });
     if (!ok) return;
     try {
+      const keepEd = $("#mergeKeepEditions") ? $("#mergeKeepEditions").checked : true;
       const res = await api("/api/games/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_game_ids: srcIds, target_game_id: dstId }),
+        body: JSON.stringify({ source_game_ids: srcIds, target_game_id: dstId, as_edition: keepEd }),
       });
       closeModal("mergeModal");
       setDashMergeMode(false);
@@ -3261,6 +3462,7 @@ function bindEvents() {
       process_names: $("#gmProcs").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       window_keywords: $("#gmKeywords").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
       platform: $("#gmPlatform").value,
+      sub_platform: $("#gmSubPlatform") ? $("#gmSubPlatform").value : "",
       status: $("#gmStatus").value,
       release_year: $("#gmYear").value ? Number($("#gmYear").value) : null,
       rating: $("#gmRating").value !== "" ? Number($("#gmRating").value) : null,
@@ -3950,6 +4152,244 @@ function bindEvents() {
       out.textContent = `✗ 异常：${e.message}`;
     }
   });
+
+  // Non-Fullscreen Unmatched Emulator Quick Manual Bind Banner
+  $("#emuBindSearch").addEventListener("input", (e) => populateEmuBindOptions(e.target.value));
+  $("#btnEmuBindStart").addEventListener("click", async () => {
+    const emu = state.unmatchedEmuCurrent;
+    const rawVal = ($("#emuBindSelect").value || "").trim();
+    if (!emu || !rawVal) return toast("请先选择一款要记录的游戏", true);
+    const [gidStr, eidStr] = rawVal.split(":");
+    const gid = Number(gidStr || 0);
+    const eid = eidStr ? Number(eidStr) : null;
+    if (!gid) return;
+    await window.startManualTrack(gid, eid, emu.hwnd);
+    $("#emuBindBanner").style.display = "none";
+  });
+  $("#btnEmuBindDismiss").addEventListener("click", () => {
+    if (state.unmatchedEmuCurrent) state.unmatchedEmuDismissedHwnd = state.unmatchedEmuCurrent.hwnd;
+    $("#emuBindBanner").style.display = "none";
+  });
+
+  // Add New Edition Modal inside Game Detail
+  $("#btnAddEdition").addEventListener("click", () => {
+    if (!state.activeGameId) return;
+    $("#aeGameId").value = String(state.activeGameId);
+    $("#aeLabel").value = "";
+    $("#aePlatform").value = "模拟器";
+    $("#aeSubPlatform").value = "";
+    $("#aeStatus").value = "playing";
+    $("#aeHours").value = "0";
+    $("#aeEmulator").value = "";
+    $("#aeNote").value = "";
+    openModal("addEditionModal");
+  });
+  $("#btnSaveNewEdition").addEventListener("click", async () => {
+    const gid = Number($("#aeGameId").value || 0);
+    const lbl = ($("#aeLabel").value || "").trim();
+    if (!gid || !lbl) return toast("请填写版本名称", true);
+    try {
+      const res = await api(`/api/games/${gid}/editions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          edition_label: lbl,
+          platform: $("#aePlatform").value || "模拟器",
+          sub_platform: $("#aeSubPlatform").value || "",
+          emulator_name: ($("#aeEmulator").value || "").trim(),
+          status: $("#aeStatus").value || "playing",
+          playtime_seconds: Math.max(0, Math.round(Number($("#aeHours").value || 0) * 3600)),
+          progress_note: ($("#aeNote").value || "").trim(),
+        }),
+      });
+      if (res && res.game) syncCachedGame(res.game);
+      closeModal("addEditionModal");
+      toast(`已添加版本「${lbl}」！`);
+      openGameDetail(gid);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Emulator Library Scanner Modal
+  function renderEmuRootsList() {
+    const box = $("#emuRootsList");
+    if (!box) return;
+    if (!state.emuRoots.length) {
+      box.innerHTML = `<div class="muted">暂未配置模拟器目录，请在下方添加（如天马 G 目录或桌面模拟器快捷方式目录）。</div>`;
+      return;
+    }
+    box.innerHTML = state.emuRoots.map((r, i) => `
+      <div class="emu-root-item">
+        <span class="badge badge-cyan">${/pegasus|天马/i.test(r) ? "天马 G 前端" : "模拟器目录"}</span>
+        <span class="emu-root-path" title="${esc(r)}">${esc(r)}</span>
+        <button type="button" class="btn btn-sm btn-danger" onclick="removeEmuRoot(${i})">移除</button>
+      </div>
+    `).join("");
+  }
+
+  window.removeEmuRoot = async (idx) => {
+    state.emuRoots.splice(idx, 1);
+    renderEmuRootsList();
+    try {
+      await api("/api/emulators/roots", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roots: state.emuRoots }),
+      });
+    } catch { }
+  };
+
+  async function openEmuScanModal() {
+    openModal("emuScanModal");
+    try {
+      const res = await api("/api/emulators/roots");
+      state.emuRoots = res.roots || [];
+      renderEmuRootsList();
+      $("#emuScanCatSummary").textContent = res.catalog_count
+        ? `当前已建索引：天马 ROM 图鉴共 ${res.catalog_count.toLocaleString()} 款去重 ROM（更新于 ${res.catalog_updated_at || "刚刚"}）`
+        : "首次扫描时将自动构建天马 G 完整 ROM 图鉴索引，之后秒开秒搜。";
+    } catch (e) { toast(e.message, true); }
+  }
+
+  $("#btnOpenEmuScan").addEventListener("click", openEmuScanModal);
+  $("#btnEmuBrowseRoot").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) $("#emuNewRootInput").value = res.path;
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnEmuAddRoot").addEventListener("click", async () => {
+    const val = ($("#emuNewRootInput").value || "").trim().replace(/^"|"$/g, "");
+    if (!val) return toast("请输入或浏览选择一个目录路径", true);
+    if (!state.emuRoots.some((x) => x.toLowerCase() === val.toLowerCase())) {
+      state.emuRoots.push(val);
+    }
+    $("#emuNewRootInput").value = "";
+    renderEmuRootsList();
+    try {
+      await api("/api/emulators/roots", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roots: state.emuRoots }),
+      });
+      toast("已添加模拟器目录");
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnRunEmuScan").addEventListener("click", async () => {
+    if (!state.emuRoots.length) return toast("请至少添加一个模拟器目录", true);
+    try {
+      const res = await api("/api/emulators/scan?async_mode=true", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roots: state.emuRoots }),
+      });
+      closeModal("emuScanModal");
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("已转入后台扫描模拟器游戏库与天马图鉴，完成后自动刷新并淡出浮窗");
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Pegasus G Full ROM Catalog Browser Modal
+  async function loadEmuCatalogPage() {
+    const grid = $("#emuCatGrid");
+    if (!grid) return;
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">正在加载图鉴...</div>`;
+    try {
+      const params = new URLSearchParams({
+        sub_platform: state.emuCatSub || "",
+        q: ($("#emuCatSearch").value || "").trim(),
+        only_played: $("#emuCatOnlyPlayed").checked ? "true" : "false",
+        page: String(state.emuCatPage),
+        page_size: "48",
+      });
+      const res = await api(`/api/emulators/catalog?${params.toString()}`);
+      const subs = res.sub_platforms || [];
+      $("#emuCatInfo").textContent = res.catalog_total
+        ? `共 ${res.total.toLocaleString()} / ${res.catalog_total.toLocaleString()} 款`
+        : "图鉴为空，请先点「扫描模拟器库」建立天马 G 索引";
+      $("#emuCatSubBar").innerHTML = [
+        `<button type="button" class="emu-sub-pill ${!state.emuCatSub ? "active" : ""}" onclick="selectEmuCatSub('')">全部平台 <span class="sub-cnt">${res.catalog_total || 0}</span></button>`,
+        ...subs.map((s) => `<button type="button" class="emu-sub-pill ${state.emuCatSub === s.sub_platform ? "active" : ""}" onclick="selectEmuCatSub('${esc(s.sub_platform)}')">${esc(s.sub_platform)} <span class="sub-cnt">${s.count}</span></button>`),
+      ].join("");
+
+      state.emuCatTotalPages = Math.max(1, Math.ceil((res.total || 0) / (res.page_size || 48)));
+      $("#emuCatPageLbl").textContent = `第 ${state.emuCatPage} / ${state.emuCatTotalPages} 页`;
+      $("#emuCatPrev").disabled = state.emuCatPage <= 1;
+      $("#emuCatNext").disabled = state.emuCatPage >= state.emuCatTotalPages;
+
+      const items = res.items || [];
+      if (!items.length) {
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${res.catalog_total ? "没有匹配该条件的 ROM" : "尚未建立天马 G 图鉴索引，请先点击「🕹 扫描模拟器库」一键生成！"}</div>`;
+        return;
+      }
+      grid.innerHTML = items.map((it) => {
+        const covHtml = it.cover_local_path
+          ? `<img src="/api/emulators/catalog-cover?path=${encodeURIComponent(it.cover_local_path)}" loading="lazy" decoding="async" alt="" />`
+          : `<div class="game-cover-fallback" style="font-size:20px">${esc((it.title || "?").slice(0, 2))}</div>`;
+        const actTag = it.playtime_seconds > 0
+          ? `<span class="badge badge-green" style="position:absolute;top:6px;right:6px">${fmtHours(it.playtime_seconds)}h</span>`
+          : (it.save_path ? `<span class="badge badge-cyan" style="position:absolute;top:6px;right:6px">💾 存档</span>` : "");
+        return `
+          <div class="emu-cat-card">
+            <div class="emu-cat-cover">
+              ${covHtml}
+              <span class="badge" style="position:absolute;top:6px;left:6px;background:rgba(5,12,8,0.86)">${esc(it.sub_platform)}</span>
+              ${actTag}
+            </div>
+            <div class="emu-cat-body">
+              <div class="emu-cat-title" title="${esc(it.raw_title || it.title)}">${esc(it.title)}</div>
+              <div class="emu-cat-meta" title="${esc(it.edition_label)}">${esc(it.edition_label || it.sub_platform)}</div>
+              <button type="button" class="btn btn-sm ${it.in_library ? "btn-ghost" : "btn-accent"}" style="margin-top:auto"
+                ${it.in_library ? "disabled" : ""} onclick="importOneCatalogItem('${esc(it.id)}', this)">
+                ${it.in_library ? "✓ 已在游戏库" : "+ 加入游戏库"}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    } catch (e) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  window.selectEmuCatSub = (sp) => {
+    state.emuCatSub = sp || "";
+    state.emuCatPage = 1;
+    loadEmuCatalogPage();
+  };
+
+  window.importOneCatalogItem = async (cid, btn) => {
+    if (btn) { btn.disabled = true; btn.textContent = "加入中..."; }
+    try {
+      const res = await api("/api/emulators/catalog/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalog_ids: [cid] }),
+      });
+      if (btn) { btn.className = "btn btn-sm btn-ghost"; btn.textContent = "✓ 已在游戏库"; }
+      toast(res.created_games ? "已加入游戏库（含本地封面）！" : "已作为独立版本聚合进已有游戏！");
+      if (state.activeView === "games") loadGames();
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "+ 加入游戏库"; }
+      toast(e.message, true);
+    }
+  };
+
+  function openEmuCatalogModal() {
+    state.emuCatPage = 1;
+    openModal("emuCatalogModal");
+    loadEmuCatalogPage();
+  }
+  $("#btnOpenEmuCatalog").addEventListener("click", openEmuCatalogModal);
+  $("#btnJumpEmuCatalog").addEventListener("click", () => { closeModal("emuScanModal"); openEmuCatalogModal(); });
+  $("#emuCatSearch").addEventListener("input", () => {
+    if (state.emuCatSearchTimer) clearTimeout(state.emuCatSearchTimer);
+    state.emuCatSearchTimer = setTimeout(() => { state.emuCatPage = 1; loadEmuCatalogPage(); }, 220);
+  });
+  $("#emuCatOnlyPlayed").addEventListener("change", () => { state.emuCatPage = 1; loadEmuCatalogPage(); });
+  $("#emuCatPrev").addEventListener("click", () => { if (state.emuCatPage > 1) { state.emuCatPage -= 1; loadEmuCatalogPage(); } });
+  $("#emuCatNext").addEventListener("click", () => { if (state.emuCatPage < state.emuCatTotalPages) { state.emuCatPage += 1; loadEmuCatalogPage(); } });
 }
 
 async function init() {
@@ -3967,13 +4407,21 @@ async function init() {
     const stOpts = Object.entries(state.presets.status_labels)
       .map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
     $("#gmStatus").innerHTML = stOpts;
+    $("#aeStatus").innerHTML = stOpts;
     $("#gameFilterStatus").innerHTML = `<option value="">全部状态</option>` + stOpts;
 
     const plOpts = (state.presets.platforms || [])
       .map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
     $("#gmPlatform").innerHTML = plOpts;
+    $("#aePlatform").innerHTML = plOpts;
     $("#srcPlatform").innerHTML = plOpts;
     $("#gameFilterPlatform").innerHTML = `<option value="">全部平台</option>` + plOpts;
+
+    const subOpts = `<option value="">无（非模拟器 / 自动）</option>` +
+      (state.presets.emulator_subplatforms || [])
+        .map((sp) => `<option value="${esc(sp)}">${esc(sp)}</option>`).join("");
+    if ($("#gmSubPlatform")) $("#gmSubPlatform").innerHTML = subOpts;
+    if ($("#aeSubPlatform")) $("#aeSubPlatform").innerHTML = subOpts;
 
     $("#gmGenreChips").innerHTML = (state.presets.genres || [])
       .map((g) => `<button type="button" class="genre-chip" data-genre="${esc(g)}">${esc(g)}</button>`).join("");

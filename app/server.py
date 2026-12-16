@@ -17,9 +17,10 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_service, capture, cover_fetcher, db, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
+from app import ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
+    EMULATOR_SUBPLATFORMS,
     EXPORTS_DIR,
     GENRE_PRESETS,
     PLATFORM_PRESETS,
@@ -71,6 +72,7 @@ class GameCreate(BaseModel):
     process_names: list[str] = Field(default_factory=list)
     window_keywords: list[str] = Field(default_factory=list)
     platform: str = "Windows"
+    sub_platform: str = ""
     genres: list[str] = Field(default_factory=list)
     release_year: int | None = None
     status: str = "playing"
@@ -93,6 +95,7 @@ class GameUpdate(BaseModel):
     process_names: list[str] | None = None
     window_keywords: list[str] | None = None
     platform: str | None = None
+    sub_platform: str | None = None
     genres: list[str] | None = None
     release_year: int | None = None
     status: str | None = None
@@ -130,6 +133,44 @@ class GameMergeReq(BaseModel):
     source_game_id: int | None = None
     source_game_ids: list[int] = Field(default_factory=list)
     target_game_id: int
+    as_edition: bool | None = None
+
+
+class EditionCreateReq(BaseModel):
+    edition_label: str = ""
+    platform: str = "模拟器"
+    sub_platform: str = ""
+    emulator_name: str = ""
+    rom_path: str = ""
+    region_tag: str = ""
+    status: str = "playing"
+    playtime_seconds: int = 0
+    progress_note: str = ""
+    source_label: str = "手动添加"
+
+
+class EditionUpdateReq(BaseModel):
+    edition_label: str | None = None
+    platform: str | None = None
+    sub_platform: str | None = None
+    emulator_name: str | None = None
+    rom_path: str | None = None
+    region_tag: str | None = None
+    status: str | None = None
+    playtime_seconds: int | None = None
+    progress_note: str | None = None
+
+
+class EmulatorRootsReq(BaseModel):
+    roots: list[str] = Field(default_factory=list)
+
+
+class EmulatorScanReq(BaseModel):
+    roots: list[str] | None = None
+
+
+class CatalogImportReq(BaseModel):
+    catalog_ids: list[str] = Field(default_factory=list)
 
 
 class ManualSessionCreate(BaseModel):
@@ -257,6 +298,7 @@ def api_bootstrap() -> dict[str, Any]:
         "presets": {
             "genres": GENRE_PRESETS,
             "platforms": PLATFORM_PRESETS,
+            "emulator_subplatforms": EMULATOR_SUBPLATFORMS,
             "status_labels": STATUS_LABELS,
             "review_styles": {k: v["label"] for k, v in ai_service.REVIEW_STYLES.items()},
         },
@@ -313,9 +355,13 @@ def api_tracker_toggle() -> dict[str, Any]:
 
 
 @app.post("/api/tracker/start/{game_id}")
-def api_tracker_start(game_id: int, hwnd: int | None = None) -> dict[str, Any]:
+def api_tracker_start(
+    game_id: int,
+    hwnd: int | None = None,
+    edition_id: int | None = None,
+) -> dict[str, Any]:
     try:
-        return tracker.force_start_session(game_id, hwnd=hwnd)
+        return tracker.force_start_session(game_id, hwnd=hwnd, edition_id=edition_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -386,7 +432,7 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="请至少选择一款与目标不同的游戏进行合并")
     try:
         for sid in src_ids:
-            db.merge_games(sid, body.target_game_id)
+            db.merge_games(sid, body.target_game_id, as_edition=body.as_edition)
         try:
             db.consolidate_nearby_sessions(gap_minutes=90, game_id=body.target_game_id)
         except Exception:
@@ -395,6 +441,129 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
         return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Game Editions ("一游多版" with independent per-edition progress) ---
+
+@app.get("/api/games/{game_id}/editions")
+def api_list_game_editions(game_id: int) -> list[dict[str, Any]]:
+    return db.list_game_editions(game_id)
+
+
+@app.post("/api/games/{game_id}/editions")
+def api_create_game_edition(game_id: int, body: EditionCreateReq) -> dict[str, Any]:
+    if not db.get_game(game_id):
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    ed = db.upsert_game_edition(game_id, body.model_dump())
+    return {"ok": True, "edition": ed, "game": db.get_game(game_id)}
+
+
+@app.put("/api/editions/{edition_id}")
+def api_update_game_edition(edition_id: int, body: EditionUpdateReq) -> dict[str, Any]:
+    updated = db.update_game_edition(edition_id, body.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该版本")
+    return {"ok": True, "edition": updated, "game": db.get_game(int(updated["game_id"]))}
+
+
+@app.delete("/api/editions/{edition_id}")
+def api_delete_game_edition(edition_id: int) -> dict[str, Any]:
+    ed = db.get_game_edition(edition_id)
+    if not ed:
+        raise HTTPException(status_code=404, detail="未找到该版本")
+    db.delete_game_edition(edition_id)
+    return {"ok": True, "game": db.get_game(int(ed["game_id"]))}
+
+
+@app.post("/api/editions/{edition_id}/split")
+def api_split_game_edition(edition_id: int) -> dict[str, Any]:
+    try:
+        return db.split_game_edition(edition_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Emulator Library Scanner & Pegasus G ROM Catalog ---
+
+@app.get("/api/emulators/roots")
+def api_get_emulator_roots() -> dict[str, Any]:
+    roots = emulator_scanner.get_configured_emulator_roots()
+    cat = emulator_scanner.load_pegasus_catalog()
+    return {
+        "roots": roots,
+        "catalog_count": int(cat.get("count") or 0),
+        "catalog_updated_at": cat.get("updated_at") or "",
+    }
+
+
+@app.put("/api/emulators/roots")
+def api_set_emulator_roots(body: EmulatorRootsReq) -> dict[str, Any]:
+    saved = emulator_scanner.set_configured_emulator_roots(body.roots)
+    return {"ok": True, "roots": saved}
+
+
+@app.post("/api/emulators/scan")
+def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = True) -> dict[str, Any]:
+    roots = body.roots if (body and body.roots is not None) else None
+    if roots is not None:
+        emulator_scanner.set_configured_emulator_roots(roots)
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return emulator_scanner.scan_emulator_libraries(
+                roots=roots,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="emulator_scan",
+            title="扫描模拟器目录与天马 ROM 图鉴",
+            fn=_job,
+            detail="正在解析独立模拟器与天马 G 游玩/存档记录...",
+            indeterminate=False,
+            refresh_hint="games",
+        )
+        return {"ok": True, "async": True, "task": task}
+    return emulator_scanner.scan_emulator_libraries(roots=roots)
+
+
+@app.get("/api/emulators/catalog")
+def api_query_emulator_catalog(
+    sub_platform: str = "",
+    q: str = "",
+    only_played: bool = False,
+    page: int = 1,
+    page_size: int = 48,
+) -> dict[str, Any]:
+    return emulator_scanner.query_pegasus_catalog(
+        sub_platform=sub_platform,
+        q=q,
+        only_played=only_played,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@app.get("/api/emulators/catalog-cover")
+def api_serve_catalog_cover(path: str = "") -> FileResponse:
+    """Safely serve a local Pegasus ROM catalog cover image inside configured emulator directories."""
+    p = Path(path)
+    if not path or not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="封面文件不存在")
+    if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+        raise HTTPException(status_code=400, detail="不支持的图片格式")
+    roots = emulator_scanner.get_configured_emulator_roots()
+    rp = str(p.resolve()).lower()
+    allowed = any(rp.startswith(str(Path(r).resolve()).lower()) for r in roots if Path(r).exists())
+    if not allowed:
+        raise HTTPException(status_code=403, detail="路径不在已配置的模拟器目录内")
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.post("/api/emulators/catalog/import")
+def api_import_catalog_items(body: CatalogImportReq) -> dict[str, Any]:
+    if not body.catalog_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一款图鉴游戏")
+    return emulator_scanner.import_catalog_items(body.catalog_ids)
 
 
 @app.get("/api/games/{game_id}/sources")
