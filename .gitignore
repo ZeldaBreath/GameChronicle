@@ -1,0 +1,23 @@
+# Runtime user data, SQLite DB (may contain API keys), screenshots, covers, exports & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Virtual environments & caches
+.venv/
+venv/
+env/
+tmp/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Machine-specific shortcuts & OS/editor junk
+*.lnk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

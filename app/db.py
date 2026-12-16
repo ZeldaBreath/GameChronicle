@@ -1,0 +1,1066 @@
+"""SQLite database layer for GameChronicle."""
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from app.config import DB_PATH, DEFAULT_SETTINGS, EXPORTS_DIR, SCREENSHOTS_DIR
+
+_LOCK = threading.RLock()
+
+
+def now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+@contextmanager
+def get_db():
+    with _LOCK:
+        conn = _connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+
+def init_db() -> None:
+    with get_db() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS games (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                process_names TEXT NOT NULL DEFAULT '[]',     -- JSON list of exe names e.g. ["eldenring.exe"]
+                window_keywords TEXT NOT NULL DEFAULT '[]',   -- JSON list of window title substrings (great for emulators/capture cards!)
+                platform TEXT NOT NULL DEFAULT 'Windows',     -- Windows / Steam / 模拟器 / Switch / NS2 / PlayStation / 掌机实机
+                genres TEXT NOT NULL DEFAULT '[]',            -- JSON list of genre tags for 6-axis radar
+                release_year INTEGER,                         -- e.g. 2026 / 2023 / 1999 for release era donut
+                status TEXT NOT NULL DEFAULT 'playing',       -- playing / completed / perfect / paused / dropped / wishlist
+                rating REAL,                                  -- 0.0 - 10.0
+                capture_interval INTEGER,                     -- NULL = use global default (20s), else per-game seconds
+                auto_capture INTEGER NOT NULL DEFAULT 1,      -- 1=enabled, 0=disabled
+                cover_path TEXT NOT NULL DEFAULT '',          -- relative path under data/covers/ or http url
+                steam_appid TEXT NOT NULL DEFAULT '',
+                achievements_unlocked INTEGER NOT NULL DEFAULT 0,
+                achievements_total INTEGER NOT NULL DEFAULT 0,
+                rare_achievements INTEGER NOT NULL DEFAULT 0,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                duration_seconds INTEGER NOT NULL DEFAULT 0,
+                source TEXT NOT NULL DEFAULT 'auto',          -- auto / manual / import
+                user_note TEXT NOT NULL DEFAULT '',
+                ai_title TEXT NOT NULL DEFAULT '',
+                ai_summary TEXT NOT NULL DEFAULT '',
+                ai_events TEXT NOT NULL DEFAULT '[]',         -- JSON list of key moments
+                ai_status TEXT NOT NULL DEFAULT 'pending',    -- pending / running / done / skipped / error
+                ai_error TEXT NOT NULL DEFAULT '',
+                ai_model TEXT NOT NULL DEFAULT '',
+                ai_tokens_in INTEGER NOT NULL DEFAULT 0,
+                ai_tokens_out INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS screenshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+                file_path TEXT NOT NULL,                      -- relative path under data/screenshots/
+                captured_at TEXT NOT NULL,
+                capture_type TEXT NOT NULL DEFAULT 'auto',    -- auto / highlight / steam / import
+                is_highlight INTEGER NOT NULL DEFAULT 0,
+                is_ai_picked INTEGER NOT NULL DEFAULT 0,
+                dhash TEXT NOT NULL DEFAULT '',
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                caption TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS reviews (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                style TEXT NOT NULL DEFAULT 'deep',           -- deep / short / sharp / memoir
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                rating_suggested REAL,
+                highlight_ids TEXT NOT NULL DEFAULT '[]',     -- JSON list of screenshot IDs
+                model_used TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS recaps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                period_type TEXT NOT NULL,                    -- week / month / quarter / year / custom
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                label TEXT NOT NULL,
+                ai_quote TEXT NOT NULL DEFAULT '',
+                ai_summary TEXT NOT NULL DEFAULT '',
+                stats_json TEXT NOT NULL DEFAULT '{}',
+                poster_path TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS screenshot_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                label TEXT NOT NULL,
+                folder_path TEXT NOT NULL,
+                game_id INTEGER REFERENCES games(id) ON DELETE SET NULL,
+                platform TEXT NOT NULL DEFAULT 'Windows',
+                recursive INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                last_scanned_at TEXT NOT NULL DEFAULT '',
+                file_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS recap_ai_cache (
+                cache_key TEXT PRIMARY KEY,
+                period_type TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                source_key TEXT NOT NULL DEFAULT '',
+                ai_quote TEXT NOT NULL DEFAULT '',
+                ai_summary TEXT NOT NULL DEFAULT '',
+                model_used TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_game_start ON sessions(game_id, started_at);
+            CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
+            CREATE INDEX IF NOT EXISTS idx_screenshots_session ON screenshots(session_id, captured_at);
+            CREATE INDEX IF NOT EXISTS idx_screenshots_game ON screenshots(game_id, captured_at);
+            """
+        )
+        # Safe additive schema migrations for existing DBs
+        _migrations = [
+            ("games", "capture_in_background", "INTEGER NOT NULL DEFAULT 0"),
+            ("games", "capture_crop", "TEXT NOT NULL DEFAULT '{}'"),
+            ("games", "external_id", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "source_id", "INTEGER REFERENCES screenshot_sources(id) ON DELETE CASCADE"),
+            ("screenshots", "source_id", "INTEGER REFERENCES screenshot_sources(id) ON DELETE CASCADE"),
+            ("screenshots", "external_path", "TEXT NOT NULL DEFAULT ''"),
+            ("screenshot_sources", "include_videos", "INTEGER NOT NULL DEFAULT 1"),
+            ("sessions", "video_path", "TEXT NOT NULL DEFAULT ''"),
+        ]
+        for tbl, col, ddl in _migrations:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+
+        # Seed builtin screenshot source (GameChronicle's own capture folder)
+        builtin = conn.execute("SELECT id FROM screenshot_sources WHERE is_builtin = 1 LIMIT 1").fetchone()
+        if not builtin:
+            conn.execute(
+                """
+                INSERT INTO screenshot_sources (
+                    label, folder_path, game_id, platform, recursive, enabled, is_builtin, created_at
+                ) VALUES (?, ?, NULL, 'Windows', 1, 1, 1, ?)
+                """,
+                ("GameChronicle 自动截屏目录（内置）", str(SCREENSHOTS_DIR), now_iso()),
+            )
+
+        # Seed missing settings
+        for k, v in DEFAULT_SETTINGS.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                (k, json.dumps(v, ensure_ascii=False)),
+            )
+
+
+def get_all_settings() -> dict[str, Any]:
+    res = dict(DEFAULT_SETTINGS)
+    with get_db() as conn:
+        for row in conn.execute("SELECT key, value FROM settings").fetchall():
+            try:
+                res[row["key"]] = json.loads(row["value"])
+            except Exception:
+                res[row["key"]] = row["value"]
+    return res
+
+
+def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    with get_db() as conn:
+        for k, v in patch.items():
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (k, json.dumps(v, ensure_ascii=False)),
+            )
+    return get_all_settings()
+
+
+def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
+    d = dict(row)
+    for field in ("process_names", "window_keywords", "genres"):
+        try:
+            d[field] = json.loads(d[field]) if isinstance(d[field], str) else d[field]
+        except Exception:
+            d[field] = []
+    d["auto_capture"] = bool(d["auto_capture"])
+    d["capture_in_background"] = bool(d.get("capture_in_background", 0))
+    try:
+        crop = d.get("capture_crop")
+        d["capture_crop"] = json.loads(crop) if isinstance(crop, str) else (crop or {})
+    except Exception:
+        d["capture_crop"] = {}
+    if stats:
+        d.update(stats)
+    return d
+
+
+def list_games() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM games ORDER BY updated_at DESC, id DESC").fetchall()
+        stat_rows = conn.execute(
+            """
+            SELECT game_id,
+                   COUNT(*) AS session_count,
+                   COALESCE(SUM(duration_seconds), 0) AS total_seconds,
+                   MAX(started_at) AS last_played_at
+            FROM sessions
+            GROUP BY game_id
+            """
+        ).fetchall()
+        shot_rows = conn.execute(
+            """
+            SELECT game_id,
+                   COUNT(*) AS screenshot_count,
+                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count
+            FROM screenshots
+            GROUP BY game_id
+            """
+        ).fetchall()
+        rev_rows = conn.execute(
+            "SELECT game_id, COUNT(*) AS review_count FROM reviews GROUP BY game_id"
+        ).fetchall()
+
+        s_map = {r["game_id"]: dict(r) for r in stat_rows}
+        sh_map = {r["game_id"]: dict(r) for r in shot_rows}
+        r_map = {r["game_id"]: r["review_count"] for r in rev_rows}
+
+        result = []
+        for row in rows:
+            gid = row["id"]
+            st = {
+                "session_count": s_map.get(gid, {}).get("session_count", 0),
+                "total_seconds": s_map.get(gid, {}).get("total_seconds", 0),
+                "last_played_at": s_map.get(gid, {}).get("last_played_at") or "",
+                "screenshot_count": sh_map.get(gid, {}).get("screenshot_count", 0),
+                "highlight_count": sh_map.get(gid, {}).get("highlight_count", 0) or 0,
+                "review_count": r_map.get(gid, 0),
+            }
+            result.append(_hydrate_game(row, st))
+        result.sort(key=lambda x: (x["last_played_at"] or x["updated_at"]), reverse=True)
+        return result
+
+
+def get_game(game_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            return None
+        s = conn.execute(
+            """
+            SELECT COUNT(*) AS session_count,
+                   COALESCE(SUM(duration_seconds), 0) AS total_seconds,
+                   MAX(started_at) AS last_played_at
+            FROM sessions WHERE game_id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        sh = conn.execute(
+            """
+            SELECT COUNT(*) AS screenshot_count,
+                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count
+            FROM screenshots WHERE game_id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        rc = conn.execute("SELECT COUNT(*) FROM reviews WHERE game_id = ?", (game_id,)).fetchone()[0]
+        return _hydrate_game(
+            row,
+            {
+                "session_count": s["session_count"],
+                "total_seconds": s["total_seconds"],
+                "last_played_at": s["last_played_at"] or "",
+                "screenshot_count": sh["screenshot_count"],
+                "highlight_count": sh["highlight_count"] or 0,
+                "review_count": rc,
+            },
+        )
+
+
+def create_game(data: dict[str, Any]) -> dict[str, Any]:
+    ts = now_iso()
+    proc = [p.strip().lower() for p in data.get("process_names", []) if str(p).strip()]
+    kw = [k.strip() for k in data.get("window_keywords", []) if str(k).strip()]
+    genres = [g.strip() for g in data.get("genres", []) if str(g).strip()]
+    interval = data.get("capture_interval")
+    if interval in ("", None, 0):
+        interval = None
+    else:
+        interval = max(3, int(interval))
+    rel_year = data.get("release_year")
+    rel_year = int(rel_year) if rel_year not in ("", None) else None
+    rating = data.get("rating")
+    rating = float(rating) if rating not in ("", None) else None
+
+    crop = data.get("capture_crop")
+    if not isinstance(crop, dict):
+        crop = {}
+
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO games (
+                name, process_names, window_keywords, platform, genres, release_year,
+                status, rating, capture_interval, auto_capture, capture_in_background,
+                capture_crop, cover_path, steam_appid, external_id,
+                achievements_unlocked, achievements_total, rare_achievements, notes,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["name"].strip(),
+                json.dumps(proc, ensure_ascii=False),
+                json.dumps(kw, ensure_ascii=False),
+                data.get("platform") or "Windows",
+                json.dumps(genres, ensure_ascii=False),
+                rel_year,
+                data.get("status") or "playing",
+                rating,
+                interval,
+                1 if data.get("auto_capture", True) else 0,
+                1 if data.get("capture_in_background", False) else 0,
+                json.dumps(crop, ensure_ascii=False),
+                data.get("cover_path") or "",
+                str(data.get("steam_appid") or ""),
+                str(data.get("external_id") or ""),
+                int(data.get("achievements_unlocked") or 0),
+                int(data.get("achievements_total") or 0),
+                int(data.get("rare_achievements") or 0),
+                data.get("notes") or "",
+                ts,
+                ts,
+            ),
+        )
+        gid = cur.lastrowid
+    return get_game(gid)  # type: ignore
+
+
+def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    existing = get_game(game_id)
+    if not existing:
+        return None
+    fields = []
+    values = []
+    for k in (
+        "name",
+        "platform",
+        "status",
+        "cover_path",
+        "steam_appid",
+        "external_id",
+        "notes",
+        "achievements_unlocked",
+        "achievements_total",
+        "rare_achievements",
+    ):
+        if k in patch:
+            fields.append(f"{k} = ?")
+            values.append(patch[k])
+    if "capture_in_background" in patch:
+        fields.append("capture_in_background = ?")
+        values.append(1 if patch["capture_in_background"] else 0)
+    if "capture_crop" in patch:
+        crop = patch["capture_crop"] if isinstance(patch["capture_crop"], dict) else {}
+        fields.append("capture_crop = ?")
+        values.append(json.dumps(crop, ensure_ascii=False))
+    if "process_names" in patch:
+        proc = [p.strip().lower() for p in patch["process_names"] if str(p).strip()]
+        fields.append("process_names = ?")
+        values.append(json.dumps(proc, ensure_ascii=False))
+    if "window_keywords" in patch:
+        kw = [k.strip() for k in patch["window_keywords"] if str(k).strip()]
+        fields.append("window_keywords = ?")
+        values.append(json.dumps(kw, ensure_ascii=False))
+    if "genres" in patch:
+        genres = [g.strip() for g in patch["genres"] if str(g).strip()]
+        fields.append("genres = ?")
+        values.append(json.dumps(genres, ensure_ascii=False))
+    if "capture_interval" in patch:
+        v = patch["capture_interval"]
+        v = None if v in ("", None, 0) else max(3, int(v))
+        fields.append("capture_interval = ?")
+        values.append(v)
+    if "auto_capture" in patch:
+        fields.append("auto_capture = ?")
+        values.append(1 if patch["auto_capture"] else 0)
+    if "release_year" in patch:
+        v = patch["release_year"]
+        fields.append("release_year = ?")
+        values.append(int(v) if v not in ("", None) else None)
+    if "rating" in patch:
+        v = patch["rating"]
+        fields.append("rating = ?")
+        values.append(float(v) if v not in ("", None) else None)
+
+    fields.append("updated_at = ?")
+    values.append(now_iso())
+    values.append(game_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE games SET {', '.join(fields)} WHERE id = ?", values)
+    return get_game(game_id)
+
+
+def delete_game(game_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
+        return cur.rowcount > 0
+
+
+def _hydrate_session(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    val = d.get("ai_events")
+    for _ in range(3):
+        if isinstance(val, str):
+            try:
+                val = json.loads(val)
+            except Exception:
+                val = []
+                break
+        else:
+            break
+    d["ai_events"] = val if isinstance(val, list) else []
+    return d
+
+
+def create_session(
+    game_id: int,
+    started_at: str | None = None,
+    ended_at: str | None = None,
+    duration_seconds: int = 0,
+    source: str = "auto",
+    user_note: str = "",
+    source_id: int | None = None,
+    video_path: str = "",
+) -> dict[str, Any]:
+    ts = now_iso()
+    st = started_at or ts
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO sessions (game_id, started_at, ended_at, duration_seconds, source, user_note, source_id, video_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (game_id, st, ended_at, int(duration_seconds), source, user_note, source_id, video_path, ts),
+        )
+        sid = cur.lastrowid
+        conn.execute("UPDATE games SET updated_at = ? WHERE id = ?", (ts, game_id))
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+    return _hydrate_session(row)
+
+
+def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    fields = []
+    values = []
+    for k in (
+        "started_at",
+        "ended_at",
+        "duration_seconds",
+        "user_note",
+        "ai_title",
+        "ai_summary",
+        "ai_status",
+        "ai_error",
+        "ai_model",
+        "ai_tokens_in",
+        "ai_tokens_out",
+    ):
+        if k in patch:
+            fields.append(f"{k} = ?")
+            values.append(patch[k])
+    if "ai_events" in patch:
+        ev = patch["ai_events"]
+        while isinstance(ev, str):
+            try:
+                ev = json.loads(ev)
+            except Exception:
+                ev = []
+                break
+        if not isinstance(ev, list):
+            ev = []
+        fields.append("ai_events = ?")
+        values.append(json.dumps(ev, ensure_ascii=False))
+    if not fields:
+        return get_session(session_id)
+    values.append(session_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE sessions SET {', '.join(fields)} WHERE id = ?", values)
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    return _hydrate_session(row) if row else None
+
+
+def get_session(session_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if not row:
+            return None
+        d = _hydrate_session(row)
+        shots = conn.execute(
+            "SELECT * FROM screenshots WHERE session_id = ? ORDER BY captured_at ASC, id ASC",
+            (session_id,),
+        ).fetchall()
+        d["screenshots"] = [dict(s) for s in shots]
+        return d
+
+
+def list_sessions(game_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        if game_id is not None:
+            rows = conn.execute(
+                """
+                SELECT s.*, g.name AS game_name, g.cover_path AS game_cover, g.platform AS game_platform
+                FROM sessions s JOIN games g ON g.id = s.game_id
+                WHERE s.game_id = ?
+                ORDER BY s.started_at DESC, s.id DESC
+                LIMIT ?
+                """,
+                (game_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT s.*, g.name AS game_name, g.cover_path AS game_cover, g.platform AS game_platform
+                FROM sessions s JOIN games g ON g.id = s.game_id
+                ORDER BY s.started_at DESC, s.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        out = []
+        for row in rows:
+            d = _hydrate_session(row)
+            shots = conn.execute(
+                """
+                SELECT * FROM screenshots WHERE session_id = ?
+                ORDER BY is_ai_picked DESC, is_highlight DESC, captured_at ASC
+                """,
+                (d["id"],),
+            ).fetchall()
+            d["screenshots"] = [dict(s) for s in shots]
+            d["screenshot_count"] = len(shots)
+            out.append(d)
+        return out
+
+
+def clear_session_ai(session_id: int) -> dict[str, Any] | None:
+    """Reset AI summary/title/events for a session while preserving all screenshots, duration, and user notes."""
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            UPDATE sessions
+            SET ai_title = '', ai_summary = '', ai_events = '[]',
+                ai_status = 'pending', ai_error = '', ai_model = '',
+                ai_tokens_in = 0, ai_tokens_out = 0
+            WHERE id = ?
+            """,
+            (session_id,),
+        )
+        if cur.rowcount == 0:
+            return None
+        conn.execute("UPDATE screenshots SET is_ai_picked = 0 WHERE session_id = ?", (session_id,))
+    return get_session(session_id)
+
+
+def delete_session(session_id: int) -> bool:
+    with get_db() as conn:
+        # Remove associated screenshot DB rows so no orphan ghost rows stay behind with session_id=NULL
+        conn.execute("DELETE FROM screenshots WHERE session_id = ?", (session_id,))
+        cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        return cur.rowcount > 0
+
+
+def add_screenshot(
+    game_id: int,
+    session_id: int | None,
+    file_path: str,
+    capture_type: str = "auto",
+    is_highlight: bool = False,
+    dhash: str = "",
+    width: int = 0,
+    height: int = 0,
+    file_size: int = 0,
+    captured_at: str | None = None,
+    caption: str = "",
+    source_id: int | None = None,
+    external_path: str = "",
+) -> dict[str, Any]:
+    ts = captured_at or now_iso()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO screenshots (
+                game_id, session_id, file_path, captured_at, capture_type,
+                is_highlight, dhash, width, height, file_size, caption, source_id, external_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                game_id,
+                session_id,
+                file_path,
+                ts,
+                capture_type,
+                1 if is_highlight else 0,
+                dhash,
+                width,
+                height,
+                file_size,
+                caption,
+                source_id,
+                external_path,
+            ),
+        )
+        sid = cur.lastrowid
+        row = conn.execute("SELECT * FROM screenshots WHERE id = ?", (sid,)).fetchone()
+    return dict(row)
+
+
+def get_screenshot(shot_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_active_screenshots_dir(settings: dict[str, Any] | None = None) -> Path:
+    s = settings if settings is not None else get_all_settings()
+    raw = str(s.get("custom_screenshots_dir") or "").strip().strip('"')
+    if raw:
+        p = Path(raw)
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except Exception:
+            pass
+    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+    return SCREENSHOTS_DIR
+
+
+def get_active_exports_dir(settings: dict[str, Any] | None = None) -> Path:
+    s = settings if settings is not None else get_all_settings()
+    raw = str(s.get("custom_exports_dir") or "").strip().strip('"')
+    if raw:
+        p = Path(raw)
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except Exception:
+            pass
+    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    return EXPORTS_DIR
+
+
+def resolve_screenshot_path(shot: dict[str, Any]) -> Path:
+    ext = (shot.get("external_path") or "").strip()
+    if ext:
+        return Path(ext)
+    fp = str(shot.get("file_path") or "").strip()
+    p = Path(fp)
+    if p.is_absolute():
+        return p
+    active = get_active_screenshots_dir()
+    if (active / fp).exists():
+        return active / fp
+    return SCREENSHOTS_DIR / fp
+
+
+def update_screenshot(shot_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    fields, values = [], []
+    for k in ("is_highlight", "is_ai_picked", "caption"):
+        if k in patch:
+            v = (1 if patch[k] else 0) if k.startswith("is_") else patch[k]
+            fields.append(f"{k} = ?")
+            values.append(v)
+    if not fields:
+        return None
+    values.append(shot_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE screenshots SET {', '.join(fields)} WHERE id = ?", values)
+        row = conn.execute("SELECT * FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_screenshot(shot_id: int) -> tuple[str | None, bool]:
+    """Delete screenshot DB row. Returns (file_path, is_external) so external user files are NEVER deleted."""
+    with get_db() as conn:
+        row = conn.execute("SELECT file_path, external_path FROM screenshots WHERE id = ?", (shot_id,)).fetchone()
+        if not row:
+            return (None, False)
+        fp = row["file_path"]
+        is_ext = bool((row["external_path"] or "").strip())
+        conn.execute("DELETE FROM screenshots WHERE id = ?", (shot_id,))
+        return (fp, is_ext)
+
+
+def list_screenshots(game_id: int, session_id: int | None = None, highlights_only: bool = False) -> list[dict[str, Any]]:
+    q = "SELECT * FROM screenshots WHERE game_id = ?"
+    params: list[Any] = [game_id]
+    if session_id is not None:
+        q += " AND session_id = ?"
+        params.append(session_id)
+    if highlights_only:
+        q += " AND is_highlight = 1"
+    q += " ORDER BY captured_at DESC, id DESC"
+    with get_db() as conn:
+        return [dict(r) for r in conn.execute(q, params).fetchall()]
+
+
+def create_review(
+    game_id: int,
+    style: str,
+    title: str,
+    content: str,
+    rating_suggested: float | None,
+    highlight_ids: list[int],
+    model_used: str,
+) -> dict[str, Any]:
+    ts = now_iso()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO reviews (game_id, style, title, content, rating_suggested, highlight_ids, model_used, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                game_id,
+                style,
+                title,
+                content,
+                rating_suggested,
+                json.dumps(highlight_ids),
+                model_used,
+                ts,
+            ),
+        )
+        rid = cur.lastrowid
+        row = conn.execute("SELECT * FROM reviews WHERE id = ?", (rid,)).fetchone()
+    d = dict(row)
+    d["highlight_ids"] = json.loads(d["highlight_ids"])
+    return d
+
+
+def list_reviews(game_id: int | None = None) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        if game_id is not None:
+            rows = conn.execute(
+                """
+                SELECT r.*, g.name AS game_name, g.cover_path AS game_cover
+                FROM reviews r JOIN games g ON g.id = r.game_id
+                WHERE r.game_id = ?
+                ORDER BY r.created_at DESC
+                """,
+                (game_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT r.*, g.name AS game_name, g.cover_path AS game_cover
+                FROM reviews r JOIN games g ON g.id = r.game_id
+                ORDER BY r.created_at DESC
+                """
+            ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["highlight_ids"] = json.loads(d["highlight_ids"])
+        except Exception:
+            d["highlight_ids"] = []
+        out.append(d)
+    return out
+
+
+def delete_review(review_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM reviews WHERE id = ?", (review_id,))
+        return cur.rowcount > 0
+
+
+def save_recap(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    label: str,
+    ai_quote: str,
+    ai_summary: str,
+    stats: dict[str, Any],
+    poster_path: str = "",
+) -> dict[str, Any]:
+    ts = now_iso()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO recaps (period_type, start_date, end_date, label, ai_quote, ai_summary, stats_json, poster_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                period_type,
+                start_date,
+                end_date,
+                label,
+                ai_quote,
+                ai_summary,
+                json.dumps(stats, ensure_ascii=False),
+                poster_path,
+                ts,
+            ),
+        )
+        rid = cur.lastrowid
+        row = conn.execute("SELECT * FROM recaps WHERE id = ?", (rid,)).fetchone()
+    d = dict(row)
+    d["stats"] = json.loads(d.pop("stats_json"))
+    return d
+
+
+def list_recaps(limit: int = 30) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM recaps ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["stats"] = json.loads(d.pop("stats_json"))
+        except Exception:
+            d["stats"] = {}
+        out.append(d)
+    return out
+
+
+# --- Screenshot Sources (builtin + user custom historical screenshot directories) ---
+
+def _hydrate_source(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["recursive"] = bool(d["recursive"])
+    d["enabled"] = bool(d["enabled"])
+    d["is_builtin"] = bool(d["is_builtin"])
+    d["include_videos"] = bool(d.get("include_videos", 1))
+    return d
+
+
+def list_screenshot_sources() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT src.*, g.name AS game_name
+            FROM screenshot_sources src
+            LEFT JOIN games g ON g.id = src.game_id
+            ORDER BY src.is_builtin DESC, src.id ASC
+            """
+        ).fetchall()
+        # Refresh builtin count live
+        builtin_cnt = conn.execute("SELECT COUNT(*) FROM screenshots WHERE source_id IS NULL").fetchone()[0]
+    out = []
+    active_sc = str(get_active_screenshots_dir())
+    for r in rows:
+        d = _hydrate_source(r)
+        if d["is_builtin"]:
+            d["file_count"] = int(builtin_cnt)
+            d["folder_path"] = active_sc
+        out.append(d)
+    return out
+
+
+def get_screenshot_source(source_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT src.*, g.name AS game_name
+            FROM screenshot_sources src
+            LEFT JOIN games g ON g.id = src.game_id
+            WHERE src.id = ?
+            """,
+            (source_id,),
+        ).fetchone()
+    return _hydrate_source(row) if row else None
+
+
+def get_builtin_source_id() -> int | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT id FROM screenshot_sources WHERE is_builtin = 1 LIMIT 1").fetchone()
+    return int(row["id"]) if row else None
+
+
+def create_screenshot_source(
+    label: str,
+    folder_path: str,
+    game_id: int | None = None,
+    platform: str = "Windows",
+    recursive: bool = True,
+    enabled: bool = True,
+    include_videos: bool = True,
+) -> dict[str, Any]:
+    ts = now_iso()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO screenshot_sources (
+                label, folder_path, game_id, platform, recursive, enabled, is_builtin, include_videos, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+            """,
+            (
+                label.strip() or Path(folder_path).name or "历史截图目录",
+                str(Path(folder_path).resolve()),
+                game_id,
+                platform or "Windows",
+                1 if recursive else 0,
+                1 if enabled else 0,
+                1 if include_videos else 0,
+                ts,
+            ),
+        )
+        sid = cur.lastrowid
+    return get_screenshot_source(sid)  # type: ignore
+
+
+def update_screenshot_source(source_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    fields, values = [], []
+    for k in ("label", "folder_path", "game_id", "platform", "last_scanned_at", "file_count"):
+        if k in patch:
+            fields.append(f"{k} = ?")
+            values.append(patch[k])
+    for k in ("recursive", "enabled", "include_videos"):
+        if k in patch:
+            fields.append(f"{k} = ?")
+            values.append(1 if patch[k] else 0)
+    if not fields:
+        return get_screenshot_source(source_id)
+    values.append(source_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE screenshot_sources SET {', '.join(fields)} WHERE id = ?", values)
+    return get_screenshot_source(source_id)
+
+
+def _unlink_generated_source_frames(conn: sqlite3.Connection, source_id: int) -> None:
+    """Clean up only GameChronicle-extracted video frame caches (never user's original external files)."""
+    rows = conn.execute(
+        "SELECT file_path, external_path FROM screenshots WHERE source_id = ? AND external_path = '' AND file_path != ''",
+        (source_id,),
+    ).fetchall()
+    for r in rows:
+        p = resolve_screenshot_path(dict(r))
+        if p.exists() and p.is_file():
+            try:
+                p.unlink()
+            except Exception:
+                pass
+
+
+def clear_source_records(source_id: int) -> None:
+    """Remove indexed sessions & screenshots derived from a custom directory (never touches user files!)."""
+    with get_db() as conn:
+        _unlink_generated_source_frames(conn, source_id)
+        conn.execute("DELETE FROM screenshots WHERE source_id = ?", (source_id,))
+        conn.execute("DELETE FROM sessions WHERE source_id = ?", (source_id,))
+
+
+def delete_screenshot_source(source_id: int) -> bool:
+    src = get_screenshot_source(source_id)
+    if not src or src["is_builtin"]:
+        return False
+    with get_db() as conn:
+        _unlink_generated_source_frames(conn, source_id)
+        conn.execute("DELETE FROM screenshots WHERE source_id = ?", (source_id,))
+        conn.execute("DELETE FROM sessions WHERE source_id = ?", (source_id,))
+        cur = conn.execute("DELETE FROM screenshot_sources WHERE id = ?", (source_id,))
+        return cur.rowcount > 0
+
+
+# --- Recap AI Commentary Persistent Cache (per period tab + date range + selected sources) ---
+
+def _recap_cache_key(period_type: str, start_date: str, end_date: str, source_ids: list[int]) -> tuple[str, str]:
+    src_key = ",".join(str(x) for x in sorted({int(i) for i in (source_ids or [])}))
+    return (f"{period_type}|{start_date}|{end_date}|{src_key}", src_key)
+
+
+def get_recap_ai_cache(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    source_ids: list[int],
+) -> dict[str, Any] | None:
+    ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM recap_ai_cache WHERE cache_key = ?", (ckey,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_recap_ai_cache(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    source_ids: list[int],
+    ai_quote: str,
+    ai_summary: str,
+    model_used: str = "",
+) -> dict[str, Any]:
+    ckey, src_key = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    ts = now_iso()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO recap_ai_cache (
+                cache_key, period_type, start_date, end_date, source_key,
+                ai_quote, ai_summary, model_used, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                ai_quote = excluded.ai_quote,
+                ai_summary = excluded.ai_summary,
+                model_used = excluded.model_used,
+                updated_at = excluded.updated_at
+            """,
+            (ckey, period_type, start_date, end_date, src_key, ai_quote, ai_summary, model_used, ts),
+        )
+        row = conn.execute("SELECT * FROM recap_ai_cache WHERE cache_key = ?", (ckey,)).fetchone()
+    return dict(row)
+
+
+def delete_recap_ai_cache(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    source_ids: list[int],
+) -> bool:
+    ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM recap_ai_cache WHERE cache_key = ?", (ckey,))
+        return cur.rowcount > 0
+

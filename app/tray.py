@@ -1,0 +1,73 @@
+"""Windows System Tray wrapper for GameChronicle."""
+from __future__ import annotations
+
+import os
+import webbrowser
+from typing import Callable
+
+import pystray
+from PIL import Image, ImageDraw
+
+from app.config import DATA_DIR, HOST, PORT
+from app.server import tracker
+
+
+def _make_tray_icon() -> Image.Image:
+    size = 64
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    dr.rounded_rectangle([2, 2, size - 3, size - 3], radius=14, fill=(10, 26, 16, 255), outline=(124, 242, 78, 255), width=3)
+    # Stylized emerald chronicle badge / gamepad motif
+    dr.rounded_rectangle([14, 21, 50, 44], radius=10, fill=(124, 242, 78, 255))
+    # D-pad cross on left
+    dr.rectangle([20, 30, 30, 34], fill=(10, 26, 16, 255))
+    dr.rectangle([23, 27, 27, 37], fill=(10, 26, 16, 255))
+    # Action dots on right
+    dr.ellipse([36, 27, 41, 32], fill=(10, 26, 16, 255))
+    dr.ellipse([41, 33, 46, 38], fill=(10, 26, 16, 255))
+    return img
+
+
+def run_tray(port: int = PORT, on_exit: Callable[[], None] | None = None) -> None:
+    url = f"http://{HOST}:{port}"
+
+    def open_ui(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        webbrowser.open(url)
+
+    def capture_hl(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        tracker.trigger_manual_capture(is_highlight=True)
+
+    def toggle_pause(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        tracker.toggle_pause()
+
+    def open_data(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        try:
+            os.startfile(str(DATA_DIR))
+        except Exception:
+            pass
+
+    def quit_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        icon.stop()
+        if on_exit:
+            on_exit()
+
+    def pause_label(_item: pystray.MenuItem) -> str:
+        st = tracker.get_status()
+        return "恢复自动追踪" if st.get("paused") else "暂停自动追踪"
+
+    menu = pystray.Menu(
+        pystray.MenuItem("打开 GameChronicle 面板", open_ui, default=True),
+        pystray.MenuItem("立即抓拍高光 (Ctrl+Alt+S)", capture_hl),
+        pystray.MenuItem(pause_label, toggle_pause),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("打开数据与导出目录", open_data),
+        pystray.MenuItem("退出 GameChronicle", quit_app),
+    )
+
+    icon = pystray.Icon(
+        name="GameChronicle",
+        icon=_make_tray_icon(),
+        title="GameChronicle · 游戏历程记录",
+        menu=menu,
+    )
+    icon.run()

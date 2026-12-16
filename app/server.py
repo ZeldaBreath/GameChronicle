@@ -1,0 +1,1036 @@
+"""FastAPI local server powering GameChronicle's Web UI and REST API."""
+from __future__ import annotations
+
+import io
+import os
+import secrets
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from app import ai_service, capture, db, folder_import, library_scanner, poster, recap, steam_import, video_import
+from app.config import (
+    COVERS_DIR,
+    EXPORTS_DIR,
+    GENRE_PRESETS,
+    PLATFORM_PRESETS,
+    SCREENSHOTS_DIR,
+    STATUS_LABELS,
+    WEB_DIR,
+)
+from app.tracker import GameTracker
+
+db.init_db()
+
+
+def _auto_summarize_callback(session_id: int) -> None:
+    try:
+        ai_service.summarize_session(session_id)
+    except Exception:
+        pass
+
+
+tracker = GameTracker(on_session_ended=_auto_summarize_callback)
+
+app = FastAPI(title="GameChronicle", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# --- Pydantic Models ---
+
+class GameCreate(BaseModel):
+    name: str
+    process_names: list[str] = Field(default_factory=list)
+    window_keywords: list[str] = Field(default_factory=list)
+    platform: str = "Windows"
+    genres: list[str] = Field(default_factory=list)
+    release_year: int | None = None
+    status: str = "playing"
+    rating: float | None = None
+    capture_interval: int | None = None
+    auto_capture: bool = True
+    capture_in_background: bool = False
+    capture_crop: dict[str, float] = Field(default_factory=dict)
+    cover_path: str = ""
+    steam_appid: str = ""
+    external_id: str = ""
+    achievements_unlocked: int = 0
+    achievements_total: int = 0
+    rare_achievements: int = 0
+    notes: str = ""
+
+
+class GameUpdate(BaseModel):
+    name: str | None = None
+    process_names: list[str] | None = None
+    window_keywords: list[str] | None = None
+    platform: str | None = None
+    genres: list[str] | None = None
+    release_year: int | None = None
+    status: str | None = None
+    rating: float | None = None
+    capture_interval: int | None = None
+    auto_capture: bool | None = None
+    capture_in_background: bool | None = None
+    capture_crop: dict[str, float] | None = None
+    cover_path: str | None = None
+    steam_appid: str | None = None
+    external_id: str | None = None
+    achievements_unlocked: int | None = None
+    achievements_total: int | None = None
+    rare_achievements: int | None = None
+    notes: str | None = None
+
+
+class ManualSessionCreate(BaseModel):
+    started_at: str | None = None
+    duration_minutes: int = 60
+    user_note: str = ""
+
+
+class SessionUpdate(BaseModel):
+    user_note: str | None = None
+    ai_title: str | None = None
+    ai_summary: str | None = None
+    duration_seconds: int | None = None
+
+
+class ScreenshotUpdate(BaseModel):
+    is_highlight: bool | None = None
+    is_ai_picked: bool | None = None
+    caption: str | None = None
+
+
+class ReviewGenerateReq(BaseModel):
+    style: str = "deep"
+    custom_prompt: str = ""
+    include_images: bool = True
+
+
+class FolderReviewReq(BaseModel):
+    folder_path: str = ""
+    source_id: int | None = None
+    game_id: int | None = None
+    game_name: str = ""
+    style: str = "deep"
+    custom_prompt: str = ""
+    include_videos: bool = True
+
+
+class RecapQuoteReq(BaseModel):
+    period_type: str = "year"
+    start_date: str | None = None
+    end_date: str | None = None
+    source_ids: list[int] | None = None
+
+
+class RecapExportReq(BaseModel):
+    period_type: str = "year"
+    start_date: str | None = None
+    end_date: str | None = None
+    source_ids: list[int] | None = None
+    ai_quote: str = ""
+    ai_summary: str = ""
+
+
+class SteamImportItem(BaseModel):
+    steam_appid: str = ""
+    external_id: str = ""
+    platform: str = "Steam"
+    name: str
+    process_names: list[str] = Field(default_factory=list)
+    cover_source: str = ""
+    capture_interval: int | None = None
+
+
+class SteamImportReq(BaseModel):
+    items: list[SteamImportItem]
+
+
+class SourceCreateReq(BaseModel):
+    label: str = ""
+    folder_path: str
+    game_id: int | None = None
+    platform: str = "Windows"
+    recursive: bool = True
+    enabled: bool = True
+    include_videos: bool = True
+    auto_scan: bool = True
+
+
+class SourceUpdateReq(BaseModel):
+    label: str | None = None
+    folder_path: str | None = None
+    game_id: int | None = None
+    platform: str | None = None
+    recursive: bool | None = None
+    enabled: bool | None = None
+    include_videos: bool | None = None
+
+
+class ParseVideosReq(BaseModel):
+    video_paths: list[str]
+    game_id: int | None = None
+    game_name: str = ""
+    interval_seconds: int | None = None
+    user_note: str = ""
+    dedup: bool = True
+    auto_summarize: bool = False
+
+
+# --- Bootstrap & Tracker ---
+
+@app.get("/api/bootstrap")
+def api_bootstrap() -> dict[str, Any]:
+    return {
+        "status": tracker.get_status(),
+        "settings": db.get_all_settings(),
+        "presets": {
+            "genres": GENRE_PRESETS,
+            "platforms": PLATFORM_PRESETS,
+            "status_labels": STATUS_LABELS,
+            "review_styles": {k: v["label"] for k, v in ai_service.REVIEW_STYLES.items()},
+        },
+    }
+
+
+@app.get("/api/status")
+def api_status() -> dict[str, Any]:
+    return tracker.get_status()
+
+
+@app.post("/api/tracker/toggle")
+def api_tracker_toggle() -> dict[str, Any]:
+    return tracker.toggle_pause()
+
+
+@app.post("/api/tracker/start/{game_id}")
+def api_tracker_start(game_id: int, hwnd: int | None = None) -> dict[str, Any]:
+    try:
+        return tracker.force_start_session(game_id, hwnd=hwnd)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/tracker/stop")
+def api_tracker_stop(trigger_ai: bool = True) -> dict[str, Any]:
+    return tracker.force_stop_session(trigger_ai=trigger_ai)
+
+
+@app.post("/api/tracker/capture")
+def api_tracker_capture(game_id: int | None = None) -> dict[str, Any]:
+    res = tracker.trigger_manual_capture(is_highlight=True, game_id=game_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "抓拍失败"))
+    return res
+
+
+@app.get("/api/windows")
+def api_windows() -> list[dict[str, Any]]:
+    return capture.list_running_windows(include_shell=False)
+
+
+@app.get("/api/windows/{hwnd}/preview")
+def api_window_preview(
+    hwnd: int,
+    top: float = 0.0,
+    bottom: float = 0.0,
+    left: float = 0.0,
+    right: float = 0.0,
+) -> Response:
+    """Live preview snapshot of a running window (with optional OBS crop margins applied)."""
+    crop = {"top": top, "bottom": bottom, "left": left, "right": right}
+    img = capture.capture_window_image(hwnd, crop=crop)
+    if img is None:
+        raise HTTPException(status_code=404, detail="无法截取该窗口（可能已最小化或已关闭）")
+    img.thumbnail((840, 500), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=80)
+    return Response(content=buf.getvalue(), media_type="image/jpeg")
+
+
+# --- Games ---
+
+@app.get("/api/games")
+def api_list_games() -> list[dict[str, Any]]:
+    return db.list_games()
+
+
+@app.post("/api/games")
+def api_create_game(body: GameCreate) -> dict[str, Any]:
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="游戏名称不能为空")
+    return db.create_game(body.model_dump())
+
+
+@app.get("/api/games/{game_id}")
+def api_get_game(game_id: int) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    return g
+
+
+@app.put("/api/games/{game_id}")
+def api_update_game(game_id: int, body: GameUpdate) -> dict[str, Any]:
+    patch = body.model_dump(exclude_unset=True)
+    updated = db.update_game(game_id, patch)
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    return updated
+
+
+@app.delete("/api/games/{game_id}")
+def api_delete_game(game_id: int) -> dict[str, Any]:
+    # Collect GameChronicle-owned screenshots BEFORE cascade delete (never touch external historical files!)
+    shots = db.list_screenshots(game_id)
+    owned_files = [
+        db.resolve_screenshot_path(sh)
+        for sh in shots
+        if not sh.get("external_path") and sh.get("file_path")
+    ]
+    ok = db.delete_game(game_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    for fp in owned_files:
+        if fp.exists() and fp.is_file():
+            try:
+                fp.unlink()
+            except Exception:
+                pass
+    for base in {SCREENSHOTS_DIR, db.get_active_screenshots_dir()}:
+        shot_dir = base / str(game_id)
+        if shot_dir.exists():
+            shutil.rmtree(shot_dir, ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/api/games/{game_id}/cover")
+async def api_upload_cover(game_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    raw = await file.read()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGB")
+            im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+            fname = f"game_{game_id}_{secrets.token_hex(3)}.webp"
+            im.save(COVERS_DIR / fname, format="WEBP", quality=88)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"图片解析失败: {exc}")
+    updated = db.update_game(game_id, {"cover_path": fname})
+    return {"ok": True, "cover_path": fname, "game": updated}
+
+
+@app.post("/api/games/{game_id}/sessions")
+def api_create_manual_session(game_id: int, body: ManualSessionCreate) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    dur = max(60, int(body.duration_minutes) * 60)
+    started = body.started_at or db.now_iso()
+    if len(started) == 10:
+        started += " 20:00:00"
+    elif "T" in started:
+        started = started.replace("T", " ")
+        if len(started) == 16:
+            started += ":00"
+    sess = db.create_session(
+        game_id=game_id,
+        started_at=started,
+        ended_at=started,
+        duration_seconds=dur,
+        source="manual",
+        user_note=body.user_note,
+    )
+    return sess
+
+
+@app.post("/api/games/{game_id}/screenshots")
+async def api_upload_screenshots(
+    game_id: int,
+    files: list[UploadFile] = File(...),
+    session_id: int | None = Form(default=None),
+    is_highlight: bool = Form(default=True),
+    caption: str = Form(default=""),
+) -> dict[str, Any]:
+    """Import console / Switch / NS2 / manual screenshots into a game."""
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    settings = db.get_all_settings()
+    if session_id is None:
+        # Attach to latest session or create an import session
+        existing_sessions = db.list_sessions(game_id=game_id, limit=1)
+        if existing_sessions:
+            session_id = existing_sessions[0]["id"]
+        else:
+            s = db.create_session(game_id=game_id, duration_seconds=1800, source="import", user_note="导入截图记录")
+            session_id = s["id"]
+
+    created = []
+    for f in files:
+        raw = await f.read()
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                meta = capture.save_screenshot_image(
+                    img=im,
+                    game_id=game_id,
+                    session_id=session_id,
+                    is_highlight=is_highlight,
+                    settings=settings,
+                )
+        except Exception:
+            continue
+        shot = db.add_screenshot(
+            game_id=game_id,
+            session_id=session_id,
+            file_path=meta["file_path"],
+            capture_type="import",
+            is_highlight=is_highlight,
+            dhash=meta["dhash"],
+            width=meta["width"],
+            height=meta["height"],
+            file_size=meta["file_size"],
+            caption=caption,
+        )
+        created.append(shot)
+    return {"ok": True, "count": len(created), "screenshots": created, "session_id": session_id}
+
+
+@app.post("/api/games/{game_id}/import-steam-shots")
+def api_import_steam_shots(game_id: int, limit: int = 30) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    appid = (g.get("steam_appid") or "").strip()
+    if not appid:
+        raise HTTPException(status_code=400, detail="该游戏尚未绑定 Steam AppID")
+    dirs = steam_import.find_steam_screenshot_dirs(appid)
+    if not dirs:
+        return {"ok": True, "imported": 0, "message": "未找到该游戏的本地 Steam 截图目录"}
+
+    existing_hashes = {s["dhash"] for s in db.list_screenshots(game_id) if s.get("dhash")}
+    settings = db.get_all_settings()
+    sessions = db.list_sessions(game_id=game_id, limit=1)
+    sid = sessions[0]["id"] if sessions else db.create_session(game_id, duration_seconds=1800, source="import")["id"]
+
+    files: list[Path] = []
+    for d in dirs:
+        for ext in ("*.jpg", "*.jpeg", "*.png"):
+            files.extend(d.glob(ext))
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+    imported = 0
+    for fp in files[: max(1, min(100, limit))]:
+        try:
+            with Image.open(fp) as im:
+                dh = capture.compute_dhash(im)
+                if dh in existing_hashes:
+                    continue
+                meta = capture.save_screenshot_image(im, game_id, sid, is_highlight=True, settings=settings, dhash=dh)
+                ts = datetime.fromtimestamp(fp.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                db.add_screenshot(
+                    game_id=game_id,
+                    session_id=sid,
+                    file_path=meta["file_path"],
+                    capture_type="steam",
+                    is_highlight=True,
+                    dhash=dh,
+                    width=meta["width"],
+                    height=meta["height"],
+                    file_size=meta["file_size"],
+                    captured_at=ts,
+                    caption="Steam 截图导入",
+                )
+                existing_hashes.add(dh)
+                imported += 1
+        except Exception:
+            continue
+    return {"ok": True, "imported": imported}
+
+
+# --- Universal PC Library Scanner (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net) ---
+
+@app.get("/api/library/scan")
+def api_library_scan() -> dict[str, Any]:
+    games = db.list_games()
+    return library_scanner.scan_all_pc_libraries(
+        existing_steam_ids={g["steam_appid"] for g in games if g.get("steam_appid")},
+        existing_ext_ids={g["external_id"] for g in games if g.get("external_id")},
+        existing_names={g["name"] for g in games},
+    )
+
+
+@app.post("/api/library/import")
+def api_library_import(body: SteamImportReq) -> dict[str, Any]:
+    games = db.list_games()
+    ex_steam = {g["steam_appid"] for g in games if g.get("steam_appid")}
+    ex_ext = {g["external_id"] for g in games if g.get("external_id")}
+    ex_names = {g["name"].lower() for g in games}
+    imported = []
+    for item in body.items:
+        if item.steam_appid and item.steam_appid in ex_steam:
+            continue
+        if item.external_id and item.external_id in ex_ext:
+            continue
+        if item.name.strip().lower() in ex_names:
+            continue
+        slug = item.steam_appid or item.external_id or item.name
+        cover = (
+            steam_import.copy_steam_cover(item.cover_source, item.steam_appid)
+            if item.steam_appid
+            else library_scanner.copy_local_cover(item.cover_source, slug)
+        )
+        g = db.create_game(
+            {
+                "name": item.name,
+                "process_names": item.process_names,
+                "platform": item.platform or "Windows",
+                "status": "playing",
+                "capture_interval": item.capture_interval,
+                "cover_path": cover,
+                "steam_appid": item.steam_appid,
+                "external_id": item.external_id,
+            }
+        )
+        imported.append(g)
+        if item.steam_appid:
+            ex_steam.add(item.steam_appid)
+        if item.external_id:
+            ex_ext.add(item.external_id)
+        ex_names.add(item.name.strip().lower())
+    return {"ok": True, "count": len(imported), "games": imported}
+
+
+@app.get("/api/steam/scan")
+def api_steam_scan() -> dict[str, Any]:
+    existing_ids = {g["steam_appid"] for g in db.list_games() if g.get("steam_appid")}
+    return steam_import.scan_installed_steam_games(existing_appids=existing_ids)
+
+
+@app.post("/api/steam/import")
+def api_steam_import(body: SteamImportReq) -> dict[str, Any]:
+    return api_library_import(body)
+
+
+# --- Custom Historical Screenshot Directories (Optional, Add / Remove / Toggle anytime) ---
+
+@app.get("/api/sources")
+def api_list_sources() -> list[dict[str, Any]]:
+    return db.list_screenshot_sources()
+
+
+@app.post("/api/sources/browse")
+def api_browse_folder() -> dict[str, Any]:
+    path = folder_import.pick_folder_dialog()
+    return {"ok": bool(path), "path": path}
+
+
+@app.post("/api/sources")
+def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
+    p = Path(body.folder_path.strip().strip('"'))
+    if not p.exists() or not p.is_dir():
+        raise HTTPException(status_code=400, detail=f"目录不存在：{p}")
+    src = db.create_screenshot_source(
+        label=body.label or p.name,
+        folder_path=str(p),
+        game_id=body.game_id,
+        platform=body.platform,
+        recursive=body.recursive,
+        enabled=body.enabled,
+        include_videos=body.include_videos,
+    )
+    scan_res = None
+    if body.auto_scan:
+        try:
+            scan_res = folder_import.scan_screenshot_source(src["id"])
+            src = scan_res["source"]
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"目录已添加但扫描失败：{exc}")
+    return {"ok": True, "source": src, "scan": scan_res}
+
+
+@app.put("/api/sources/{source_id}")
+def api_update_source(source_id: int, body: SourceUpdateReq) -> dict[str, Any]:
+    updated = db.update_screenshot_source(source_id, body.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到截图目录源")
+    return updated
+
+
+@app.post("/api/sources/{source_id}/scan")
+def api_scan_source(source_id: int, gap_minutes: int = 90) -> dict[str, Any]:
+    try:
+        return folder_import.scan_screenshot_source(source_id, gap_minutes=gap_minutes)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/sources/{source_id}")
+def api_delete_source(source_id: int) -> dict[str, Any]:
+    if not db.delete_screenshot_source(source_id):
+        raise HTTPException(status_code=400, detail="内置目录不可删除（可直接取消勾选停用）或目录不存在")
+    return {"ok": True}
+
+
+@app.post("/api/videos/browse")
+def api_browse_videos() -> dict[str, Any]:
+    paths = video_import.pick_video_files_dialog()
+    return {"ok": bool(paths), "paths": paths}
+
+
+@app.post("/api/games/{game_id}/parse-videos")
+def api_parse_game_videos(game_id: int, body: ParseVideosReq) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    paths = [p.strip().strip('"') for p in body.video_paths if p and p.strip()]
+    if not paths:
+        raise HTTPException(status_code=400, detail="请至少选择一个视频文件")
+
+    results = []
+    errors = []
+    for vp in paths:
+        try:
+            r = video_import.import_video_to_game(
+                game_id=game_id,
+                video_path=vp,
+                interval_seconds=body.interval_seconds,
+                user_note=body.user_note,
+                dedup=body.dedup,
+            )
+            if body.auto_summarize and r.get("session"):
+                try:
+                    ai_service.summarize_session(r["session"]["id"])
+                    r["session"] = db.get_session(r["session"]["id"])
+                except Exception as exc:
+                    r["ai_error"] = str(exc)
+            results.append(r)
+        except Exception as exc:
+            errors.append({"path": vp, "error": str(exc)})
+
+    if not results and errors:
+        raise HTTPException(status_code=400, detail=errors[0]["error"])
+    return {
+        "ok": True,
+        "parsed_count": len(results),
+        "total_frames": sum(r.get("kept_frames", 0) for r in results),
+        "results": results,
+        "errors": errors,
+    }
+
+
+@app.post("/api/videos/parse")
+def api_parse_videos_direct(body: ParseVideosReq) -> dict[str, Any]:
+    """Parse local videos directly from the Dashboard without entering a game page first."""
+    gid = body.game_id
+    if not gid:
+        gname = (body.game_name or "").strip()
+        if not gname and body.video_paths:
+            gname = Path(body.video_paths[0].strip().strip('"')).parent.name or "录像游玩记录"
+        if not gname:
+            raise HTTPException(status_code=400, detail="请选择一款游戏或填写游戏名称")
+        existing = next((g for g in db.list_games() if g["name"].strip().lower() == gname.lower()), None)
+        if existing:
+            gid = existing["id"]
+        else:
+            gid = db.create_game({"name": gname, "platform": "Windows", "status": "playing", "auto_capture": False})["id"]
+    return api_parse_game_videos(gid, body)
+
+
+@app.get("/api/media/video/{session_id}")
+def api_serve_session_video(session_id: int) -> FileResponse:
+    """Stream the original local gameplay video for a video-parsed session (supports HTTP Range seeking)."""
+    sess = db.get_session(session_id)
+    if not sess or not sess.get("video_path"):
+        raise HTTPException(status_code=404, detail="该会话没有关联的原视频文件")
+    vp = Path(sess["video_path"])
+    if not vp.exists() or not vp.is_file():
+        raise HTTPException(status_code=404, detail=f"原视频文件不存在或已被移动：{vp}")
+    return FileResponse(vp)
+
+
+@app.get("/api/media/shot/{shot_id}")
+def api_serve_screenshot(shot_id: int) -> FileResponse:
+    """Serve either built-in or zero-copy external historical folder screenshots safely."""
+    shot = db.get_screenshot(shot_id)
+    if not shot:
+        raise HTTPException(status_code=404, detail="截图不存在")
+    p = db.resolve_screenshot_path(shot)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="原图文件不存在或已被移动")
+    return FileResponse(p)
+
+
+# --- Sessions & Screenshots ---
+
+@app.get("/api/sessions")
+def api_list_sessions(game_id: int | None = None, limit: int = Query(default=60, le=300)) -> list[dict[str, Any]]:
+    return db.list_sessions(game_id=game_id, limit=limit)
+
+
+@app.get("/api/sessions/{session_id}")
+def api_get_session(session_id: int) -> dict[str, Any]:
+    s = db.get_session(session_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    return s
+
+
+@app.put("/api/sessions/{session_id}")
+def api_update_session(session_id: int, body: SessionUpdate) -> dict[str, Any]:
+    updated = db.update_session(session_id, body.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    return updated
+
+
+@app.delete("/api/sessions/{session_id}")
+def api_delete_session(session_id: int) -> dict[str, Any]:
+    s = db.get_session(session_id)
+    if not s:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    for sh in s.get("screenshots") or []:
+        if not sh.get("external_path") and sh.get("file_path"):
+            p = db.resolve_screenshot_path(sh)
+            if p.exists():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+    db.delete_session(session_id)
+    return {"ok": True}
+
+
+@app.post("/api/sessions/{session_id}/summarize")
+def api_summarize_session(session_id: int) -> dict[str, Any]:
+    try:
+        return ai_service.summarize_session(session_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sessions/{session_id}/clear-ai")
+def api_clear_session_ai(session_id: int) -> dict[str, Any]:
+    updated = db.clear_session_ai(session_id)
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    return {"ok": True, "session": updated}
+
+
+@app.put("/api/screenshots/{shot_id}")
+def api_update_screenshot(shot_id: int, body: ScreenshotUpdate) -> dict[str, Any]:
+    updated = db.update_screenshot(shot_id, body.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到截图")
+    return updated
+
+
+@app.delete("/api/screenshots/{shot_id}")
+def api_delete_screenshot(shot_id: int) -> dict[str, Any]:
+    fp, is_ext = db.delete_screenshot(shot_id)
+    if fp is None and not is_ext:
+        raise HTTPException(status_code=404, detail="未找到截图")
+    if not is_ext and fp:
+        p = Path(fp) if Path(fp).is_absolute() else (db.get_active_screenshots_dir() / fp)
+        if not p.exists():
+            p = SCREENSHOTS_DIR / fp
+        if p.exists():
+            try:
+                p.unlink()
+            except Exception:
+                pass
+    return {"ok": True}
+
+
+# --- Reviews ("小作文") ---
+
+@app.get("/api/reviews")
+def api_list_reviews(game_id: int | None = None) -> list[dict[str, Any]]:
+    return db.list_reviews(game_id=game_id)
+
+
+@app.post("/api/games/{game_id}/review")
+def api_generate_review(game_id: int, body: ReviewGenerateReq) -> dict[str, Any]:
+    try:
+        return ai_service.generate_game_review(
+            game_id=game_id,
+            style=body.style,
+            custom_prompt=body.custom_prompt,
+            include_images=body.include_images,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/reviews/generate-from-folder")
+def api_generate_review_from_folder(body: FolderReviewReq) -> dict[str, Any]:
+    folder = (body.folder_path or "").strip()
+    if not folder and body.source_id:
+        src = db.get_screenshot_source(body.source_id)
+        if not src:
+            raise HTTPException(status_code=404, detail="未找到指定的截图目录源")
+        folder = src["folder_path"]
+    if not folder:
+        raise HTTPException(status_code=400, detail="请先选择一个本地截图/录像目录")
+    try:
+        return ai_service.generate_review_from_folder(
+            folder_path=folder,
+            game_name=body.game_name,
+            game_id=body.game_id,
+            style=body.style,
+            custom_prompt=body.custom_prompt,
+            include_videos=body.include_videos,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/reviews/{review_id}")
+def api_delete_review(review_id: int) -> dict[str, Any]:
+    if not db.delete_review(review_id):
+        raise HTTPException(status_code=404, detail="未找到评测")
+    return {"ok": True}
+
+
+@app.get("/api/reviews/{review_id}/export")
+def api_export_review_md(review_id: int) -> Response:
+    revs = db.list_reviews()
+    rev = next((r for r in revs if r["id"] == review_id), None)
+    if not rev:
+        raise HTTPException(status_code=404, detail="未找到评测")
+    rating_line = f"> 推荐评分：{rev['rating_suggested']} / 10\n\n" if rev.get("rating_suggested") else ""
+    md = f"# {rev['title']}\n\n{rating_line}{rev['content']}\n\n---\n*生成于 {rev['created_at']} · GameChronicle*\n"
+    fname = quote(f"{rev.get('game_name', 'review')}_{rev['id']}.md")
+    return Response(
+        content=md.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
+    )
+
+
+# --- Period Recap & HD Replay Strip Poster ---
+
+@app.get("/api/recap")
+def api_get_recap(
+    period_type: str = "year",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    source_ids: str | None = None,
+) -> dict[str, Any]:
+    parsed_ids: list[int] | None = None
+    if source_ids is not None:
+        if source_ids.strip() == "":
+            parsed_ids = []
+        else:
+            parsed_ids = [int(x) for x in source_ids.split(",") if x.strip().isdigit()]
+    data = recap.compute_recap(
+        period_type=period_type,
+        start_date=start_date,
+        end_date=end_date,
+        source_ids=parsed_ids,
+    )
+    data["cached_ai"] = db.get_recap_ai_cache(
+        data["period_type"],
+        data["start_date"],
+        data["end_date"],
+        data["active_source_ids"],
+    )
+    return data
+
+
+@app.post("/api/recap/ai-quote")
+def api_recap_ai_quote(body: RecapQuoteReq) -> dict[str, Any]:
+    stats = recap.compute_recap(
+        period_type=body.period_type,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        source_ids=body.source_ids,
+    )
+    try:
+        res = ai_service.generate_recap_commentary(stats)
+        cached = db.set_recap_ai_cache(
+            period_type=stats["period_type"],
+            start_date=stats["start_date"],
+            end_date=stats["end_date"],
+            source_ids=stats["active_source_ids"],
+            ai_quote=res.get("ai_quote") or "",
+            ai_summary=res.get("ai_summary") or "",
+            model_used=res.get("model") or "",
+        )
+        res["updated_at"] = cached["updated_at"]
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/recap/ai-cache/clear")
+def api_clear_recap_ai_cache(body: RecapQuoteReq) -> dict[str, Any]:
+    stats = recap.compute_recap(
+        period_type=body.period_type,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        source_ids=body.source_ids,
+    )
+    db.delete_recap_ai_cache(
+        stats["period_type"],
+        stats["start_date"],
+        stats["end_date"],
+        stats["active_source_ids"],
+    )
+    return {"ok": True}
+
+
+@app.post("/api/recap/export-poster")
+def api_recap_export_poster(body: RecapExportReq) -> dict[str, Any]:
+    stats = recap.compute_recap(
+        period_type=body.period_type,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        source_ids=body.source_ids,
+    )
+    quote_txt = body.ai_quote.strip() or stats.get("default_quote", "")
+    out_path = poster.render_replay_poster(stats, ai_quote=quote_txt)
+    saved = db.save_recap(
+        period_type=stats["period_type"],
+        start_date=stats["start_date"],
+        end_date=stats["end_date"],
+        label=stats["label"],
+        ai_quote=quote_txt,
+        ai_summary=body.ai_summary.strip(),
+        stats=stats,
+        poster_path=str(out_path),
+    )
+    return {
+        "ok": True,
+        "recap_id": saved["id"],
+        "filename": out_path.name,
+        "poster_url": f"/api/media/export/{saved['id']}",
+        "file_path": str(out_path),
+    }
+
+
+@app.get("/api/media/export/{recap_id}")
+def api_serve_export_poster(recap_id: int) -> FileResponse:
+    """Serve exported Replay Strip PNG whether stored in default or custom exports folder."""
+    recs = db.list_recaps(limit=200)
+    rec = next((r for r in recs if r["id"] == recap_id), None)
+    if not rec or not rec.get("poster_path"):
+        raise HTTPException(status_code=404, detail="海报记录不存在")
+    raw = Path(rec["poster_path"])
+    candidates = [raw] if raw.is_absolute() else [db.get_active_exports_dir() / raw, EXPORTS_DIR / raw]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return FileResponse(p, media_type="image/png")
+    raise HTTPException(status_code=404, detail="海报文件不存在或已被移动")
+
+
+@app.get("/api/recaps")
+def api_list_recaps() -> list[dict[str, Any]]:
+    return db.list_recaps(limit=30)
+
+
+@app.get("/api/heatmap")
+def api_heatmap(year: int | None = None) -> dict[str, Any]:
+    return recap.get_year_heatmap(year=year)
+
+
+# --- Settings ---
+
+@app.get("/api/settings")
+def api_get_settings() -> dict[str, Any]:
+    return db.get_all_settings()
+
+
+@app.put("/api/settings")
+def api_update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    old_hotkey = db.get_all_settings().get("highlight_hotkey")
+    # Validate & auto-create custom folders if specified
+    for k in ("custom_screenshots_dir", "custom_exports_dir"):
+        if k in patch:
+            v = str(patch[k] or "").strip().strip('"')
+            if v:
+                p = Path(v)
+                try:
+                    p.mkdir(parents=True, exist_ok=True)
+                    patch[k] = str(p.resolve())
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail=f"无法创建或访问目录 {v}: {exc}")
+            else:
+                patch[k] = ""
+    updated = db.update_settings(patch)
+    if "highlight_hotkey" in patch and patch["highlight_hotkey"] != old_hotkey:
+        tracker.reload_hotkey()
+    return updated
+
+
+@app.post("/api/settings/open-folder")
+def api_open_storage_folder(kind: str = "screenshots") -> dict[str, Any]:
+    if kind == "exports":
+        target = db.get_active_exports_dir()
+    elif kind == "data":
+        target = SCREENSHOTS_DIR.parent
+    else:
+        target = db.get_active_screenshots_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    try:
+        os.startfile(str(target))
+        return {"ok": True, "path": str(target)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/test-ai")
+def api_test_ai(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    return ai_service.test_ai_connection(override)
+
+
+@app.post("/api/settings/avatar")
+async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGB")
+            s = min(im.width, im.height)
+            im = im.crop(((im.width - s) // 2, (im.height - s) // 2, (im.width + s) // 2, (im.height + s) // 2))
+            im = im.resize((256, 256), Image.Resampling.LANCZOS)
+            fname = f"avatar_{secrets.token_hex(3)}.webp"
+            im.save(COVERS_DIR / fname, format="WEBP", quality=90)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"头像解析失败: {exc}")
+    db.update_settings({"user_avatar": fname})
+    return {"ok": True, "user_avatar": fname}
+
+
+# --- Static Media & Frontend ---
+
+app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
+app.mount("/media/covers", StaticFiles(directory=str(COVERS_DIR)), name="covers")
+app.mount("/media/exports", StaticFiles(directory=str(EXPORTS_DIR)), name="exports")
+
+WEB_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    idx = WEB_DIR / "index.html"
+    if not idx.exists():
+        raise HTTPException(status_code=404, detail="Web UI not found")
+    return FileResponse(idx)

@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GameChronicle · 游戏历程记录与 AI 评测</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">GC</div>
+        <div>
+          <div class="brand-title">GameChronicle</div>
+          <div class="brand-sub">游戏历程 · AI 评测 · 阶段回顾</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="mainNav">
+        <button class="nav-item active" data-view="dashboard">
+          <span class="nav-icon">◈</span><span>总览面板</span>
+        </button>
+        <button class="nav-item" data-view="games">
+          <span class="nav-icon">🎮</span><span>游戏库</span>
+        </button>
+        <button class="nav-item" data-view="recap">
+          <span class="nav-icon">✦</span><span>阶段回顾</span>
+        </button>
+        <button class="nav-item" data-view="reviews">
+          <span class="nav-icon">✎</span><span>评测文集</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon">⚙</span><span>设置与 AI</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-tracker" id="sidebarTracker">
+        <div class="tracker-dot-row">
+          <span class="pulse-dot idle" id="sbDot"></span>
+          <span id="sbStateText">自动监控待命</span>
+        </div>
+        <div class="tracker-meta" id="sbMeta">默认每 20s 截屏 · 高光热键 Ctrl+Alt+S</div>
+        <div class="tracker-actions">
+          <button class="btn btn-sm btn-accent" id="sbCaptureBtn" title="立即抓拍高光瞬间">📷 高光</button>
+          <button class="btn btn-sm btn-ghost" id="sbPauseBtn">暂停</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-area">
+      <!-- Live Tracking Banner (always accessible at top) -->
+      <header class="live-bar" id="liveBar">
+        <div class="live-left">
+          <span class="pulse-dot idle" id="liveDot"></span>
+          <div>
+            <div class="live-title" id="liveTitle">自动追踪运行中 · 等待已登记的游戏启动</div>
+            <div class="live-sub" id="liveSub">纯窗口截图模式（无注入/反作弊安全）· 默认 20s/帧 + 智能去重</div>
+          </div>
+        </div>
+        <div class="live-right" id="liveRight">
+          <button class="btn btn-accent" id="btnQuickAdd">+ 添加游戏</button>
+          <button class="btn btn-outline" id="btnQuickSteam">扫描全平台 PC 游戏</button>
+        </div>
+      </header>
+
+      <!-- VIEW 1: DASHBOARD -->
+      <section class="view active" id="view-dashboard">
+        <div class="kpi-grid" id="dashKpis"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>年度游玩热力图</h3>
+              <span class="muted" id="heatmapSummary">统计今年每日游戏活跃度</span>
+            </div>
+            <select id="heatmapYear" class="input input-sm" style="width:110px"></select>
+          </div>
+          <div class="heatmap-wrap" id="heatmapWrap"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>最近游玩历程</h3>
+              <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
+            </div>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-outline" id="btnDashParseVideo">🎬 扫描/解析录像</button>
+              <button class="btn btn-sm btn-outline" id="btnDashAddSource">📁 添加截图/录像目录</button>
+              <button class="btn btn-sm btn-ghost" id="btnRefreshDash">刷新</button>
+            </div>
+          </div>
+          <div class="session-list" id="dashSessions"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: GAMES LIBRARY -->
+      <section class="view" id="view-games">
+        <div class="toolbar">
+          <input type="text" id="gameSearch" class="input" placeholder="搜索游戏名、进程名或标签..." style="max-width:300px" />
+          <select id="gameFilterStatus" class="input" style="width:140px">
+            <option value="">全部状态</option>
+          </select>
+          <select id="gameFilterPlatform" class="input" style="width:150px">
+            <option value="">全部平台</option>
+          </select>
+          <div class="spacer"></div>
+          <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
+          <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
+        </div>
+        <div class="game-grid" id="gamesGrid"></div>
+      </section>
+
+      <!-- VIEW 2B: GAME DETAIL (TIMELINE + REVIEWS) -->
+      <section class="view" id="view-game-detail">
+        <div class="detail-back-row">
+          <button class="btn btn-sm btn-ghost" id="btnBackGames">← 返回游戏库</button>
+          <div class="spacer"></div>
+          <button class="btn btn-sm btn-accent" id="btnDetailStartTrack">▶ 手动开始记录</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailManualLog">+ 补录时长</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailParseVideo">🎬 解析本地录像</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailUploadShots">⬆ 导入主机/本地截图</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailImportSteam" style="display:none">导入 Steam 截图</button>
+          <button class="btn btn-sm btn-ghost" id="btnDetailEditGame">⚙ 编辑设置/频率</button>
+        </div>
+
+        <div class="game-hero" id="detailHero"></div>
+
+        <div class="subtabs">
+          <button class="subtab active" data-sub="timeline">游玩历程时间轴</button>
+          <button class="subtab" data-sub="reviews">AI 游戏评测 / 小作文</button>
+        </div>
+
+        <div class="subview active" id="subview-timeline">
+          <div class="session-list" id="detailSessions"></div>
+        </div>
+
+        <div class="subview" id="subview-reviews">
+          <div class="panel review-composer">
+            <h3>生成《<span id="revGameName"></span>》专属评测小作文</h3>
+            <p class="muted">AI 将自动串联这款游戏的全部历史游玩日志、时长曲线、你的笔记与高光截图，一键成稿。</p>
+            <div class="style-grid" id="reviewStyleGrid">
+              <button class="style-card active" data-style="deep">
+                <div class="style-title">深度长评</div>
+                <div class="style-desc">豆瓣 / 知乎 / 游研社风，结构清晰、系统拆解与情感共鸣兼具</div>
+              </button>
+              <button class="style-card" data-style="short">
+                <div class="style-title">群聊安利短评</div>
+                <div class="style-desc">300字左右，节奏明快，直击爽点与劝退点，适合发群/朋友圈</div>
+              </button>
+              <button class="style-card" data-style="sharp">
+                <div class="style-title">老玩家毒舌锐评</div>
+                <div class="style-desc">观点鲜明、辛辣幽默、拒绝端水，直球夸与痛快吐槽</div>
+              </button>
+              <button class="style-card" data-style="memoir">
+                <div class="style-title">私人温情回忆录</div>
+                <div class="style-desc">第一人称冒险日记体，翻开自己的游戏相册记录情绪余韵</div>
+              </button>
+            </div>
+            <div class="form-row">
+              <textarea id="revCustomPrompt" class="input" rows="2"
+                placeholder="可选补充要求，例如：重点夸一下配乐和二周目演出，顺便吐槽第 4 章迷宫太绕..."></textarea>
+            </div>
+            <div class="form-row row-inline">
+              <label class="checkbox-label">
+                <input type="checkbox" id="revIncludeImages" checked />
+                附带最多 12 张精选高光截图供写作模型参考画面细节
+              </label>
+              <div class="spacer"></div>
+              <button class="btn btn-accent" id="btnGenReview">✦ 开始生成评测小作文</button>
+            </div>
+          </div>
+          <div id="detailReviewsList" class="review-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: STEAM REPLAY STRIP RECAP -->
+      <section class="view" id="view-recap">
+        <!-- Optional Screenshot Sources Manager (built-in + custom historical dirs) -->
+        <div class="panel sources-panel">
+          <div class="panel-head" style="margin-bottom:10px">
+            <div>
+              <h3>📁 截图目录来源（可随时增删与自由勾选参与回顾）</h3>
+              <span class="muted">默认包含 GameChronicle 自动截屏目录，也可添加任意历史截图文件夹（Switch / NVIDIA / Steam / OBS）直接生成游戏回顾</span>
+            </div>
+            <button class="btn btn-sm btn-accent" id="btnOpenAddSource">+ 添加历史截图目录</button>
+          </div>
+          <div class="sources-list" id="recapSourcesList"></div>
+        </div>
+
+        <div class="panel recap-controls">
+          <div class="period-pills" id="periodPills">
+            <button class="pill" data-period="week">近 7 天</button>
+            <button class="pill" data-period="month">本月</button>
+            <button class="pill" data-period="quarter">本季度</button>
+            <button class="pill active" data-period="year">今年</button>
+            <button class="pill" data-period="all">全部历程</button>
+            <button class="pill" data-period="custom">自定义日期</button>
+          </div>
+          <div class="custom-dates" id="customDatesBox" style="display:none">
+            <input type="date" id="recapStart" class="input input-sm" />
+            <span class="muted">至</span>
+            <input type="date" id="recapEnd" class="input input-sm" />
+            <button class="btn btn-sm btn-accent" id="btnApplyCustom">应用区间</button>
+          </div>
+          <div class="recap-actions">
+            <input type="text" id="recapQuoteInput" class="input" placeholder="顶部金句（可手动改写，或点右侧让 AI 自动生成）" />
+            <button class="btn btn-outline" id="btnGenRecapAI">✦ AI 生成金句与总结</button>
+            <button class="btn btn-accent" id="btnExportPoster">🖼 导出高清回顾长图 (PNG)</button>
+          </div>
+        </div>
+
+        <div class="recap-layout">
+          <div class="replay-strip-stage" id="replayStripStage"></div>
+          <div class="recap-side">
+            <div class="panel" id="recapAiSummaryPanel" style="display:none">
+              <div class="panel-head" style="margin-bottom:8px">
+                <div>
+                  <h3>AI 阶段总结</h3>
+                  <span class="muted" id="recapAiMeta"></span>
+                </div>
+                <button class="btn btn-sm btn-ghost" id="btnClearRecapAI" title="清空当前时间段的 AI 总结缓存">清空</button>
+              </div>
+              <div id="recapAiSummaryText" class="prose"></div>
+            </div>
+            <div class="panel">
+              <h3>已导出的回顾海报</h3>
+              <div id="exportedPostersList" class="export-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ALL REVIEWS -->
+      <section class="view" id="view-reviews">
+        <div class="panel review-composer">
+          <div class="panel-head" style="margin-bottom:10px">
+            <div>
+              <h3>✍️ 直接生成游戏评测 / 小作文</h3>
+              <span class="muted">无需重新导入游戏！既可以直接从已有游戏生成，也可以直接指定任意本地截图/录像目录看图成稿</span>
+            </div>
+          </div>
+
+          <div class="period-pills" id="hubRevModePills" style="margin-bottom:14px">
+            <button type="button" class="pill active" data-mode="folder">📁 直接基于自定义截图/录像目录</button>
+            <button type="button" class="pill" data-mode="game">🎮 基于游戏库已有游戏（含目录识别游戏）</button>
+          </div>
+
+          <!-- Mode A: Direct from any local folder (or registered custom source) -->
+          <div id="hubRevFolderBox">
+            <div class="form-grid-2" style="margin-bottom:10px">
+              <div class="span-2">
+                <label class="field-label">快捷选择已登记目录，或直接浏览/输入任意本地截图文件夹 *</label>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <select id="hubRevSourceSelect" class="input input-sm" style="max-width:260px">
+                    <option value="">-- 从已登记目录快捷填充 --</option>
+                  </select>
+                  <input type="text" id="hubRevFolderPath" class="input input-sm" style="flex:1;min-width:220px" placeholder="例如：D:\Pictures\Switch\塞尔达传说" />
+                  <button type="button" class="btn btn-sm btn-outline" id="btnHubRevBrowse" style="white-space:nowrap">📂 浏览文件夹</button>
+                </div>
+              </div>
+              <div>
+                <label class="field-label">游戏名称（留空则自动使用文件夹名）</label>
+                <input type="text" id="hubRevGameName" class="input input-sm" placeholder="例如：塞尔达传说：王国之泪" />
+              </div>
+              <div style="display:flex;align-items:flex-end">
+                <label class="checkbox-label" style="margin-bottom:6px">
+                  <input type="checkbox" id="hubRevIncludeVideos" checked />
+                  同时抽帧参考目录里的游戏录像 (.mp4/.mkv)
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode B: From existing game -->
+          <div id="hubRevGameBox" style="display:none;margin-bottom:10px">
+            <label class="field-label">选择游戏库里的游戏（自动汇总全部历程日志与截屏）</label>
+            <div class="row-inline" style="gap:10px">
+              <select id="hubRevGameSelect" class="input" style="max-width:420px"></select>
+              <label class="checkbox-label">
+                <input type="checkbox" id="hubRevGameImages" checked /> 附带游戏历程截图供 AI 看图写作
+              </label>
+            </div>
+          </div>
+
+          <div class="style-grid" id="hubRevStyleGrid">
+            <button type="button" class="style-card active" data-style="deep">
+              <div class="style-title">深度长评</div>
+              <div class="style-desc">豆瓣 / 知乎 / 游研社风，结构清晰、系统拆解与情感共鸣兼具</div>
+            </button>
+            <button type="button" class="style-card" data-style="short">
+              <div class="style-title">群聊安利短评</div>
+              <div class="style-desc">300字左右，节奏明快，直击爽点与劝退点，适合发群/朋友圈</div>
+            </button>
+            <button type="button" class="style-card" data-style="sharp">
+              <div class="style-title">老玩家毒舌锐评</div>
+              <div class="style-desc">观点鲜明、辛辣幽默、拒绝端水，直球夸与痛快吐槽</div>
+            </button>
+            <button type="button" class="style-card" data-style="memoir">
+              <div class="style-title">私人温情回忆录</div>
+              <div class="style-desc">第一人称冒险日记体，翻开自己的游戏相册记录情绪余韵</div>
+            </button>
+          </div>
+
+          <div class="form-row">
+            <textarea id="hubRevCustomPrompt" class="input" rows="2" placeholder="可选补充感受，例如：我觉得前期探索超惊艳但后期迷宫有点重复，重点聊聊美术和 Boss 战..."></textarea>
+          </div>
+          <div class="row-inline">
+            <span class="muted">将自动按时间顺序抽取最多 64 帧打包成 2×2 拼图喂给旗舰写作模型</span>
+            <div class="spacer"></div>
+            <button type="button" class="btn btn-accent" id="btnHubGenReview">✦ 开始生成评测小作文</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>全部游戏评测文集</h3>
+              <span class="muted">所有已生成的 AI 游戏小作文，支持复制或导出 Markdown</span>
+            </div>
+          </div>
+          <div id="allReviewsList" class="review-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: SETTINGS -->
+      <section class="view" id="view-settings">
+        <div class="settings-grid">
+          <div class="panel">
+            <h3>个人档案（用于回顾海报展示）</h3>
+            <div class="avatar-row">
+              <img id="setAvatarPreview" class="avatar-preview" src="" alt="头像" />
+              <div style="flex:1">
+                <label class="field-label">玩家昵称</label>
+                <input type="text" id="setNickname" class="input" placeholder="你的游戏昵称" />
+                <div style="margin-top:10px">
+                  <input type="file" id="setAvatarFile" accept="image/*" style="display:none" />
+                  <button class="btn btn-sm btn-outline" id="btnUploadAvatar">上传头像</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+              <h3 style="margin-bottom:10px">📁 本地存储目录设置</h3>
+              <div class="form-row">
+                <label class="field-label">自动截屏保存目录（留空默认 F:\GameChronicle\data\screenshots）</label>
+                <div class="row-inline" style="gap:6px">
+                  <input type="text" id="setCustomShotsDir" class="input input-sm"
+                    placeholder="默认：F:\GameChronicle\data\screenshots" />
+                  <button type="button" class="btn btn-sm btn-outline" id="btnBrowseShotsDir"
+                    style="white-space:nowrap">📂 浏览</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnOpenShotsDir"
+                    style="white-space:nowrap">打开</button>
+                </div>
+              </div>
+              <div class="form-row" style="margin-bottom:0">
+                <label class="field-label">回顾长图导出目录（留空默认 F:\GameChronicle\data\exports）</label>
+                <div class="row-inline" style="gap:6px">
+                  <input type="text" id="setCustomExportsDir" class="input input-sm"
+                    placeholder="默认：F:\GameChronicle\data\exports" />
+                  <button type="button" class="btn btn-sm btn-outline" id="btnBrowseExportsDir"
+                    style="white-space:nowrap">📂 浏览</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnOpenExportsDir"
+                    style="white-space:nowrap">打开</button>
+                </div>
+                <div class="field-hint">切换目录后，此前拍的旧截图和历史海报依然能正常查看与分析；留空即可恢复默认目录。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>自动截屏与追踪策略</h3>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label">默认截屏间隔（秒）</label>
+                <input type="number" id="setDefaultInterval" class="input" min="3" max="600" />
+                <div class="field-hint">默认 20 秒；每款游戏可在游戏库单独覆盖</div>
+              </div>
+              <div>
+                <label class="field-label">全局高光热键</label>
+                <input type="text" id="setHotkey" class="input" placeholder="Ctrl+Alt+S" />
+                <div class="field-hint">游戏中按下立刻无视去重抓拍高清高光</div>
+              </div>
+              <div>
+                <label class="field-label">画面去重灵敏度（dHash 阈值 0-16）</label>
+                <input type="number" id="setDedup" class="input" min="0" max="20" />
+                <div class="field-hint">推荐 6；数值越小越敏感，0 表示关闭去重</div>
+              </div>
+              <div>
+                <label class="field-label">自动截屏最大宽度（px）</label>
+                <input type="number" id="setMaxWidth" class="input" min="640" max="2560" step="160" />
+                <div class="field-hint">推荐 1280（省空间且 AI 识别足够清晰）</div>
+              </div>
+              <div>
+                <label class="field-label">WebP 压缩质量（50-95）</label>
+                <input type="number" id="setWebpQ" class="input" min="50" max="95" />
+              </div>
+              <div>
+                <label class="field-label">忽略短会话时长（秒）</label>
+                <input type="number" id="setMinSession" class="input" min="10" max="600" />
+              </div>
+            </div>
+            <div class="toggle-stack">
+              <label class="checkbox-label"><input type="checkbox" id="setAutoCap" /> 开启自动定时截屏</label>
+              <label class="checkbox-label"><input type="checkbox" id="setAutoSum" /> 游戏退出后自动调用 AI 生成本次历程日志</label>
+              <label class="checkbox-label"><input type="checkbox" id="setLosslessHL" /> 手动高光抓拍保存为无损原分辨率 PNG</label>
+            </div>
+          </div>
+
+          <div class="panel span-2">
+            <div class="panel-head">
+              <div>
+                <h3>双层 AI 模型与多图喂送配置</h3>
+                <span class="muted">日常历程总结用高性价比视觉模型 + 2×2 拼图，最终长评小作文用旗舰写作模型</span>
+              </div>
+              <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试 AI 连接</button>
+            </div>
+
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label">视觉总结接口协议</label>
+                <select id="setAiProvider" class="input">
+                  <option value="gemini">Google Gemini 原生 API</option>
+                  <option value="openai">OpenAI 兼容 API（中转 / DeepSeek / GPT / Claude）</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">视觉总结模型（看图写冒险日志）</label>
+                <input type="text" id="setVisionModel" class="input" list="visionModelList"
+                  placeholder="gemini-4-hydrogen" />
+                <datalist id="visionModelList">
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（快速全能，推荐）</option>
+                  <option value="gemini-4-neon">Gemini 4 Neon（强跨模态理解）</option>
+                  <option value="gemini-3.8-flash">Gemini 3.8 Flash（极速低成本）</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（超省钱）</option>
+                </datalist>
+              </div>
+              <div>
+                <label class="field-label">视觉模型思考深度（gemini-4-hydrogen 官方默认 HIGH）</label>
+                <select id="setVisionThinking" class="input">
+                  <option value="">跟随模型官方默认（Hydrogen 默认 HIGH）</option>
+                  <option value="MINIMAL">MINIMAL（极简思考 · 最快）</option>
+                  <option value="LOW">LOW（低深度 · 省钱极速）</option>
+                  <option value="MEDIUM">MEDIUM（中等深度 · 日常总结推荐）</option>
+                  <option value="HIGH">HIGH（高深度 · 复杂细节推理）</option>
+                  <option value="XHIGH">XHIGH（极高深度 · Hydrogen 专属）</option>
+                </select>
+                <div class="field-hint">日常看 2×2 拼图写历程日志建议 MEDIUM 或 LOW，速度快、省思考 Token</div>
+              </div>
+              <div>
+                <label class="field-label">API Key</label>
+                <input type="password" id="setApiKey" class="input" placeholder="填入你的 API Key（仅存在本机 SQLite）" />
+              </div>
+              <div>
+                <label class="field-label">Base URL</label>
+                <input type="text" id="setBaseUrl" class="input"
+                  placeholder="https://generativelanguage.googleapis.com" />
+              </div>
+              <div>
+                <label class="field-label">HTTP 代理（可选）</label>
+                <input type="text" id="setProxy" class="input" placeholder="例如 http://127.0.0.1:7890" />
+              </div>
+              <div>
+                <label class="field-label">旗舰写作模型（写评测小作文 & 回顾金句）</label>
+                <input type="text" id="setWriterModel" class="input" list="writerModelList"
+                  placeholder="gemini-4-neon" />
+                <datalist id="writerModelList">
+                  <option value="gemini-4-neon">Gemini 4 Neon（跨模态与长文写作推荐）</option>
+                  <option value="gemini-4-carbon">Gemini 4 Carbon（旗舰深度推理）</option>
+                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（均衡快速）</option>
+                  <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
+                </datalist>
+              </div>
+              <div>
+                <label class="field-label">旗舰写作模型思考深度</label>
+                <select id="setWriterThinking" class="input">
+                  <option value="">跟随模型官方默认</option>
+                  <option value="MINIMAL">MINIMAL（极简）</option>
+                  <option value="LOW">LOW（低深度 · 快速出稿）</option>
+                  <option value="MEDIUM">MEDIUM（中等深度 · 流畅均衡）</option>
+                  <option value="HIGH">HIGH（高深度 · 深度长评推荐）</option>
+                  <option value="XHIGH">XHIGH（极高深度 · Hydrogen 专属）</option>
+                </select>
+                <div class="field-hint">写长评小作文与金句建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
+              </div>
+              <div>
+                <label class="field-label">单次总结最大 2×2 拼图组数（每组 4 帧）</label>
+                <input type="number" id="setMaxGrids" class="input" min="4" max="80" />
+                <div class="field-hint">默认 40 组 = 160 帧过程图 + 全部手动高光图</div>
+              </div>
+              <div>
+                <label class="field-label">关闭拼图时最大原图张数</label>
+                <input type="number" id="setMaxRaw" class="input" min="4" max="120" />
+              </div>
+            </div>
+
+            <div class="toggle-stack">
+              <label class="checkbox-label">
+                <input type="checkbox" id="setPack2x2" />
+                启用 2×2 拼图打包发送（把 4 张 20s 过程截图拼为 1 张带时间戳大图，视觉 Token 降为 1/4，手动高光仍发单独原图）
+              </label>
+            </div>
+
+            <details class="adv-details">
+              <summary>高级：为「旗舰写作模型」单独配置不同的服务商 / API Key（留空则复用上方配置）</summary>
+              <div class="form-grid-2" style="margin-top:12px">
+                <div>
+                  <label class="field-label">写作接口协议（可选）</label>
+                  <select id="setWriterProvider" class="input">
+                    <option value="">继承视觉配置</option>
+                    <option value="gemini">Google Gemini 原生</option>
+                    <option value="openai">OpenAI 兼容</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">写作 API Key（可选）</label>
+                  <input type="password" id="setWriterKey" class="input" placeholder="留空则沿用上方 Key" />
+                </div>
+                <div class="span-2">
+                  <label class="field-label">写作 Base URL（可选）</label>
+                  <input type="text" id="setWriterBaseUrl" class="input" placeholder="留空则沿用上方 Base URL" />
+                </div>
+              </div>
+            </details>
+
+            <div class="form-actions">
+              <span id="aiTestResult" class="muted"></span>
+              <div class="spacer"></div>
+              <button class="btn btn-accent" id="btnSaveSettings">💾 保存全部设置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD / EDIT GAME -->
+  <div class="modal-backdrop" id="gameModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="gameModalTitle">添加游戏</h3>
+        <button class="icon-btn" data-close="gameModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="gmId" />
+        <div class="window-picker-bar">
+          <button class="btn btn-sm btn-outline" id="btnPickWindow">🔍 从当前运行窗口一键选取</button>
+          <span class="muted">支持 PC 游戏、模拟器（RetroArch / SameBoy / Ryujinx）及采集卡窗口</span>
+        </div>
+        <div class="window-list" id="windowPickerList" style="display:none"></div>
+
+        <div class="form-grid-2">
+          <div class="span-2">
+            <label class="field-label">游戏名称 *</label>
+            <input type="text" id="gmName" class="input" placeholder="例如：黑神话：悟空 / 勇者斗恶龙怪兽篇" />
+          </div>
+          <div>
+            <label class="field-label">进程名（逗号分隔，可留空）</label>
+            <input type="text" id="gmProcs" class="input" placeholder="例如：b1-Win64-Shipping.exe" />
+          </div>
+          <div>
+            <label class="field-label">窗口标题关键词（模拟器/采集卡神器）</label>
+            <input type="text" id="gmKeywords" class="input" placeholder="例如：SameBoy, 勇者斗恶龙" />
+          </div>
+          <div>
+            <label class="field-label">游玩平台</label>
+            <select id="gmPlatform" class="input"></select>
+          </div>
+          <div>
+            <label class="field-label">当前状态</label>
+            <select id="gmStatus" class="input"></select>
+          </div>
+          <div>
+            <label class="field-label">发行年份（用于年代分布图）</label>
+            <input type="number" id="gmYear" class="input" placeholder="如 2026" min="1975" max="2035" />
+          </div>
+          <div>
+            <label class="field-label">主观评分（0 - 10，可选）</label>
+            <input type="number" id="gmRating" class="input" step="0.5" min="0" max="10" placeholder="如 9.0" />
+          </div>
+          <div class="span-2 interval-box">
+            <div class="row-inline">
+              <label class="field-label" style="margin:0">专属截屏频率（秒，留空使用全局默认 20s）</label>
+              <div class="spacer"></div>
+              <label class="checkbox-label"><input type="checkbox" id="gmAutoCap" checked /> 允许自动截屏</label>
+            </div>
+            <div class="row-inline" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input type="number" id="gmInterval" class="input input-sm" style="width:120px" min="3" max="600"
+                placeholder="默认(20s)" />
+              <button type="button" class="chip-btn" data-iv="">全局默认</button>
+              <button type="button" class="chip-btn" data-iv="10">10s 密集</button>
+              <button type="button" class="chip-btn" data-iv="20">20s 标准</button>
+              <button type="button" class="chip-btn" data-iv="45">45s 轻松</button>
+              <button type="button" class="chip-btn" data-iv="60">60s 策略</button>
+              <button type="button" class="chip-btn" data-iv="120">120s 挂机</button>
+            </div>
+            <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08)">
+              <label class="checkbox-label">
+                <input type="checkbox" id="gmCapBg" />
+                <span><strong>📺 OBS / 采集卡模式：允许后台非焦点窗口持续截屏</strong>（用手柄玩主机时切去回 QQ / 看攻略也不中断截屏）</span>
+              </label>
+              <details class="adv-details" style="margin-top:8px">
+                <summary>✂️ 可选：OBS 画面边缘裁剪（直接截 OBS 主窗口时去掉顶部菜单与底部工具栏；若用 OBS「窗口投影」可保持全 0）</summary>
+                <div class="crop-grid" style="margin-top:10px">
+                  <div><label class="field-label">裁掉顶部 (%)</label><input type="number" id="gmCropTop"
+                      class="input input-sm" min="0" max="45" step="1" value="0" /></div>
+                  <div><label class="field-label">裁掉底部 (%)</label><input type="number" id="gmCropBottom"
+                      class="input input-sm" min="0" max="45" step="1" value="0" /></div>
+                  <div><label class="field-label">裁掉左侧 (%)</label><input type="number" id="gmCropLeft"
+                      class="input input-sm" min="0" max="45" step="1" value="0" /></div>
+                  <div><label class="field-label">裁掉右侧 (%)</label><input type="number" id="gmCropRight"
+                      class="input input-sm" min="0" max="45" step="1" value="0" /></div>
+                </div>
+                <div class="row-inline" style="margin-top:8px">
+                  <button type="button" class="btn btn-sm btn-outline" id="btnPreviewObsCrop">👁 预览当前选中窗口裁剪效果</button>
+                  <span class="muted" id="obsPreviewHint">请先点上方「从当前运行窗口一键选取」选中 OBS 窗口</span>
+                </div>
+                <img id="obsPreviewImg" class="obs-preview-img" style="display:none" alt="OBS裁剪预览" />
+              </details>
+            </div>
+          </div>
+          <div class="span-2">
+            <label class="field-label">游戏类型标签（用于「玩出真我」六维雷达图）</label>
+            <div class="genre-chips" id="gmGenreChips"></div>
+            <input type="text" id="gmGenresCustom" class="input input-sm" style="margin-top:8px"
+              placeholder="自定义补充标签，用逗号分隔（如：魂系, 类银河恶魔城）" />
+          </div>
+          <div>
+            <label class="field-label">已解锁成就 / 总成就（可选）</label>
+            <div class="row-inline" style="gap:8px">
+              <input type="number" id="gmAchUnlocked" class="input input-sm" min="0" placeholder="已解锁" />
+              <span class="muted">/</span>
+              <input type="number" id="gmAchTotal" class="input input-sm" min="0" placeholder="总数" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label">封面图（可选，保存后即时生效）</label>
+            <input type="file" id="gmCoverFile" class="input input-sm" accept="image/*" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">玩家备忘（写小作文时 AI 会参考）</label>
+            <textarea id="gmNotes" class="input" rows="2" placeholder="记录入坑契机、喜欢的角色、想吐槽的地方..."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-danger" id="btnDeleteGame" style="display:none">删除游戏</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="gameModal">取消</button>
+        <button class="btn btn-accent" id="btnSaveGame">保存游戏</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UNIVERSAL PC LIBRARY SCANNER (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net) -->
+  <div class="modal-backdrop" id="steamModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3>扫描全平台 PC 游戏库（Steam / Epic / GOG / Xbox / 育碧 / EA / 战网）</h3>
+        <button class="icon-btn" data-close="steamModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="steamScanStatus" class="muted" style="margin-bottom:10px">正在扫描本机所有 PC 游戏平台...</div>
+        <div class="row-inline" style="margin-bottom:10px;flex-wrap:wrap">
+          <div id="libPlatformPills" class="genre-chips"></div>
+          <div class="spacer"></div>
+          <input type="text" id="libScanSearch" class="input input-sm" style="width:200px" placeholder="筛选游戏名..." />
+        </div>
+        <div id="steamScanList" class="steam-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-sm btn-ghost" id="btnSteamSelectAll">全选当前筛选未导入</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="steamModal">关闭</button>
+        <button class="btn btn-accent" id="btnSteamDoImport">导入选中游戏</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD CUSTOM HISTORICAL SCREENSHOT SOURCE -->
+  <div class="modal-backdrop" id="sourceModal">
+    <div class="modal modal-sm" style="max-width:540px">
+      <div class="modal-head">
+        <h3>添加历史截图目录</h3>
+        <button class="icon-btn" data-close="sourceModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
+          <div>
+            <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
+            <select id="vidGameId" class="input input-sm">
+              <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">新游戏名称（左侧留空时生效）</label>
+            <input type="text" id="vidGameName" class="input input-sm" placeholder="例如：动森 / 塞尔达传说" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="field-label">本地截图文件夹路径 *</label>
+          <div class="row-inline" style="gap:8px">
+            <input type="text" id="srcFolderPath" class="input" placeholder="例如：D:\Pictures\Switch截图 或 E:\NVIDIA" />
+            <button type="button" class="btn btn-sm btn-outline" id="btnBrowseSource" style="white-space:nowrap">📂
+              浏览</button>
+          </div>
+          <div class="field-hint">仅读取与索引截图时间/尺寸，绝不会修改或删除你的原图文件</div>
+        </div>
+        <div class="form-row">
+          <label class="field-label">目录显示名称（可选）</label>
+          <input type="text" id="srcLabel" class="input" placeholder="例如：Switch 2025-2026 相册 / Steam 老截图" />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">归属游戏</label>
+            <select id="srcGameId" class="input">
+              <option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">默认平台（自动识别新游戏时使用）</label>
+            <select id="srcPlatform" class="input"></select>
+          </div>
+        </div>
+        <div class="toggle-stack">
+          <label class="checkbox-label"><input type="checkbox" id="srcRecursive" checked /> 递归扫描子文件夹内的全部截图</label>
+          <label class="checkbox-label"><input type="checkbox" id="srcIncludeVideos" checked /> 同时解析目录内的游戏录像
+            (.mp4/.mkv/.mov/.webm)，自动抽帧并计入时长</label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="sourceModal">取消</button>
+        <button class="btn btn-accent" id="btnSaveSource">添加并立即扫描</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PARSE LOCAL SAVED GAMEPLAY VIDEOS -->
+  <div class="modal-backdrop" id="videoModal">
+    <div class="modal modal-sm" style="max-width:560px">
+      <div class="modal-head">
+        <h3>🎬 解析已保存的游戏录像</h3>
+        <button class="icon-btn" data-close="videoModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
+          <div>
+            <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
+            <select id="vidGameId" class="input input-sm">
+              <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">新游戏名称（左侧留空时生效）</label>
+            <input type="text" id="vidGameName" class="input input-sm" placeholder="例如：动森 / 塞尔达传说" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="field-label">本地视频文件路径（每行一个，直读硬盘不卡顿，支持 MP4/MKV/MOV/WEBM/AVI/FLV）</label>
+          <div class="row-inline" style="margin-bottom:6px">
+            <button type="button" class="btn btn-sm btn-outline" id="btnBrowseVideos">📂 浏览选择视频（可多选）</button>
+            <span class="muted">支持 OBS 长录像、Switch 30秒短视频、PS5/NVIDIA 录屏</span>
+          </div>
+          <textarea id="vidPaths" class="input" rows="3"
+            placeholder="例如：D:\Videos\OBS\2026-12-16 20-00-00.mkv"></textarea>
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">抽帧间隔（秒，留空自动推荐）</label>
+            <input type="number" id="vidInterval" class="input input-sm" min="1" max="300"
+              placeholder="自动（短视频3s/长录像20s）" />
+          </div>
+          <div>
+            <label class="field-label">本次录像备注（可选）</label>
+            <input type="text" id="vidNote" class="input input-sm" placeholder="如：二周目速通 Boss 战" />
+          </div>
+        </div>
+        <div class="toggle-stack">
+          <label class="checkbox-label"><input type="checkbox" id="vidDedup" checked /> 启用画面去重（自动过滤暂停/黑屏/重复静态帧）</label>
+          <label class="checkbox-label"><input type="checkbox" id="vidAutoAI" /> 解析完成后立即调用 AI 生成本次历程日志</label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="videoModal">取消</button>
+        <button class="btn btn-accent" id="btnStartParseVideos">🎬 开始解析抽帧</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MANUAL SESSION LOG -->
+  <div class="modal-backdrop" id="manualLogModal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>补录游玩时长（主机 / 掌机实机）</h3>
+        <button class="icon-btn" data-close="manualLogModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
+          <div>
+            <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
+            <select id="vidGameId" class="input input-sm">
+              <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">新游戏名称（左侧留空时生效）</label>
+            <input type="text" id="vidGameName" class="input input-sm" placeholder="例如：动森 / 塞尔达传说" />
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="field-label">开始时间</label>
+          <input type="datetime-local" id="mlStart" class="input" />
+        </div>
+        <div class="form-row">
+          <label class="field-label">游玩时长（分钟）</label>
+          <input type="number" id="mlMinutes" class="input" value="60" min="1" max="1440" />
+        </div>
+        <div class="form-row">
+          <label class="field-label">本次游玩备注</label>
+          <textarea id="mlNote" class="input" rows="3" placeholder="记录今天推了哪一章、打了哪个 Boss..."></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="manualLogModal">取消</button>
+        <button class="btn btn-accent" id="btnSaveManualLog">保存记录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: VIDEO PLAYER LIGHTBOX -->
+  <div class="modal-backdrop" id="videoPlayerModal">
+    <div class="lightbox">
+      <button class="lb-close" id="vpCloseBtn">✕</button>
+      <video id="vpPlayer" controls style="max-width:86vw;max-height:76vh;border-radius:10px;background:#000"></video>
+      <div class="lb-bar">
+        <div id="vpTitle" class="muted"></div>
+        <div class="muted">支持原生进度条拖动 · 如浏览器不支持 MKV 音频编码建议使用 MP4/WEBM</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIGHTBOX -->
+  <div class="modal-backdrop" id="lightboxModal">
+    <div class="lightbox">
+      <button class="lb-close" data-close="lightboxModal">✕</button>
+      <img id="lbImg" src="" alt="截图预览" />
+      <div class="lb-bar">
+        <div class="row-inline" style="gap:6px">
+          <button class="btn btn-sm btn-ghost" id="lbPrev" title="上一张 (←)">◀</button>
+          <button class="btn btn-sm btn-ghost" id="lbNext" title="下一张 (→)">▶</button>
+          <div id="lbInfo" class="muted"></div>
+        </div>
+        <div class="row-inline" style="gap:8px">
+          <input type="text" id="lbCaption" class="input input-sm" placeholder="给这张截图写一句备注..." style="width:240px" />
+          <button class="btn btn-sm btn-outline" id="lbSaveCap">保存备注</button>
+          <button class="btn btn-sm btn-accent" id="lbToggleHL">★ 高光</button>
+          <button class="btn btn-sm btn-danger" id="lbDelete">删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden multi-file uploader for console screenshots -->
+  <input type="file" id="hiddenShotsUpload" accept="image/*" multiple style="display:none" />
+
+  <!-- Toast container -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,2018 @@
+/* GameChronicle Frontend Controller */
+const state = {
+  settings: {},
+  presets: { genres: [], platforms: [], status_labels: {}, review_styles: {} },
+  status: null,
+  games: [],
+  activeGameId: null,
+  activeView: "dashboard",
+  reviewStyle: "deep",
+  hubRevMode: "folder",
+  hubRevStyle: "deep",
+  recapPeriod: "year",
+  recapStart: "",
+  recapEnd: "",
+  recapData: null,
+  recapAiSummary: "",
+  lightboxShot: null,
+  lightboxList: [],
+  lightboxIdx: -1,
+  shotMap: {},
+  sessionShotsMap: {},
+  sessionNoteMap: {},
+  steamScanItems: [],
+  libFilterPlatform: "",
+  sources: [],
+  pickedHwnd: 0,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function toast(msg, isErr = false) {
+  const stack = $("#toastStack");
+  const el = document.createElement("div");
+  el.className = "toast" + (isErr ? " err" : "");
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => el.remove(), 3600);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  let data = null;
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    data = await res.json();
+  } else {
+    data = await res.text();
+  }
+  if (!res.ok) {
+    const detail = (data && data.detail) ? data.detail : (typeof data === "string" ? data : res.statusText);
+    throw new Error(detail || "请求失败");
+  }
+  return data;
+}
+
+function fmtDuration(sec) {
+  sec = Math.max(0, Number(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function fmtHours(sec) {
+  return (Number(sec || 0) / 3600).toFixed(1);
+}
+
+function coverUrl(path) {
+  if (!path) return "";
+  if (path.startsWith("http")) return path;
+  return `/media/covers/${encodeURIComponent(path)}`;
+}
+
+function shotUrl(shotOrPath) {
+  if (shotOrPath && typeof shotOrPath === "object") {
+    if (shotOrPath.id) return `/api/media/shot/${shotOrPath.id}`;
+    shotOrPath = shotOrPath.file_path || "";
+  }
+  return `/media/screenshots/${String(shotOrPath).split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function topGameCoverUrl(g) {
+  if (!g) return "";
+  if (g.cover_shot_id) return `/api/media/shot/${g.cover_shot_id}`;
+  if (g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) return coverUrl(g.cover_path);
+  return "";
+}
+
+function renderMarkdown(md) {
+  const safe = esc(md || "");
+  const lines = safe.split(/\r?\n/);
+  let html = "";
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      if (inList) { html += "</ul>"; inList = false; }
+      continue;
+    }
+    const fmt = (t) => t
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    if (line.startsWith("### ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<h3>${fmt(line.slice(4))}</h3>`;
+    } else if (line.startsWith("## ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<h2>${fmt(line.slice(3))}</h2>`;
+    } else if (line.startsWith("# ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<h1>${fmt(line.slice(2))}</h1>`;
+    } else if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (!inList) { html += "<ul>"; inList = true; }
+      html += `<li>${fmt(line.slice(2))}</li>`;
+    } else if (line.startsWith("&gt; ")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<blockquote class="session-summary">${fmt(line.slice(5))}</blockquote>`;
+    } else {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += `<p>${fmt(line)}</p>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+
+/* --- Navigation --- */
+function switchView(view) {
+  state.activeView = view;
+  $$(".view").forEach((v) => v.classList.remove("active"));
+  const target = $(`#view-${view}`);
+  if (target) target.classList.add("active");
+
+  $$("#mainNav .nav-item").forEach((btn) => {
+    const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
+    btn.classList.toggle("active", active);
+  });
+
+  if (view === "dashboard") loadDashboard();
+  else if (view === "games") loadGames();
+  else if (view === "recap") loadRecap();
+  else if (view === "reviews") loadAllReviews();
+  else if (view === "settings") fillSettingsForm();
+}
+
+function openModal(id) { $(`#${id}`).classList.add("open"); }
+function closeModal(id) {
+  $(`#${id}`).classList.remove("open");
+  if (id === "videoPlayerModal") {
+    const vp = $("#vpPlayer");
+    if (vp) { vp.pause(); vp.removeAttribute("src"); vp.load(); }
+  }
+}
+
+/* --- Live Tracker Status --- */
+function renderStatus(st) {
+  state.status = st;
+  const dot = $("#sbDot");
+  const lDot = $("#liveDot");
+  const lBar = $("#liveBar");
+  const sbPause = $("#sbPauseBtn");
+  const hk = st.hotkey_registered || state.settings.highlight_hotkey || "Ctrl+Alt+S";
+
+  if (st.paused) {
+    dot.className = "pulse-dot paused";
+    lDot.className = "pulse-dot paused";
+    lBar.classList.remove("recording");
+    $("#sbStateText").textContent = "追踪已暂停";
+    $("#sbMeta").textContent = "点击下方按钮恢复自动监控";
+    sbPause.textContent = "恢复";
+    $("#liveTitle").textContent = "自动游戏追踪已暂停";
+    $("#liveSub").textContent = st.last_event || "已暂停进程监听与自动截屏";
+    $("#liveRight").innerHTML = `<button class="btn btn-accent" onclick="toggleTrackerPause()">▶ 恢复追踪</button>`;
+    return;
+  }
+
+  sbPause.textContent = "暂停";
+  if (st.active_game) {
+    dot.className = "pulse-dot active";
+    lDot.className = "pulse-dot active";
+    lBar.classList.add("recording");
+    const g = st.active_game;
+    $("#sbStateText").textContent = `记录中：${g.name}`;
+    $("#sbMeta").textContent = `每 ${st.effective_interval}s 截屏 · 已拍 ${st.session_captures} 张 (高光 ${st.session_highlights})`;
+    $("#liveTitle").textContent = `正在记录《${g.name}》 · ${fmtDuration(st.elapsed_seconds)}`;
+    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· 热键 ${hk}`;
+    $("#liveRight").innerHTML = `
+      <button class="btn btn-accent" onclick="triggerHighlight()">📷 抓拍高光</button>
+      <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
+      <button class="btn btn-ghost" onclick="stopActiveSession()">⏹ 结束本次</button>
+    `;
+  } else {
+    dot.className = "pulse-dot idle";
+    lDot.className = "pulse-dot idle";
+    lBar.classList.remove("recording");
+    const defIv = state.settings.default_capture_interval || 20;
+    $("#sbStateText").textContent = "自动监控待命";
+    $("#sbMeta").textContent = `默认每 ${defIv}s 截屏 · 热键 ${hk}`;
+    $("#liveTitle").textContent = "自动追踪运行中 · 等待已登记的游戏启动";
+    $("#liveSub").textContent = `${st.last_event || "纯窗口截图模式（无注入/反作弊安全）"} · 默认每 ${defIv} 秒截屏 + 智能画面去重`;
+    $("#liveRight").innerHTML = `
+      <button class="btn btn-accent" onclick="openAddGameModal()">+ 添加游戏</button>
+      <button class="btn btn-outline" onclick="openSteamModal()">扫描全平台 PC 游戏</button>
+    `;
+  }
+}
+
+async function pollStatus() {
+  try {
+    const st = await api("/api/status");
+    renderStatus(st);
+  } catch { }
+}
+
+window.toggleTrackerPause = async () => {
+  try {
+    const st = await api("/api/tracker/toggle", { method: "POST" });
+    renderStatus(st);
+    toast(st.paused ? "已暂停自动追踪" : "已恢复自动追踪");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.triggerHighlight = async (gameId = null) => {
+  try {
+    const q = gameId ? `?game_id=${gameId}` : "";
+    await api(`/api/tracker/capture${q}`, { method: "POST" });
+    toast("已抓拍高光瞬间！");
+    pollStatus();
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+  } catch (e) { toast(e.message, true); }
+};
+
+window.stopActiveSession = async () => {
+  try {
+    const st = await api("/api/tracker/stop", { method: "POST" });
+    renderStatus(st);
+    toast("本次游玩会话已结束");
+    if (state.activeView === "dashboard") loadDashboard();
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+  } catch (e) { toast(e.message, true); }
+};
+
+/* --- Dashboard --- */
+async function loadDashboard() {
+  try {
+    const [games, sessions] = await Promise.all([
+      api("/api/games"),
+      api("/api/sessions?limit=15"),
+    ]);
+    state.games = games;
+
+    const totalSec = games.reduce((a, g) => a + (g.total_seconds || 0), 0);
+    const totalShots = games.reduce((a, g) => a + (g.screenshot_count || 0), 0);
+    const totalHL = games.reduce((a, g) => a + (g.highlight_count || 0), 0);
+    const totalReviews = games.reduce((a, g) => a + (g.review_count || 0), 0);
+    const completed = games.filter((g) => g.status === "completed" || g.status === "perfect").length;
+
+    $("#dashKpis").innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-val">${fmtHours(totalSec)}h</div>
+        <div class="kpi-label">累计游戏时长</div>
+        <div class="kpi-sub">跨 ${games.length} 款已登记游戏</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${games.length}</div>
+        <div class="kpi-label">游戏库收录</div>
+        <div class="kpi-sub">已通关 / 全成就 ${completed} 款</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${totalShots.toLocaleString()}</div>
+        <div class="kpi-label">已记录游戏画面</div>
+        <div class="kpi-sub">其中高光瞬间 ${totalHL} 张</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${totalReviews}</div>
+        <div class="kpi-label">AI 评测小作文</div>
+        <div class="kpi-sub">随时把历程沉淀成文章</div>
+      </div>
+    `;
+
+    renderHeatmap(Number($("#heatmapYear").value || new Date().getFullYear()));
+    renderSessionCards("#dashSessions", sessions, true);
+  } catch (e) {
+    toast("加载总览失败：" + e.message, true);
+  }
+}
+
+async function renderHeatmap(year) {
+  try {
+    const data = await api(`/api/heatmap?year=${year}`);
+    const sel = $("#heatmapYear");
+    if (sel && Array.isArray(data.years) && data.years.length) {
+      const curVal = String(data.year);
+      sel.innerHTML = data.years.map((y) => `<option value="${y}">${y} 年</option>`).join("");
+      sel.value = curVal;
+    }
+    $("#heatmapSummary").textContent = `${data.year} 年共活跃 ${data.active_days} 天 · 累计 ${data.total_hours} 小时`;
+    const start = new Date(year, 0, 1);
+    const end = new Date(year, 11, 31);
+    let cells = "";
+    // Pad start of first week
+    const pad = start.getDay();
+    for (let i = 0; i < pad; i++) cells += `<div class="hm-cell" style="opacity:0"></div>`;
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const info = data.days[iso];
+      let cls = "";
+      let tip = `${iso} · 无记录`;
+      if (info && info.seconds > 0) {
+        const hrs = info.seconds / 3600;
+        cls = hrs >= 4 ? "hm-l4" : hrs >= 2 ? "hm-l3" : hrs >= 0.7 ? "hm-l2" : "hm-l1";
+        tip = `${iso} · ${hrs.toFixed(1)} 小时（${info.sessions} 次会话）`;
+      }
+      cells += `<div class="hm-cell ${cls}" title="${esc(tip)}"></div>`;
+    }
+    $("#heatmapWrap").innerHTML = `<div class="heatmap-grid">${cells}</div>`;
+  } catch { }
+}
+
+function renderShotThumbHtml(sh, sid) {
+  state.shotMap[sh.id] = sh;
+  return `
+    <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="openLightboxById(${sh.id}, ${sid})">
+      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      ${sh.is_highlight ? `<span class="shot-tag">★ 高光</span>` : (sh.is_ai_picked ? `<span class="shot-tag">AI精选</span>` : "")}
+      <span class="shot-time">${esc((sh.captured_at || "").slice(11, 16))}</span>
+    </div>
+  `;
+}
+
+window.expandSessionShots = (sid) => {
+  const shots = state.sessionShotsMap[sid] || [];
+  const strip = $(`#filmstrip-${sid}`);
+  if (!strip) return;
+  strip.innerHTML = shots.map((sh) => renderShotThumbHtml(sh, sid)).join("");
+};
+
+function renderSessionCards(containerSel, sessions, showGameName = false) {
+  const box = $(containerSel);
+  if (!sessions.length) {
+    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或在游戏详情页点击「手动开始记录 / 补录时长 / 解析本地录像」。</div>`;
+    return;
+  }
+  box.innerHTML = sessions.map((s) => {
+    const shots = s.screenshots || [];
+    state.sessionShotsMap[s.id] = shots;
+    state.sessionNoteMap[s.id] = s.user_note || "";
+    const previewLimit = 14;
+    const thumbs = shots.slice(0, previewLimit).map((sh) => renderShotThumbHtml(sh, s.id)).join("")
+      + (shots.length > previewLimit
+        ? `<button class="btn btn-outline" style="flex-shrink:0;height:88px;min-width:110px" onclick="expandSessionShots(${s.id})">+ 全部 ${shots.length} 帧</button>`
+        : "");
+
+    const eventsArr = Array.isArray(s.ai_events) ? s.ai_events : [];
+    const eventsHtml = eventsArr.length
+      ? `<div class="event-list">${eventsArr.map((ev) => `<div><span class="event-time">${esc(ev.time || "•")}</span>${esc(ev.text || "")}</div>`).join("")}</div>`
+      : "";
+
+    const aiBadge = s.ai_status === "done"
+      ? `<span class="badge badge-green">AI 已总结 (${s.ai_model || ""})</span>`
+      : s.ai_status === "running"
+        ? `<span class="badge badge-cyan">AI 总结中...</span>`
+        : s.ai_status === "error"
+          ? `<span class="badge" style="color:#ff8e8e" title="${esc(s.ai_error)}">AI 总结失败</span>`
+          : `<span class="badge">待 AI 总结</span>`;
+
+    const hasAi = s.ai_status === "done" || s.ai_status === "error" || Boolean(s.ai_summary) || Boolean(s.ai_title);
+    const sumBtnTxt = s.ai_status === "done" ? "↻ 重新总结" : "✦ AI 总结";
+
+    return `
+      <div class="session-card" data-sid="${s.id}">
+        <div class="session-head">
+          <div>
+            ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;margin-right:8px;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
+            ${s.video_path ? `<span class="badge badge-cyan" style="margin-right:6px">🎬 录像</span>` : ""}
+            <span class="session-title">${esc(s.ai_title || "游玩历程记录")}</span>
+            <span class="muted" style="margin-left:8px">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${shots.length} 帧</span>
+          </div>
+          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            ${aiBadge}
+            ${s.video_path ? `<button class="btn btn-sm btn-outline" onclick="openVideoPlayer(${s.id})">▶ 播放视频</button>` : ""}
+            <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
+            ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
+            <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})">✎ 笔记</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删</button>
+          </div>
+        </div>
+        ${s.ai_summary ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
+        ${eventsHtml}
+        ${s.user_note ? `<div class="muted" style="margin:6px 0">📝 玩家笔记：${esc(s.user_note)}</div>` : ""}
+        ${shots.length ? `<div class="filmstrip" id="filmstrip-${s.id}">${thumbs}</div>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+window.summarizeSession = async (sid, btn) => {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "AI 看图中...";
+  try {
+    const res = await api(`/api/sessions/${sid}/summarize`, { method: "POST" });
+    toast(`AI 总结完成！共分析 ${res.frames_sent} 帧（打包 ${res.images_sent} 张图，消耗 ${res.tokens_in} in / ${res.tokens_out} out）`);
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    else loadDashboard();
+  } catch (e) {
+    toast("AI 总结失败：" + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+};
+
+window.editSessionNoteById = async (sid) => {
+  const current = state.sessionNoteMap[sid] || "";
+  const note = prompt("编辑本次游玩笔记（AI 总结和写评测小作文时会优先参考）：", current);
+  if (note === null) return;
+  try {
+    await api(`/api/sessions/${sid}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user_note: note }),
+    });
+    state.sessionNoteMap[sid] = note;
+    toast("笔记已保存");
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    else loadDashboard();
+  } catch (e) { toast(e.message, true); }
+};
+
+window.clearSessionAI = async (sid) => {
+  if (!confirm("确定清空本次游玩的 AI 总结内容吗？（不会删除截图、时长和你的个人笔记）")) return;
+  try {
+    await api(`/api/sessions/${sid}/clear-ai`, { method: "POST" });
+    toast("已清空 AI 总结，可随时重新生成");
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    else loadDashboard();
+  } catch (e) { toast(e.message, true); }
+};
+
+window.openVideoPlayer = (sid) => {
+  const vp = $("#vpPlayer");
+  $("#vpTitle").textContent = `会话 #${sid} 关联游戏录像`;
+  vp.src = `/api/media/video/${sid}`;
+  openModal("videoPlayerModal");
+  vp.play().catch(() => { });
+};
+
+window.deleteSession = async (sid) => {
+  if (!confirm("确定删除这次游玩记录及其关联截图吗？")) return;
+  try {
+    await api(`/api/sessions/${sid}`, { method: "DELETE" });
+    toast("已删除记录");
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    else loadDashboard();
+  } catch (e) { toast(e.message, true); }
+};
+
+/* --- Games Library --- */
+async function loadGames() {
+  try {
+    state.games = await api("/api/games");
+    renderGamesGrid();
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderGamesGrid() {
+  const q = ($("#gameSearch").value || "").trim().toLowerCase();
+  const fStatus = $("#gameFilterStatus").value;
+  const fPlat = $("#gameFilterPlatform").value;
+  const defIv = state.settings.default_capture_interval || 20;
+
+  const list = state.games.filter((g) => {
+    if (fStatus && g.status !== fStatus) return false;
+    if (fPlat && g.platform !== fPlat) return false;
+    if (q) {
+      const hay = `${g.name} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const grid = $("#gamesGrid");
+  if (!list.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">还没有登记的游戏。点击右上角「+ 添加游戏」或「从本地 Steam 导入」开始你的游戏编年史！</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map((g) => {
+    const cov = g.cover_path
+      ? `<img src="${coverUrl(g.cover_path)}" alt="${esc(g.name)}" loading="lazy" />`
+      : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
+    const stLabel = state.presets.status_labels[g.status] || g.status;
+    const ivText = !g.auto_capture
+      ? "关闭截屏"
+      : (g.capture_interval ? `${g.capture_interval}s/帧` : `默认${defIv}s`);
+    const ivCls = !g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green");
+
+    return `
+      <div class="game-card" onclick="openGameDetail(${g.id})">
+        <div class="game-cover-wrap">
+          ${cov}
+          <span class="badge badge-tl ${g.status === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>
+          <span class="badge badge-tr ${ivCls}">${esc(ivText)}</span>
+        </div>
+        <div class="game-card-body">
+          <div class="game-card-title" title="${esc(g.name)}">${esc(g.name)}</div>
+          <div class="game-card-meta">
+            <span>⏱ ${fmtHours(g.total_seconds)}h</span>
+            <span>🎲 ${g.session_count} 次</span>
+            <span>📷 ${g.screenshot_count} 帧</span>
+          </div>
+          <div class="muted">${esc(g.platform)}${g.release_year ? ` · ${g.release_year}` : ""}${g.rating ? ` · ★${g.rating}` : ""}</div>
+        </div>
+        <div class="game-card-foot" onclick="event.stopPropagation()">
+          <button class="btn btn-sm btn-outline" style="flex:1" onclick="startManualTrack(${g.id})">▶ 记录</button>
+          <button class="btn btn-sm btn-ghost" onclick="openEditGameModal(${g.id})">编辑</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+window.startManualTrack = async (gameId) => {
+  try {
+    const st = await api(`/api/tracker/start/${gameId}`, { method: "POST" });
+    renderStatus(st);
+    toast("已开始手动记录本次游玩！");
+  } catch (e) { toast(e.message, true); }
+};
+
+/* --- Game Detail View --- */
+window.openGameDetail = async (gameId) => {
+  state.activeGameId = gameId;
+  switchView("game-detail");
+  try {
+    const [g, sessions, reviews] = await Promise.all([
+      api(`/api/games/${gameId}`),
+      api(`/api/sessions?game_id=${gameId}&limit=120`),
+      api(`/api/reviews?game_id=${gameId}`),
+    ]);
+
+    const defIv = state.settings.default_capture_interval || 20;
+    const ivBadge = !g.auto_capture
+      ? "自动截屏：关闭"
+      : `截屏频率：每 ${g.capture_interval || defIv} 秒${g.capture_interval ? "（专属）" : "（全局默认）"}`;
+
+    $("#btnDetailImportSteam").style.display = g.steam_appid ? "" : "none";
+    $("#revGameName").textContent = g.name;
+
+    const covHtml = g.cover_path
+      ? `<img src="${coverUrl(g.cover_path)}" alt="${esc(g.name)}" />`
+      : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
+
+    $("#detailHero").innerHTML = `
+      <div class="game-hero-cover">${covHtml}</div>
+      <div>
+        <h2>${esc(g.name)}</h2>
+        <div class="hero-pills">
+          <span class="badge badge-green">${esc(state.presets.status_labels[g.status] || g.status)}</span>
+          <span class="badge badge-cyan">${esc(ivBadge)}</span>
+          <span class="badge">${esc(g.platform)}</span>
+          ${g.capture_in_background ? `<span class="badge badge-gold">📺 OBS 后台截屏</span>` : ""}
+          ${g.release_year ? `<span class="badge">${g.release_year} 年</span>` : ""}
+          ${g.rating != null ? `<span class="badge badge-gold">★ ${g.rating} / 10</span>` : ""}
+          ${(g.genres || []).map((t) => `<span class="badge">${esc(t)}</span>`).join("")}
+        </div>
+        <div class="muted" style="margin-bottom:6px">
+          累计 <strong>${fmtHours(g.total_seconds)} 小时</strong> · ${g.session_count} 次会话 · ${g.screenshot_count} 张截图（高光 ${g.highlight_count} 张）· ${g.review_count} 篇评测
+          ${g.achievements_total ? ` · 成就 ${g.achievements_unlocked}/${g.achievements_total}` : ""}
+        </div>
+        <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
+        ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:#cde4d5">📌 ${esc(g.notes)}</div>` : ""}
+      </div>
+    `;
+
+    renderSessionCards("#detailSessions", sessions, false);
+    renderReviewCards("#detailReviewsList", reviews);
+  } catch (e) { toast(e.message, true); }
+};
+
+function renderReviewCards(sel, reviews) {
+  const box = $(sel);
+  if (!reviews.length) {
+    box.innerHTML = `<div class="empty-state">还没有评测文章，在上方挑一种文风让 AI 帮你写出专属小作文吧！</div>`;
+    return;
+  }
+  box.innerHTML = reviews.map((r) => `
+    <div class="review-card">
+      <div class="session-head">
+        <div>
+          <span class="badge badge-green" style="margin-right:8px">${esc(state.presets.review_styles[r.style] || r.style)}</span>
+          ${r.game_name ? `<span class="muted" style="margin-right:8px">《${esc(r.game_name)}》</span>` : ""}
+          <span class="session-title">${esc(r.title)}</span>
+          ${r.rating_suggested != null ? `<span class="badge badge-gold" style="margin-left:8px">建议评分 ${r.rating_suggested}/10</span>` : ""}
+        </div>
+        <div class="row-inline" style="gap:6px">
+          <span class="muted">${esc((r.created_at || "").slice(0, 16))}</span>
+          <button class="btn btn-sm btn-outline" onclick="copyReview(${r.id})">复制</button>
+          <a class="btn btn-sm btn-ghost" href="/api/reviews/${r.id}/export">导出 .md</a>
+          <button class="btn btn-sm btn-danger" onclick="deleteReview(${r.id})">删</button>
+        </div>
+      </div>
+      <div class="review-body" id="rev-body-${r.id}">${renderMarkdown(r.content)}</div>
+      <textarea id="rev-raw-${r.id}" style="display:none">${esc(r.content)}</textarea>
+    </div>
+  `).join("");
+}
+
+window.copyReview = async (id) => {
+  const el = $(`#rev-raw-${id}`);
+  if (!el) return;
+  try {
+    await navigator.clipboard.writeText(el.value);
+    toast("评测 Markdown 已复制到剪贴板！");
+  } catch { toast("复制失败，请手动选中复制", true); }
+};
+
+window.deleteReview = async (id) => {
+  if (!confirm("确定删除这篇评测吗？")) return;
+  try {
+    await api(`/api/reviews/${id}`, { method: "DELETE" });
+    toast("已删除评测");
+    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    else loadAllReviews();
+  } catch (e) { toast(e.message, true); }
+};
+
+async function loadAllReviews() {
+  try {
+    const [reviews, games, sources] = await Promise.all([
+      api("/api/reviews"),
+      api("/api/games"),
+      api("/api/sources"),
+    ]);
+    state.games = games;
+    state.sources = sources;
+
+    // Populate standalone composer dropdowns (no re-importing ever needed!)
+    const srcSel = $("#hubRevSourceSelect");
+    if (srcSel) {
+      srcSel.innerHTML = `<option value="">-- 从已登记目录快捷填充 --</option>` +
+        sources.map((s) => `<option value="${esc(s.folder_path)}" data-label="${esc(s.game_name || s.label)}">${esc(s.label)} (${s.file_count}张)</option>`).join("");
+    }
+    const gSel = $("#hubRevGameSelect");
+    if (gSel) {
+      gSel.innerHTML = games.length
+        ? games.map((g) => `<option value="${g.id}">${esc(g.name)}（${fmtHours(g.total_seconds)}h · ${g.screenshot_count}帧）</option>`).join("")
+        : `<option value="">暂无已登记游戏，请先切到「直接基于自定义截图目录」模式</option>`;
+    }
+
+    renderReviewCards("#allReviewsList", reviews);
+  } catch (e) { toast(e.message, true); }
+}
+
+/* --- Add / Edit Game Modal --- */
+function populateGameModal(game = null) {
+  $("#gmId").value = game ? game.id : "";
+  $("#gameModalTitle").textContent = game ? `编辑《${game.name}》` : "添加游戏";
+  $("#btnDeleteGame").style.display = game ? "" : "none";
+  $("#windowPickerList").style.display = "none";
+
+  $("#gmName").value = game ? game.name : "";
+  $("#gmProcs").value = game ? (game.process_names || []).join(", ") : "";
+  $("#gmKeywords").value = game ? (game.window_keywords || []).join(", ") : "";
+  $("#gmPlatform").value = game ? (game.platform || "Windows") : "Windows";
+  $("#gmStatus").value = game ? (game.status || "playing") : "playing";
+  $("#gmYear").value = game && game.release_year ? game.release_year : "";
+  $("#gmRating").value = game && game.rating != null ? game.rating : "";
+  $("#gmInterval").value = game && game.capture_interval ? game.capture_interval : "";
+  $("#gmAutoCap").checked = game ? Boolean(game.auto_capture) : true;
+  $("#gmCapBg").checked = game ? Boolean(game.capture_in_background) : false;
+  const crop = (game && game.capture_crop) || {};
+  $("#gmCropTop").value = Math.round((crop.top || 0) * 100);
+  $("#gmCropBottom").value = Math.round((crop.bottom || 0) * 100);
+  $("#gmCropLeft").value = Math.round((crop.left || 0) * 100);
+  $("#gmCropRight").value = Math.round((crop.right || 0) * 100);
+  $("#obsPreviewImg").style.display = "none";
+  state.pickedHwnd = 0;
+  $("#obsPreviewHint").textContent = "请先点上方「从当前运行窗口一键选取」选中 OBS 窗口";
+  $("#gmAchUnlocked").value = game ? (game.achievements_unlocked || 0) : "";
+  $("#gmAchTotal").value = game ? (game.achievements_total || 0) : "";
+  $("#gmNotes").value = game ? (game.notes || "") : "";
+  $("#gmCoverFile").value = "";
+
+  const chosen = new Set(game ? (game.genres || []) : []);
+  const custom = [...chosen].filter((g) => !state.presets.genres.includes(g));
+  $$("#gmGenreChips .genre-chip").forEach((c) => c.classList.toggle("active", chosen.has(c.dataset.genre)));
+  $("#gmGenresCustom").value = custom.join(", ");
+}
+
+window.openAddGameModal = () => { populateGameModal(null); openModal("gameModal"); };
+window.openEditGameModal = (gameId) => {
+  const g = state.games.find((x) => x.id === gameId);
+  if (g) { populateGameModal(g); openModal("gameModal"); }
+  else api(`/api/games/${gameId}`).then((fg) => { populateGameModal(fg); openModal("gameModal"); });
+};
+
+/* --- Universal PC Library Scanner Modal (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net) --- */
+function renderLibraryScanList() {
+  const q = ($("#libScanSearch").value || "").trim().toLowerCase();
+  const fp = state.libFilterPlatform;
+  const rows = state.steamScanItems
+    .map((g, idx) => ({ g, idx }))
+    .filter(({ g }) => {
+      if (fp && g.platform !== fp) return false;
+      if (q && !g.name.toLowerCase().includes(q) && !(g.process_names || []).join(" ").toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+  $("#steamScanList").innerHTML = rows.map(({ g, idx }) => `
+    <label class="steam-row">
+      <input type="checkbox" class="steam-chk" data-idx="${idx}" ${g.already_imported ? "disabled" : ""} />
+      <div style="flex:1">
+        <div style="font-weight:700">
+          <span class="badge badge-cyan" style="margin-right:6px">${esc(g.platform)}</span>
+          ${esc(g.name)}
+          ${g.already_imported ? `<span class="badge badge-green" style="margin-left:6px">已导入</span>` : ""}
+        </div>
+        <div class="muted">进程: ${esc((g.process_names || []).join(", ") || "待手动补充")}${g.install_dir ? ` · ${esc(g.install_dir)}` : ""}</div>
+      </div>
+    </label>
+  `).join("") || `<div class="empty-state">当前筛选条件下没有发现未导入的游戏</div>`;
+}
+
+window.openSteamModal = async () => {
+  openModal("steamModal");
+  state.libFilterPlatform = "";
+  $("#libScanSearch").value = "";
+  $("#libPlatformPills").innerHTML = "";
+  $("#steamScanStatus").textContent = "正在扫描 Steam / Epic Games / GOG / Xbox(XGP) / Ubisoft / EA / Battle.net 等本机游戏库...";
+  $("#steamScanList").innerHTML = "";
+  try {
+    const res = await api("/api/library/scan");
+    state.steamScanItems = res.games || [];
+    const counts = res.platform_counts || {};
+    const summaryParts = Object.entries(counts).map(([k, v]) => `${k} ${v} 款`);
+    $("#steamScanStatus").textContent = state.steamScanItems.length
+      ? `共扫描到 ${state.steamScanItems.length} 款本机 PC 游戏（${summaryParts.join(" · ")}）：`
+      : "未自动检测到已安装的 PC 平台游戏，你仍可点击「+ 添加游戏」手动录入任意单机/模拟器/OBS采集卡游戏。";
+
+    const platforms = [...new Set(state.steamScanItems.map((g) => g.platform))];
+    $("#libPlatformPills").innerHTML = [
+      `<button type="button" class="genre-chip active" data-plat="">全部 (${state.steamScanItems.length})</button>`,
+      ...platforms.map((p) => {
+        const cnt = state.steamScanItems.filter((x) => x.platform === p).length;
+        return `<button type="button" class="genre-chip" data-plat="${esc(p)}">${esc(p)} (${cnt})</button>`;
+      }),
+    ].join("");
+    $$("#libPlatformPills .genre-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$("#libPlatformPills .genre-chip").forEach((x) => x.classList.remove("active"));
+        btn.classList.add("active");
+        state.libFilterPlatform = btn.dataset.plat;
+        renderLibraryScanList();
+      });
+    });
+    renderLibraryScanList();
+  } catch (e) {
+    $("#steamScanStatus").textContent = "扫描失败：" + e.message;
+  }
+};
+
+/* --- Lightbox (with Prev / Next + Keyboard Navigation) --- */
+function showLightboxShot(shot) {
+  state.lightboxShot = shot;
+  $("#lbImg").src = shotUrl(shot);
+  const posTxt = state.lightboxList.length > 1 ? `(${state.lightboxIdx + 1}/${state.lightboxList.length}) · ` : "";
+  $("#lbInfo").textContent = `${posTxt}#${shot.id} · ${shot.captured_at} · ${shot.width}×${shot.height}`;
+  $("#lbCaption").value = shot.caption || "";
+  $("#lbToggleHL").textContent = shot.is_highlight ? "★ 取消高光" : "☆ 标为高光";
+  $("#lbPrev").disabled = state.lightboxIdx <= 0;
+  $("#lbNext").disabled = state.lightboxIdx < 0 || state.lightboxIdx >= state.lightboxList.length - 1;
+}
+
+window.openLightboxById = (shotId, sid = null) => {
+  const list = (sid != null && state.sessionShotsMap[sid]) ? state.sessionShotsMap[sid] : (state.shotMap[shotId] ? [state.shotMap[shotId]] : []);
+  const idx = list.findIndex((x) => x.id === shotId);
+  const shot = idx >= 0 ? list[idx] : state.shotMap[shotId];
+  if (!shot) return;
+  state.lightboxList = list;
+  state.lightboxIdx = idx >= 0 ? idx : 0;
+  showLightboxShot(shot);
+  openModal("lightboxModal");
+};
+
+function stepLightbox(delta) {
+  if (!$("#lightboxModal").classList.contains("open")) return;
+  const nxt = state.lightboxIdx + delta;
+  if (nxt < 0 || nxt >= state.lightboxList.length) return;
+  state.lightboxIdx = nxt;
+  showLightboxShot(state.lightboxList[nxt]);
+}
+
+/* --- Steam Replay Strip Renderer --- */
+function buildRadarSvg(radar) {
+  const w = 310, h = 235, cx = 155, cy = 122, r = 74;
+  const items = (radar || []).slice(0, 6);
+  const n = items.length || 6;
+  const angles = Array.from({ length: n }, (_, i) => -Math.PI / 2 + (i * 2 * Math.PI) / n);
+
+  const poly = (frac) => angles.map((a) => `${(cx + Math.cos(a) * r * frac).toFixed(1)},${(cy + Math.sin(a) * r * frac).toFixed(1)}`).join(" ");
+  const valPts = items.map((it, i) => {
+    const sc = it.score > 0 ? Math.max(0.14, Math.min(1, it.score / 100)) : 0.08;
+    const a = angles[i];
+    return `${(cx + Math.cos(a) * r * sc).toFixed(1)},${(cy + Math.sin(a) * r * sc).toFixed(1)}`;
+  }).join(" ");
+
+  const spokes = angles.map((a) =>
+    `<line x1="${cx}" y1="${cy}" x2="${(cx + Math.cos(a) * r).toFixed(1)}" y2="${(cy + Math.sin(a) * r).toFixed(1)}" stroke="rgba(120,160,130,0.28)" stroke-width="1"/>`
+  ).join("");
+
+  const labels = items.map((it, i) => {
+    const a = angles[i];
+    const lx = cx + Math.cos(a) * (r + 22);
+    const ly = cy + Math.sin(a) * (r + 18) + 4;
+    const anchor = Math.cos(a) < -0.25 ? "end" : Math.cos(a) > 0.25 ? "start" : "middle";
+    return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="#eef7f1" font-size="11.5" font-weight="700">${esc(it.genre)}</text>`;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
+      <polygon points="${poly(0.33)}" fill="none" stroke="rgba(120,160,130,0.28)"/>
+      <polygon points="${poly(0.66)}" fill="none" stroke="rgba(120,160,130,0.28)"/>
+      <polygon points="${poly(1.0)}" fill="none" stroke="rgba(120,160,130,0.34)"/>
+      ${spokes}
+      <polygon points="${valPts}" fill="rgba(206,184,234,0.75)" stroke="#e9dcfb" stroke-width="2"/>
+      ${labels}
+    </svg>
+  `;
+}
+
+function buildDonutSvg(era) {
+  const segs = [
+    { label: "新品", pct: era.new_pct || 0, color: "#4ad8f4" },
+    { label: "近年作品", pct: era.recent_pct || 0, color: "#d86676" },
+    { label: "经典之作", pct: era.classic_pct || 0, color: "#f2ca4e" },
+  ];
+  const tot = segs.reduce((a, s) => a + s.pct, 0);
+  const lead = segs.reduce((a, b) => (b.pct > a.pct ? b : a), segs[0]);
+  const r = 56, cx = 110, cy = 82, circ = 2 * Math.PI * r;
+  let offset = 0;
+  const arcs = tot > 0
+    ? segs.map((s) => {
+      const len = (s.pct / tot) * circ;
+      const el = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${s.color}" stroke-width="24" stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`;
+      offset += len;
+      return el;
+    }).join("")
+    : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(110,140,120,0.3)" stroke-width="24"/>`;
+
+  return `
+    <svg viewBox="0 0 220 164" style="width:100%;max-width:220px;margin:0 auto;display:block">
+      ${arcs}
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#eef7f1" font-size="12" font-weight="700">${tot > 0 ? lead.label : "暂无"}</text>
+      <text x="${cx}" y="${cy + 18}" text-anchor="middle" fill="${tot > 0 ? lead.color : "#889f90"}" font-size="19" font-weight="900">${tot > 0 ? lead.pct + "%" : "--"}</text>
+    </svg>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin-top:6px">
+      ${segs.map((s) => `
+        <div>
+          <div style="font-size:18px;font-weight:900;color:${s.color}">${s.pct}%</div>
+          <div style="font-size:11px;color:#dbe9df">${s.label}</div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function renderReplayStrip(data) {
+  const quote = ($("#recapQuoteInput").value || "").trim() || data.default_quote || "";
+  const top = data.top_games || [];
+  const top3 = top.slice(0, 3);
+  const top4_10 = top.slice(3, 10);
+  const mosaicSrc = top.slice(0, 6);
+  const mosaicHtml = mosaicSrc.length
+    ? Array.from({ length: 6 }, (_, i) => {
+      const g = mosaicSrc[i % mosaicSrc.length];
+      const u = topGameCoverUrl(g);
+      return u ? `<img src="${u}" alt=""/>` : `<div style="background:#183322"></div>`;
+    }).join("")
+    : "";
+
+  const avHtml = data.user_avatar
+    ? `<img src="${coverUrl(data.user_avatar)}" alt=""/>`
+    : `<div style="width:34px;height:34px;border-radius:8px;background:#7cf24e;color:#07140b;display:grid;place-items:center;font-weight:900">${esc((data.user_nickname || "P").slice(0, 1))}</div>`;
+
+  const ach = data.achievements_unlocked || 0;
+  const heroRightNum = ach > 0 ? ach.toLocaleString() : (data.highlights_count + data.ai_logs_count).toLocaleString();
+  const heroRightLbl = ach > 0 ? "解锁的成就" : "高光与冒险日志";
+  const heroRightSub = ach > 0
+    ? `AI 冒险日志 ${data.ai_logs_count} 篇 · 评测 ${data.reviews_count} 篇`
+    : `自动记录 ${data.screenshots_count.toLocaleString()} 帧游戏瞬间`;
+  const heroRightBot = ach > 0
+    ? `${data.rare_achievements} 稀有成就 · ${data.perfect_count} 全成就游戏`
+    : `${data.highlights_count} 高光 · ${data.ai_logs_count} AI日志 · ${data.reviews_count} 评测`;
+
+  const maxBucketSec = Math.max(...(data.buckets || []).map((b) => b.seconds || 0), 1);
+  const favBuckets = (data.buckets || []).filter((b) => b.seconds > 0 || (data.buckets || []).length <= 12).slice(0, 12);
+
+  $("#replayStripStage").innerHTML = `
+    <div class="strip">
+      <div class="strip-header">
+        <div class="strip-mosaic">${mosaicHtml}</div>
+        <div class="strip-header-scrim"></div>
+        <div class="strip-header-content">
+          <div class="strip-user">${avHtml}<span>${esc(data.user_nickname)}</span><span style="color:#fff;font-weight:500">的</span></div>
+          <div class="strip-title">${esc(data.label)}</div>
+          <div class="strip-sub">约 ${data.total_hours.toLocaleString()} 小时 &nbsp;/&nbsp; ${data.total_sessions.toLocaleString()} 次游戏会话</div>
+        </div>
+      </div>
+
+      <div class="strip-body">
+        <div class="strip-quote">${esc(quote)}</div>
+
+        <div class="strip-heroes">
+          <div class="strip-hero-card">
+            <div class="strip-hero-num">${data.games_played.toLocaleString()}</div>
+            <div class="strip-hero-lbl">玩过的游戏</div>
+            <div class="strip-hero-sub">${data.has_prev ? `比上期${data.games_delta >= 0 ? "多" : "少"} ${Math.abs(data.games_delta)} 款 · ` : ""}累计 ${data.total_hours} 小时</div>
+            <div class="strip-hero-bot">${data.first_time_games} 首次玩 · ${data.completed_count} 已通关 · ${data.perfect_count} 全成就</div>
+          </div>
+          <div class="strip-hero-card">
+            <div class="strip-hero-num">${heroRightNum}</div>
+            <div class="strip-hero-lbl">${heroRightLbl}</div>
+            <div class="strip-hero-sub">${heroRightSub}</div>
+            <div class="strip-hero-bot">${heroRightBot}</div>
+          </div>
+        </div>
+
+        ${top3.length ? `
+          <div class="strip-top3">
+            ${top3.map((g, i) => {
+    const u = topGameCoverUrl(g);
+    return `
+              <div class="strip-t3-card">
+                ${u ? `<img src="${u}" alt="${esc(g.name)}"/>` : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`}
+                <span class="badge badge-green" style="position:absolute;top:8px;left:8px">#${i + 1}</span>
+                <span class="badge" style="position:absolute;top:8px;right:8px">${g.hours}h</span>
+                <div class="strip-t3-scrim">
+                  <div class="strip-t3-name">${esc(g.name)}</div>
+                  <div class="strip-t3-stats">
+                    <div><strong>${g.share_pct}%</strong><span>时间占比</span></div>
+                    <div><strong>${g.sessions}</strong><span>会话数</span></div>
+                  </div>
+                </div>
+              </div>
+            `;
+  }).join("")}
+          </div>
+        ` : `<div class="strip-card empty-state">该时间区间或所选目录内暂无游玩记录（若刚导入了往年历史截图或录像，请切换至「全部历程」或「自定义日期」）</div>`}
+
+        ${top4_10.length ? `
+          <div class="strip-card">
+            ${top4_10.map((g, idx) => {
+    const u = topGameCoverUrl(g);
+    return `
+              <div class="strip-rank-row">
+                <span class="strip-rk">${String(idx + 4).padStart(2, "0")}</span>
+                ${u ? `<img class="strip-thumb" src="${u}" alt=""/>` : `<div class="strip-thumb"></div>`}
+                <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</strong>
+                <strong style="text-align:right">${g.share_pct}%</strong>
+                <span class="muted" style="text-align:right">${g.sessions} 次</span>
+              </div>
+            `;
+  }).join("")}
+          </div>
+        ` : ""}
+
+        <div class="strip-card">
+          <div class="strip-card-head"><h4>游玩设备</h4></div>
+          <div class="plat-row muted" style="font-size:11px;padding:0 0 6px">
+            <span>平台</span><span>游戏数</span><span>会话数</span><span></span><span style="text-align:right">时长占比</span>
+          </div>
+          ${(data.platforms || []).map((p, idx) => `
+            <div class="plat-row">
+              <strong>${esc(p.platform)}</strong>
+              <span>${p.games}</span>
+              <span>${p.sessions}</span>
+              <div class="plat-track"><div class="plat-fill ${idx === 0 ? "top" : ""}" style="width:${Math.max(2, p.share_pct)}%"></div></div>
+              <strong style="text-align:right">${p.share_pct.toFixed(2)}%</strong>
+            </div>
+          `).join("") || `<div class="muted">暂无平台分布数据</div>`}
+        </div>
+
+        <div class="strip-charts-2">
+          <div class="strip-card">
+            <div class="strip-card-head" style="justify-content:center"><h4>玩出真我</h4></div>
+            ${buildRadarSvg(data.genre_radar)}
+          </div>
+          <div class="strip-card">
+            <div class="strip-card-head" style="justify-content:center"><h4>游戏发行年代</h4></div>
+            ${buildDonutSvg(data.release_eras || {})}
+          </div>
+        </div>
+
+        <div class="strip-card">
+          <div class="strip-card-head">
+            <h4>${esc(data.bucket_title || "每月游戏时间")}</h4>
+            ${data.peak_bucket && data.peak_bucket.seconds > 0 ? `<strong style="color:var(--accent)">${esc(data.peak_bucket.label)} 最活跃</strong>` : ""}
+          </div>
+          <div class="bar-chart">
+            ${(data.buckets || []).map((b) => {
+    const hPx = b.seconds > 0 ? Math.max(6, Math.round((b.seconds / maxBucketSec) * 105)) : 4;
+    return `
+                <div class="bar-col">
+                  <span class="bar-pct" style="${b.is_peak ? "color:var(--accent)" : ""}">${b.share_pct}%</span>
+                  <div class="bar-rect ${b.is_peak ? "peak" : ""}" style="height:${hPx}px" title="${esc(b.label)}: ${b.hours}小时"></div>
+                  <span class="bar-lbl" style="${b.is_peak ? "color:var(--accent);font-weight:700" : ""}">${esc(b.label)}</span>
+                </div>
+              `;
+  }).join("")}
+          </div>
+          ${favBuckets.length ? `
+            <div class="strip-card-head" style="margin-top:16px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08)">
+              <h4 style="font-size:15px">时段最爱</h4>
+              <span class="muted">时段总时长 / 第一名及其占比</span>
+            </div>
+            <div class="fav-grid">
+              ${favBuckets.map((b) => `
+                <div class="fav-cell">
+                  <div class="fav-top"><span class="fav-lbl">${esc(b.label)}</span><span class="muted">${b.hours} 小时</span></div>
+                  <div class="fav-bot">
+                    <span class="fav-game">${esc(b.top_game_name || "暂无记录")}</span>
+                    ${b.top_game_name ? `<span class="muted">${b.top_game_share}%</span>` : ""}
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="strip-card">
+          <div class="strip-card-head"><h4>历程动态</h4></div>
+          <div class="ledger-grid">
+            <div class="ledger-row"><span>撰写评测小作文</span><span class="ledger-dots"></span><span class="ledger-val">${data.reviews_count}</span></div>
+            <div class="ledger-row"><span>AI 冒险日志</span><span class="ledger-dots"></span><span class="ledger-val">${data.ai_logs_count}</span></div>
+            <div class="ledger-row"><span>抓拍高光瞬间</span><span class="ledger-dots"></span><span class="ledger-val">${data.highlights_count}</span></div>
+            <div class="ledger-row"><span>自动记录截帧</span><span class="ledger-dots"></span><span class="ledger-val">${data.screenshots_count.toLocaleString()}</span></div>
+            <div class="ledger-row"><span>已通关游戏</span><span class="ledger-dots"></span><span class="ledger-val">${data.completed_count}</span></div>
+            <div class="ledger-row"><span>全成就游戏</span><span class="ledger-dots"></span><span class="ledger-val">${data.perfect_count}</span></div>
+            <div class="ledger-row"><span>首次游玩新坑</span><span class="ledger-dots"></span><span class="ledger-val">${data.first_time_games}</span></div>
+            <div class="ledger-row"><span>最长单次马拉松</span><span class="ledger-dots"></span><span class="ledger-val">${data.longest_session_hours}h</span></div>
+          </div>
+        </div>
+
+        <div style="text-align:center;padding:8px 0 4px;font-size:11px;color:var(--text-dim)">
+          GAMECHRONICLE REPLAY STRIP &nbsp;/&nbsp; ${esc(data.range_text)}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSources() {
+  const box = $("#recapSourcesList");
+  if (!box) return;
+  box.innerHTML = (state.sources || []).map((src) => `
+    <div class="source-chip ${src.enabled ? "enabled" : ""}">
+      <input type="checkbox" ${src.enabled ? "checked" : ""} onchange="toggleSourceEnabled(${src.id}, this.checked)" title="勾选以包含在回顾中" />
+      <div class="source-info">
+        <div class="source-name">
+          ${esc(src.label)}
+          <span class="badge ${src.is_builtin ? "badge-green" : "badge-cyan"}" style="margin-left:4px">${src.file_count} 张</span>
+          ${src.game_name ? `<span class="badge" style="margin-left:4px">→ ${esc(src.game_name)}</span>` : (!src.is_builtin ? `<span class="badge" style="margin-left:4px">自动识别游戏</span>` : "")}
+        </div>
+        <div class="source-path" title="${esc(src.folder_path)}">${esc(src.folder_path)}</div>
+      </div>
+      ${!src.is_builtin ? `
+        <button class="btn btn-sm btn-ghost" onclick="rescanSource(${src.id}, this)" title="重新扫描目录变化">↻</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteSource(${src.id})" title="移除此目录（不会删除磁盘原图）">✕</button>
+      ` : ""}
+    </div>
+  `).join("");
+}
+
+window.toggleSourceEnabled = async (id, enabled) => {
+  try {
+    await api(`/api/sources/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    await loadRecap();
+  } catch (e) { toast(e.message, true); }
+};
+
+window.rescanSource = async (id, btn) => {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "...";
+  try {
+    const res = await api(`/api/sources/${id}/scan`, { method: "POST" });
+    toast(`重新扫描完成：索引 ${res.indexed_files} 张截图，聚类 ${res.sessions_created} 次游玩（涉及 ${res.games_matched} 款游戏）`);
+    await loadRecap();
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = old; }
+};
+
+window.deleteSource = async (id) => {
+  if (!confirm("确定从回顾中移除该历史截图目录吗？（仅清理索引，绝不会删除你电脑上的原图文件）")) return;
+  try {
+    await api(`/api/sources/${id}`, { method: "DELETE" });
+    toast("已移除该截图目录");
+    await loadRecap();
+  } catch (e) { toast(e.message, true); }
+};
+
+function getEnabledSourceIds() {
+  return (state.sources || []).filter((s) => s.enabled).map((s) => s.id);
+}
+
+function applyRecapAiCacheUI(cached, defaultQuote) {
+  const quoteInput = $("#recapQuoteInput");
+  const panel = $("#recapAiSummaryPanel");
+  const textEl = $("#recapAiSummaryText");
+  const metaEl = $("#recapAiMeta");
+  const genBtn = $("#btnGenRecapAI");
+
+  quoteInput.placeholder = defaultQuote || "顶部个性金句（可手动改写，或点右侧让 AI 自动生成）";
+  if (cached && (cached.ai_quote || cached.ai_summary)) {
+    quoteInput.value = cached.ai_quote || "";
+    state.recapAiSummary = cached.ai_summary || "";
+    if (cached.ai_summary) {
+      panel.style.display = "block";
+      textEl.innerHTML = renderMarkdown(cached.ai_summary);
+      metaEl.textContent = `已缓存 · ${(cached.updated_at || "").slice(0, 16)}${cached.model_used ? ` · ${cached.model_used}` : ""}`;
+    } else {
+      panel.style.display = "none";
+      textEl.innerHTML = "";
+      metaEl.textContent = "";
+    }
+    genBtn.textContent = "↻ 重新生成 AI 金句与总结";
+  } else {
+    quoteInput.value = "";
+    state.recapAiSummary = "";
+    panel.style.display = "none";
+    textEl.innerHTML = "";
+    metaEl.textContent = "";
+    genBtn.textContent = "✦ AI 生成金句与总结";
+  }
+}
+
+async function loadRecap() {
+  try {
+    const sources = await api("/api/sources");
+    state.sources = sources;
+    renderSources();
+
+    const params = new URLSearchParams({ period_type: state.recapPeriod });
+    if (state.recapPeriod === "custom" && state.recapStart && state.recapEnd) {
+      params.set("start_date", state.recapStart);
+      params.set("end_date", state.recapEnd);
+    }
+    const enabledIds = getEnabledSourceIds();
+    params.set("source_ids", enabledIds.join(","));
+
+    const [data, saved] = await Promise.all([
+      api(`/api/recap?${params.toString()}`),
+      api("/api/recaps"),
+    ]);
+    state.recapData = data;
+    applyRecapAiCacheUI(data.cached_ai, data.default_quote);
+    renderReplayStrip(data);
+    renderExportedPosters(saved);
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderExportedPosters(list) {
+  const box = $("#exportedPostersList");
+  if (!list.length) {
+    box.innerHTML = `<div class="muted">点击「导出高清回顾长图 (PNG)」即可生成可发群/发朋友圈的 Steam 风格高清长图。</div>`;
+    return;
+  }
+  box.innerHTML = list.map((r) => `
+    <div class="export-item">
+      <div>
+        <div style="font-weight:700;font-size:13px">${esc(r.label)}</div>
+        <div class="muted">${esc((r.created_at || "").slice(0, 16))}</div>
+      </div>
+      ${r.poster_path ? `<a class="btn btn-sm btn-outline" href="/api/media/export/${r.id}" target="_blank">查看 / 保存</a>` : ""}
+    </div>
+  `).join("");
+}
+
+/* --- Settings --- */
+function fillSettingsForm() {
+  const s = state.settings;
+  $("#setNickname").value = s.user_nickname || "玩家";
+  $("#setCustomShotsDir").value = s.custom_screenshots_dir || "";
+  $("#setCustomExportsDir").value = s.custom_exports_dir || "";
+  $("#setAvatarPreview").src = s.user_avatar ? coverUrl(s.user_avatar) : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect width='72' height='72' fill='%23183022'/%3E%3Ctext x='36' y='44' font-size='26' text-anchor='middle' fill='%237cf24e' font-family='sans-serif'%3EGC%3C/text%3E%3C/svg%3E";
+  $("#setDefaultInterval").value = s.default_capture_interval ?? 20;
+  $("#setHotkey").value = s.highlight_hotkey || "Ctrl+Alt+S";
+  $("#setDedup").value = s.dedup_threshold ?? 6;
+  $("#setMaxWidth").value = s.capture_max_width ?? 1280;
+  $("#setWebpQ").value = s.capture_webp_quality ?? 78;
+  $("#setMinSession").value = s.min_session_seconds ?? 60;
+  $("#setAutoCap").checked = Boolean(s.auto_capture_enabled);
+  $("#setAutoSum").checked = Boolean(s.auto_summarize_on_exit);
+  $("#setLosslessHL").checked = Boolean(s.keep_highlight_lossless);
+
+  $("#setAiProvider").value = s.ai_provider_type || "gemini";
+  $("#setVisionModel").value = s.ai_vision_model || "gemini-4-hydrogen";
+  $("#setVisionThinking").value = s.ai_vision_thinking_level ?? "MEDIUM";
+  $("#setApiKey").value = s.ai_api_key || "";
+  $("#setBaseUrl").value = s.ai_base_url || "https://generativelanguage.googleapis.com";
+  $("#setProxy").value = s.ai_proxy || "";
+  $("#setWriterModel").value = s.ai_writer_model || "gemini-4-neon";
+  $("#setWriterThinking").value = s.ai_writer_thinking_level ?? "HIGH";
+  $("#setMaxGrids").value = s.ai_max_grid_images ?? 40;
+  $("#setMaxRaw").value = s.ai_max_raw_images ?? 40;
+  $("#setPack2x2").checked = Boolean(s.ai_pack_2x2_grid);
+  $("#setWriterProvider").value = s.ai_writer_provider_type || "";
+  $("#setWriterKey").value = s.ai_writer_api_key || "";
+  $("#setWriterBaseUrl").value = s.ai_writer_base_url || "";
+}
+
+function collectSettingsPatch() {
+  return {
+    user_nickname: $("#setNickname").value.trim() || "玩家",
+    custom_screenshots_dir: $("#setCustomShotsDir").value.trim(),
+    custom_exports_dir: $("#setCustomExportsDir").value.trim(),
+    default_capture_interval: Math.max(3, Number($("#setDefaultInterval").value || 20)),
+    highlight_hotkey: $("#setHotkey").value.trim() || "Ctrl+Alt+S",
+    dedup_threshold: Math.max(0, Number($("#setDedup").value || 6)),
+    capture_max_width: Math.max(640, Number($("#setMaxWidth").value || 1280)),
+    capture_webp_quality: Math.max(50, Math.min(95, Number($("#setWebpQ").value || 78))),
+    min_session_seconds: Math.max(10, Number($("#setMinSession").value || 60)),
+    auto_capture_enabled: $("#setAutoCap").checked,
+    auto_summarize_on_exit: $("#setAutoSum").checked,
+    keep_highlight_lossless: $("#setLosslessHL").checked,
+    ai_provider_type: $("#setAiProvider").value,
+    ai_vision_model: $("#setVisionModel").value.trim(),
+    ai_vision_thinking_level: $("#setVisionThinking").value,
+    ai_api_key: $("#setApiKey").value.trim(),
+    ai_base_url: $("#setBaseUrl").value.trim(),
+    ai_proxy: $("#setProxy").value.trim(),
+    ai_writer_model: $("#setWriterModel").value.trim(),
+    ai_writer_thinking_level: $("#setWriterThinking").value,
+    ai_max_grid_images: Math.max(1, Number($("#setMaxGrids").value || 40)),
+    ai_max_raw_images: Math.max(1, Number($("#setMaxRaw").value || 40)),
+    ai_pack_2x2_grid: $("#setPack2x2").checked,
+    ai_writer_provider_type: $("#setWriterProvider").value,
+    ai_writer_api_key: $("#setWriterKey").value.trim(),
+    ai_writer_base_url: $("#setWriterBaseUrl").value.trim(),
+  };
+}
+
+/* --- Event Bindings & Bootstrap --- */
+function bindEvents() {
+  $$("#mainNav .nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+  $$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.close)));
+  $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => {
+    if (e.target === m) closeModal(m.id);
+  }));
+  $("#vpCloseBtn").addEventListener("click", () => closeModal("videoPlayerModal"));
+
+  $("#sbCaptureBtn").addEventListener("click", () => triggerHighlight());
+  $("#sbPauseBtn").addEventListener("click", () => toggleTrackerPause());
+  $("#btnRefreshDash").addEventListener("click", loadDashboard);
+  $("#btnDashAddSource").addEventListener("click", () => $("#btnOpenAddSource").click());
+  $("#btnDashParseVideo").addEventListener("click", async () => {
+    $("#vidPaths").value = "";
+    $("#vidInterval").value = "";
+    $("#vidNote").value = "";
+    $("#vidDedup").checked = true;
+    $("#vidAutoAI").checked = false;
+    $("#vidGameName").value = "";
+    $("#vidTargetBox").style.display = "grid";
+    state.videoModalDirect = true;
+    try {
+      const games = await api("/api/games");
+      state.games = games;
+      $("#vidGameId").innerHTML = `<option value="">✨ 自动按右侧名称或所在文件夹名创建</option>` +
+        games.map((g) => `<option value="${g.id}">归属至：《${esc(g.name)}》</option>`).join("");
+    } catch { }
+    openModal("videoModal");
+  });
+  $("#heatmapYear").addEventListener("change", (e) => renderHeatmap(Number(e.target.value)));
+
+  $("#gameSearch").addEventListener("input", renderGamesGrid);
+  $("#gameFilterStatus").addEventListener("change", renderGamesGrid);
+  $("#gameFilterPlatform").addEventListener("change", renderGamesGrid);
+  $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
+  $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
+
+  // Interval quick presets inside Add/Edit Game modal
+  $$(".chip-btn[data-iv]").forEach((btn) => {
+    btn.addEventListener("click", () => { $("#gmInterval").value = btn.dataset.iv; });
+  });
+
+  // Running Windows Picker (with OBS / Capture Card highlight!)
+  $("#btnPickWindow").addEventListener("click", async () => {
+    const box = $("#windowPickerList");
+    box.style.display = "block";
+    box.innerHTML = `<div class="win-item muted">正在读取当前打开的窗口...</div>`;
+    try {
+      const wins = await api("/api/windows");
+      // Put OBS / capture card / emulator windows near the top for easy selection
+      wins.sort((a, b) => {
+        const ao = /obs64|obs32|potplayer|vlc|retroarch|sameboy|ryujinx/i.test(a.exe_name) ? 0 : 1;
+        const bo = /obs64|obs32|potplayer|vlc|retroarch|sameboy|ryujinx/i.test(b.exe_name) ? 0 : 1;
+        return ao - bo;
+      });
+      box.innerHTML = wins.map((w) => {
+        const isObs = /obs64|obs32/i.test(w.exe_name);
+        return `
+        <div class="win-item" data-hwnd="${w.hwnd}" data-exe="${esc(w.exe_name)}" data-title="${esc(w.title)}">
+          <span>${isObs ? `<span class="badge badge-gold" style="margin-right:6px">📺 OBS/采集卡</span>` : ""}<strong>${esc(w.title)}</strong></span>
+          <span class="muted">${esc(w.exe_name)} (${w.width}×${w.height})</span>
+        </div>
+      `;
+      }).join("") || `<div class="win-item muted">未找到可见窗口</div>`;
+      box.querySelectorAll(".win-item[data-exe]").forEach((row) => {
+        row.addEventListener("click", () => {
+          const exe = row.dataset.exe;
+          const title = row.dataset.title;
+          state.pickedHwnd = Number(row.dataset.hwnd || 0);
+          $("#obsPreviewHint").textContent = `已绑定预览窗口：${title.slice(0, 32)} (${exe})`;
+          if (!$("#gmName").value.trim()) $("#gmName").value = title.split(" - ")[0].slice(0, 40);
+          $("#gmProcs").value = exe;
+          if (/obs64|obs32|potplayer|vlc/i.test(exe)) {
+            $("#gmKeywords").value = title.slice(0, 30);
+            $("#gmPlatform").value = "Switch / NS2";
+            $("#gmCapBg").checked = true;
+            toast(`已识别 OBS/采集卡窗口，已自动开启「后台非焦点截屏」！`);
+          } else if (/retroarch|sameboy|mgba|ryujinx|yuzu|dolphin|pcsx2|rpcs3/i.test(exe)) {
+            $("#gmKeywords").value = title.slice(0, 30);
+            $("#gmPlatform").value = "模拟器";
+            toast(`已选中模拟器进程：${exe}`);
+          } else {
+            toast(`已选中进程：${exe}`);
+          }
+          box.style.display = "none";
+        });
+      });
+    } catch (e) { box.innerHTML = `<div class="win-item muted">读取失败：${esc(e.message)}</div>`; }
+  });
+
+  // Live OBS Crop Preview
+  $("#btnPreviewObsCrop").addEventListener("click", () => {
+    if (!state.pickedHwnd) return toast("请先点上方「从当前运行窗口一键选取」选择 OBS 窗口", true);
+    const t = Math.max(0, Math.min(45, Number($("#gmCropTop").value || 0))) / 100;
+    const b = Math.max(0, Math.min(45, Number($("#gmCropBottom").value || 0))) / 100;
+    const l = Math.max(0, Math.min(45, Number($("#gmCropLeft").value || 0))) / 100;
+    const r = Math.max(0, Math.min(45, Number($("#gmCropRight").value || 0))) / 100;
+    const img = $("#obsPreviewImg");
+    img.src = `/api/windows/${state.pickedHwnd}/preview?top=${t}&bottom=${b}&left=${l}&right=${r}&_t=${Date.now()}`;
+    img.style.display = "block";
+  });
+
+  // Save Game
+  $("#btnSaveGame").addEventListener("click", async () => {
+    const id = $("#gmId").value;
+    const name = $("#gmName").value.trim();
+    if (!name) return toast("请填写游戏名称", true);
+
+    const activeGenres = $$("#gmGenreChips .genre-chip.active").map((c) => c.dataset.genre);
+    const extraGenres = $("#gmGenresCustom").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    const payload = {
+      name,
+      process_names: $("#gmProcs").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      window_keywords: $("#gmKeywords").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      platform: $("#gmPlatform").value,
+      status: $("#gmStatus").value,
+      release_year: $("#gmYear").value ? Number($("#gmYear").value) : null,
+      rating: $("#gmRating").value !== "" ? Number($("#gmRating").value) : null,
+      capture_interval: $("#gmInterval").value ? Number($("#gmInterval").value) : null,
+      auto_capture: $("#gmAutoCap").checked,
+      capture_in_background: $("#gmCapBg").checked,
+      capture_crop: {
+        top: Math.max(0, Math.min(45, Number($("#gmCropTop").value || 0))) / 100,
+        bottom: Math.max(0, Math.min(45, Number($("#gmCropBottom").value || 0))) / 100,
+        left: Math.max(0, Math.min(45, Number($("#gmCropLeft").value || 0))) / 100,
+        right: Math.max(0, Math.min(45, Number($("#gmCropRight").value || 0))) / 100,
+      },
+      genres: [...new Set([...activeGenres, ...extraGenres])],
+      achievements_unlocked: Number($("#gmAchUnlocked").value || 0),
+      achievements_total: Number($("#gmAchTotal").value || 0),
+      notes: $("#gmNotes").value.trim(),
+    };
+
+    try {
+      const saved = id
+        ? await api(`/api/games/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+        : await api("/api/games", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+
+      const covFile = $("#gmCoverFile").files[0];
+      if (covFile) {
+        const fd = new FormData();
+        fd.append("file", covFile);
+        await api(`/api/games/${saved.id}/cover`, { method: "POST", body: fd });
+      }
+      closeModal("gameModal");
+      toast(id ? "游戏设置已更新" : `已添加《${saved.name}》`);
+      if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
+      else loadGames();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#btnDeleteGame").addEventListener("click", async () => {
+    const id = $("#gmId").value;
+    if (!id || !confirm("确定删除该游戏及所有游玩历史、截图与评测吗？此操作不可撤销。")) return;
+    try {
+      await api(`/api/games/${id}`, { method: "DELETE" });
+      closeModal("gameModal");
+      toast("已删除游戏");
+      switchView("games");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Universal PC Library Import
+  $("#libScanSearch").addEventListener("input", renderLibraryScanList);
+  $("#btnSteamSelectAll").addEventListener("click", () => {
+    $$(".steam-chk:not(:disabled)").forEach((c) => { c.checked = true; });
+  });
+  $("#btnSteamDoImport").addEventListener("click", async () => {
+    const items = $$(".steam-chk:checked").map((c) => state.steamScanItems[Number(c.dataset.idx)]).filter(Boolean);
+    if (!items.length) return toast("请先勾选要导入的游戏", true);
+    try {
+      const res = await api("/api/library/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+      });
+      closeModal("steamModal");
+      toast(`成功导入 ${res.count} 款 PC 游戏（含进程与封面）！`);
+      loadGames();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Custom Historical Screenshot Sources Modal
+  $("#btnOpenAddSource").addEventListener("click", async () => {
+    $("#srcFolderPath").value = "";
+    $("#srcLabel").value = "";
+    $("#srcRecursive").checked = true;
+    $("#srcIncludeVideos").checked = true;
+    try {
+      const games = await api("/api/games");
+      state.games = games;
+      $("#srcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
+        games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
+    } catch { }
+    openModal("sourceModal");
+  });
+
+  $("#btnBrowseSource").addEventListener("click", async () => {
+    const btn = $("#btnBrowseSource");
+    btn.disabled = true;
+    btn.textContent = "等待选择...";
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) {
+        $("#srcFolderPath").value = res.path;
+        if (!$("#srcLabel").value.trim()) {
+          const parts = res.path.replace(/[/\\]+$/, "").split(/[/\\]/);
+          $("#srcLabel").value = parts[parts.length - 1] || "";
+        }
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = "📂 浏览"; }
+  });
+
+  $("#btnSaveSource").addEventListener("click", async () => {
+    const folder = $("#srcFolderPath").value.trim();
+    if (!folder) return toast("请输入或浏览选择一个本地截图文件夹", true);
+    const btn = $("#btnSaveSource");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "正在扫描与聚类历史截图...";
+    try {
+      const gid = $("#srcGameId").value ? Number($("#srcGameId").value) : null;
+      const res = await api("/api/sources", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          folder_path: folder,
+          label: $("#srcLabel").value.trim(),
+          game_id: gid,
+          platform: $("#srcPlatform").value || "Windows",
+          recursive: $("#srcRecursive").checked,
+          include_videos: $("#srcIncludeVideos").checked,
+          enabled: true,
+          auto_scan: true,
+        }),
+      });
+      closeModal("sourceModal");
+      const sc = res.scan || {};
+      const vTxt = sc.videos_parsed ? `（含 ${sc.videos_parsed} 段录像抽帧）` : "";
+      toast(`目录已添加！共索引 ${sc.indexed_files || 0} 帧画面${vTxt}，聚类 ${sc.sessions_created || 0} 次游玩（${sc.games_matched || 0} 款游戏）`);
+      if (state.activeView === "dashboard") await loadDashboard();
+      else await loadRecap();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  // Game Detail controls
+  $("#btnBackGames").addEventListener("click", () => switchView("games"));
+  $("#btnDetailStartTrack").addEventListener("click", () => startManualTrack(state.activeGameId));
+  $("#btnDetailEditGame").addEventListener("click", () => openEditGameModal(state.activeGameId));
+  $("#btnDetailManualLog").addEventListener("click", () => {
+    const now = new Date();
+    now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+    $("#mlStart").value = now.toISOString().slice(0, 16);
+    $("#mlMinutes").value = 60;
+    $("#mlNote").value = "";
+    openModal("manualLogModal");
+  });
+  $("#btnSaveManualLog").addEventListener("click", async () => {
+    try {
+      await api(`/api/games/${state.activeGameId}/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          started_at: $("#mlStart").value,
+          duration_minutes: Number($("#mlMinutes").value || 60),
+          user_note: $("#mlNote").value.trim(),
+        }),
+      });
+      closeModal("manualLogModal");
+      toast("已补录本次游玩记录");
+      openGameDetail(state.activeGameId);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#btnDetailParseVideo").addEventListener("click", () => {
+    $("#vidPaths").value = "";
+    $("#vidInterval").value = "";
+    $("#vidNote").value = "";
+    $("#vidDedup").checked = true;
+    $("#vidAutoAI").checked = false;
+    $("#vidTargetBox").style.display = "none";
+    state.videoModalDirect = false;
+    openModal("videoModal");
+  });
+
+  $("#btnBrowseVideos").addEventListener("click", async () => {
+    const btn = $("#btnBrowseVideos");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "等待选择...";
+    try {
+      const res = await api("/api/videos/browse", { method: "POST" });
+      if (res.ok && res.paths && res.paths.length) {
+        const prev = $("#vidPaths").value.trim();
+        $("#vidPaths").value = (prev ? prev + "\n" : "") + res.paths.join("\n");
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  $("#btnStartParseVideos").addEventListener("click", async () => {
+    const paths = $("#vidPaths").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    if (!paths.length) return toast("请先选择或填写至少一个本地视频文件路径", true);
+    const btn = $("#btnStartParseVideos");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "🎬 正在抽帧解析录像...";
+    try {
+      const iv = $("#vidInterval").value ? Number($("#vidInterval").value) : null;
+      let res;
+      if (state.videoModalDirect) {
+        res = await api("/api/videos/parse", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            game_id: $("#vidGameId").value ? Number($("#vidGameId").value) : null,
+            game_name: $("#vidGameName").value.trim(),
+            video_paths: paths,
+            interval_seconds: iv,
+            user_note: $("#vidNote").value.trim(),
+            dedup: $("#vidDedup").checked,
+            auto_summarize: $("#vidAutoAI").checked,
+          }),
+        });
+      } else {
+        res = await api(`/api/games/${state.activeGameId}/parse-videos`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            video_paths: paths,
+            interval_seconds: iv,
+            user_note: $("#vidNote").value.trim(),
+            dedup: $("#vidDedup").checked,
+            auto_summarize: $("#vidAutoAI").checked,
+          }),
+        });
+      }
+      closeModal("videoModal");
+      toast(`录像解析完成！成功解析 ${res.parsed_count} 段视频，共提取 ${res.total_frames} 帧关键画面`);
+      if (state.videoModalDirect) loadDashboard();
+      else openGameDetail(state.activeGameId);
+    } catch (e) { toast("解析失败：" + e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  $("#btnDetailUploadShots").addEventListener("click", () => $("#hiddenShotsUpload").click());
+  $("#hiddenShotsUpload").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length || !state.activeGameId) return;
+    const fd = new FormData();
+    files.forEach((f) => fd.append("files", f));
+    fd.append("is_highlight", "true");
+    try {
+      const res = await api(`/api/games/${state.activeGameId}/screenshots`, { method: "POST", body: fd });
+      toast(`已导入 ${res.count} 张截图`);
+      openGameDetail(state.activeGameId);
+    } catch (err) { toast(err.message, true); }
+    e.target.value = "";
+  });
+
+  $("#btnDetailImportSteam").addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/games/${state.activeGameId}/import-steam-shots`, { method: "POST" });
+      toast(res.imported ? `成功导入 ${res.imported} 张 Steam 截图！` : (res.message || "没有发现新的 Steam 截图"));
+      openGameDetail(state.activeGameId);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Detail Subtabs
+  $$(".subtab").forEach((t) => t.addEventListener("click", () => {
+    $$(".subtab").forEach((x) => x.classList.remove("active"));
+    $$(".subview").forEach((x) => x.classList.remove("active"));
+    t.classList.add("active");
+    $(`#subview-${t.dataset.sub}`).classList.add("active");
+  }));
+
+  // Standalone Reviews Hub Composer (direct from folder OR existing game!)
+  $$("#hubRevModePills .pill").forEach((p) => p.addEventListener("click", () => {
+    $$("#hubRevModePills .pill").forEach((x) => x.classList.remove("active"));
+    p.classList.add("active");
+    state.hubRevMode = p.dataset.mode;
+    $("#hubRevFolderBox").style.display = state.hubRevMode === "folder" ? "block" : "none";
+    $("#hubRevGameBox").style.display = state.hubRevMode === "game" ? "block" : "none";
+  }));
+
+  $$("#hubRevStyleGrid .style-card").forEach((c) => c.addEventListener("click", () => {
+    $$("#hubRevStyleGrid .style-card").forEach((x) => x.classList.remove("active"));
+    c.classList.add("active");
+    state.hubRevStyle = c.dataset.style;
+  }));
+
+  $("#hubRevSourceSelect").addEventListener("change", (e) => {
+    const opt = e.target.selectedOptions[0];
+    if (opt && opt.value) {
+      $("#hubRevFolderPath").value = opt.value;
+      if (!$("#hubRevGameName").value.trim() && opt.dataset.label) {
+        $("#hubRevGameName").value = opt.dataset.label.replace(/（内置）|自动截屏目录/g, "").trim();
+      }
+    }
+  });
+
+  $("#btnHubRevBrowse").addEventListener("click", async () => {
+    const btn = $("#btnHubRevBrowse");
+    btn.disabled = true;
+    btn.textContent = "等待选择...";
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) {
+        $("#hubRevFolderPath").value = res.path;
+        if (!$("#hubRevGameName").value.trim()) {
+          const parts = res.path.replace(/[/\\]+$/, "").split(/[/\\]/);
+          $("#hubRevGameName").value = parts[parts.length - 1] || "";
+        }
+      }
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = "📂 浏览文件夹"; }
+  });
+
+  $("#btnHubGenReview").addEventListener("click", async () => {
+    const btn = $("#btnHubGenReview");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "✦ AI 正在看图深度撰写评测小作文...";
+    try {
+      if (state.hubRevMode === "folder") {
+        const folder = $("#hubRevFolderPath").value.trim();
+        if (!folder) throw new Error("请先选择一个本地截图/录像文件夹");
+        const res = await api("/api/reviews/generate-from-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            folder_path: folder,
+            game_name: $("#hubRevGameName").value.trim(),
+            style: state.hubRevStyle,
+            custom_prompt: $("#hubRevCustomPrompt").value.trim(),
+            include_videos: $("#hubRevIncludeVideos").checked,
+          }),
+        });
+        toast(`评测小作文生成成功！共参考 ${res.frames_sent || 0} 帧画面`);
+      } else {
+        const gid = Number($("#hubRevGameSelect").value);
+        if (!gid) throw new Error("请先选择一款游戏，或切换到「直接基于自定义截图目录」模式");
+        await api(`/api/games/${gid}/review`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            style: state.hubRevStyle,
+            custom_prompt: $("#hubRevCustomPrompt").value.trim(),
+            include_images: $("#hubRevGameImages").checked,
+          }),
+        });
+        toast("评测小作文生成成功！");
+      }
+      await loadAllReviews();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  // Review Generator (inside Game Detail)
+  $$("#reviewStyleGrid .style-card").forEach((c) => c.addEventListener("click", () => {
+    $$("#reviewStyleGrid .style-card").forEach((x) => x.classList.remove("active"));
+    c.classList.add("active");
+    state.reviewStyle = c.dataset.style;
+  }));
+
+  $("#btnGenReview").addEventListener("click", async () => {
+    const btn = $("#btnGenReview");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "✦ AI 正在深度撰写评测小作文...";
+    try {
+      await api(`/api/games/${state.activeGameId}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          style: state.reviewStyle,
+          custom_prompt: $("#revCustomPrompt").value.trim(),
+          include_images: $("#revIncludeImages").checked,
+        }),
+      });
+      toast("游戏评测小作文已生成！");
+      openGameDetail(state.activeGameId);
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  // Lightbox actions & keyboard navigation
+  $("#lbPrev").addEventListener("click", () => stepLightbox(-1));
+  $("#lbNext").addEventListener("click", () => stepLightbox(1));
+  document.addEventListener("keydown", (e) => {
+    if (!$("#lightboxModal").classList.contains("open")) return;
+    if (document.activeElement && document.activeElement.tagName === "INPUT") return;
+    if (e.key === "ArrowLeft") stepLightbox(-1);
+    else if (e.key === "ArrowRight") stepLightbox(1);
+    else if (e.key === "Escape") closeModal("lightboxModal");
+  });
+
+  $("#lbSaveCap").addEventListener("click", async () => {
+    if (!state.lightboxShot) return;
+    try {
+      const updated = await api(`/api/screenshots/${state.lightboxShot.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ caption: $("#lbCaption").value.trim() }),
+      });
+      state.lightboxShot = updated;
+      state.shotMap[updated.id] = updated;
+      if (state.lightboxIdx >= 0 && state.lightboxList[state.lightboxIdx]) state.lightboxList[state.lightboxIdx] = updated;
+      toast("截图备注已保存");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#lbToggleHL").addEventListener("click", async () => {
+    if (!state.lightboxShot) return;
+    try {
+      const updated = await api(`/api/screenshots/${state.lightboxShot.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_highlight: !state.lightboxShot.is_highlight }),
+      });
+      state.lightboxShot = updated;
+      state.shotMap[updated.id] = updated;
+      if (state.lightboxIdx >= 0 && state.lightboxList[state.lightboxIdx]) state.lightboxList[state.lightboxIdx] = updated;
+      $("#lbToggleHL").textContent = updated.is_highlight ? "★ 取消高光" : "☆ 标为高光";
+      toast(updated.is_highlight ? "已标为高光瞬间" : "已取消高光标记");
+      if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#lbDelete").addEventListener("click", async () => {
+    if (!state.lightboxShot || !confirm("确定删除这张截图吗？")) return;
+    try {
+      await api(`/api/screenshots/${state.lightboxShot.id}`, { method: "DELETE" });
+      closeModal("lightboxModal");
+      toast("截图已删除");
+      if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+      else loadDashboard();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Replay Strip Period Controls
+  $$("#periodPills .pill").forEach((p) => p.addEventListener("click", () => {
+    $$("#periodPills .pill").forEach((x) => x.classList.remove("active"));
+    p.classList.add("active");
+    state.recapPeriod = p.dataset.period;
+    $("#customDatesBox").style.display = state.recapPeriod === "custom" ? "flex" : "none";
+    if (state.recapPeriod !== "custom") loadRecap();
+  }));
+
+  $("#btnApplyCustom").addEventListener("click", () => {
+    state.recapStart = $("#recapStart").value;
+    state.recapEnd = $("#recapEnd").value;
+    if (!state.recapStart || !state.recapEnd) return toast("请选择起止日期", true);
+    loadRecap();
+  });
+
+  $("#recapQuoteInput").addEventListener("input", () => {
+    if (state.recapData) renderReplayStrip(state.recapData);
+  });
+
+  $("#btnGenRecapAI").addEventListener("click", async () => {
+    const btn = $("#btnGenRecapAI");
+    btn.disabled = true;
+    btn.textContent = "✦ AI 正在提炼金句与阶段总结...";
+    try {
+      const res = await api("/api/recap/ai-quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          period_type: state.recapPeriod,
+          start_date: state.recapStart || null,
+          end_date: state.recapEnd || null,
+          source_ids: getEnabledSourceIds(),
+        }),
+      });
+      const cachedObj = {
+        ai_quote: res.ai_quote || "",
+        ai_summary: res.ai_summary || "",
+        model_used: res.model || "",
+        updated_at: res.updated_at || "",
+      };
+      if (state.recapData) state.recapData.cached_ai = cachedObj;
+      applyRecapAiCacheUI(cachedObj, state.recapData && state.recapData.default_quote);
+      if (state.recapData) renderReplayStrip(state.recapData);
+      toast("AI 阶段金句与总结已生成并自动缓存！");
+    } catch (e) {
+      toast(e.message, true);
+      btn.textContent = state.recapAiSummary ? "↻ 重新生成 AI 金句与总结" : "✦ AI 生成金句与总结";
+    }
+    finally { btn.disabled = false; }
+  });
+
+  $("#btnClearRecapAI").addEventListener("click", async () => {
+    if (!confirm("确定清空当前时间段的 AI 金句与阶段总结缓存吗？")) return;
+    try {
+      await api("/api/recap/ai-cache/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          period_type: state.recapPeriod,
+          start_date: state.recapStart || null,
+          end_date: state.recapEnd || null,
+          source_ids: getEnabledSourceIds(),
+        }),
+      });
+      if (state.recapData) state.recapData.cached_ai = null;
+      applyRecapAiCacheUI(null, state.recapData && state.recapData.default_quote);
+      if (state.recapData) renderReplayStrip(state.recapData);
+      toast("已清空当前时间段的 AI 总结缓存");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#btnExportPoster").addEventListener("click", async () => {
+    const btn = $("#btnExportPoster");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "渲染高清长图中...";
+    try {
+      const res = await api("/api/recap/export-poster", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          period_type: state.recapPeriod,
+          start_date: state.recapStart || null,
+          end_date: state.recapEnd || null,
+          source_ids: getEnabledSourceIds(),
+          ai_quote: $("#recapQuoteInput").value.trim(),
+          ai_summary: state.recapAiSummary || "",
+        }),
+      });
+      toast("高清回顾长图已导出！");
+      window.open(res.poster_url, "_blank");
+      loadRecap();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
+
+  // Settings
+  $("#btnUploadAvatar").addEventListener("click", () => $("#setAvatarFile").click());
+  $("#setAvatarFile").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append("file", f);
+    try {
+      const res = await api("/api/settings/avatar", { method: "POST", body: fd });
+      state.settings.user_avatar = res.user_avatar;
+      $("#setAvatarPreview").src = coverUrl(res.user_avatar);
+      toast("头像已更新！");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("#setAiProvider").addEventListener("change", () => {
+    const p = $("#setAiProvider").value;
+    if (p === "gemini" && (!$("#setBaseUrl").value || $("#setBaseUrl").value.includes("openai"))) {
+      $("#setBaseUrl").value = "https://generativelanguage.googleapis.com";
+      if (!$("#setVisionModel").value) $("#setVisionModel").value = "gemini-4-hydrogen";
+    } else if (p === "openai" && $("#setBaseUrl").value.includes("googleapis")) {
+      $("#setBaseUrl").value = "https://api.openai.com/v1";
+    }
+  });
+
+  // Settings: Custom Storage Folders
+  $("#btnBrowseShotsDir").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) $("#setCustomShotsDir").value = res.path;
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnBrowseExportsDir").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) $("#setCustomExportsDir").value = res.path;
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnOpenShotsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=screenshots", { method: "POST" }).catch((e) => toast(e.message, true)));
+  $("#btnOpenExportsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=exports", { method: "POST" }).catch((e) => toast(e.message, true)));
+
+  $("#btnSaveSettings").addEventListener("click", async () => {
+    try {
+      state.settings = await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(collectSettingsPatch()),
+      });
+      toast("全部设置已保存生效！");
+      pollStatus();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#btnTestAi").addEventListener("click", async () => {
+    const out = $("#aiTestResult");
+    out.textContent = "正在测试连接...";
+    try {
+      const res = await api("/api/settings/test-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(collectSettingsPatch()),
+      });
+      if (res.ok) {
+        out.style.color = "var(--accent)";
+        out.textContent = `✓ 连接成功（${res.model} · ${res.latency_ms}ms · 回复：${res.reply}）`;
+        toast("AI 接口连通测试通过！");
+      } else {
+        out.style.color = "#ff8e8e";
+        out.textContent = `✗ 失败：${res.error}`;
+      }
+    } catch (e) {
+      out.style.color = "#ff8e8e";
+      out.textContent = `✗ 异常：${e.message}`;
+    }
+  });
+}
+
+async function init() {
+  try {
+    const boot = await api("/api/bootstrap");
+    state.settings = boot.settings || {};
+    state.presets = boot.presets || state.presets;
+    renderStatus(boot.status);
+
+    // Populate dropdowns & preset chips
+    const yearNow = new Date().getFullYear();
+    $("#heatmapYear").innerHTML = [yearNow, yearNow - 1, yearNow - 2]
+      .map((y) => `<option value="${y}">${y} 年</option>`).join("");
+
+    const stOpts = Object.entries(state.presets.status_labels)
+      .map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+    $("#gmStatus").innerHTML = stOpts;
+    $("#gameFilterStatus").innerHTML = `<option value="">全部状态</option>` + stOpts;
+
+    const plOpts = (state.presets.platforms || [])
+      .map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+    $("#gmPlatform").innerHTML = plOpts;
+    $("#srcPlatform").innerHTML = plOpts;
+    $("#gameFilterPlatform").innerHTML = `<option value="">全部平台</option>` + plOpts;
+
+    $("#gmGenreChips").innerHTML = (state.presets.genres || [])
+      .map((g) => `<button type="button" class="genre-chip" data-genre="${esc(g)}">${esc(g)}</button>`).join("");
+    $$("#gmGenreChips .genre-chip").forEach((c) => c.addEventListener("click", () => c.classList.toggle("active")));
+
+    // Default custom dates = last 30 days
+    const dEnd = new Date();
+    const dStart = new Date(Date.now() - 29 * 86400000);
+    $("#recapEnd").value = dEnd.toISOString().slice(0, 10);
+    $("#recapStart").value = dStart.toISOString().slice(0, 10);
+
+    bindEvents();
+    loadDashboard();
+    setInterval(pollStatus, 3000);
+  } catch (e) {
+    toast("初始化失败：" + e.message, true);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);

@@ -1,0 +1,536 @@
+"""Background game tracker, per-game interval auto-capture, and Win32 global highlight hotkey."""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+import psutil
+
+from app import capture, db
+from app.config import SCREENSHOTS_DIR
+
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+HOTKEY_ID = 0x4743  # 'GC'
+
+
+def _parse_hotkey(spec: str) -> tuple[int, int] | None:
+    """Parse strings like 'Ctrl+Alt+S' or 'Ctrl+Shift+F12' to (modifiers, vk)."""
+    if not spec:
+        return None
+    parts = [p.strip().upper() for p in spec.replace("-", "+").split("+") if p.strip()]
+    if not parts:
+        return None
+    mods = MOD_NOREPEAT
+    vk = 0
+    for p in parts:
+        if p in ("CTRL", "CONTROL"):
+            mods |= MOD_CONTROL
+        elif p == "ALT":
+            mods |= MOD_ALT
+        elif p == "SHIFT":
+            mods |= MOD_SHIFT
+        elif p in ("WIN", "SUPER"):
+            mods |= MOD_WIN
+        elif len(p) == 1 and ("A" <= p <= "Z" or "0" <= p <= "9"):
+            vk = ord(p)
+        elif p.startswith("F") and p[1:].isdigit():
+            n = int(p[1:])
+            if 1 <= n <= 24:
+                vk = 0x6F + n  # VK_F1 = 0x70
+        elif p == "PRINTSCREEN":
+            vk = 0x2C
+        elif p == "INSERT":
+            vk = 0x2D
+    return (mods, vk) if vk else None
+
+
+def _match_window_to_game(game: dict[str, Any], exe_name: str, title: str) -> bool:
+    """Match a window/process against a game's process_names and window_keywords.
+
+    - If BOTH process_names and window_keywords are configured (e.g. an emulator + ROM title),
+      BOTH must match so one emulator can cleanly separate multiple games!
+    - If only process_names is set, match exe_name (case-insensitive).
+    - If only window_keywords is set, match title substring (case-insensitive).
+    """
+    procs = [p.lower() for p in game.get("process_names") or [] if p]
+    kws = [k.lower() for k in game.get("window_keywords") or [] if k]
+    if not procs and not kws:
+        return False
+
+    exe_l = (exe_name or "").lower()
+    title_l = (title or "").lower()
+
+    proc_ok = (exe_l in procs) if procs else True
+    kw_ok = any(k in title_l for k in kws) if kws else True
+    return proc_ok and kw_ok
+
+
+class GameTracker:
+    """Singleton background tracker that records sessions and auto-captures frames."""
+
+    GRACE_MISSING_SECONDS = 12
+    POLL_SECONDS = 2.0
+
+    def __init__(self, on_session_ended: Callable[[int], None] | None = None) -> None:
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._paused = False
+        self._thread: threading.Thread | None = None
+        self._hotkey_thread: threading.Thread | None = None
+        self._hotkey_tid: int = 0
+        self._hotkey_registered: str = ""
+        self._on_session_ended = on_session_ended
+
+        # Active session runtime state
+        self._active_game: dict[str, Any] | None = None
+        self._active_session_id: int | None = None
+        self._session_start_mono: float = 0.0
+        self._last_flush_mono: float = 0.0
+        self._last_capture_mono: float = 0.0
+        self._last_dhash: str = ""
+        self._missing_since_mono: float | None = None
+        self._unfocused_since_mono: float | None = None
+        self._manual_session: bool = False
+
+        # Live telemetry counters
+        self._session_captures: int = 0
+        self._session_highlights: int = 0
+        self._session_dedup_skipped: int = 0
+        self._last_capture_at: str = ""
+        self._last_event: str = "等待游戏启动..."
+        self._last_matched_hwnd: int = 0
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            capture.ensure_dpi_awareness()
+            self._thread = threading.Thread(target=self._poll_loop, name="GameTracker", daemon=True)
+            self._thread.start()
+            self._start_hotkey_thread()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._stop_hotkey_thread()
+        with self._lock:
+            if self._active_session_id is not None:
+                self._finalize_active_session_locked(trigger_ai=False)
+
+    def _start_hotkey_thread(self) -> None:
+        self._stop_hotkey_thread()
+        settings = db.get_all_settings()
+        spec = str(settings.get("highlight_hotkey") or "Ctrl+Alt+S").strip()
+        if not spec:
+            return
+        self._hotkey_thread = threading.Thread(
+            target=self._hotkey_loop, args=(spec,), name="HighlightHotkey", daemon=True
+        )
+        self._hotkey_thread.start()
+
+    def _stop_hotkey_thread(self) -> None:
+        tid = self._hotkey_tid
+        if tid:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        self._hotkey_tid = 0
+        self._hotkey_registered = ""
+
+    def reload_hotkey(self) -> None:
+        self._start_hotkey_thread()
+
+    def _hotkey_loop(self, spec: str) -> None:
+        parsed = _parse_hotkey(spec)
+        if not parsed:
+            return
+        mods, vk = parsed
+        self._hotkey_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        user32 = ctypes.windll.user32
+        ok = user32.RegisterHotKey(None, HOTKEY_ID, mods, vk)
+        if not ok:
+            self._hotkey_registered = ""
+            return
+        self._hotkey_registered = spec
+        msg = ctypes.wintypes.MSG()
+        try:
+            while not self._stop_event.is_set():
+                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if ret <= 0:
+                    break
+                if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+                    self.trigger_manual_capture(is_highlight=True)
+        finally:
+            try:
+                user32.UnregisterHotKey(None, HOTKEY_ID)
+            except Exception:
+                pass
+            self._hotkey_tid = 0
+
+    def set_paused(self, paused: bool) -> dict[str, Any]:
+        with self._lock:
+            self._paused = bool(paused)
+            self._last_event = "已暂停自动追踪" if self._paused else "已恢复自动追踪"
+        return self.get_status()
+
+    def toggle_pause(self) -> dict[str, Any]:
+        with self._lock:
+            return self.set_paused(not self._paused)
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            settings = db.get_all_settings()
+            active_game = None
+            elapsed = 0
+            effective_interval = int(settings.get("default_capture_interval", 20))
+            if self._active_game and self._active_session_id is not None:
+                # Refresh game metadata in case user edited capture_interval live
+                fresh = db.get_game(self._active_game["id"])
+                if fresh:
+                    self._active_game = fresh
+                active_game = {
+                    "id": self._active_game["id"],
+                    "name": self._active_game["name"],
+                    "platform": self._active_game["platform"],
+                    "cover_path": self._active_game["cover_path"],
+                    "capture_interval": self._active_game["capture_interval"],
+                    "auto_capture": self._active_game["auto_capture"],
+                }
+                effective_interval = int(
+                    self._active_game.get("capture_interval")
+                    or settings.get("default_capture_interval", 20)
+                )
+                elapsed = max(0, int(time.monotonic() - self._session_start_mono))
+            return {
+                "running": bool(self._thread and self._thread.is_alive()),
+                "paused": self._paused,
+                "active_game": active_game,
+                "active_session_id": self._active_session_id,
+                "elapsed_seconds": elapsed,
+                "effective_interval": effective_interval,
+                "manual_session": self._manual_session,
+                "session_captures": self._session_captures,
+                "session_highlights": self._session_highlights,
+                "session_dedup_skipped": self._session_dedup_skipped,
+                "last_capture_at": self._last_capture_at,
+                "last_event": self._last_event,
+                "hotkey_registered": self._hotkey_registered,
+            }
+
+    def force_start_session(self, game_id: int, hwnd: int | None = None) -> dict[str, Any]:
+        """Manually start tracking a game (ideal for OBS / capture cards / Switch / PS5)."""
+        game = db.get_game(game_id)
+        if not game:
+            raise ValueError("Game not found")
+        with self._lock:
+            if self._active_session_id is not None:
+                self._finalize_active_session_locked(trigger_ai=True)
+            self._start_session_locked(game, manual=True)
+            if hwnd:
+                self._last_matched_hwnd = int(hwnd)
+        return self.get_status()
+
+    def force_stop_session(self, trigger_ai: bool = True) -> dict[str, Any]:
+        with self._lock:
+            if self._active_session_id is not None:
+                self._finalize_active_session_locked(trigger_ai=trigger_ai)
+        return self.get_status()
+
+    def _start_session_locked(self, game: dict[str, Any], manual: bool = False) -> None:
+        sess = db.create_session(game["id"], source="manual" if manual else "auto")
+        now_m = time.monotonic()
+        self._active_game = game
+        self._active_session_id = sess["id"]
+        self._session_start_mono = now_m
+        self._last_flush_mono = now_m
+        # Trigger first capture ~5s after launch to avoid initial black splash screen
+        settings = db.get_all_settings()
+        eff_iv = max(3, int(game.get("capture_interval") or settings.get("default_capture_interval", 20)))
+        self._last_capture_mono = now_m - max(0.0, float(eff_iv) - 5.0)
+        self._last_dhash = ""
+        self._missing_since_mono = None
+        self._unfocused_since_mono = None
+        self._manual_session = manual
+        self._session_captures = 0
+        self._session_highlights = 0
+        self._session_dedup_skipped = 0
+        self._last_event = f"正在记录《{game['name']}》"
+
+    def _finalize_active_session_locked(self, trigger_ai: bool = True) -> None:
+        sid = self._active_session_id
+        game = self._active_game
+        if sid is None or not game:
+            return
+
+        duration = max(1, int(time.monotonic() - self._session_start_mono))
+        settings = db.get_all_settings()
+        min_sec = int(settings.get("min_session_seconds", 60))
+        was_manual = self._manual_session
+        highlights = self._session_highlights
+
+        # Reset runtime pointers first
+        self._active_game = None
+        self._active_session_id = None
+        self._missing_since_mono = None
+        self._unfocused_since_mono = None
+        self._manual_session = False
+        self._last_matched_hwnd = 0
+
+        if not was_manual and duration < min_sec and highlights == 0:
+            # Drop brief accidental launches (safely handles custom storage dir without ever touching external files)
+            sess = db.get_session(sid)
+            if sess:
+                for sh in sess.get("screenshots", []):
+                    if not sh.get("external_path") and sh.get("file_path"):
+                        p = db.resolve_screenshot_path(sh)
+                        if p.exists() and p.is_file():
+                            try:
+                                p.unlink()
+                            except Exception:
+                                pass
+            db.delete_session(sid)
+            self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
+            return
+
+        db.update_session(
+            sid,
+            {
+                "ended_at": db.now_iso(),
+                "duration_seconds": duration,
+            },
+        )
+        self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟)"
+
+        if trigger_ai and settings.get("auto_summarize_on_exit", True) and settings.get("ai_api_key"):
+            cb = self._on_session_ended
+            if cb:
+                threading.Thread(target=cb, args=(sid,), name=f"AISum-{sid}", daemon=True).start()
+
+    def trigger_manual_capture(self, is_highlight: bool = True, game_id: int | None = None) -> dict[str, Any]:
+        """Capture an immediate highlight frame (bypasses dedup)."""
+        with self._lock:
+            settings = db.get_all_settings()
+            target_game = self._active_game
+            target_sid = self._active_session_id
+            hwnd = self._last_matched_hwnd
+
+            if not target_game:
+                fg = capture.get_foreground_window_info()
+                games = db.list_games()
+                if game_id is not None:
+                    target_game = db.get_game(game_id)
+                elif fg:
+                    for g in games:
+                        if _match_window_to_game(g, fg["exe_name"], fg["title"]):
+                            target_game = g
+                            hwnd = fg["hwnd"]
+                            break
+                if target_game:
+                    self._start_session_locked(target_game, manual=False)
+                    target_sid = self._active_session_id
+                else:
+                    self._last_event = "未检测到正在游玩的已登记游戏，无法抓拍高光"
+                    return {"ok": False, "error": "No active tracked game"}
+
+            img = None
+            crop = target_game.get("capture_crop")
+            if hwnd:
+                img = capture.capture_window_image(hwnd, crop=crop)
+            if img is None:
+                fg = capture.get_foreground_window_info()
+                if fg and fg.get("hwnd"):
+                    img = capture.capture_window_image(fg["hwnd"], crop=crop)
+            if img is None:
+                img = capture.capture_primary_screen()
+            if img is None:
+                return {"ok": False, "error": "Screen capture failed"}
+
+            meta = capture.save_screenshot_image(
+                img=img,
+                game_id=target_game["id"],
+                session_id=target_sid,
+                is_highlight=is_highlight,
+                settings=settings,
+            )
+            shot = db.add_screenshot(
+                game_id=target_game["id"],
+                session_id=target_sid,
+                file_path=meta["file_path"],
+                capture_type="highlight" if is_highlight else "auto",
+                is_highlight=is_highlight,
+                dhash=meta["dhash"],
+                width=meta["width"],
+                height=meta["height"],
+                file_size=meta["file_size"],
+            )
+            self._last_dhash = meta["dhash"]
+            self._last_capture_mono = time.monotonic()
+            self._last_capture_at = shot["captured_at"]
+            self._session_captures += 1
+            if is_highlight:
+                self._session_highlights += 1
+            self._last_event = f"已抓拍《{target_game['name']}》高光瞬间！"
+            return {"ok": True, "screenshot": shot}
+
+    def _find_running_game_window(
+        self,
+        games: list[dict[str, Any]],
+        fg: dict[str, Any] | None,
+        windows: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any] | None, int, bool]:
+        """Return (matched_game, hwnd, is_foreground)."""
+        if fg:
+            for g in games:
+                if _match_window_to_game(g, fg["exe_name"], fg["title"]):
+                    return g, fg["hwnd"], True
+        for w in windows:
+            for g in games:
+                if _match_window_to_game(g, w["exe_name"], w["title"]):
+                    return g, w["hwnd"], w["is_foreground"]
+        return None, 0, False
+
+    def _is_game_process_alive(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> tuple[bool, int, bool]:
+        """Check whether an active game is still open (visible window OR running process)."""
+        for w in windows:
+            if _match_window_to_game(game, w["exe_name"], w["title"]):
+                return True, w["hwnd"], w["is_foreground"]
+        procs = [p.lower() for p in game.get("process_names") or [] if p]
+        kws = [k.lower() for k in game.get("window_keywords") or [] if k]
+        # If game matches strictly by process name, keep alive even if minimized
+        if procs and not kws:
+            for proc in psutil.process_iter(["name"]):
+                try:
+                    nm = (proc.info.get("name") or "").lower()
+                    if nm in procs:
+                        return True, 0, False
+                except Exception:
+                    continue
+        return False, 0, False
+
+    def _poll_loop(self) -> None:
+        while not self._stop_event.wait(self.POLL_SECONDS):
+            try:
+                self._tick()
+            except Exception as exc:
+                with self._lock:
+                    self._last_event = f"追踪器警告: {exc}"
+
+    def _tick(self) -> None:
+        with self._lock:
+            if self._paused:
+                return
+
+        settings = db.get_all_settings()
+        games = db.list_games()
+        fg = capture.get_foreground_window_info()
+        windows = capture.list_running_windows(include_shell=False)
+        now_m = time.monotonic()
+
+        with self._lock:
+            # Case 1: Active session exists
+            if self._active_game and self._active_session_id is not None:
+                fresh = db.get_game(self._active_game["id"])
+                if not fresh:
+                    self._finalize_active_session_locked(trigger_ai=False)
+                    return
+                self._active_game = fresh
+
+                if self._manual_session:
+                    # Manual sessions stay alive until user stops them; prefer bound OBS/capture hwnd if still valid
+                    alive, hwnd, is_fg = self._is_game_process_alive(fresh, windows)
+                    if not hwnd and self._last_matched_hwnd and capture.get_window_rect(self._last_matched_hwnd):
+                        hwnd = self._last_matched_hwnd
+                        is_fg = bool(fg and fg.get("hwnd") == hwnd)
+                    if not hwnd and fg:
+                        hwnd = fg["hwnd"]
+                        is_fg = True
+                    self._last_matched_hwnd = hwnd
+                else:
+                    alive, hwnd, is_fg = self._is_game_process_alive(fresh, windows)
+                    if alive:
+                        self._missing_since_mono = None
+                        self._last_matched_hwnd = hwnd
+                    else:
+                        if self._missing_since_mono is None:
+                            self._missing_since_mono = now_m
+                        elif now_m - self._missing_since_mono >= self.GRACE_MISSING_SECONDS:
+                            self._finalize_active_session_locked(trigger_ai=True)
+                        return
+
+                # Periodically flush duration to SQLite (every 15s)
+                if now_m - self._last_flush_mono >= 15.0:
+                    dur = max(1, int(now_m - self._session_start_mono))
+                    db.update_session(self._active_session_id, {"duration_seconds": dur})
+                    self._last_flush_mono = now_m
+
+                # Track unfocused idle state
+                if is_fg:
+                    self._unfocused_since_mono = None
+                elif self._unfocused_since_mono is None:
+                    self._unfocused_since_mono = now_m
+
+                # Auto screenshot check (uses per-game capture_interval or global default 20s!)
+                # For OBS / capture cards, `capture_in_background=True` keeps capturing even while user Alt-Tabs to chat/guides!
+                auto_ok = bool(settings.get("auto_capture_enabled", True)) and bool(fresh.get("auto_capture", True))
+                bg_ok = bool(fresh.get("capture_in_background", False)) or self._manual_session
+                interval = max(3, int(fresh.get("capture_interval") or settings.get("default_capture_interval", 20)))
+                idle_limit = int(settings.get("idle_pause_seconds", 300))
+
+                should_capture = (
+                    auto_ok
+                    and hwnd != 0
+                    and (is_fg or bg_ok)
+                    and (bg_ok or self._unfocused_since_mono is None or (now_m - self._unfocused_since_mono) < idle_limit)
+                    and (now_m - self._last_capture_mono >= interval)
+                )
+
+                if should_capture:
+                    self._last_capture_mono = now_m
+                    img = capture.capture_window_image(hwnd, crop=fresh.get("capture_crop"))
+                    if img is not None:
+                        dh = capture.compute_dhash(img)
+                        thresh = int(settings.get("dedup_threshold", 6))
+                        if self._last_dhash and capture.hamming_distance(dh, self._last_dhash) <= thresh:
+                            self._session_dedup_skipped += 1
+                        else:
+                            meta = capture.save_screenshot_image(
+                                img=img,
+                                game_id=fresh["id"],
+                                session_id=self._active_session_id,
+                                is_highlight=False,
+                                settings=settings,
+                                dhash=dh,
+                            )
+                            shot = db.add_screenshot(
+                                game_id=fresh["id"],
+                                session_id=self._active_session_id,
+                                file_path=meta["file_path"],
+                                capture_type="auto",
+                                is_highlight=False,
+                                dhash=meta["dhash"],
+                                width=meta["width"],
+                                height=meta["height"],
+                                file_size=meta["file_size"],
+                            )
+                            self._last_dhash = meta["dhash"]
+                            self._last_capture_at = shot["captured_at"]
+                            self._session_captures += 1
+                return
+
+            # Case 2: No active session — look for any registered game running
+            matched, hwnd, _is_fg = self._find_running_game_window(games, fg, windows)
+            if matched:
+                self._last_matched_hwnd = hwnd
+                self._start_session_locked(matched, manual=False)

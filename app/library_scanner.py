@@ -1,0 +1,513 @@
+"""Universal PC Game Library Scanner.
+
+Auto-discovers installed PC games across ALL major Windows storefronts & launchers:
+  - Steam (libraryfolders.vdf + appmanifest_*.acf + local covers)
+  - Epic Games Store (ProgramData/Epic/EpicGamesLauncher/Data/Manifests/*.item)
+  - GOG Galaxy / Standalone (Registry HKLM\\...\\GOG.com\\Games\\* + Galaxy cache)
+  - Xbox App / PC Game Pass (*:\\XboxGames\\*\\Content\\MicrosoftGame.config)
+  - Ubisoft Connect (Registry Ubisoft\\Launcher\\Installs\\*)
+  - EA App / Origin (Registry EA Games / Origin Games)
+  - Battle.net & Major Publishers (Blizzard, Riot, HoYoverse/miHoYo, Kuro, WeGame, Rockstar)
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import string
+import winreg
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from app import steam_import
+from app.config import COVERS_DIR
+
+KNOWN_GAME_PUBLISHERS = (
+    "blizzard",
+    "riot games",
+    "mihoyo",
+    "hoyoverse",
+    "cognosphere",
+    "kuro game",
+    "kuro games",
+    "rockstar games",
+    "tencent",
+    "wegame",
+    "ubisoft",
+    "electronic arts",
+    "square enix",
+    "capcom",
+    "bandai namco",
+    "sega",
+    "cd projekt",
+    "fromsoftware",
+    "larian",
+    "wargaming",
+    "netmarble",
+    "nexon",
+    "seasun",
+    "hypergryph",
+    "鹰角",
+    "米哈游",
+    "库洛",
+    "西山居",
+    "网易",
+)
+
+SKIP_UNINSTALL_KEYWORDS = (
+    "launcher",
+    "client",
+    "redistributable",
+    "vanguard",
+    "anti-cheat",
+    "anticheat",
+    "battle.net",
+    "epic games",
+    "epic online",
+    "steam",
+    "gog galaxy",
+    "ubisoft connect",
+    "ea app",
+    "origin",
+    "wegame",
+    "sdk",
+    "driver",
+    "runtime",
+    "overlay",
+    "plugin",
+)
+
+
+def _find_local_art(game_dir: Path) -> str:
+    """Look for a cover/logo/icon file near the game root."""
+    if not game_dir or not game_dir.exists():
+        return ""
+    for pat in ("*cover*.jpg", "*cover*.png", "*poster*.jpg", "*header*.jpg", "*logo*.png", "goggame-*.ico"):
+        matches = list(game_dir.glob(pat))
+        if matches:
+            return str(matches[0])
+    return ""
+
+
+def _scan_epic() -> list[dict[str, Any]]:
+    manifests_dir = Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests")
+    if not manifests_dir.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for item_path in manifests_dir.glob("*.item"):
+        try:
+            data = json.loads(item_path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+        name = (data.get("DisplayName") or "").strip()
+        install_loc = (data.get("InstallLocation") or "").strip()
+        launch_exe = (data.get("LaunchExecutable") or "").strip()
+        app_name = (data.get("AppName") or data.get("CatalogItemId") or "").strip()
+        if not name or not install_loc:
+            continue
+        if data.get("bIsIncompleteInstall"):
+            continue
+        # Skip UE engines / tooling / DLCs
+        cats = [str(c).lower() for c in (data.get("AppCategories") or [])]
+        if any("engines" in c or "plugins" in c for c in cats):
+            continue
+        game_dir = Path(install_loc)
+        exes: list[str] = []
+        if launch_exe:
+            exe_name = Path(launch_exe).name.lower()
+            if exe_name.endswith(".exe"):
+                exes.append(exe_name)
+        for cand in steam_import._find_candidate_exes(game_dir):
+            if cand not in exes:
+                exes.append(cand)
+        out.append(
+            {
+                "platform": "Epic Games",
+                "external_id": f"epic:{app_name}",
+                "steam_appid": "",
+                "name": name,
+                "install_dir": str(game_dir),
+                "process_names": exes[:4],
+                "cover_source": _find_local_art(game_dir),
+                "last_played": 0,
+            }
+        )
+    return out
+
+
+def _scan_gog() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    reg_paths = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\GOG.com\Games"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\GOG.com\Games"),
+    ]
+    for root, subkey in reg_paths:
+        try:
+            with winreg.OpenKey(root, subkey) as parent:
+                i = 0
+                while True:
+                    try:
+                        gid = winreg.EnumKey(parent, i)
+                        i += 1
+                    except OSError:
+                        break
+                    if gid in seen:
+                        continue
+                    try:
+                        with winreg.OpenKey(parent, gid) as gkey:
+                            def _q(k: str) -> str:
+                                try:
+                                    v, _ = winreg.QueryValueEx(gkey, k)
+                                    return str(v).strip()
+                                except Exception:
+                                    return ""
+                            name = _q("gameName") or _q("GAMENAME")
+                            gpath = _q("path") or _q("PATH")
+                            exe_full = _q("exe") or _q("EXE")
+                            exe_file = _q("exeFile") or _q("EXEFILE")
+                            if not name:
+                                continue
+                            seen.add(gid)
+                            game_dir = Path(gpath) if gpath else Path()
+                            exes: list[str] = []
+                            for e in (exe_file, Path(exe_full).name if exe_full else ""):
+                                el = e.strip().lower()
+                                if el.endswith(".exe") and el not in exes:
+                                    exes.append(el)
+                            if game_dir.exists():
+                                for cand in steam_import._find_candidate_exes(game_dir):
+                                    if cand not in exes:
+                                        exes.append(cand)
+                            cover = _find_local_art(game_dir) if game_dir.exists() else ""
+                            out.append(
+                                {
+                                    "platform": "GOG",
+                                    "external_id": f"gog:{gid}",
+                                    "steam_appid": "",
+                                    "name": name,
+                                    "install_dir": str(game_dir) if game_dir.exists() else "",
+                                    "process_names": exes[:4],
+                                    "cover_source": cover,
+                                    "last_played": 0,
+                                }
+                            )
+                    except Exception:
+                        continue
+        except Exception:
+            continue
+    return out
+
+
+def _scan_xbox_xgp() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # Check X:\XboxGames on all present drive letters
+    for letter in string.ascii_uppercase:
+        root = Path(f"{letter}:\\XboxGames")
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            for gdir in root.iterdir():
+                if not gdir.is_dir():
+                    continue
+                content = gdir / "Content"
+                cfg = content / "MicrosoftGame.config"
+                if not cfg.exists():
+                    cfg = gdir / "MicrosoftGame.config"
+                    content = gdir
+                if not cfg.exists():
+                    continue
+                try:
+                    tree = ET.parse(cfg)
+                    xroot = tree.getroot()
+                    # Strip XML namespaces if present
+                    def _find_any(tag_end: str) -> ET.Element | None:
+                        for el in xroot.iter():
+                            if el.tag.endswith(tag_end):
+                                return el
+                        return None
+
+                    vis = _find_any("ShellVisuals")
+                    ident = _find_any("Identity")
+                    name = (vis.attrib.get("DefaultDisplayName") if vis is not None else None) or gdir.name
+                    if name.startswith("ms-resource:"):
+                        name = gdir.name
+                    pkg_id = (ident.attrib.get("Name") if ident is not None else gdir.name) or gdir.name
+                    if pkg_id in seen:
+                        continue
+                    seen.add(pkg_id)
+
+                    exes: list[str] = []
+                    for el in xroot.iter():
+                        if el.tag.endswith("Executable") and el.attrib.get("Name"):
+                            en = Path(el.attrib["Name"]).name.lower()
+                            if en.endswith(".exe") and en not in exes:
+                                exes.append(en)
+                    for cand in steam_import._find_candidate_exes(content):
+                        if cand not in exes:
+                            exes.append(cand)
+
+                    cover = ""
+                    if vis is not None:
+                        for attr in ("StoreLogo", "Square480x480Logo", "SplashScreenImage", "Square150x150Logo"):
+                            rel = vis.attrib.get(attr)
+                            if rel:
+                                cp = content / rel
+                                if cp.exists():
+                                    cover = str(cp)
+                                    break
+
+                    out.append(
+                        {
+                            "platform": "Xbox / XGP",
+                            "external_id": f"xbox:{pkg_id}",
+                            "steam_appid": "",
+                            "name": name.strip(),
+                            "install_dir": str(content),
+                            "process_names": exes[:4],
+                            "cover_source": cover,
+                            "last_played": 0,
+                        }
+                    )
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return out
+
+
+def _scan_ubisoft() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs") as parent:
+            i = 0
+            while True:
+                try:
+                    uid = winreg.EnumKey(parent, i)
+                    i += 1
+                except OSError:
+                    break
+                try:
+                    with winreg.OpenKey(parent, uid) as k:
+                        inst, _ = winreg.QueryValueEx(k, "InstallDir")
+                        p = Path(str(inst).strip())
+                        if not p.exists():
+                            continue
+                        exes = steam_import._find_candidate_exes(p)
+                        out.append(
+                            {
+                                "platform": "Ubisoft",
+                                "external_id": f"ubi:{uid}",
+                                "steam_appid": "",
+                                "name": p.name,
+                                "install_dir": str(p),
+                                "process_names": exes[:4],
+                                "cover_source": _find_local_art(p),
+                                "last_played": 0,
+                            }
+                        )
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return out
+
+
+def _scan_ea_and_publishers() -> list[dict[str, Any]]:
+    """Scan EA Games registry + Windows Uninstall registry for Blizzard/Riot/HoYoverse/WeGame/etc."""
+    out: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+
+    # 1. EA Games registry
+    for sub in (r"SOFTWARE\WOW6432Node\EA Games", r"SOFTWARE\EA Games"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as parent:
+                i = 0
+                while True:
+                    try:
+                        gname = winreg.EnumKey(parent, i)
+                        i += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(parent, gname) as k:
+                            inst, _ = winreg.QueryValueEx(k, "Install Dir")
+                            p = Path(str(inst).strip())
+                            if not p.exists() or gname.lower() in seen_names:
+                                continue
+                            seen_names.add(gname.lower())
+                            out.append(
+                                {
+                                    "platform": "EA App",
+                                    "external_id": f"ea:{gname}",
+                                    "steam_appid": "",
+                                    "name": gname,
+                                    "install_dir": str(p),
+                                    "process_names": steam_import._find_candidate_exes(p)[:4],
+                                    "cover_source": _find_local_art(p),
+                                    "last_played": 0,
+                                }
+                            )
+                    except Exception:
+                        continue
+        except Exception:
+            continue
+
+    # 2. Uninstall registry entries for Battle.net / Riot / HoYoverse / Kuro / WeGame / etc.
+    uninst_roots = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ]
+    for root, subkey in uninst_roots:
+        try:
+            with winreg.OpenKey(root, subkey) as parent:
+                i = 0
+                while True:
+                    try:
+                        kname = winreg.EnumKey(parent, i)
+                        i += 1
+                    except OSError:
+                        break
+                    # Skip Steam / GOG entries handled by dedicated scanners
+                    if kname.startswith("Steam App ") or kname.endswith("_is1") and "gog" in kname.lower():
+                        continue
+                    try:
+                        with winreg.OpenKey(parent, kname) as k:
+                            def _q(v: str) -> str:
+                                try:
+                                    val, _ = winreg.QueryValueEx(k, v)
+                                    return str(val).strip()
+                                except Exception:
+                                    return ""
+                            dname = _q("DisplayName")
+                            pub = _q("Publisher")
+                            inst = _q("InstallLocation")
+                            if not dname or not inst:
+                                continue
+                            dl = dname.lower()
+                            pl = pub.lower()
+                            if any(bad in dl for bad in SKIP_UNINSTALL_KEYWORDS):
+                                continue
+                            if not any(kp in pl or kp in dl for kp in KNOWN_GAME_PUBLISHERS):
+                                continue
+                            p = Path(inst)
+                            if not p.exists() or dl in seen_names:
+                                continue
+                            exes = steam_import._find_candidate_exes(p)
+                            if not exes:
+                                continue
+                            seen_names.add(dl)
+                            plat = "Battle.net" if "blizzard" in pl else ("WeGame" if "tencent" in pl or "wegame" in pl else "Windows")
+                            out.append(
+                                {
+                                    "platform": plat,
+                                    "external_id": f"win:{kname}",
+                                    "steam_appid": "",
+                                    "name": dname,
+                                    "install_dir": str(p),
+                                    "process_names": exes[:4],
+                                    "cover_source": _find_local_art(p),
+                                    "last_played": 0,
+                                }
+                            )
+                    except Exception:
+                        continue
+        except Exception:
+            continue
+    return out
+
+
+def scan_all_pc_libraries(
+    existing_steam_ids: set[str] | None = None,
+    existing_ext_ids: set[str] | None = None,
+    existing_names: set[str] | None = None,
+) -> dict[str, Any]:
+    """Scan Steam, Epic, GOG, Xbox/XGP, Ubisoft, EA, Battle.net & other installed PC games."""
+    ex_steam = existing_steam_ids or set()
+    ex_ext = existing_ext_ids or set()
+    ex_names = {n.lower() for n in (existing_names or set())}
+
+    all_items: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+
+    # 1. Steam
+    st = steam_import.scan_installed_steam_games(existing_appids=ex_steam)
+    for g in st.get("games", []):
+        item = {
+            "platform": "Steam",
+            "external_id": f"steam:{g['steam_appid']}",
+            "steam_appid": g["steam_appid"],
+            "name": g["name"],
+            "install_dir": g["install_dir"],
+            "process_names": g["process_names"],
+            "cover_source": g["cover_source"],
+            "last_played": g.get("last_played", 0),
+            "already_imported": g["already_imported"] or (g["name"].lower() in ex_names),
+        }
+        all_items.append(item)
+    counts["Steam"] = len(st.get("games", []))
+
+    # 2. Other launchers
+    other_scanners = [
+        ("Epic Games", _scan_epic),
+        ("GOG", _scan_gog),
+        ("Xbox / XGP", _scan_xbox_xgp),
+        ("Ubisoft", _scan_ubisoft),
+        ("其他 PC 启动器", _scan_ea_and_publishers),
+    ]
+    seen_lower_names = {g["name"].lower() for g in all_items}
+    for label, fn in other_scanners:
+        try:
+            found = fn()
+        except Exception:
+            found = []
+        added = 0
+        for item in found:
+            nl = item["name"].lower()
+            if nl in seen_lower_names:
+                continue
+            seen_lower_names.add(nl)
+            item["already_imported"] = (
+                (item["external_id"] in ex_ext)
+                or (nl in ex_names)
+            )
+            all_items.append(item)
+            added += 1
+        if added:
+            counts[label] = added
+
+    all_items.sort(key=lambda g: (g["already_imported"], g["platform"] != "Steam", -g.get("last_played", 0), g["name"].lower()))
+    return {
+        "total": len(all_items),
+        "platform_counts": counts,
+        "steam_path": st.get("steam_path", ""),
+        "games": all_items,
+    }
+
+
+def copy_local_cover(cover_source: str, slug: str) -> str:
+    """Copy (or convert .ico to .png) a discovered local cover image into data/covers/."""
+    if not cover_source:
+        return ""
+    src = Path(cover_source)
+    if not src.exists():
+        return ""
+    safe_slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in slug)[:48]
+    try:
+        if src.suffix.lower() == ".ico":
+            with Image.open(src) as im:
+                im = im.convert("RGBA")
+                dest_name = f"lib_{safe_slug}.png"
+                im.save(COVERS_DIR / dest_name, format="PNG")
+                return dest_name
+        ext = src.suffix.lower() or ".jpg"
+        dest_name = f"lib_{safe_slug}{ext}"
+        shutil.copy2(src, COVERS_DIR / dest_name)
+        return dest_name
+    except Exception:
+        return ""

@@ -1,0 +1,501 @@
+"""Windows window capture, dHash deduplication, and 2x2 AI contact sheet builder.
+
+100% pure Win32 / MSS screen capture — zero DLL injection, zero process memory access
+(safe for EAC / BattlEye / Vanguard / VAC).
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes
+import io
+import os
+import secrets
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import mss
+import psutil
+import win32con
+import win32gui
+import win32process
+import win32ui
+from PIL import Image, ImageDraw, ImageFont, ImageStat
+
+from app.config import SCREENSHOTS_DIR
+
+_DPI_INITIALIZED = False
+
+# System / shell processes to hide from the window picker
+IGNORED_EXES = {
+    "explorer.exe",
+    "applicationframehost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "textinputhost.exe",
+    "lockapp.exe",
+    "systemsettings.exe",
+    "taskmgr.exe",
+    "nvidia overlay.exe",
+}
+
+IGNORED_TITLES = {
+    "program manager",
+    "windows input experience",
+    "default ime",
+    "msctfime ui",
+    "settings",
+    "microsoft text input application",
+}
+
+
+def ensure_dpi_awareness() -> None:
+    global _DPI_INITIALIZED
+    if _DPI_INITIALIZED:
+        return
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+    _DPI_INITIALIZED = True
+
+
+def compute_dhash(img: Image.Image) -> str:
+    """Compute a 64-bit difference hash (16 hex chars) in pure Pillow."""
+    gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    px = list(gray.getdata())
+    bits = 0
+    for y in range(8):
+        row_off = y * 9
+        for x in range(8):
+            bits = (bits << 1) | (1 if px[row_off + x] > px[row_off + x + 1] else 0)
+    return f"{bits:016x}"
+
+
+def hamming_distance(h1: str, h2: str) -> int:
+    if not h1 or not h2 or len(h1) != len(h2):
+        return 64
+    try:
+        return (int(h1, 16) ^ int(h2, 16)).bit_count()
+    except Exception:
+        return 64
+
+
+def is_mostly_black(img: Image.Image) -> bool:
+    thumb = img.convert("L").resize((32, 18), Image.Resampling.BILINEAR)
+    stat = ImageStat.Stat(thumb)
+    return stat.mean[0] < 3.5 and stat.stddev[0] < 3.5
+
+
+def _is_window_cloaked(hwnd: int) -> bool:
+    try:
+        DWMWA_CLOAKED = 14
+        cloaked = ctypes.c_int(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            ctypes.wintypes.HWND(hwnd),
+            ctypes.wintypes.DWORD(DWMWA_CLOAKED),
+            ctypes.byref(cloaked),
+            ctypes.sizeof(cloaked),
+        )
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
+def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """Return accurate visible window bounds (excluding invisible Win10/11 shadows)."""
+    ensure_dpi_awareness()
+    if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+        return None
+    try:
+        DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        rect = ctypes.wintypes.RECT()
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            ctypes.wintypes.HWND(hwnd),
+            ctypes.wintypes.DWORD(DWMWA_EXTENDED_FRAME_BOUNDS),
+            ctypes.byref(rect),
+            ctypes.sizeof(rect),
+        )
+        if hr == 0 and (rect.right - rect.left) > 50 and (rect.bottom - rect.top) > 50:
+            return (rect.left, rect.top, rect.right, rect.bottom)
+    except Exception:
+        pass
+    try:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if (right - left) > 50 and (bottom - top) > 50:
+            return (left, top, right, bottom)
+    except Exception:
+        pass
+    return None
+
+
+def _capture_via_printwindow(hwnd: int, width: int, height: int) -> Image.Image | None:
+    """Pure Win32 PrintWindow fallback (PW_RENDERFULLCONTENT=2)."""
+    hwnd_dc = None
+    mfc_dc = None
+    save_dc = None
+    save_bitmap = None
+    try:
+        hwnd_dc = win32gui.GetWindowDC(hwnd)
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        save_bitmap = win32ui.CreateBitmap()
+        save_bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(save_bitmap)
+        PW_RENDERFULLCONTENT = 2
+        res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), PW_RENDERFULLCONTENT)
+        if res != 1:
+            return None
+        bmpinfo = save_bitmap.GetInfo()
+        bmpstr = save_bitmap.GetBitmapBits(True)
+        img = Image.frombuffer(
+            "RGB",
+            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+            bmpstr,
+            "raw",
+            "BGRX",
+            0,
+            1,
+        )
+        return img
+    except Exception:
+        return None
+    finally:
+        try:
+            if save_bitmap:
+                win32gui.DeleteObject(save_bitmap.GetHandle())
+            if save_dc:
+                save_dc.DeleteDC()
+            if mfc_dc:
+                mfc_dc.DeleteDC()
+            if hwnd_dc:
+                win32gui.ReleaseDC(hwnd, hwnd_dc)
+        except Exception:
+            pass
+
+
+def apply_crop(img: Image.Image, crop: dict[str, Any] | None) -> Image.Image:
+    """Apply fractional margin crop {top, bottom, left, right} (0.0-0.45) — ideal for OBS UI stripping."""
+    if not crop or not isinstance(crop, dict):
+        return img
+    try:
+        t = max(0.0, min(0.45, float(crop.get("top") or 0.0)))
+        b = max(0.0, min(0.45, float(crop.get("bottom") or 0.0)))
+        l = max(0.0, min(0.45, float(crop.get("left") or 0.0)))
+        r = max(0.0, min(0.45, float(crop.get("right") or 0.0)))
+    except Exception:
+        return img
+    if t == 0 and b == 0 and l == 0 and r == 0:
+        return img
+    w, h = img.size
+    x0 = int(round(w * l))
+    y0 = int(round(h * t))
+    x1 = int(round(w * (1.0 - r)))
+    y1 = int(round(h * (1.0 - b)))
+    if x1 - x0 < 100 or y1 - y0 < 80:
+        return img
+    return img.crop((x0, y0, x1, y1))
+
+
+def capture_window_image(hwnd: int, crop: dict[str, Any] | None = None) -> Image.Image | None:
+    """Capture the given window safely using MSS clamped to virtual screen, with optional OBS crop."""
+    ensure_dpi_awareness()
+    rect = get_window_rect(hwnd)
+    if not rect:
+        return None
+    left, top, right, bottom = rect
+    if right - left < 120 or bottom - top < 120:
+        return None
+
+    with mss.mss() as sct:
+        virt = sct.monitors[0]
+        vl, vt = virt["left"], virt["top"]
+        vr, vb = vl + virt["width"], vt + virt["height"]
+
+        cl = max(left, vl)
+        ct = max(top, vt)
+        cr = min(right, vr)
+        cb = min(bottom, vb)
+        if cr - cl < 120 or cb - ct < 120:
+            return None
+
+        region = {"left": cl, "top": ct, "width": cr - cl, "height": cb - ct}
+        raw = sct.grab(region)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+
+    if is_mostly_black(img):
+        alt = _capture_via_printwindow(hwnd, right - left, bottom - top)
+        if alt and not is_mostly_black(alt):
+            img = alt
+    return apply_crop(img, crop)
+
+
+def capture_primary_screen() -> Image.Image | None:
+    ensure_dpi_awareness()
+    try:
+        with mss.mss() as sct:
+            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            raw = sct.grab(mon)
+            return Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+    except Exception:
+        return None
+
+
+def _get_exe_name(pid: int) -> str:
+    try:
+        return psutil.Process(pid).name()
+    except Exception:
+        return ""
+
+
+def get_foreground_window_info() -> dict[str, Any] | None:
+    ensure_dpi_awareness()
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return None
+        title = win32gui.GetWindowText(hwnd) or ""
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        exe = _get_exe_name(pid)
+        return {
+            "hwnd": hwnd,
+            "title": title,
+            "exe_name": exe,
+            "pid": pid,
+        }
+    except Exception:
+        return None
+
+
+def list_running_windows(include_shell: bool = False) -> list[dict[str, Any]]:
+    """List visible top-level windows with exe names so users can pick a game in 1 click."""
+    ensure_dpi_awareness()
+    fg_hwnd = 0
+    try:
+        fg_hwnd = win32gui.GetForegroundWindow()
+    except Exception:
+        pass
+
+    results: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    my_pid = os.getpid()
+
+    def _cb(hwnd: int, _extra: Any) -> bool:
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        if _is_window_cloaked(hwnd):
+            return True
+        title = (win32gui.GetWindowText(hwnd) or "").strip()
+        if not title:
+            return True
+        if not include_shell and title.lower() in IGNORED_TITLES:
+            return True
+        rect = get_window_rect(hwnd)
+        if not rect:
+            return True
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        if w < 180 or h < 120:
+            return True
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception:
+            return True
+        if pid == my_pid:
+            return True
+        exe = _get_exe_name(pid)
+        if not exe:
+            return True
+        if not include_shell and exe.lower() in IGNORED_EXES:
+            return True
+        key = (exe.lower(), title)
+        if key in seen_keys:
+            return True
+        seen_keys.add(key)
+        results.append(
+            {
+                "hwnd": hwnd,
+                "title": title,
+                "exe_name": exe,
+                "pid": pid,
+                "width": w,
+                "height": h,
+                "is_foreground": hwnd == fg_hwnd,
+            }
+        )
+        return True
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        pass
+
+    results.sort(key=lambda r: (not r["is_foreground"], r["exe_name"].lower(), r["title"].lower()))
+    return results
+
+
+def save_screenshot_image(
+    img: Image.Image,
+    game_id: int,
+    session_id: int | None,
+    is_highlight: bool,
+    settings: dict[str, Any],
+    dhash: str | None = None,
+) -> dict[str, Any]:
+    """Save screenshot to data/screenshots/{game_id}/{session_id}/ and return metadata."""
+    img_rgb = img.convert("RGB")
+    computed_hash = dhash or compute_dhash(img_rgb)
+
+    keep_lossless = bool(settings.get("keep_highlight_lossless", False))
+    max_width = int(settings.get("capture_max_width", 1280))
+    webp_quality = int(settings.get("capture_webp_quality", 78))
+
+    if is_highlight and keep_lossless:
+        ext = "png"
+    else:
+        ext = "webp"
+        target_max_w = max(1920, max_width) if is_highlight else max_width
+        if img_rgb.width > target_max_w:
+            ratio = target_max_w / float(img_rgb.width)
+            new_h = max(1, int(round(img_rgb.height * ratio)))
+            img_rgb = img_rgb.resize((target_max_w, new_h), Image.Resampling.LANCZOS)
+
+    sub_dir = Path(str(game_id)) / (str(session_id) if session_id is not None else "manual")
+    raw_custom = str(settings.get("custom_screenshots_dir") or "").strip().strip('"')
+    base_dir = Path(raw_custom) if raw_custom else SCREENSHOTS_DIR
+    try:
+        out_dir = base_dir / sub_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        base_dir = SCREENSHOTS_DIR
+        out_dir = base_dir / sub_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    prefix = "hl" if is_highlight else "auto"
+    ts_slug = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = f"{prefix}_{ts_slug}_{secrets.token_hex(2)}.{ext}"
+    full_path = out_dir / fname
+
+    if ext == "png":
+        img_rgb.save(full_path, format="PNG", optimize=True)
+    else:
+        q = 92 if is_highlight else max(50, min(95, webp_quality))
+        img_rgb.save(full_path, format="WEBP", quality=q, method=4)
+
+    # Store absolute path when saved in a custom storage folder so switching folders never breaks older shots
+    rel_path = str(full_path) if base_dir.resolve() != SCREENSHOTS_DIR.resolve() else (sub_dir / fname).as_posix()
+    return {
+        "file_path": rel_path,
+        "width": img_rgb.width,
+        "height": img_rgb.height,
+        "file_size": full_path.stat().st_size,
+        "dhash": computed_hash,
+    }
+
+
+def _load_badge_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for candidate in (
+        r"C:\Windows\Fonts\consolab.ttf",
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\arialbd.ttf",
+    ):
+        if Path(candidate).exists():
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def build_contact_sheets(
+    image_items: list[dict[str, Any]],
+    cell_size: tuple[int, int] = (640, 360),
+    jpeg_quality: int = 82,
+) -> list[tuple[bytes, list[dict[str, Any]]]]:
+    """Pack up to 4 sequential screenshots into each 2x2 contact sheet JPEG.
+
+    Each item in `image_items` must contain:
+      - path: Path to image file
+      - label: short ASCII/UTF-8 badge text (e.g. '#42 21:14:20')
+    Returns list of (jpeg_bytes, items_in_sheet).
+    """
+    if not image_items:
+        return []
+
+    cw, ch = cell_size
+    font = _load_badge_font(16)
+    sheets: list[tuple[bytes, list[dict[str, Any]]]] = []
+
+    for i in range(0, len(image_items), 4):
+        batch = image_items[i : i + 4]
+        canvas = Image.new("RGB", (cw * 2, ch * 2), (14, 18, 23))
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        positions = [(0, 0), (cw, 0), (0, ch), (cw, ch)]
+
+        used_items: list[dict[str, Any]] = []
+        for item, (ox, oy) in zip(batch, positions):
+            p = Path(item["path"])
+            if not p.exists():
+                continue
+            try:
+                with Image.open(p) as im:
+                    im_rgb = im.convert("RGB")
+                    im_rgb.thumbnail((cw, ch), Image.Resampling.LANCZOS)
+                    px = ox + (cw - im_rgb.width) // 2
+                    py = oy + (ch - im_rgb.height) // 2
+                    canvas.paste(im_rgb, (px, py))
+            except Exception:
+                continue
+
+            label = str(item.get("label") or "")
+            if label:
+                bbox = draw.textbbox((0, 0), label, font=font)
+                tw = bbox[2] - bbox[0]
+                th = bbox[3] - bbox[1]
+                pad_x, pad_y = 8, 4
+                draw.rounded_rectangle(
+                    [ox + 8, oy + 8, ox + 8 + tw + pad_x * 2, oy + 8 + th + pad_y * 2],
+                    radius=5,
+                    fill=(8, 12, 18, 200),
+                    outline=(122, 230, 88, 180),
+                    width=1,
+                )
+                draw.text((ox + 8 + pad_x, oy + 8 + pad_y - 1), label, font=font, fill=(242, 250, 245, 255))
+            used_items.append(item)
+
+        if not used_items:
+            continue
+
+        # Subtle grid divider lines
+        draw.line([(cw, 0), (cw, ch * 2)], fill=(40, 56, 48, 220), width=2)
+        draw.line([(0, ch), (cw * 2, ch)], fill=(40, 56, 48, 220), width=2)
+
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+        sheets.append((buf.getvalue(), used_items))
+
+    return sheets
+
+
+def image_to_jpeg_bytes(path: Path, max_width: int = 1280, quality: int = 85) -> bytes | None:
+    """Convert any stored screenshot to compact JPEG bytes for multimodal AI input."""
+    if not path.exists():
+        return None
+    try:
+        with Image.open(path) as im:
+            im_rgb = im.convert("RGB")
+            if im_rgb.width > max_width:
+                ratio = max_width / float(im_rgb.width)
+                im_rgb = im_rgb.resize((max_width, max(1, int(round(im_rgb.height * ratio)))), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im_rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return None
