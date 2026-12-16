@@ -802,6 +802,14 @@ def _resolve_retro_english_aliases_ai(
                 pass
     except Exception:
         pass
+    # Populate results for ALL requested items (including multi-disc siblings sharing the same cleaned title)
+    for it in norm_items:
+        pk = it["plat_key"]
+        raw_nm = it["name"]
+        t_clean = _clean_search_name(raw_nm)
+        ck = f"{pk}|{t_clean.lower()}"
+        if ck in cache and (pk, raw_nm) not in result:
+            result[(pk, raw_nm)] = cache[ck]
     return result
 
 
@@ -827,10 +835,12 @@ def _search_bangumi(
     no_de = re.sub(r"[的之]", "", query).strip()
     if no_de and no_de != query and len(no_de) >= 3:
         variants.append(no_de)
-    # Split long subtitled titles on space/hyphen/colon (e.g. "烙印战士 千年帝国之鹰篇-丧失花之章" -> "丧失花之章")
-    parts = [p.strip() for p in re.split(r"[\s\-—–:：]+", query) if len(p.strip()) >= 3]
-    if len(parts) >= 2 and parts[-1] not in variants:
-        variants.append(parts[-1])
+    # Split long CJK subtitled titles (e.g. "烙印战士 千年帝国之鹰篇-丧失花之章" -> "丧失花之章");
+    # NEVER split an English title into a single generic word like "Unite" or "Idea"!
+    if re.search(r"[\u4e00-\u9fff]", query):
+        parts = [p.strip() for p in re.split(r"[\s\-—–:：]+", query) if len(re.findall(r"[\u4e00-\u9fff]", p)) >= 3]
+        if len(parts) >= 2 and parts[-1] not in variants:
+            variants.append(parts[-1])
     for eq in (extra_queries or []):
         eqc = _clean_search_name(eq)
         if eqc and eqc not in variants and len(eqc) >= 3:
@@ -1155,17 +1165,26 @@ def download_and_save_cover(
 
     raw = b""
     last_err: Exception | None = None
+    cur_url = url
     with _build_client(timeout=16.0) as client:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
-                resp = client.get(url)
+                resp = client.get(cur_url)
                 if resp.status_code == 200 and resp.content:
+                    ct = (resp.headers.get("content-type") or "").lower()
+                    # Follow GitHub raw Git-symlink pointers used by libretro-thumbnails (e.g. Disc 1 -> base .png)
+                    if "text" in ct and len(resp.content) < 320:
+                        target_rel = resp.text.strip().splitlines()[0].strip()
+                        if target_rel.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and "://" not in target_rel:
+                            base_dir = cur_url.rsplit("/", 1)[0]
+                            cur_url = f"{base_dir}/{urllib.parse.quote(target_rel)}"
+                            continue
                     raw = resp.content
                     break
                 last_err = RuntimeError(f"下载封面失败 (HTTP {resp.status_code})")
             except Exception as exc:
                 last_err = exc
-            if attempt == 0:
+            if attempt < 2:
                 time.sleep(0.4)
     if not raw:
         raise last_err or RuntimeError("下载封面失败")
