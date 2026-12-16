@@ -3713,21 +3713,12 @@ function bindEvents() {
         },
         {
           key: "psn",
-          name: "PlayStation Network (PS4 / PS5 实时时长 + 奖杯/白金)",
+          name: "PlayStation Network (PS4 / PS5 精确时长 + 奖杯/白金)",
           ready: Boolean(st.psn?.configured),
           checked: Boolean(st.psn?.configured),
           badge: st.psn?.configured ? "✓ 已配置 npsso" : "需在下方填 npsso",
-          badgeCls: st.psn?.configured ? "badge-cyan" : "",
-          desc: "拉取 PS4/PS5 精确游玩时长、奖杯进度，已拿白金奖杯自动标记为「全成就」",
-        },
-        {
-          key: "xbox",
-          name: "Xbox / PC Game Pass (OpenXBL 成就与时长)",
-          ready: Boolean(st.xbox?.configured),
-          checked: Boolean(st.xbox?.configured),
-          badge: st.xbox?.configured ? "✓ 已配置" : "需在下方填 Key",
-          badgeCls: st.xbox?.configured ? "badge-cyan" : "",
-          desc: "通过 xbl.io 同步 Xbox 主机与 PC Game Pass 成就进度与游玩统计",
+          badgeCls: st.psn?.configured ? "badge-green" : "",
+          desc: "直连 Sony PlayStation 官方接口拉取 PS4/PS5 精确游玩时长、奖杯与白金（同款游戏 PS4+PS5 时长自动累加）",
         },
         {
           key: "exophase",
@@ -3739,6 +3730,21 @@ function bindEvents() {
           desc: "填 Exophase 公开用户名即可同步其聚合的 PSN/Xbox/Steam/Switch/Epic 记录",
         },
       ];
+      const xb = st.xbox || {};
+      const xbAuth = Boolean(xb.oauth_configured);
+      const xbReady = Boolean(xb.configured);
+      const xbBadge = xbAuth
+        ? `<span class="badge badge-green">✓ 微软官方已授权${xb.gamertag ? ` · ${esc(xb.gamertag)}` : ""}</span>`
+        : (xb.openxbl_configured
+          ? `<span class="badge badge-cyan">✓ OpenXBL 已配置（建议换下方官方直连更准）</span>`
+          : `<span class="badge badge-cyan">支持微软官方直连精确时长</span>`);
+
+      const ep = st.epic || {};
+      const epAuth = Boolean(ep.oauth_configured);
+      const epBadge = epAuth
+        ? `<span class="badge badge-green">✓ Epic 官方已授权${ep.display_name ? ` · ${esc(ep.display_name)}` : ""}</span>`
+        : `<span class="badge badge-cyan">支持 Epic 官方直连精确云端时长</span>`;
+
       const sw = st.switch || {};
       const nsAuth = Boolean(sw.oauth_configured);
       const nsLoc = sw.locale || "zh-HK";
@@ -3758,6 +3764,56 @@ function bindEvents() {
           </div>
         </label>
       `).join("") + `
+        <div class="steam-row sw-card-box" style="align-items:flex-start">
+          <input type="checkbox" class="ps-src-chk" id="psSrcXbox" value="xbox" ${xbReady ? "checked" : ""} ${xbReady ? "" : "disabled"} style="margin-top:4px" />
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>Xbox / PC Game Pass（微软官方直连 · 精确时长与成就）</strong>
+              ${xbBadge}
+            </div>
+            <div class="muted" style="margin-top:3px">
+              纯本机微软 OAuth 直连 Xbox Live TitleHub + UserStats，直接拉取精确到分钟的官方 <code>MinutesPlayed</code> 时长、全库（含非本机 XGP/主机）与成就，无需第三方 xbl.io Key。
+            </div>
+            <div class="row-inline" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-accent" id="btnXbOauthStart">${xbAuth ? "↻ 重新打开微软授权页" : "🔗 ① 打开微软 Xbox 官方授权页"}</button>
+              ${xbAuth ? `<button type="button" class="btn btn-sm btn-ghost" id="btnXbOauthUnlink">解除授权</button>` : ""}
+            </div>
+            <div id="xbOauthBox" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:${xbAuth ? "none" : "block"}">
+              <div class="muted" style="font-size:12px;margin-bottom:6px">
+                登录微软账号后浏览器会停在一个空白页（地址栏为 <code>https://login.live.com/oauth20_desktop.srf?code=...</code>），<strong>复制完整地址栏链接</strong>粘贴到下方：
+              </div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                <input type="text" id="xbOauthCodeInput" class="input input-sm" style="flex:1;min-width:240px" placeholder="粘贴 https://login.live.com/oauth20_desktop.srf?code=... 完整链接" />
+                <button type="button" class="btn btn-sm btn-accent" id="btnXbOauthComplete">✦ ② 完成本机授权</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="steam-row sw-card-box" style="align-items:flex-start">
+          <input type="checkbox" class="ps-src-chk" id="psSrcEpic" value="epic" ${epAuth ? "checked" : ""} ${epAuth ? "" : "disabled"} style="margin-top:4px" />
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>Epic Games（官方账号直连 · 精确云端时长与全库）</strong>
+              ${epBadge}
+            </div>
+            <div class="muted" style="margin-top:3px">
+              纯本机直连 Epic Library Service，拉取你 Epic 全库（含未安装游戏）与精确到秒的云端官方游玩时长，彻底解决 GOG Galaxy 对 Epic 时长同步不准的问题。
+            </div>
+            <div class="row-inline" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-accent" id="btnEpOauthStart">${epAuth ? "↻ 重新打开 Epic 授权页" : "🔗 ① 打开 Epic 官方授权页"}</button>
+              ${epAuth ? `<button type="button" class="btn btn-sm btn-ghost" id="btnEpOauthUnlink">解除授权</button>` : ""}
+            </div>
+            <div id="epOauthBox" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:${epAuth ? "none" : "block"}">
+              <div class="muted" style="font-size:12px;margin-bottom:6px">
+                登录 Epic 后页面会返回一段 JSON（含 <code>"authorizationCode"</code>），<strong>直接全选复制整段 JSON（或里面的 code）</strong>粘贴到下方：
+              </div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                <input type="text" id="epOauthCodeInput" class="input input-sm" style="flex:1;min-width:240px" placeholder='粘贴 {"authorizationCode":"..."} 或授权码' />
+                <button type="button" class="btn btn-sm btn-accent" id="btnEpOauthComplete">✦ ② 完成本机授权</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="steam-row sw-card-box" style="align-items:flex-start">
           <input type="checkbox" class="ps-src-chk" id="psSrcNintendo" value="nintendo" ${nsAuth ? "checked" : ""} ${nsAuth ? "" : "disabled"} style="margin-top:4px" title="${nsAuth ? "勾选以从任天堂账号同步 Switch / NS2 全库分钟级时长" : "完成下方本机授权后自动启用"}" />
           <div style="flex:1;min-width:0">
@@ -3867,6 +3923,94 @@ function bindEvents() {
           } catch (err) {
             toast(err.message, true);
           }
+        });
+      }
+      if ($("#btnXbOauthStart")) {
+        $("#btnXbOauthStart").addEventListener("click", async () => {
+          try {
+            const res = await api("/api/sync/xbox/auth-url", { method: "POST" });
+            if ($("#xbOauthBox")) $("#xbOauthBox").style.display = "block";
+            window.open(res.auth_url, "_blank", "noopener,noreferrer");
+            toast("已打开微软 Xbox 登录页：登录完成后复制空白页的完整地址栏链接粘贴回此处");
+            setTimeout(() => { if ($("#xbOauthCodeInput")) $("#xbOauthCodeInput").focus(); }, 150);
+          } catch (err) { toast(err.message, true); }
+        });
+      }
+      if ($("#btnXbOauthComplete")) {
+        $("#btnXbOauthComplete").addEventListener("click", async () => {
+          const code = ($("#xbOauthCodeInput")?.value || "").trim();
+          if (!code) return toast("请先粘贴登录完成后的完整地址栏链接", true);
+          const btn = $("#btnXbOauthComplete");
+          const oldTxt = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "授权验证中...";
+          try {
+            const res = await api("/api/sync/xbox/exchange", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ code_input: code }),
+            });
+            state.platformCatalog = null;
+            toast(res.message || "Xbox Live 账号本机授权成功！");
+            await openPlatformSyncModal();
+          } catch (err) { toast(err.message, true); }
+          finally { btn.disabled = false; btn.textContent = oldTxt; }
+        });
+      }
+      if ($("#btnXbOauthUnlink")) {
+        $("#btnXbOauthUnlink").addEventListener("click", async () => {
+          const ok = await showConfirm("确定清除本机保存的微软 Xbox Live 授权凭证吗？", { title: "解除 Xbox 授权", okText: "确认清除", danger: true });
+          if (!ok) return;
+          try {
+            await api("/api/sync/xbox/token", { method: "DELETE" });
+            state.platformCatalog = null;
+            toast("已清除本机 Xbox 授权凭证");
+            await openPlatformSyncModal();
+          } catch (err) { toast(err.message, true); }
+        });
+      }
+      if ($("#btnEpOauthStart")) {
+        $("#btnEpOauthStart").addEventListener("click", async () => {
+          try {
+            const res = await api("/api/sync/epic/auth-url", { method: "POST" });
+            if ($("#epOauthBox")) $("#epOauthBox").style.display = "block";
+            window.open(res.auth_url, "_blank", "noopener,noreferrer");
+            toast("已打开 Epic 登录页：登录完成后复制页面显示的 JSON 或 authorizationCode 粘贴回此处");
+            setTimeout(() => { if ($("#epOauthCodeInput")) $("#epOauthCodeInput").focus(); }, 150);
+          } catch (err) { toast(err.message, true); }
+        });
+      }
+      if ($("#btnEpOauthComplete")) {
+        $("#btnEpOauthComplete").addEventListener("click", async () => {
+          const code = ($("#epOauthCodeInput")?.value || "").trim();
+          if (!code) return toast("请先粘贴 Epic 页面显示的 JSON 或 authorizationCode", true);
+          const btn = $("#btnEpOauthComplete");
+          const oldTxt = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "授权验证中...";
+          try {
+            const res = await api("/api/sync/epic/exchange", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ code_input: code }),
+            });
+            state.platformCatalog = null;
+            toast(res.message || "Epic Games 账号本机授权成功！");
+            await openPlatformSyncModal();
+          } catch (err) { toast(err.message, true); }
+          finally { btn.disabled = false; btn.textContent = oldTxt; }
+        });
+      }
+      if ($("#btnEpOauthUnlink")) {
+        $("#btnEpOauthUnlink").addEventListener("click", async () => {
+          const ok = await showConfirm("确定清除本机保存的 Epic Games 授权凭证吗？", { title: "解除 Epic 授权", okText: "确认清除", danger: true });
+          if (!ok) return;
+          try {
+            await api("/api/sync/epic/token", { method: "DELETE" });
+            state.platformCatalog = null;
+            toast("已清除本机 Epic 授权凭证");
+            await openPlatformSyncModal();
+          } catch (err) { toast(err.message, true); }
         });
       }
     } catch (e) {

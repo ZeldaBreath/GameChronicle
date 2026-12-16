@@ -162,6 +162,10 @@ class NintendoExchangeReq(BaseModel):
     locale: str = "zh-HK"
 
 
+class SimpleCodeExchangeReq(BaseModel):
+    code_input: str
+
+
 class OnlineCoverReq(BaseModel):
     url: str
     as_manual: bool = True
@@ -514,6 +518,44 @@ def api_sync_nintendo_exchange(body: NintendoExchangeReq) -> dict[str, Any]:
 @app.delete("/api/sync/nintendo/token")
 def api_sync_nintendo_unlink() -> dict[str, Any]:
     db.update_settings({"sync_nintendo_session_token": "", "sync_nintendo_nickname": ""})
+    return {"ok": True}
+
+
+@app.post("/api/sync/xbox/auth-url")
+def api_sync_xbox_auth_url() -> dict[str, Any]:
+    return platform_sync.start_xbox_oauth()
+
+
+@app.post("/api/sync/xbox/exchange")
+def api_sync_xbox_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
+    try:
+        return platform_sync.complete_xbox_oauth(body.code_input)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/sync/xbox/token")
+def api_sync_xbox_unlink() -> dict[str, Any]:
+    db.update_settings({"sync_xbox_refresh_token": "", "sync_xbox_gamertag": ""})
+    return {"ok": True}
+
+
+@app.post("/api/sync/epic/auth-url")
+def api_sync_epic_auth_url() -> dict[str, Any]:
+    return platform_sync.start_epic_oauth()
+
+
+@app.post("/api/sync/epic/exchange")
+def api_sync_epic_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
+    try:
+        return platform_sync.complete_epic_oauth(body.code_input)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/sync/epic/token")
+def api_sync_epic_unlink() -> dict[str, Any]:
+    db.update_settings({"sync_epic_refresh_token": "", "sync_epic_account_id": "", "sync_epic_display_name": ""})
     return {"ok": True}
 
 

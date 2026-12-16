@@ -300,7 +300,16 @@ def get_sync_sources_status() -> dict[str, Any]:
             "configured": bool(str(settings.get("sync_psn_npsso") or "").strip()),
         },
         "xbox": {
-            "configured": bool(str(settings.get("sync_xbox_api_key") or "").strip()),
+            "configured": bool(str(settings.get("sync_xbox_refresh_token") or "").strip())
+            or bool(str(settings.get("sync_xbox_api_key") or "").strip()),
+            "oauth_configured": bool(str(settings.get("sync_xbox_refresh_token") or "").strip()),
+            "openxbl_configured": bool(str(settings.get("sync_xbox_api_key") or "").strip()),
+            "gamertag": str(settings.get("sync_xbox_gamertag") or "").strip(),
+        },
+        "epic": {
+            "configured": bool(str(settings.get("sync_epic_refresh_token") or "").strip()),
+            "oauth_configured": bool(str(settings.get("sync_epic_refresh_token") or "").strip()),
+            "display_name": str(settings.get("sync_epic_display_name") or "").strip(),
         },
         "exophase": {
             "configured": bool(str(settings.get("sync_exophase_username") or "").strip()),
@@ -699,12 +708,13 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
             if progress_cb:
                 progress_cb("正在通过 PSN npsso 换取访问令牌...")
             # Step 1: OAuth authorize redirect -> grab access code
+            psn_redir = "com.scee.psxandroid.scecompcall://redirect"
             auth_resp = client.get(
                 "https://ca.account.sony.com/api/authz/v3/oauth/authorize",
                 params={
                     "access_type": "offline",
                     "client_id": "09515159-7237-4370-9b40-3806e67c0891",
-                    "redirect_uri": "com.scee.psxandroid.redirect://redirect",
+                    "redirect_uri": psn_redir,
                     "response_type": "code",
                     "scope": "psn:mobile.v2.core psn:clientapp",
                 },
@@ -715,14 +725,20 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
             code = (qs.get("code") or [""])[0]
             if not code:
+                err_desc = (qs.get("error_description") or [""])[0]
+                if not err_desc and auth_resp.status_code >= 400:
+                    try:
+                        err_desc = str((auth_resp.json() or {}).get("error_description") or "")
+                    except Exception:
+                        pass
                 return [], {
                     "ok": False,
                     "source": "PlayStation",
-                    "message": "PSN npsso 已过期或无效，请在浏览器重新登录 PlayStation 后复制新的 npsso",
+                    "message": f"PSN npsso 认证失败：{err_desc or 'Cookie 已过期或无效，请在浏览器重新登录 PlayStation 后复制新的 npsso'}",
                 }
 
             # Step 2: Exchange code for access_token
-            basic = base64.b64encode(b"09515159-7237-4370-9b40-3806e67c0891:ucBHIAUuTtiD3BZu").decode("ascii")
+            basic = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
             tok_resp = client.post(
                 "https://ca.account.sony.com/api/authz/v3/oauth/token",
                 headers={
@@ -731,7 +747,7 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                 },
                 data={
                     "code": code,
-                    "redirect_uri": "com.scee.psxandroid.redirect://redirect",
+                    "redirect_uri": psn_redir,
                     "grant_type": "authorization_code",
                     "token_format": "jwt",
                 },
@@ -742,14 +758,14 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
             if not access_token:
                 return [], {"ok": False, "source": "PlayStation", "message": "未获得 PSN access_token"}
 
-            auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-CN,en-US;q=0.9"}
+            auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
 
-            # Step 3: Fetch PS4/PS5 game list with exact playDuration!
+            # Step 3: Fetch PS4/PS5 game list with exact playDuration (up to 3,000 titles)!
             if progress_cb:
                 progress_cb("正在拉取 PS4 / PS5 真实游玩时长...")
             titles_by_key: dict[str, dict[str, Any]] = {}
             offset = 0
-            for _ in range(5):  # up to 1000 titles
+            for _ in range(15):
                 gl_resp = client.get(
                     "https://m.np.playstation.com/api/gamelist/v2/users/me/titles",
                     params={"limit": 200, "offset": offset, "categories": "ps4_game,ps5_native_game"},
@@ -797,7 +813,7 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
             if progress_cb:
                 progress_cb("正在拉取 PlayStation 奖杯与白金进度...")
             t_off = 0
-            for _ in range(5):
+            for _ in range(15):
                 tr_resp = client.get(
                     "https://m.np.playstation.com/api/trophy/v1/users/me/trophyTitles",
                     params={"limit": 200, "offset": t_off},
@@ -1139,15 +1155,22 @@ def run_platform_sync(
             sources.append("steam_api")
         if settings.get("sync_psn_npsso"):
             sources.append("psn")
-        if settings.get("sync_xbox_api_key"):
+        if settings.get("sync_xbox_refresh_token") or settings.get("sync_xbox_api_key"):
             sources.append("xbox")
+        if settings.get("sync_epic_refresh_token"):
+            sources.append("epic")
         if settings.get("sync_exophase_username"):
             sources.append("exophase")
         if settings.get("sync_nintendo_session_token"):
             sources.append("nintendo")
 
     existing_games = db.list_games()
-    by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
+    # Strictly isolate Steam AppID index to Steam/generic Windows games so Steam NEVER overwrites Xbox/PS/Switch/Epic!
+    by_appid = {
+        str(g["steam_appid"]).strip(): g
+        for g in existing_games
+        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
+    }
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
     by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
     by_canon_all: dict[str, list[dict[str, Any]]] = {}
@@ -1182,8 +1205,20 @@ def run_platform_sync(
                     progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
                 )
             elif src_key == "xbox":
-                recs, rep = _collect_xbox(
-                    str(settings.get("sync_xbox_api_key") or ""),
+                if str(settings.get("sync_xbox_refresh_token") or "").strip():
+                    recs, rep = _collect_xbox_direct(
+                        str(settings.get("sync_xbox_refresh_token") or ""),
+                        progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                    )
+                else:
+                    recs, rep = _collect_xbox(
+                        str(settings.get("sync_xbox_api_key") or ""),
+                        progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                    )
+            elif src_key == "epic":
+                recs, rep = _collect_epic_direct(
+                    str(settings.get("sync_epic_refresh_token") or ""),
+                    str(settings.get("sync_epic_account_id") or ""),
                     progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
                 )
             elif src_key == "exophase":
@@ -1280,9 +1315,9 @@ def run_platform_sync(
             or (by_ext.get(ext) if ext else None)
             or (by_canon_plat.get((ck, pfam)) if ck else None)
         )
-        if not target and ck:
-            cands = by_canon_all.get(ck) or []
-            # Only fall back to cross-platform name match when there is a single unambiguous DB entry
+        if not target and ck and pfam in ("pc", "windows"):
+            # Only fall back to cross-name match within generic PC/Steam rows — NEVER overwrite Xbox/PS/Switch/Epic!
+            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
             if len(cands) == 1:
                 target = cands[0]
 
@@ -1297,6 +1332,8 @@ def run_platform_sync(
                     patch["playtime_source"] = rec["playtime_source"]
                     patch["playtime_synced_at"] = now_ts
                     playtime_updated += 1
+                if target.get("status") == "wishlist":
+                    patch["status"] = "playing"
             if rec.get("last_played") and rec["last_played"] > str(target.get("platform_last_played") or ""):
                 patch["platform_last_played"] = rec["last_played"]
 
@@ -1395,6 +1432,10 @@ def run_platform_sync(
 
     _rep(100, f"同步校准完成：校准 {games_calibrated} 款（时长 {playtime_updated} · 成就 {achievements_updated} · 年份/类型 {metadata_updated}）")
     imp_txt = f" · 新导入 {games_imported} 款" if games_imported else ""
+    failed_reps = [r for r in source_reports if not r.get("ok")]
+    warn_txt = ""
+    if failed_reps:
+        warn_txt = " ⚠️ " + "；".join(f"{r.get('source', '平台')}: {r.get('message', '失败')}" for r in failed_reps[:2])
     return {
         "ok": True,
         "games_calibrated": games_calibrated,
@@ -1403,7 +1444,7 @@ def run_platform_sync(
         "metadata_updated": metadata_updated,
         "games_imported": games_imported,
         "source_reports": source_reports,
-        "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated} / 元数据 {metadata_updated}{imp_txt}）",
+        "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated} / 元数据 {metadata_updated}{imp_txt}）{warn_txt}",
     }
 
 
@@ -1440,8 +1481,10 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
             sources.append("steam_api")
         if settings.get("sync_psn_npsso"):
             sources.append("psn")
-        if settings.get("sync_xbox_api_key"):
+        if settings.get("sync_xbox_refresh_token") or settings.get("sync_xbox_api_key"):
             sources.append("xbox")
+        if settings.get("sync_epic_refresh_token"):
+            sources.append("epic")
         if settings.get("sync_exophase_username"):
             sources.append("exophase")
         if settings.get("sync_nintendo_session_token"):
@@ -1449,7 +1492,11 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
 
     existing_games = db.list_games()
     installed_steam_ids = _get_installed_steam_appids()
-    by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
+    by_appid = {
+        str(g["steam_appid"]).strip(): g
+        for g in existing_games
+        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
+    }
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
     by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
     by_canon_all: dict[str, list[dict[str, Any]]] = {}
@@ -1476,7 +1523,15 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
             elif src_key == "psn":
                 recs, rep = _collect_psn(str(settings.get("sync_psn_npsso") or ""))
             elif src_key == "xbox":
-                recs, rep = _collect_xbox(str(settings.get("sync_xbox_api_key") or ""))
+                if str(settings.get("sync_xbox_refresh_token") or "").strip():
+                    recs, rep = _collect_xbox_direct(str(settings.get("sync_xbox_refresh_token") or ""))
+                else:
+                    recs, rep = _collect_xbox(str(settings.get("sync_xbox_api_key") or ""))
+            elif src_key == "epic":
+                recs, rep = _collect_epic_direct(
+                    str(settings.get("sync_epic_refresh_token") or ""),
+                    str(settings.get("sync_epic_account_id") or ""),
+                )
             elif src_key == "exophase":
                 recs, rep = _collect_exophase(str(settings.get("sync_exophase_username") or ""))
             elif src_key == "nintendo":
@@ -2067,6 +2122,524 @@ def _collect_nintendo_switch(
             }
     except Exception as exc:
         return [], {"ok": False, "source": "Nintendo 账号", "message": f"任天堂同步异常：{exc}"}
+
+
+# --- Xbox Live Pure-Local Official OAuth (Direct Microsoft TitleHub + UserStats MinutesPlayed) ---
+
+_XBOX_CLIENT_ID = "000000004C12AE6F"
+_XBOX_REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
+_XBOX_SCOPE = "Xboxlive.signin Xboxlive.offline_access"
+
+
+def start_xbox_oauth() -> dict[str, Any]:
+    """Generate official Microsoft Live OAuth link for Xbox Live / PC Game Pass (zero third-party middleman)."""
+    params = {
+        "client_id": _XBOX_CLIENT_ID,
+        "response_type": "code",
+        "approval_prompt": "auto",
+        "scope": _XBOX_SCOPE,
+        "redirect_uri": _XBOX_REDIRECT_URI,
+    }
+    url = "https://login.live.com/oauth20_authorize.srf?" + urllib.parse.urlencode(params)
+    return {"ok": True, "auth_url": url}
+
+
+def _xbox_xsts_auth(client: httpx.Client, ms_access_token: str) -> tuple[str, str, str, str]:
+    """Exchange Microsoft access_token -> XBL User Token -> XSTS Token, returning `(uhs, xsts_token, xuid, gamertag)`."""
+    r1 = client.post(
+        "https://user.auth.xboxlive.com/user/authenticate",
+        json={
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT",
+            "Properties": {
+                "AuthMethod": "RPS",
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": f"d={ms_access_token}",
+            },
+        },
+        headers={"x-xbl-contract-version": "1", "Accept": "application/json"},
+        timeout=14.0,
+    )
+    if r1.status_code != 200:
+        raise RuntimeError(f"Xbox Live 认证失败 (HTTP {r1.status_code})")
+    xbl_tok = str((r1.json() or {}).get("Token") or "").strip()
+    if not xbl_tok:
+        raise RuntimeError("未获取到 Xbox Live User Token")
+
+    r2 = client.post(
+        "https://xsts.auth.xboxlive.com/xsts/authorize",
+        json={
+            "RelyingParty": "http://xboxlive.com",
+            "TokenType": "JWT",
+            "Properties": {"UserTokens": [xbl_tok], "SandboxId": "RETAIL"},
+        },
+        headers={"x-xbl-contract-version": "1", "Accept": "application/json"},
+        timeout=14.0,
+    )
+    if r2.status_code != 200:
+        raise RuntimeError(f"Xbox XSTS 授权失败 (HTTP {r2.status_code})")
+    d2 = r2.json() or {}
+    xsts_tok = str(d2.get("Token") or "").strip()
+    xui_list = ((d2.get("DisplayClaims") or {}).get("xui") or [])
+    xui = xui_list[0] if xui_list and isinstance(xui_list[0], dict) else {}
+    uhs = str(xui.get("uhs") or "").strip()
+    xuid = str(xui.get("xid") or "").strip()
+    gtg = str(xui.get("gtg") or "").strip()
+    if not xsts_tok or not uhs or not xuid:
+        raise RuntimeError("未从 XSTS 返回中解析到有效 XUID / 令牌")
+    return uhs, xsts_tok, xuid, gtg
+
+
+def complete_xbox_oauth(code_input: str) -> dict[str, Any]:
+    """Exchange pasted Microsoft redirect URL (`https://login.live.com/oauth20_desktop.srf?code=...`) for local refresh_token."""
+    raw = (code_input or "").strip()
+    if not raw:
+        raise ValueError("请粘贴登录完成后浏览器地址栏的完整链接（包含 ?code=...）")
+    code = raw
+    if "code=" in raw:
+        parsed = urllib.parse.urlparse(raw)
+        qs = urllib.parse.parse_qs(parsed.query or parsed.fragment)
+        code = (qs.get("code") or [""])[0].strip()
+        if not code:
+            m = re.search(r"code=([^&#\s]+)", raw)
+            if m:
+                code = urllib.parse.unquote(m.group(1)).strip()
+    if not code:
+        raise ValueError("链接中未找到 code 参数，请确认复制了登录成功后的完整地址栏链接")
+
+    with _build_client(timeout=15.0) as client:
+        r = client.post(
+            "https://login.live.com/oauth20_token.srf",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": _XBOX_CLIENT_ID,
+                "code": code,
+                "redirect_uri": _XBOX_REDIRECT_URI,
+                "scope": _XBOX_SCOPE,
+            },
+            headers={"Accept": "application/json"},
+            timeout=14.0,
+        )
+        if r.status_code != 200:
+            err_msg = ""
+            try:
+                j = r.json() or {}
+                err_msg = j.get("error_description") or j.get("error") or ""
+            except Exception:
+                err_msg = r.text[:160]
+            raise RuntimeError(f"换取微软 Xbox 令牌失败 (HTTP {r.status_code})：{err_msg or '一次性 code 已失效，请重新打开授权页'}")
+        td = r.json() or {}
+        ms_acc = str(td.get("access_token") or "").strip()
+        ms_ref = str(td.get("refresh_token") or "").strip()
+        if not ms_acc or not ms_ref:
+            raise RuntimeError("微软未返回有效 refresh_token，请重试授权")
+
+        _, _, _, gtg = _xbox_xsts_auth(client, ms_acc)
+
+    db.update_settings({"sync_xbox_refresh_token": ms_ref, "sync_xbox_gamertag": gtg})
+    who = f"（{gtg}）" if gtg else ""
+    return {
+        "ok": True,
+        "gamertag": gtg,
+        "message": f"Xbox Live 账号{who}本地授权成功！凭证仅存本机 SQLite，现可直连拉取精确游戏时长与成就",
+    }
+
+
+def _collect_xbox_direct(
+    refresh_token: str,
+    progress_cb: Callable[[str], None] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch ALL Xbox / PC Game Pass titles + exact official Microsoft `MinutesPlayed` via TitleHub + UserStats batch."""
+    ref = (refresh_token or "").strip()
+    if not ref:
+        return [], {"ok": False, "source": "Xbox Live", "message": "未授权微软 Xbox 账号"}
+    try:
+        with _build_client(timeout=16.0) as client:
+            if progress_cb:
+                progress_cb("正在刷新微软 Xbox Live 访问令牌...")
+            tr = client.post(
+                "https://login.live.com/oauth20_token.srf",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": _XBOX_CLIENT_ID,
+                    "refresh_token": ref,
+                    "redirect_uri": _XBOX_REDIRECT_URI,
+                    "scope": _XBOX_SCOPE,
+                },
+                headers={"Accept": "application/json"},
+                timeout=14.0,
+            )
+            if tr.status_code != 200:
+                return [], {"ok": False, "source": "Xbox Live", "message": "Xbox 授权已过期，请重新点击「打开微软 Xbox 授权页」授权"}
+            td = tr.json() or {}
+            ms_acc = str(td.get("access_token") or "").strip()
+            new_ref = str(td.get("refresh_token") or "").strip()
+            if new_ref and new_ref != ref:
+                db.update_settings({"sync_xbox_refresh_token": new_ref})
+
+            uhs, xsts_tok, xuid, gtg = _xbox_xsts_auth(client, ms_acc)
+            if gtg:
+                db.update_settings({"sync_xbox_gamertag": gtg})
+
+            xbl_headers = {
+                "Authorization": f"XBL3.0 x={uhs};{xsts_tok}",
+                "x-xbl-contract-version": "2",
+                "Accept": "application/json",
+                "Accept-Language": "zh-CN,en-US;q=0.9",
+            }
+            if progress_cb:
+                progress_cb("正在从微软 TitleHub 拉取全部 Xbox / PC Game Pass 游戏...")
+            r_th = client.get(
+                f"https://titlehub.xboxlive.com/users/xuid({xuid})/titles/titlehistory/decoration/achievement,image,scid",
+                headers=xbl_headers,
+                timeout=16.0,
+            )
+            if r_th.status_code != 200:
+                return [], {"ok": False, "source": "Xbox Live", "message": f"TitleHub 返回 HTTP {r_th.status_code}"}
+            titles = (r_th.json() or {}).get("titles") or []
+
+            records_by_tid: dict[str, dict[str, Any]] = {}
+            for it in titles:
+                if not isinstance(it, dict):
+                    continue
+                ttype = str(it.get("type") or "").strip().lower()
+                if ttype and ttype not in ("game", ""):
+                    continue
+                nm = str(it.get("name") or "").strip()
+                tid = str(it.get("titleId") or "").strip()
+                if not nm or not tid:
+                    continue
+                ach = it.get("achievement") or {}
+                th = it.get("titleHistory") or {}
+                unlocked = int(ach.get("currentAchievements") or 0)
+                tot = int(ach.get("totalAchievements") or 0)
+                cur_gs = int(ach.get("currentGamerscore") or 0)
+                tot_gs = int(ach.get("totalGamerscore") or 0)
+                if tot == 0 and tot_gs > 0 and cur_gs >= tot_gs:
+                    tot = max(unlocked, 1)
+                records_by_tid[tid] = {
+                    "name": nm,
+                    "platform": "Xbox / XGP",
+                    "steam_appid": "",
+                    "external_id": f"xbox_{tid}",
+                    "playtime_seconds": 0,
+                    "playtime_source": "Xbox Live",
+                    "source_rank": 10,
+                    "last_played": _iso_utc_to_local(th.get("lastTimePlayed")),
+                    "achievements_unlocked": unlocked,
+                    "achievements_total": tot,
+                    "rare_achievements": 0,
+                    "release_year": None,
+                    "genres": [],
+                    "cover_url": str(it.get("displayImage") or "").strip(),
+                    "is_platinum": (tot >= 5 and unlocked >= tot) or (tot_gs >= 1000 and cur_gs >= tot_gs),
+                }
+
+            # Fetch exact official `MinutesPlayed` via Microsoft UserStats Batch API (chunks of 80 titles)!
+            all_tids = list(records_by_tid.keys())
+            pt_hits = 0
+            if all_tids:
+                if progress_cb:
+                    progress_cb(f"正在批量拉取 {len(all_tids)} 款 Xbox 游戏的精确游玩时长 (MinutesPlayed)...")
+                for off in range(0, len(all_tids), 80):
+                    chunk = all_tids[off : off + 80]
+                    try:
+                        r_st = client.post(
+                            "https://userstats.xboxlive.com/batch",
+                            headers={**xbl_headers, "Content-Type": "application/json"},
+                            json={
+                                "arrangebyfield": "xuid",
+                                "xuids": [xuid],
+                                "stats": [{"name": "MinutesPlayed", "titleid": tid} for tid in chunk],
+                            },
+                            timeout=14.0,
+                        )
+                        if r_st.status_code != 200:
+                            continue
+                        for grp in ((r_st.json() or {}).get("statlistscollection") or []):
+                            for st in (grp.get("stats") or []):
+                                if str(st.get("name") or "").lower() != "minutesplayed":
+                                    continue
+                                tid_s = str(st.get("titleid") or "").strip()
+                                val_s = str(st.get("value") or "").strip()
+                                if tid_s in records_by_tid and val_s.isdigit() and int(val_s) > 0:
+                                    records_by_tid[tid_s]["playtime_seconds"] = int(val_s) * 60
+                                    pt_hits += 1
+                    except Exception:
+                        continue
+
+            recs = list(records_by_tid.values())
+            return recs, {
+                "ok": True,
+                "source": "Xbox Live",
+                "records": len(recs),
+                "message": f"从微软 Xbox Live 直连拉取 {len(recs)} 款游戏（{pt_hits} 款含精确官方时长）",
+            }
+    except Exception as exc:
+        return [], {"ok": False, "source": "Xbox Live", "message": f"Xbox Live 同步异常：{exc}"}
+
+
+# --- Epic Games Pure-Local Official OAuth (Direct Library Service + Exact Cloud Playtime) ---
+
+_EPIC_CLIENT_ID = "34a02cf8f4414e29b15921876da36f9a"
+_EPIC_BASIC_AUTH = "MzRhMDJjZjhmNDQxNGUyOWIxNTkyMTg3NmRhMzZmOWE6ZGFhZmJjY2M3Mzc3NDUwMzlkZmZlNTNkOTRmYzc2Y2Y="
+
+
+def start_epic_oauth() -> dict[str, Any]:
+    """Generate official Epic Games login URL returning an `authorizationCode` JSON snippet (runs 100% locally)."""
+    redirect_inner = f"https://www.epicgames.com/id/api/redirect?clientId={_EPIC_CLIENT_ID}&responseType=code"
+    url = "https://www.epicgames.com/id/login?redirectUrl=" + urllib.parse.quote(redirect_inner, safe="")
+    return {"ok": True, "auth_url": url}
+
+
+def complete_epic_oauth(code_input: str) -> dict[str, Any]:
+    """Exchange Epic `authorizationCode` (or pasted JSON page) for local long-lived refresh_token."""
+    raw = (code_input or "").strip()
+    if not raw:
+        raise ValueError("请粘贴 Epic 授权页面显示的 authorizationCode（或直接粘贴整段 JSON）")
+    code = raw
+    if raw.startswith("{"):
+        try:
+            j = json.loads(raw)
+            code = str(j.get("authorizationCode") or j.get("code") or "").strip()
+        except Exception:
+            m = re.search(r'"authorizationCode"\s*:\s*"([^"]+)"', raw)
+            if m:
+                code = m.group(1).strip()
+    elif "authorizationCode" in raw:
+        m = re.search(r'authorizationCode["\s:=]+([A-Za-z0-9_-]{16,})', raw)
+        if m:
+            code = m.group(1).strip()
+    code = code.strip().strip('"').strip("'")
+    if not code or len(code) < 12:
+        raise ValueError("未能识别出有效的 Epic authorizationCode，请确认已登录并完整复制")
+
+    with _build_client(timeout=14.0) as client:
+        r = client.post(
+            "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token",
+            headers={
+                "Authorization": f"Basic {_EPIC_BASIC_AUTH}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+            data={"grant_type": "authorization_code", "code": code, "token_type": "eg1"},
+            timeout=14.0,
+        )
+        if r.status_code != 200:
+            err_msg = ""
+            try:
+                j = r.json() or {}
+                err_msg = j.get("errorMessage") or j.get("errorCode") or ""
+            except Exception:
+                err_msg = r.text[:160]
+            raise RuntimeError(f"换取 Epic 凭证失败 (HTTP {r.status_code})：{err_msg or '授权码已失效，请重新打开 Epic 授权页'}")
+        td = r.json() or {}
+        ref_tok = str(td.get("refresh_token") or "").strip()
+        acc_id = str(td.get("account_id") or "").strip()
+        disp = str(td.get("displayName") or "").strip()
+        if not ref_tok or not acc_id:
+            raise RuntimeError("Epic 未返回有效 refresh_token / account_id")
+
+    db.update_settings(
+        {
+            "sync_epic_refresh_token": ref_tok,
+            "sync_epic_account_id": acc_id,
+            "sync_epic_display_name": disp,
+        }
+    )
+    who = f"（{disp}）" if disp else ""
+    return {
+        "ok": True,
+        "display_name": disp,
+        "message": f"Epic Games 账号{who}本地授权成功！凭证仅存本机 SQLite，现可直连拉取全库与云端精确游玩时长",
+    }
+
+
+def _collect_epic_direct(
+    refresh_token: str,
+    account_id: str,
+    progress_cb: Callable[[str], None] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch ALL Epic Games library items + exact cloud playtime seconds via Epic Library Service."""
+    ref = (refresh_token or "").strip()
+    if not ref:
+        return [], {"ok": False, "source": "Epic Games", "message": "未授权 Epic Games 账号"}
+    try:
+        with _build_client(timeout=16.0) as client:
+            if progress_cb:
+                progress_cb("正在刷新 Epic Games 访问令牌...")
+            tr = client.post(
+                "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token",
+                headers={
+                    "Authorization": f"Basic {_EPIC_BASIC_AUTH}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                data={"grant_type": "refresh_token", "refresh_token": ref, "token_type": "eg1"},
+                timeout=14.0,
+            )
+            if tr.status_code != 200:
+                return [], {"ok": False, "source": "Epic Games", "message": "Epic 授权已过期，请重新点击「打开 Epic 官方授权页」授权"}
+            td = tr.json() or {}
+            acc_tok = str(td.get("access_token") or "").strip()
+            new_ref = str(td.get("refresh_token") or "").strip()
+            aid = str(td.get("account_id") or account_id or "").strip()
+            disp = str(td.get("displayName") or "").strip()
+            patch_s: dict[str, Any] = {}
+            if new_ref and new_ref != ref:
+                patch_s["sync_epic_refresh_token"] = new_ref
+            if aid and aid != account_id:
+                patch_s["sync_epic_account_id"] = aid
+            if disp:
+                patch_s["sync_epic_display_name"] = disp
+            if patch_s:
+                db.update_settings(patch_s)
+
+            hdrs = {"Authorization": f"Bearer {acc_tok}", "Accept": "application/json"}
+
+            # 1. Fetch exact cloud playtime seconds for ALL Epic artifacts!
+            playtime_by_art: dict[str, int] = {}
+            if progress_cb:
+                progress_cb("正在拉取 Epic Games 云端精确游玩时长...")
+            if aid:
+                rp = client.get(
+                    f"https://library-service.live.use1a.on.epicgames.com/library/api/public/playtime/account/{aid}/all",
+                    headers=hdrs,
+                    timeout=14.0,
+                )
+                if rp.status_code == 200:
+                    arr = rp.json()
+                    if isinstance(arr, list):
+                        for row in arr:
+                            if isinstance(row, dict):
+                                art = str(row.get("artifactId") or "").strip()
+                                tot_s = int(row.get("totalTime") or 0)
+                                if art and tot_s > 0:
+                                    playtime_by_art[art] = max(playtime_by_art.get(art, 0), tot_s)
+
+            # 2. Fetch ALL owned Epic library items (paginated)
+            if progress_cb:
+                progress_cb("正在拉取 Epic Games 完整云端游戏库...")
+            lib_items: list[dict[str, Any]] = []
+            cursor = ""
+            for _ in range(20):
+                params: dict[str, Any] = {"includeMetadata": "true"}
+                if cursor:
+                    params["cursor"] = cursor
+                rl = client.get(
+                    "https://library-service.live.use1a.on.epicgames.com/library/api/public/items",
+                    params=params,
+                    headers=hdrs,
+                    timeout=14.0,
+                )
+                if rl.status_code != 200:
+                    break
+                ld = rl.json() or {}
+                recs_page = ld.get("records") or []
+                for it in recs_page:
+                    if not isinstance(it, dict):
+                        continue
+                    ns = str(it.get("namespace") or "").strip()
+                    if not ns or ns.lower() == "ue":  # Skip Unreal Engine marketplace assets!
+                        continue
+                    lib_items.append(it)
+                cursor = str((ld.get("responseMetadata") or {}).get("nextCursor") or "").strip()
+                if not cursor or not recs_page:
+                    break
+
+            # 3. Resolve clean titles & covers via Epic Catalog Bulk API (skipping DLCs / editors)
+            by_ns: dict[str, list[dict[str, Any]]] = {}
+            for it in lib_items:
+                ns = str(it.get("namespace") or "").strip()
+                cid = str(it.get("catalogItemId") or "").strip()
+                if ns and cid:
+                    by_ns.setdefault(ns, []).append(it)
+
+            cat_meta: dict[tuple[str, str], dict[str, Any]] = {}
+            if progress_cb:
+                progress_cb(f"正在补全 {len(lib_items)} 款 Epic 游戏名称与封面...")
+            for ns, ns_items in by_ns.items():
+                cids = list(dict.fromkeys(str(x.get("catalogItemId") or "") for x in ns_items if x.get("catalogItemId")))
+                for off in range(0, len(cids), 40):
+                    chunk = cids[off : off + 40]
+                    try:
+                        rc = client.get(
+                            f"https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace/{urllib.parse.quote(ns)}/bulk/items",
+                            params=[("id", c) for c in chunk] + [("includeDLCDetails", "false"), ("country", "US"), ("locale", "zh-CN")],
+                            headers=hdrs,
+                            timeout=10.0,
+                        )
+                        if rc.status_code == 200 and isinstance(rc.json(), dict):
+                            for cid_k, meta_v in rc.json().items():
+                                if isinstance(meta_v, dict):
+                                    cat_meta[(ns, cid_k)] = meta_v
+                    except Exception:
+                        continue
+
+            records: list[dict[str, Any]] = []
+            seen_keys: set[str] = set()
+            pt_hits = 0
+            for it in lib_items:
+                ns = str(it.get("namespace") or "").strip()
+                cid = str(it.get("catalogItemId") or "").strip()
+                app_name = str(it.get("appName") or "").strip()
+                meta = cat_meta.get((ns, cid)) or {}
+                # Skip pure DLC / add-ons / soundtracks when catalog identifies them
+                if meta.get("mainGameItem"):
+                    continue
+                cats = {str(c.get("path") or "").lower() for c in (meta.get("categories") or []) if isinstance(c, dict)}
+                if cats and ("addons" in cats or "dlc" in cats or "engines" in cats) and "games" not in cats:
+                    continue
+                nm = str(meta.get("title") or it.get("sandboxName") or app_name or "").strip()
+                if not nm or nm.lower() in ("live", "default") or is_non_game_or_launcher(name=nm):
+                    continue
+                pt_sec = playtime_by_art.get(app_name, 0) or playtime_by_art.get(cid, 0)
+                if pt_sec > 0:
+                    pt_hits += 1
+                cov = ""
+                for ki in (meta.get("keyImages") or []):
+                    if isinstance(ki, dict) and ki.get("url"):
+                        if ki.get("type") in ("DieselGameBoxTall", "DieselGameBox", "OfferImageWide", "Thumbnail"):
+                            cov = str(ki["url"]).strip()
+                            if ki.get("type") == "DieselGameBoxTall":
+                                break
+                rel_yr = None
+                rd = str(meta.get("releaseDate") or meta.get("creationDate") or "")
+                ym = re.search(r"(19\d{2}|20\d{2})", rd)
+                if ym:
+                    rel_yr = int(ym.group(1))
+                dk = f"epic_{app_name or cid}".lower()
+                if dk in seen_keys:
+                    continue
+                seen_keys.add(dk)
+                records.append(
+                    {
+                        "name": nm,
+                        "platform": "Epic Games",
+                        "steam_appid": "",
+                        "external_id": f"epic_{app_name or cid}",
+                        "playtime_seconds": pt_sec,
+                        "playtime_source": "Epic Games",
+                        "source_rank": 10,
+                        "last_played": "",
+                        "achievements_unlocked": 0,
+                        "achievements_total": 0,
+                        "rare_achievements": 0,
+                        "release_year": rel_yr,
+                        "genres": [],
+                        "cover_url": cov,
+                        "is_platinum": False,
+                    }
+                )
+
+            return records, {
+                "ok": True,
+                "source": "Epic Games",
+                "records": len(records),
+                "message": f"从 Epic Games 直连拉取 {len(records)} 款游戏（{pt_hits} 款含精确云端时长）",
+            }
+    except Exception as exc:
+        return [], {"ok": False, "source": "Epic Games", "message": f"Epic Games 同步异常：{exc}"}
 
 
 # --- Nintendo Switch / NS2 Playtime Import (AI Screenshot OCR + NX-Activity-Log JSON / CSV) ---

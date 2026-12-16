@@ -1695,8 +1695,8 @@ def download_and_save_cover(
         patch["cover_source"] = "manual"
     else:
         patch["online_cover_path"] = fname
-    # Never stamp Steam AppID onto retro emulator games from fuzzy cover lookups
-    if steam_appid and not g.get("steam_appid") and g.get("platform") != "模拟器":
+    # Never stamp Steam AppID onto console / Xbox / PlayStation / Switch / Epic / GOG / emulator games!
+    if steam_appid and not g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", ""):
         patch["steam_appid"] = str(steam_appid)
 
     updated = db.update_game(game_id, patch)
