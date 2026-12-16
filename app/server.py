@@ -108,6 +108,8 @@ class ManualSessionCreate(BaseModel):
 
 
 class SessionUpdate(BaseModel):
+    started_at: str | None = None
+    ended_at: str | None = None
     user_note: str | None = None
     ai_title: str | None = None
     ai_summary: str | None = None
@@ -158,6 +160,7 @@ class SteamImportItem(BaseModel):
     platform: str = "Steam"
     name: str
     process_names: list[str] = Field(default_factory=list)
+    genres: list[str] = Field(default_factory=list)
     cover_source: str = ""
     capture_interval: int | None = None
 
@@ -174,6 +177,7 @@ class SourceCreateReq(BaseModel):
     recursive: bool = True
     enabled: bool = True
     include_videos: bool = True
+    time_mode: str = "auto"
     auto_scan: bool = True
 
 
@@ -185,6 +189,19 @@ class SourceUpdateReq(BaseModel):
     recursive: bool | None = None
     enabled: bool | None = None
     include_videos: bool | None = None
+    time_mode: str | None = None
+
+
+class DiscoverImportItem(BaseModel):
+    folder_path: str
+    label: str = ""
+    platform: str = "Windows"
+    include_videos: bool = True
+    time_mode: str = "auto"
+
+
+class DiscoverImportReq(BaseModel):
+    items: list[DiscoverImportItem]
 
 
 class ParseVideosReq(BaseModel):
@@ -521,6 +538,7 @@ def api_library_import(body: SteamImportReq) -> dict[str, Any]:
             {
                 "name": item.name,
                 "process_names": item.process_names,
+                "genres": item.genres,
                 "platform": item.platform or "Windows",
                 "status": "playing",
                 "capture_interval": item.capture_interval,
@@ -556,6 +574,74 @@ def api_list_sources() -> list[dict[str, Any]]:
     return db.list_screenshot_sources()
 
 
+@app.get("/api/sources/discover")
+def api_discover_sources() -> dict[str, Any]:
+    items = folder_import.discover_platform_screenshot_dirs()
+    return {"ok": True, "count": len(items), "items": items}
+
+
+@app.post("/api/sources/auto-import")
+def api_auto_import_sources(body: DiscoverImportReq) -> dict[str, Any]:
+    if not body.items:
+        raise HTTPException(status_code=400, detail="请至少选择一个截图目录")
+    existing = db.list_screenshot_sources()
+    by_path: dict[str, dict[str, Any]] = {}
+    for s in existing:
+        try:
+            by_path[str(Path(s["folder_path"]).resolve()).lower()] = s
+        except Exception:
+            by_path[(s.get("folder_path") or "").lower()] = s
+
+    results = []
+    added_count = 0
+    total_files = 0
+    total_videos = 0
+    total_sessions = 0
+    for item in body.items:
+        p = Path(item.folder_path.strip().strip('"'))
+        if not p.exists() or not p.is_dir():
+            continue
+        rkey = str(p.resolve()).lower()
+        src = by_path.get(rkey)
+        if not src:
+            src = db.create_screenshot_source(
+                label=item.label or p.name,
+                folder_path=str(p.resolve()),
+                game_id=None,
+                platform=item.platform or "Windows",
+                recursive=True,
+                enabled=True,
+                include_videos=item.include_videos,
+                time_mode=item.time_mode or "auto",
+            )
+            by_path[rkey] = src
+            added_count += 1
+        else:
+            db.update_screenshot_source(
+                src["id"],
+                {
+                    "enabled": True,
+                    "include_videos": item.include_videos,
+                    "time_mode": item.time_mode or "auto",
+                },
+            )
+        scan_res = folder_import.scan_screenshot_source(src["id"])
+        total_files += int(scan_res.get("indexed_files") or 0)
+        total_videos += int(scan_res.get("videos_parsed") or 0)
+        total_sessions += int(scan_res.get("sessions_created") or 0)
+        results.append(scan_res)
+
+    return {
+        "ok": True,
+        "sources_added": added_count,
+        "sources_scanned": len(results),
+        "total_indexed_files": total_files,
+        "total_videos_parsed": total_videos,
+        "total_sessions": total_sessions,
+        "results": results,
+    }
+
+
 @app.post("/api/sources/browse")
 def api_browse_folder() -> dict[str, Any]:
     path = folder_import.pick_folder_dialog()
@@ -575,6 +661,7 @@ def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
         recursive=body.recursive,
         enabled=body.enabled,
         include_videos=body.include_videos,
+        time_mode=body.time_mode,
     )
     scan_res = None
     if body.auto_scan:

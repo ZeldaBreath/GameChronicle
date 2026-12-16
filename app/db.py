@@ -7,7 +7,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.config import DB_PATH, DEFAULT_SETTINGS, EXPORTS_DIR, SCREENSHOTS_DIR
+from app.config import (
+    DB_PATH,
+    DEFAULT_SETTINGS,
+    EXPORTS_DIR,
+    SCREENSHOTS_DIR,
+    recommended_capture_interval,
+)
 
 _LOCK = threading.RLock()
 
@@ -170,6 +176,7 @@ def init_db() -> None:
             ("screenshots", "source_id", "INTEGER REFERENCES screenshot_sources(id) ON DELETE CASCADE"),
             ("screenshots", "external_path", "TEXT NOT NULL DEFAULT ''"),
             ("screenshot_sources", "include_videos", "INTEGER NOT NULL DEFAULT 1"),
+            ("screenshot_sources", "time_mode", "TEXT NOT NULL DEFAULT 'auto'"),
             ("sessions", "video_path", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
@@ -326,7 +333,11 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
     genres = [g.strip() for g in data.get("genres", []) if str(g).strip()]
     interval = data.get("capture_interval")
     if interval in ("", None, 0):
-        interval = None
+        interval = recommended_capture_interval(
+            name=str(data.get("name") or ""),
+            process_names=proc,
+            genres=genres,
+        )
     else:
         interval = max(3, int(interval))
     rel_year = data.get("release_year")
@@ -620,7 +631,33 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
         return get_session(session_id)
     values.append(session_id)
     with get_db() as conn:
+        old_row = None
+        if "started_at" in patch and patch["started_at"]:
+            old_row = conn.execute("SELECT started_at, duration_seconds FROM sessions WHERE id = ?", (session_id,)).fetchone()
         conn.execute(f"UPDATE sessions SET {', '.join(fields)} WHERE id = ?", values)
+        # Keep ended_at & screenshot timestamps aligned when user manually corrects a session's date/time
+        if old_row and "started_at" in patch and patch["started_at"] and old_row["started_at"] != patch["started_at"]:
+            try:
+                old_dt = datetime.strptime(str(old_row["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                new_dt = datetime.strptime(str(patch["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                delta = new_dt - old_dt
+                if "ended_at" not in patch:
+                    dur = int(patch.get("duration_seconds") or old_row["duration_seconds"] or 0)
+                    from datetime import timedelta
+                    new_end = (new_dt + timedelta(seconds=dur)).strftime("%Y-%m-%d %H:%M:%S")
+                    conn.execute("UPDATE sessions SET ended_at = ? WHERE id = ?", (new_end, session_id))
+                sh_rows = conn.execute("SELECT id, captured_at FROM screenshots WHERE session_id = ?", (session_id,)).fetchall()
+                for sr in sh_rows:
+                    try:
+                        sdt = datetime.strptime(str(sr["captured_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                        conn.execute(
+                            "UPDATE screenshots SET captured_at = ? WHERE id = ?",
+                            ((sdt + delta).strftime("%Y-%m-%d %H:%M:%S"), sr["id"]),
+                        )
+                    except Exception:
+                        pass
+            except Exception:
+                pass
         row = conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
     return _hydrate_session(row) if row else None
 
@@ -968,6 +1005,7 @@ def _hydrate_source(row: sqlite3.Row) -> dict[str, Any]:
     d["enabled"] = bool(d["enabled"])
     d["is_builtin"] = bool(d["is_builtin"])
     d["include_videos"] = bool(d.get("include_videos", 1))
+    d["time_mode"] = d.get("time_mode") or "auto"
     return d
 
 
@@ -1022,14 +1060,16 @@ def create_screenshot_source(
     recursive: bool = True,
     enabled: bool = True,
     include_videos: bool = True,
+    time_mode: str = "auto",
 ) -> dict[str, Any]:
     ts = now_iso()
+    tm = time_mode if time_mode in ("auto", "mtime", "exif") else "auto"
     with get_db() as conn:
         cur = conn.execute(
             """
             INSERT INTO screenshot_sources (
-                label, folder_path, game_id, platform, recursive, enabled, is_builtin, include_videos, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+                label, folder_path, game_id, platform, recursive, enabled, is_builtin, include_videos, time_mode, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
             (
                 label.strip() or Path(folder_path).name or "历史截图目录",
@@ -1039,6 +1079,7 @@ def create_screenshot_source(
                 1 if recursive else 0,
                 1 if enabled else 0,
                 1 if include_videos else 0,
+                tm,
                 ts,
             ),
         )
@@ -1048,7 +1089,7 @@ def create_screenshot_source(
 
 def update_screenshot_source(source_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
     fields, values = [], []
-    for k in ("label", "folder_path", "game_id", "platform", "last_scanned_at", "file_count"):
+    for k in ("label", "folder_path", "game_id", "platform", "last_scanned_at", "file_count", "time_mode"):
         if k in patch:
             fields.append(f"{k} = ?")
             values.append(patch[k])

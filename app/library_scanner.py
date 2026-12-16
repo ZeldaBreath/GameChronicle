@@ -422,12 +422,74 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
     return out
 
 
+def _scan_riot_and_wegame() -> list[dict[str, Any]]:
+    """Detect League of Legends (WeGame / Riot) & VALORANT with smart in-game process rules."""
+    out: list[dict[str, Any]] = []
+    drives = [f"{c}:" for c in string.ascii_uppercase if Path(f"{c}:\\").exists()]
+
+    lol_dirs: list[tuple[Path, str]] = []
+    val_dirs: list[tuple[Path, str]] = []
+    for d in drives:
+        for rel, plat in [
+            ("WeGameApps\\英雄联盟", "WeGame"),
+            ("腾讯游戏\\英雄联盟", "WeGame"),
+            ("Program Files\\WeGameApps\\英雄联盟", "WeGame"),
+            ("Riot Games\\League of Legends", "Windows"),
+        ]:
+            p = Path(f"{d}\\{rel}")
+            if p.exists() and p.is_dir():
+                lol_dirs.append((p, plat))
+        for rel, plat in [
+            ("WeGameApps\\无畏契约", "WeGame"),
+            ("Riot Games\\VALORANT", "Windows"),
+        ]:
+            p = Path(f"{d}\\{rel}")
+            if p.exists() and p.is_dir():
+                val_dirs.append((p, plat))
+
+    if lol_dirs:
+        p, plat = lol_dirs[0]
+        out.append(
+            {
+                "platform": plat,
+                "external_id": "esports:league_of_legends",
+                "steam_appid": "",
+                "name": "英雄联盟 (League of Legends)",
+                "install_dir": str(p),
+                # Match actual in-game executable (avoids recording AFK lobby in LeagueClientUx.exe)
+                "process_names": ["league of legends.exe"],
+                "cover_source": _find_local_art(p),
+                "genres": ["MOBA / 电竞"],
+                "capture_interval": 10,
+                "last_played": 0,
+            }
+        )
+
+    if val_dirs:
+        p, plat = val_dirs[0]
+        out.append(
+            {
+                "platform": plat,
+                "external_id": "esports:valorant",
+                "steam_appid": "",
+                "name": "无畏契约 (VALORANT)",
+                "install_dir": str(p),
+                "process_names": ["valorant-win64-shipping.exe"],
+                "cover_source": _find_local_art(p),
+                "genres": ["刷宝射击", "MOBA / 电竞"],
+                "capture_interval": 10,
+                "last_played": 0,
+            }
+        )
+    return out
+
+
 def scan_all_pc_libraries(
     existing_steam_ids: set[str] | None = None,
     existing_ext_ids: set[str] | None = None,
     existing_names: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Scan Steam, Epic, GOG, Xbox/XGP, Ubisoft, EA, Battle.net & other installed PC games."""
+    """Scan Steam, Epic, GOG, Xbox/XGP, Ubisoft, EA, Battle.net, Riot/WeGame & other installed PC games."""
     ex_steam = existing_steam_ids or set()
     ex_ext = existing_ext_ids or set()
     ex_names = {n.lower() for n in (existing_names or set())}
@@ -458,6 +520,7 @@ def scan_all_pc_libraries(
         ("GOG", _scan_gog),
         ("Xbox / XGP", _scan_xbox_xgp),
         ("Ubisoft", _scan_ubisoft),
+        ("Riot / WeGame", _scan_riot_and_wegame),
         ("其他 PC 启动器", _scan_ea_and_publishers),
     ]
     seen_lower_names = {g["name"].lower() for g in all_items}

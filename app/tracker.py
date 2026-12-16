@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 import psutil
 
-from app import capture, db
+from app import capture, config, db
 from app.config import SCREENSHOTS_DIR
 
 WM_HOTKEY = 0x0312
@@ -208,9 +208,17 @@ class GameTracker:
                     "capture_interval": self._active_game["capture_interval"],
                     "auto_capture": self._active_game["auto_capture"],
                 }
-                effective_interval = int(
-                    self._active_game.get("capture_interval")
-                    or settings.get("default_capture_interval", 20)
+                effective_interval = max(
+                    3,
+                    int(
+                        self._active_game.get("capture_interval")
+                        or config.recommended_capture_interval(
+                            name=self._active_game.get("name", ""),
+                            process_names=self._active_game.get("process_names"),
+                            genres=self._active_game.get("genres"),
+                        )
+                        or settings.get("default_capture_interval", 20)
+                    ),
                 )
                 elapsed = max(0, int(time.monotonic() - self._session_start_mono))
             return {
@@ -257,7 +265,18 @@ class GameTracker:
         self._last_flush_mono = now_m
         # Trigger first capture ~5s after launch to avoid initial black splash screen
         settings = db.get_all_settings()
-        eff_iv = max(3, int(game.get("capture_interval") or settings.get("default_capture_interval", 20)))
+        eff_iv = max(
+            3,
+            int(
+                game.get("capture_interval")
+                or config.recommended_capture_interval(
+                    name=game.get("name", ""),
+                    process_names=game.get("process_names"),
+                    genres=game.get("genres"),
+                )
+                or settings.get("default_capture_interval", 20)
+            ),
+        )
         self._last_capture_mono = now_m - max(0.0, float(eff_iv) - 5.0)
         self._last_dhash = ""
         self._missing_since_mono = None
@@ -485,7 +504,18 @@ class GameTracker:
                 # For OBS / capture cards, `capture_in_background=True` keeps capturing even while user Alt-Tabs to chat/guides!
                 auto_ok = bool(settings.get("auto_capture_enabled", True)) and bool(fresh.get("auto_capture", True))
                 bg_ok = bool(fresh.get("capture_in_background", False)) or self._manual_session
-                interval = max(3, int(fresh.get("capture_interval") or settings.get("default_capture_interval", 20)))
+                interval = max(
+                    3,
+                    int(
+                        fresh.get("capture_interval")
+                        or config.recommended_capture_interval(
+                            name=fresh.get("name", ""),
+                            process_names=fresh.get("process_names"),
+                            genres=fresh.get("genres"),
+                        )
+                        or settings.get("default_capture_interval", 20)
+                    ),
+                )
                 idle_limit = int(settings.get("idle_pause_seconds", 300))
 
                 should_capture = (

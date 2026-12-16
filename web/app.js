@@ -26,6 +26,8 @@ const state = {
   shotMap: {},
   sessionShotsMap: {},
   sessionNoteMap: {},
+  sessionStartedMap: {},
+  discoverSources: [],
   steamScanItems: [],
   libFilterPlatform: "",
   sources: [],
@@ -458,6 +460,7 @@ function renderDashboardSessions() {
     if (s.ai_status === "done") g.ai_done_count += 1;
     state.sessionShotsMap[s.id] = shs;
     state.sessionNoteMap[s.id] = s.user_note || "";
+    state.sessionStartedMap[s.id] = s.started_at || "";
     if (g.preview_shots.length < 14) {
       for (const sh of shs) {
         if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id });
@@ -610,6 +613,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     const shots = s.screenshots || [];
     state.sessionShotsMap[s.id] = shots;
     state.sessionNoteMap[s.id] = s.user_note || "";
+    state.sessionStartedMap[s.id] = s.started_at || "";
     const previewLimit = 14;
     const thumbs = shots.slice(0, previewLimit).map((sh) => renderShotThumbHtml(sh, s.id)).join("")
       + (shots.length > previewLimit
@@ -646,7 +650,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
             ${s.video_path ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id})">▶ 播放视频</button>` : ""}
             <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
             ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
-            <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})">笔记</button>
+            <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})" title="修改游玩时间或添加个人笔记">时间/笔记</button>
             <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删除</button>
           </div>
         </div>
@@ -680,6 +684,8 @@ window.summarizeSession = async (sid, btn) => {
 window.editSessionNoteById = (sid) => {
   $("#noteSessionId").value = String(sid);
   $("#noteTextarea").value = state.sessionNoteMap[sid] || "";
+  const rawStart = state.sessionStartedMap[sid] || "";
+  $("#noteStartedAt").value = rawStart ? rawStart.replace(" ", "T").slice(0, 16) : "";
   openModal("noteModal");
   setTimeout(() => $("#noteTextarea").focus(), 40);
 };
@@ -688,15 +694,22 @@ async function saveSessionNoteModal() {
   const sid = Number($("#noteSessionId").value);
   if (!sid) return;
   const note = $("#noteTextarea").value.trim();
+  const dtVal = ($("#noteStartedAt").value || "").trim();
+  const payload = { user_note: note };
+  if (dtVal) {
+    const norm = dtVal.replace("T", " ");
+    payload.started_at = norm.length === 16 ? `${norm}:00` : norm;
+  }
   try {
     await api(`/api/sessions/${sid}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_note: note }),
+      body: JSON.stringify(payload),
     });
     state.sessionNoteMap[sid] = note;
+    if (payload.started_at) state.sessionStartedMap[sid] = payload.started_at;
     closeModal("noteModal");
-    toast("笔记已保存");
+    toast("历程时间与笔记已保存");
     if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
     else loadDashboard();
   } catch (e) { toast(e.message, true); }
@@ -1407,6 +1420,46 @@ window.openMergeModal = async (preselectSourceId = null) => {
   } catch (e) { toast(e.message, true); }
 };
 
+window.openDiscoverSourcesModal = async () => {
+  openModal("discoverSourcesModal");
+  $("#discoverSourcesStatus").textContent = "正在扫描本机 Steam / GOG Galaxy / PC Xbox (Game Bar) / Ubisoft / Switch 截图目录...";
+  $("#discoverSourcesList").innerHTML = "";
+  try {
+    const res = await api("/api/sources/discover");
+    state.discoverSources = res.items || [];
+    if (!state.discoverSources.length) {
+      $("#discoverSourcesStatus").textContent = "未在默认路径发现非空平台截图目录，你仍可点击「+ 添加目录」手动指定任意文件夹。";
+      $("#discoverSourcesList").innerHTML = `<div class="empty-state">暂未检测到包含截图的平台默认目录</div>`;
+      return;
+    }
+    const newCnt = state.discoverSources.filter((x) => !x.already_added).length;
+    $("#discoverSourcesStatus").textContent = `共发现 ${state.discoverSources.length} 个本机平台截图目录（其中 ${newCnt} 个尚未导入），勾选后可一键零拷贝索引并自动归类游戏：`;
+    $("#discoverSourcesList").innerHTML = state.discoverSources.map((d, idx) => {
+      const checked = !d.already_added ? "checked" : "";
+      const mediaTxt = d.video_count > 0
+        ? `${d.image_count} 张截图 + ${d.video_count} 段录像`
+        : `${d.image_count} 张截图`;
+      return `
+        <label class="steam-row" style="align-items:flex-start;cursor:pointer">
+          <input type="checkbox" class="disc-chk" data-idx="${idx}" ${checked} style="margin-top:4px" />
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>${esc(d.label)}</strong>
+              <span class="badge badge-cyan">${esc(d.platform)}</span>
+              <span class="badge badge-green">${esc(mediaTxt)}</span>
+              ${d.already_added ? `<span class="badge badge-gold">已导入（勾选将重新扫描）</span>` : ""}
+            </div>
+            <div class="muted" style="margin-top:3px;word-break:break-all">${esc(d.folder_path)}</div>
+            <div class="muted" style="margin-top:2px;color:#b2ccb9">${esc(d.description || "")}</div>
+          </div>
+        </label>
+      `;
+    }).join("");
+  } catch (e) {
+    $("#discoverSourcesStatus").textContent = "扫描失败：" + e.message;
+  }
+};
+
 window.openRebindSourceModal = async (sourceId) => {
   const src = (state.sources || []).find((s) => s.id === sourceId);
   if (!src) return;
@@ -1418,6 +1471,7 @@ window.openRebindSourceModal = async (sourceId) => {
     $("#rebindSrcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
       games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
     $("#rebindSrcGameId").value = src.game_id ? String(src.game_id) : "";
+    $("#rebindSrcTimeMode").value = src.time_mode || "auto";
     openModal("rebindSourceModal");
   } catch (e) { toast(e.message, true); }
 };
@@ -1427,6 +1481,7 @@ window.openAddSourceForGame = async (preselectGameId = null) => {
   $("#srcLabel").value = "";
   $("#srcRecursive").checked = true;
   $("#srcIncludeVideos").checked = true;
+  $("#srcTimeMode").value = "auto";
   try {
     const games = await api("/api/games");
     state.games = games;
@@ -1605,6 +1660,44 @@ function bindEvents() {
     state.dashGroupMode = b.dataset.mode;
     renderDashboardSessions();
   }));
+  $("#btnDashDiscoverSources").addEventListener("click", openDiscoverSourcesModal);
+  $("#btnDiscoverSources").addEventListener("click", openDiscoverSourcesModal);
+  $("#btnDiscoverSelectAll").addEventListener("click", () => {
+    $$(".disc-chk").forEach((c) => {
+      const item = state.discoverSources[Number(c.dataset.idx)];
+      if (item && !item.already_added) c.checked = true;
+    });
+  });
+  $("#btnDiscoverDoImport").addEventListener("click", async () => {
+    const items = $$(".disc-chk:checked").map((c) => state.discoverSources[Number(c.dataset.idx)]).filter(Boolean);
+    if (!items.length) return toast("请至少勾选一个平台截图目录", true);
+    const btn = $("#btnDiscoverDoImport");
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "正在索引截图与解析游戏名...";
+    try {
+      const res = await api("/api/sources/auto-import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: items.map((d) => ({
+            folder_path: d.folder_path,
+            label: d.label,
+            platform: d.platform,
+            include_videos: Boolean(d.include_videos),
+            time_mode: d.time_mode || "auto",
+          })),
+        }),
+      });
+      closeModal("discoverSourcesModal");
+      const vTxt = res.total_videos_parsed ? `（含 ${res.total_videos_parsed} 段录像）` : "";
+      toast(`自动导入完成！已扫描 ${res.sources_scanned} 个目录，索引 ${res.total_indexed_files} 帧画面${vTxt}，聚类 ${res.total_sessions} 次历程`);
+      if (state.activeView === "recap") await loadRecap();
+      else if (state.activeView === "games") await loadGames();
+      else await loadDashboard();
+    } catch (e) { toast(e.message, true); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  });
   $("#btnDashAddSource").addEventListener("click", () => openAddSourceForGame(null));
   $("#btnOpenMergeGames").addEventListener("click", () => openMergeModal(null));
   $("#btnDoMergeGames").addEventListener("click", async () => {
@@ -1642,7 +1735,10 @@ function bindEvents() {
       await api(`/api/sources/${sid}?rescan=true`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ game_id: gid }),
+        body: JSON.stringify({
+          game_id: gid,
+          time_mode: $("#rebindSrcTimeMode").value || "auto",
+        }),
       });
       closeModal("rebindSourceModal");
       toast("目录归属游戏已更新并重新归类完成！");
@@ -1859,6 +1955,7 @@ function bindEvents() {
           platform: $("#srcPlatform").value || "Windows",
           recursive: $("#srcRecursive").checked,
           include_videos: $("#srcIncludeVideos").checked,
+          time_mode: $("#srcTimeMode").value || "auto",
           enabled: true,
           auto_scan: true,
         }),

@@ -57,14 +57,119 @@ GENRE_PRESETS = [
     "角色扮演",
     "动作冒险",
     "开放世界",
+    "MOBA / 电竞",
     "模拟经营",
     "策略战棋",
     "复古掌机",
     "竞速体育",
     "刷宝射击",
+    "格斗竞技",
     "肉鸽卡牌",
     "独立解谜",
 ]
+
+ESPORTS_DEFAULT_INTERVAL = 10  # seconds for fast-paced esports / MOBA / competitive games
+
+ESPORTS_NAME_KEYWORDS = (
+    "league of legends",
+    "英雄联盟",
+    "valorant",
+    "无畏契约",
+    "counter-strike",
+    "cs2",
+    "cs:go",
+    "csgo",
+    "dota 2",
+    "dota2",
+    "apex legends",
+    "overwatch",
+    "守望先锋",
+    "pubg",
+    "绝地求生",
+    "naraka",
+    "永劫无间",
+    "rainbow six",
+    "彩虹六号",
+    "street fighter",
+    "街头霸王",
+    "tekken",
+    "铁拳",
+    "king of fighters",
+    "拳皇",
+    "guilty gear",
+    "罪恶装备",
+    "rocket league",
+    "火箭联盟",
+    "fortnite",
+    "堡垒之夜",
+    "marvel rivals",
+    "漫威争锋",
+    "deadlock",
+    "starcraft",
+    "星际争霸",
+    "teamfight tactics",
+    "云顶之弈",
+    "call of duty",
+    "使命召唤",
+    "delta force",
+    "三角洲行动",
+)
+
+ESPORTS_EXACT_NAMES = {"lol", "cs2", "csgo", "dota", "dota2", "pubg", "ow", "ow2", "tft"}
+
+ESPORTS_PROCESS_NAMES = {
+    "league of legends.exe",
+    "leagueclientux.exe",
+    "valorant-win64-shipping.exe",
+    "cs2.exe",
+    "csgo.exe",
+    "dota2.exe",
+    "r5apex.exe",
+    "r5apex_dx12.exe",
+    "overwatch.exe",
+    "tslgame.exe",
+    "tslgame_zk.exe",
+    "narakabladepoint.exe",
+    "rainbowsix.exe",
+    "rainbowsix_vulkan.exe",
+    "streetfighter6.exe",
+    "polaris-win64-shipping.exe",
+    "rocketleague.exe",
+    "fortniteclient-win64-shipping.exe",
+}
+
+ESPORTS_GENRES = {"moba / 电竞", "moba", "电竞", "竞技", "格斗竞技", "格斗"}
+
+
+def is_esports_game(
+    name: str = "",
+    process_names: list[str] | None = None,
+    genres: list[str] | None = None,
+) -> bool:
+    """Detect fast-paced esports / MOBA / competitive games that benefit from 10s capture."""
+    nl = (name or "").strip().lower()
+    if nl in ESPORTS_EXACT_NAMES:
+        return True
+    if any(kw in nl for kw in ESPORTS_NAME_KEYWORDS):
+        return True
+    for p in (process_names or []):
+        if str(p).strip().lower() in ESPORTS_PROCESS_NAMES:
+            return True
+    for g in (genres or []):
+        if str(g).strip().lower() in ESPORTS_GENRES:
+            return True
+    return False
+
+
+def recommended_capture_interval(
+    name: str = "",
+    process_names: list[str] | None = None,
+    genres: list[str] | None = None,
+) -> int | None:
+    """Return 10s for esports games, or None to inherit the global default (20s)."""
+    if is_esports_game(name=name, process_names=process_names, genres=genres):
+        return ESPORTS_DEFAULT_INTERVAL
+    return None
 
 PLATFORM_PRESETS = [
     "Steam",

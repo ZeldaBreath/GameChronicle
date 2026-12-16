@@ -100,8 +100,9 @@
                   <span>按时间平铺</span>
                 </button>
               </div>
+              <button class="btn btn-sm btn-accent" id="btnDashDiscoverSources">自动扫描平台截图</button>
               <button class="btn btn-sm btn-outline" id="btnDashParseVideo">扫描/解析录像</button>
-              <button class="btn btn-sm btn-outline" id="btnDashAddSource">+ 截图/录像目录</button>
+              <button class="btn btn-sm btn-outline" id="btnDashAddSource">+ 手动添加目录</button>
               <button class="btn btn-sm btn-ghost" id="btnRefreshDash">刷新</button>
             </div>
           </div>
@@ -201,7 +202,10 @@
               <h3>📁 截图目录来源（可随时增删与自由勾选参与回顾）</h3>
               <span class="muted">默认包含 GameChronicle 自动截屏目录，也可添加任意历史截图文件夹（Switch / NVIDIA / Steam / OBS）直接生成游戏回顾</span>
             </div>
-            <button class="btn btn-sm btn-accent" id="btnOpenAddSource">+ 添加历史截图目录</button>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-outline" id="btnDiscoverSources">自动扫描本机平台截图 (Steam/GOG/Xbox)</button>
+              <button class="btn btn-sm btn-accent" id="btnOpenAddSource">+ 添加历史截图目录</button>
+            </div>
           </div>
           <div class="sources-list" id="recapSourcesList"></div>
         </div>
@@ -598,7 +602,7 @@
           </div>
           <div class="span-2 interval-box">
             <div class="row-inline">
-              <label class="field-label" style="margin:0">专属截屏频率（秒，留空使用全局默认 20s）</label>
+              <label class="field-label" style="margin:0">专属截屏频率（秒，留空全局默认 20s；LOL / CS2 / Apex 等电竞游戏默认自动 10s）</label>
               <div class="spacer"></div>
               <label class="checkbox-label"><input type="checkbox" id="gmAutoCap" checked /> 允许自动截屏</label>
             </div>
@@ -606,7 +610,7 @@
               <input type="number" id="gmInterval" class="input input-sm" style="width:120px" min="3" max="600"
                 placeholder="默认(20s)" />
               <button type="button" class="chip-btn" data-iv="">全局默认</button>
-              <button type="button" class="chip-btn" data-iv="10">10s 密集</button>
+              <button type="button" class="chip-btn" data-iv="10">10s 电竞/密集</button>
               <button type="button" class="chip-btn" data-iv="20">20s 标准</button>
               <button type="button" class="chip-btn" data-iv="45">45s 轻松</button>
               <button type="button" class="chip-btn" data-iv="60">60s 策略</button>
@@ -695,6 +699,26 @@
     </div>
   </div>
 
+  <!-- MODAL: AUTO-DISCOVER PLATFORM SCREENSHOT DIRECTORIES -->
+  <div class="modal-backdrop" id="discoverSourcesModal">
+    <div class="modal modal-lg" style="max-width:760px">
+      <div class="modal-head">
+        <h3>自动发现本机平台截图目录</h3>
+        <button class="icon-btn" data-close="discoverSourcesModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="discoverSourcesStatus" class="muted" style="margin-bottom:12px">正在扫描 Steam / GOG Galaxy / PC Xbox (Game Bar) / Ubisoft / Switch 本地截图目录...</div>
+        <div id="discoverSourcesList" class="steam-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-sm btn-ghost" id="btnDiscoverSelectAll">全选未导入目录</button>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="discoverSourcesModal">关闭</button>
+        <button class="btn btn-accent" id="btnDiscoverDoImport">导入并扫描所选目录</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: ADD CUSTOM HISTORICAL SCREENSHOT SOURCE -->
   <div class="modal-backdrop" id="sourceModal">
     <div class="modal modal-sm" style="max-width:540px">
@@ -703,18 +727,6 @@
         <button class="icon-btn" data-close="sourceModal">✕</button>
       </div>
       <div class="modal-body">
-        <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
-          <div>
-            <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
-            <select id="vidGameId" class="input input-sm">
-              <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label">新游戏名称（左侧留空时生效）</label>
-            <input type="text" id="vidGameName" class="input input-sm" placeholder="例如：动森 / 塞尔达传说" />
-          </div>
-        </div>
         <div class="form-row">
           <label class="field-label">本地截图文件夹路径 *</label>
           <div class="row-inline" style="gap:8px">
@@ -739,6 +751,14 @@
             <label class="field-label">默认平台（自动识别新游戏时使用）</label>
             <select id="srcPlatform" class="input"></select>
           </div>
+        </div>
+        <div class="form-row" style="margin-top:10px">
+          <label class="field-label">截图时间提取方式</label>
+          <select id="srcTimeMode" class="input">
+            <option value="auto">智能优先：文件名时间戳 → EXIF 拍摄时间 → 文件修改时间 (推荐，兼容 NS/Steam/GOG/Xbox)</option>
+            <option value="mtime">强制使用文件修改时间 (mtime，适合改名后的主机/USB拷贝相册)</option>
+            <option value="exif">优先 EXIF 拍摄时间 → 文件修改时间</option>
+          </select>
         </div>
         <div class="toggle-stack">
           <label class="checkbox-label"><input type="checkbox" id="srcRecursive" checked /> 递归扫描子文件夹内的全部截图</label>
@@ -834,16 +854,24 @@
   <div class="modal-backdrop" id="rebindSourceModal">
     <div class="modal modal-sm" style="max-width:480px">
       <div class="modal-head">
-        <h3>✎ 改绑目录归属游戏</h3>
+        <h3>✎ 改绑目录与时间策略</h3>
         <button class="icon-btn" data-close="rebindSourceModal">✕</button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="rebindSrcId" />
         <div class="muted" id="rebindSrcPath" style="margin-bottom:10px;word-break:break-all"></div>
-        <div class="form-row" style="margin-bottom:0">
+        <div class="form-row">
           <label class="field-label">将该目录下的全部截图/录像归属到：</label>
           <select id="rebindSrcGameId" class="input"></select>
           <div class="field-hint">支持多个文件夹绑定到同一款游戏；保存后会自动重新归类该目录</div>
+        </div>
+        <div class="form-row" style="margin-bottom:0">
+          <label class="field-label">截图时间提取方式</label>
+          <select id="rebindSrcTimeMode" class="input">
+            <option value="auto">智能优先（文件名 → EXIF → 修改时间）</option>
+            <option value="mtime">强制使用文件修改时间 (mtime)</option>
+            <option value="exif">优先 EXIF 拍摄时间 → 修改时间</option>
+          </select>
         </div>
       </div>
       <div class="modal-foot">
@@ -905,16 +933,21 @@
     </div>
   </div>
 
-  <!-- MODAL: SESSION NOTE EDITOR -->
+  <!-- MODAL: SESSION NOTE & TIME EDITOR -->
   <div class="modal-backdrop" id="noteModal">
-    <div class="modal modal-sm">
+    <div class="modal modal-sm" style="max-width:480px">
       <div class="modal-head">
-        <h3>编辑游玩笔记</h3>
+        <h3>编辑历程时间与笔记</h3>
         <button class="icon-btn" data-close="noteModal">✕</button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="noteSessionId" />
         <div class="form-row">
+          <label class="field-label">游玩日期与时间（校准无原始拍摄时间的老相册）</label>
+          <input type="datetime-local" id="noteStartedAt" class="input" />
+          <div class="field-hint">修改后会自动同步更新该次历程在年度热力图与阶段回顾中的日期</div>
+        </div>
+        <div class="form-row" style="margin-bottom:0">
           <label class="field-label">本次游玩记录 / 心情备注</label>
           <textarea id="noteTextarea" class="input" rows="4"
             placeholder="记录一下今天推到哪一章、打了什么 Boss、或者触发了什么有趣事件（AI 总结和写评测时会优先参考）..."></textarea>
@@ -923,7 +956,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" data-close="noteModal">取消</button>
-        <button class="btn btn-accent" id="btnSaveSessionNote">保存笔记</button>
+        <button class="btn btn-accent" id="btnSaveSessionNote">保存修改</button>
       </div>
     </div>
   </div>
