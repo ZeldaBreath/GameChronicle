@@ -3491,7 +3491,13 @@ async function loadAiMergeCached(selectAllByDefault = true) {
     state.aiMergeMergedCount = Number((res && res.merged_multiplat_count) || 0);
     if (state.aiMergeData && Array.isArray(state.aiMergeData.merge_suggestions)) {
       if (selectAllByDefault) {
-        state.aiMergeSelectedIds = new Set(state.aiMergeData.merge_suggestions.map((g) => g.id));
+        // Safety: only auto-check non-retro high-confidence matches by default;
+        // cross-era retro/emulator matches & medium-confidence suggestions require explicit user tick!
+        state.aiMergeSelectedIds = new Set(
+          state.aiMergeData.merge_suggestions
+            .filter((g) => !g.includes_retro && (g.confidence || "high") === "high")
+            .map((g) => g.id)
+        );
       } else {
         const valid = new Set(state.aiMergeData.merge_suggestions.map((g) => g.id));
         state.aiMergeSelectedIds = new Set([...state.aiMergeSelectedIds].filter((id) => valid.has(id)));
@@ -3641,7 +3647,8 @@ function renderAiMergeModal() {
               <strong>${esc(grp.suggested_name || (grp.games[0] && grp.games[0].name) || "")}</strong>
             </label>
             <span class="badge ${relCls}">${esc(grp.relation_label || "同作多平台")}</span>
-            ${grp.includes_retro ? `<span class="badge badge-gold">🕹 含模拟器/掌机</span>` : ""}
+            ${grp.includes_retro ? `<span class="badge badge-gold" title="涉及复古模拟器/掌机，默认不自动勾选，请人工确认不是重制版后再勾选">🕹 含模拟器/掌机 · 请复核</span>` : ""}
+            ${grp.confidence && grp.confidence !== "high" ? `<span class="badge badge-gold">⚠ 置信度中 · 请复核</span>` : ""}
             <span class="muted">汇总约 ${sumHrs.toFixed(1)}h</span>
             <div class="spacer"></div>
             <button type="button" class="btn btn-sm btn-ghost" onclick='excludeAiMergeGroup(${JSON.stringify(grp.game_ids)}, "${esc(grp.id)}")' title="若你认为这组不应合并（如重制版），点击记入防误合并规则">设为独立</button>
@@ -4337,7 +4344,7 @@ function buildDonutSvg(era) {
       ${segs.map((s) => `
         <div>
           <div style="font-size:18px;font-weight:900;color:${s.color}">${s.pct}%</div>
-          <div style="font-size:11px;color:#dbe9df">${s.label}</div>
+          <div style="font-size:11px;color:var(--text-muted)">${s.label}</div>
         </div>
       `).join("")}
     </div>
@@ -4381,7 +4388,7 @@ function renderReplayStrip(data) {
         <div class="strip-mosaic">${mosaicHtml}</div>
         <div class="strip-header-scrim"></div>
         <div class="strip-header-content">
-          <div class="strip-user">${avHtml}<span>${esc(data.user_nickname)}</span><span style="color:#fff;font-weight:500">的</span></div>
+          <div class="strip-user">${avHtml}<span>${esc(data.user_nickname)}</span><span style="color:var(--text);font-weight:500">的</span></div>
           <div class="strip-title">${esc(data.label)}</div>
           <div class="strip-sub">约 ${data.total_hours.toLocaleString()} 小时 &nbsp;/&nbsp; ${data.total_sessions.toLocaleString()} 次游戏会话</div>
         </div>

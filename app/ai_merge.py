@@ -338,6 +338,74 @@ def _discover_cross_language_pairs(
         return []
 
 
+_EXT_ID_PLATFORM_PREFIXES = (
+    ("nintendo_", "Switch / NS2"),
+    ("psn_", "PlayStation"),
+    ("steam_", "Steam"),
+    ("epic_", "Epic Games"),
+    ("gog_", "GOG"),
+    ("xbox_", "Xbox / XGP"),
+    ("ubisoft_", "Ubisoft"),
+)
+
+_EXPLICIT_PORT_OR_CLASSIC_RE = re.compile(
+    r"(?:nintendo\s*(?:switch\s*online|classics)|virtual\s*console|arcade\s*archives|"
+    r"\bhd\b|remaster(?:ed)?|collection|anniversary|anthology|classic\s*edition|复刻|高清|合集|绝景版)",
+    re.I,
+)
+
+_EMU_REGION_TAG_RE = re.compile(
+    r"^(?:(?:模拟版|刻盘版|整合版|修正版|测试版|原版|完全版|典藏版|高清版|HD|"
+    r"简中汉化|繁中汉化|中文汉化|汉化版?|简中|繁中|中文|日版|美版|欧版|港版|台版|亚版|英文版|多国语言|官中|Hack|MOD)[\s·\-_/]*)+$",
+    re.I,
+)
+
+
+def _is_retro_game(m: dict[str, Any]) -> bool:
+    plat = str(m.get("platform") or "")
+    sub = str(m.get("sub_platform") or "")
+    return plat in ("模拟器", "掌机实机") or bool(sub)
+
+
+def _is_ns2_native_game(m: dict[str, Any]) -> bool:
+    """Detect Nintendo Switch 2 native titles (BEE 0400... TitleID), distinct from Switch 1 (HAC 0100...)."""
+    eid = str(m.get("external_id") or "").lower()
+    return eid.startswith("nintendo_bee_0400")
+
+
+def _hardware_generation_hint(m: dict[str, Any]) -> str:
+    plat = str(m.get("platform") or "")
+    sub = str(m.get("sub_platform") or "")
+    eid = str(m.get("external_id") or "").lower()
+    nm = str(m.get("name") or "")
+    if eid.startswith("nintendo_bee_0400"):
+        return "Nintendo Switch 2 原生新作/新世代版 (BEE-0400, 2025-2026)"
+    if eid.startswith("nintendo_bee_0100") or "switch 2 edition" in nm.lower():
+        return "Nintendo Switch 2 升级版 (Switch 2 Edition, BEE-0100)"
+    if eid.startswith("nintendo_hac_"):
+        return "Nintendo Switch 1 (HAC)"
+    if plat == "模拟器" and sub:
+        return f"经典复古机种模拟器 ({sub})"
+    if plat == "掌机实机":
+        return f"复古掌机实机 ({sub or '掌机'})"
+    return plat or "PC"
+
+
+def _is_unsafe_cross_gen_pair(a: dict[str, Any], b: dict[str, Any]) -> str:
+    """Deterministic safety guard: prevent retro ROMs from auto-merging with NS2 native (BEE-0400) releases."""
+    pairs = ((a, b), (b, a))
+    for retro, modern in pairs:
+        if _is_retro_game(retro) and _is_ns2_native_game(modern):
+            m_name = str(modern.get("name") or "")
+            if not _EXPLICIT_PORT_OR_CLASSIC_RE.search(m_name):
+                r_sub = str(retro.get("sub_platform") or retro.get("platform") or "复古机种")
+                return (
+                    f"《{m_name}》为 Nintendo Switch 2 原生世代软件（TitleID: {modern.get('external_id')}），"
+                    f"与 {r_sub} 复古原版跨越多个主机世代且无官方复刻/NSO 标识，系统保守按重制/独立版本拦截，避免误合并。"
+                )
+    return ""
+
+
 def _adjudicate_batch(
     batch: list[tuple[int, list[dict[str, Any]]]],
     cfg: dict[str, Any],
@@ -354,7 +422,10 @@ def _adjudicate_batch(
                         "name": m.get("name") or "",
                         "platform": m.get("platform") or "",
                         "sub_platform": m.get("sub_platform") or "",
+                        "hardware_hint": _hardware_generation_hint(m),
+                        "external_id": m.get("external_id") or "",
                         "release_year": m.get("release_year"),
+                        "last_played": (m.get("last_played_at") or m.get("platform_last_played") or "")[:10],
                         "hours": round(int(m.get("total_seconds") or 0) / 3600.0, 1),
                         "playtime_source": m.get("playtime_source") or "",
                         "editions": [
@@ -368,27 +439,29 @@ def _adjudicate_batch(
         )
 
     prompt = (
-        "你是极其严谨的全平台游戏历史与版本架构专家（覆盖 PC、PlayStation、Switch/NS2、Xbox、掌机实机及 FC/SFC/GB/GBC/GBA/NDS/3DS/PSP/PS1/PS2/DC/NGC/Wii 等全世代模拟器）。\n"
+        "你是极其严谨的全平台游戏历史与版本架构专家（覆盖 PC、PlayStation、Switch 1 / Switch 2、Xbox、掌机实机及 FC/SFC/N64/GB/GBC/GBA/NDS/3DS/PSP/PS1/PS2/DC/NGC/Wii 等全世代模拟器）。\n"
         "用户希望整理自己的多平台游戏库，将**同一款游戏的不同平台版、纯粹的移植版（Port）或高清复刻版（HD Remaster）**合并成一条多平台档案（各平台独立计时、全平台可汇总），但**严格禁止把「完全重制版（Remake）」和「原版」合并**！\n\n"
-        "【核心判定铁律（务必严格执行）】\n"
+        "【核心判定铁律（务必严格执行，「宁可拦截，绝不误合」）】\n"
         "1. ✅ 可以合并（放入 merge_groups）：\n"
-        "   - `same_game`：同一游戏在不同平台的发行版（如 Switch + Steam + Xbox 的《Monster Hunter Rise》，PS + Steam 的《Monster Hunter: World》，Steam + PS4/PS5 的《双人成行》，Steam + Epic + GOG + PS 的同款游戏，实机与模拟器运行同一款 ROM）。\n"
-        "   - `port_remaster`：纯粹的移植版（Port）、高清复刻版（HD Remaster）、同底版年度版/决定版/加强版（底层核心引擎、关卡结构与玩法主干基本一致，仅做画质分辨率帧率升级、跨世代移植或整合 DLC，例如：PS2《Final Fantasy X》↔ Steam/PS《FFX HD Remaster》；3DS《MHXX》↔ Switch《MHXX》；PSV《Persona 4 Golden》↔ Steam/Switch；PS3/PS4《The Last of Us Remastered》；PC/PS《Skyrim》与《Skyrim Special Edition》；PS2/Switch《大神 绝景版》）。\n"
+        "   - `same_game`：同一游戏在不同平台的同期发行版（如 Switch + Steam + Xbox 的《Monster Hunter Rise》，PS + Steam 的《Monster Hunter: World》，Steam + PS4/PS5 的《双人成行》，Steam + Epic + GOG + PS 的同款游戏，同款作品的 Switch 1 版与 Switch 2 Edition 升级版如 `BEE-0100`）。\n"
+        "   - `port_remaster`：**确凿无疑**的纯粹移植版（Port）或高清复刻版（HD Remaster）（底层核心引擎、关卡结构与玩法主干基本一致，仅做画质分辨率帧率升级、跨世代移植或整合 DLC，例如：PS2《Final Fantasy X》↔ Steam/PS《FFX HD Remaster》；3DS《MHXX》↔ Switch《MHXX》；PSV《Persona 4 Golden》↔ Steam/Switch；PS3/PS4《The Last of Us Remastered》；PC/PS《Skyrim》与《Skyrim Special Edition》；Wii《天空之剑》↔ Switch《天空之剑 HD》；PS2/Wii《大神》↔ Steam《大神 绝景版》）。\n"
         "2. 🚫 绝对禁止合并（放入 blocked_groups）：\n"
-        "   - `remake`：**完全重制版（Full Remake / Reimagining）与原版**！引擎、视角、战斗系统或关卡设计彻底重做，游玩体验已是两款独立游戏，**绝不可合并**！典型例子：\n"
+        "   - `remake`：**完全重制版（Full Remake / Reimagining）、大幅重构的跨世代新版，以及任何无法 100% 确定底层架构的跨多世代复古↔现代同名版本**！典型例子：\n"
         "     * 《生化危机2》(PS1/N64/DC 1998) ≠ 《生化危机2 重制版 / Resident Evil 2 (2019)》\n"
         "     * 《生化危机3》(PS1 1999) ≠ 《生化危机3 重制版 (2020)》；《生化危机4》(2005) ≠ 《生化危机4 重制版 (2023)》\n"
         "     * 《最终幻想7》(PS1 1997) ≠ 《FINAL FANTASY VII REMAKE / REBIRTH》\n"
         "     * 《寂静岭2》(PS2 2001) ≠ 《SILENT HILL 2 (2024)》\n"
         "     * 《女神异闻录3 / P3P》(PS2/PSP) ≠ 《Persona 3 Reload》\n"
+        "     * 《塞尔达传说 时之笛》(N64/NGC 1998) ≠ 《时之笛 3D》(3DS 2011) ≠ 《ゼルダの伝説 時のオカリナ》(Nintendo Switch 2 原生版 `BEE-0400`)\n"
         "     * 《塞尔达传说 织梦岛》(GB/GBC) ≠ 《塞尔达传说 织梦岛 (Switch 2019)》\n"
         "     * 《恶魔之魂》(PS3) ≠ 《Demon's Souls (PS5)》；《死亡空间》(2008) ≠ 《Dead Space (2023)》\n"
         "     * 《如龙 / 如龙2》(PS2) ≠ 《如龙 极 / 极2 (Yakuza Kiwami)》\n"
         "     * 《宝可梦 钻石/珍珠》(NDS) ≠ 《晶灿钻石/明亮珍珠》(Switch)；红绿≠火红叶绿；金银≠心金魂银；红蓝宝石≠ORAS\n"
-        "     * 《空之轨迹 FC》(PC/PSP) ≠ 《空之轨迹 the 1st》(3D重制)；《火焰纹章 外传》(FC) ≠ 《回声 另一位英雄王》(3DS)\n"
-        "     * 《超级马力欧RPG》(SFC) ≠ Switch 重制；《Live A Live》(SFC) ≠ HD-2D 重制\n"
+        "     * 《空之轨迹 FC》(PC/PSP) ≠ 《空之轨迹 the 1st》(3D重制)；《勇者斗恶龙7》(PS1/3DS) ≠ 《勇者斗恶龙 VII Reimagined》(NS2)\n"
+        "     * 《超级马力欧RPG》(SFC) ≠ Switch 重制；《Live A Live》(SFC) ≠ HD-2D 重制；《星际火狐》(SFC/N64) ≠ 《Star Fox》(NS2 原生版)\n"
+        "     * **【NS2 / 跨多世代保守铁律】**：注意检查每个游戏的 `hardware_hint` 与 `external_id`！凡是标有 `Nintendo Switch 2 原生新作/新世代版 (BEE-0400)`（2025–2026 发售）或 PS5/现代 PC 同名游戏，与 FC/SFC/N64/NGC/PS1/PS2/GB/GBA/3DS 等古早主机 ROM 碰撞时：**除非标题明确带有 `HD` / `Remastered` / `Collection` / `Nintendo Switch Online` / `Nintendo Classics` 且你 100% 确定只是原底版移植，否则一律保守判为 `remake` 拦截，绝不可合并！** 若你对 2025–2026 年的新版底层架构不确定，也必须遵循「宁可拦截，绝不误合」放入 `blocked_groups`！\n"
         "     * 注意：即便英文名一字不差（如 PS1 `Resident Evil 2` 和 Steam `Resident Evil 2`），只要平台世代或年份说明一个是老原版、一个是现代完全重制版，就必须拆入 `remake`！如果重制版自身有多个现代平台（如 RE2 2019 的 Steam 和 PS5），那两个现代版可以放进 `merge_groups`，同时将 PS1 原版与重制版记入 `blocked_groups`（category=\"remake\"）！\n"
-        "   - `different`：不同游戏、正统续作、独立外传、或 **试玩版/Demo/Beta/测试服 与 正式版**（例如 `Monster Hunter Rise` ≠ `SUNBREAK DEMO` ≠ `DEMO Version2`，`Wilds` ≠ `Wilds Beta test`，`Rainbow Six Siege` ≠ `Test Server`）。\n\n"
+        "   - `different`：不同游戏、正统续作、独立外传、附加内容/DLC/特典包/OST、或 **试玩版/Demo/Beta/测试服 与 正式版**。\n\n"
         "【返回格式】\n"
         "请严格返回 JSON 对象（不要输出任何 Markdown 解释文字）：\n"
         "{\n"
@@ -578,7 +651,16 @@ def load_cached_analysis() -> dict[str, Any] | None:
             gids = sorted({int(x) for x in (grp.get("game_ids") or []) if int(x) in games_by_id})
             if len(gids) < 2:
                 continue
-            kept_gids, hit_excl = _split_excluded_group(gids, excl_map, games_by_id)
+            cross_gen_excl: dict[tuple[int, int], dict[str, Any]] = {}
+            for i in range(len(gids)):
+                for j in range(i + 1, len(gids)):
+                    guard_reason = _is_unsafe_cross_gen_pair(games_by_id[gids[i]], games_by_id[gids[j]])
+                    if guard_reason:
+                        cross_gen_excl[(gids[i], gids[j])] = {
+                            "a": gids[i], "b": gids[j], "category": "remake", "reason": guard_reason, "source": "ai",
+                        }
+            combined_excl = {**excl_map, **cross_gen_excl} if cross_gen_excl else excl_map
+            kept_gids, hit_excl = _split_excluded_group(gids, combined_excl, games_by_id)
             for a, b, ex in hit_excl:
                 bkey = (a, b)
                 if bkey not in seen_block_keys and a in games_by_id and b in games_by_id:
@@ -863,8 +945,23 @@ def run_ai_merge_analysis(
                 })
                 if len(gids) < 2:
                     continue
-                # Hard guard: NEVER suggest merging any pair that is in excl_map (especially user-marked "设为独立")!
-                kept_gids, hit_excl = _split_excluded_group(gids, excl_map, games_by_id)
+                # Deterministic cross-generation guard: block retro ROM <-> Switch 2 native (BEE-0400) mis-merges
+                cross_gen_excl: dict[tuple[int, int], dict[str, Any]] = {}
+                for i in range(len(gids)):
+                    for j in range(i + 1, len(gids)):
+                        ga, gb = games_by_id[gids[i]], games_by_id[gids[j]]
+                        guard_reason = _is_unsafe_cross_gen_pair(ga, gb)
+                        if guard_reason:
+                            cross_gen_excl[(gids[i], gids[j])] = {
+                                "a": gids[i],
+                                "b": gids[j],
+                                "category": "remake",
+                                "reason": guard_reason,
+                                "source": "ai",
+                            }
+                combined_excl = {**excl_map, **cross_gen_excl} if cross_gen_excl else excl_map
+                # Hard guard: NEVER suggest merging any pair that is in excl_map or blocked by cross-gen guard!
+                kept_gids, hit_excl = _split_excluded_group(gids, combined_excl, games_by_id)
                 for a, b, ex in hit_excl:
                     bkey = (a, b)
                     if bkey not in seen_block_keys and a in games_by_id and b in games_by_id:
@@ -1066,17 +1163,42 @@ def _restore_edition_title(origin_name: str, ed: dict[str, Any]) -> str:
     lbl = str(ed.get("edition_label") or "").strip()
     plat = str(ed.get("platform") or "").strip()
     sub = str(ed.get("sub_platform") or "").strip()
+    reg_tag = str(ed.get("region_tag") or "").strip()
     if not lbl:
         return origin_name
     # Pattern from merge_games when names differed: "{sub_or_plat} · {orig_src_name}"
     if " · " in lbl:
         prefix, rest = lbl.split(" · ", 1)
-        if rest.strip() and prefix.strip().lower() in (plat.lower(), sub.lower()):
-            return rest.strip()
+        rest_s = rest.strip()
+        if rest_s and prefix.strip().lower() in (plat.lower(), sub.lower()):
+            # Never mistake emulator region/patch tags (e.g. "PS2 · 简中汉化", "DC · 模拟版 简中汉化") for a game title!
+            if (reg_tag and rest_s.lower() == reg_tag.lower()) or _EMU_REGION_TAG_RE.match(rest_s):
+                return origin_name
+            return rest_s
     # Pattern from merge_games when names matched: "{sub_or_plat} 版"
     if lbl.lower() in (f"{plat.lower()} 版", f"{sub.lower()} 版", "原版 版", "版本 版"):
         return origin_name
     return origin_name
+
+
+def _scrub_mismatched_external_ids(conn: Any, gid: int, platform: str) -> None:
+    """Clear external_id / steam_appid on a single-platform game if it belongs to a different platform."""
+    row = conn.execute("SELECT external_id, steam_appid FROM games WHERE id = ?", (gid,)).fetchone()
+    if not row:
+        return
+    eid = str(row["external_id"] or "")
+    sapp = str(row["steam_appid"] or "")
+    new_eid = eid
+    for pref, expected_plat in _EXT_ID_PLATFORM_PREFIXES:
+        if eid.startswith(pref) and platform != expected_plat:
+            new_eid = ""
+            break
+    new_sapp = sapp if (not sapp or platform == "Steam") else ""
+    if new_eid != eid or new_sapp != sapp:
+        conn.execute(
+            "UPDATE games SET external_id = ?, steam_appid = ? WHERE id = ?",
+            (new_eid, new_sapp, gid),
+        )
 
 
 def reset_merged_multiplat_games(
@@ -1127,7 +1249,17 @@ def reset_merged_multiplat_games(
             (e for e in eds if str(e.get("platform") or "") == orig_plat and str(e.get("sub_platform") or "") == orig_sub),
             eds[0],
         )
-        other_eds = [e for e in eds if int(e["id"]) != int(primary_ed["id"])]
+        # Keep same-(platform, sub_platform) emulator multi-ROM editions attached to origin (don't split ROM variants!)
+        other_eds = [
+            e for e in eds
+            if int(e["id"]) != int(primary_ed["id"])
+            and not (
+                orig_plat == "模拟器"
+                and str(e.get("platform") or "") == orig_plat
+                and str(e.get("sub_platform") or "") == orig_sub
+                and bool(e.get("rom_path"))
+            )
+        ]
 
         for ed in other_eds:
             eid = int(ed["id"])
@@ -1190,6 +1322,7 @@ def reset_merged_multiplat_games(
             if not (primary_ed.get("rom_path") or primary_ed.get("save_path")):
                 conn.execute("UPDATE sessions SET edition_id = NULL WHERE edition_id = ?", (int(primary_ed["id"]),))
                 conn.execute("DELETE FROM game_editions WHERE id = ?", (int(primary_ed["id"]),))
+            _scrub_mismatched_external_ids(conn, gid, orig_plat)
             conn.execute("DELETE FROM game_visual_digests WHERE game_id = ?", (gid,))
         games_unmerged += 1
 

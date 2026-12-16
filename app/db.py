@@ -1112,8 +1112,9 @@ def merge_games(
     merged_genres = _union(dst["genres"], src["genres"])
     merged_notes = "\n".join(x for x in (dst.get("notes", "").strip(), src.get("notes", "").strip()) if x)
     merged_cover = dst.get("cover_path") or src.get("cover_path") or ""
-    merged_steam = dst.get("steam_appid") or src.get("steam_appid") or ""
-    merged_ext = dst.get("external_id") or src.get("external_id") or ""
+    same_plat_merge = str(src.get("platform") or "") == str(dst.get("platform") or "")
+    merged_steam = dst.get("steam_appid") or (src.get("steam_appid") if (same_plat_merge or dst.get("platform") == "Steam") else "") or ""
+    merged_ext = dst.get("external_id") or (src.get("external_id") if same_plat_merge else "") or ""
     merged_year = dst.get("release_year") or src.get("release_year")
     merged_rating = dst.get("rating") if dst.get("rating") is not None else src.get("rating")
     merged_interval = dst.get("capture_interval") or src.get("capture_interval")

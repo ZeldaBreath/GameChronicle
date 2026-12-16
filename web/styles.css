@@ -228,6 +228,7 @@ body::before {
 
 /* Buttons & Inputs */
 .btn {
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1880,6 +1881,14 @@ select.input option { background: var(--bg-elev); color: var(--text); }
 .task-cancel-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+html[data-theme-mode="light"] .task-icon-cancel {
+  color: var(--text-muted);
+  background: rgba(15, 35, 65, 0.08);
+}
+html[data-theme-mode="light"] .task-icon-err {
+  color: #b91c1c;
+  background: rgba(220, 38, 38, 0.14);
 }
 html[data-theme-mode="light"] .task-cancel-btn {
   background: rgba(220, 38, 38, 0.08);
