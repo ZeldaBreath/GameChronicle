@@ -104,20 +104,21 @@
   }
 
   /* =====================================================================
-     1. WEB AUDIO SYNTH SOUND PACK (Switch Crisp / Anime Bell)
+     1. WEB AUDIO SYNTH SOUND PACK (Switch Crisp / Anime Bell / 8-bit Retro)
      ===================================================================== */
-  function _getAudioCtx() {
+  async function _getReadyAudioCtx() {
     if (!fxRuntime.audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) fxRuntime.audioCtx = new Ctx();
     }
-    if (fxRuntime.audioCtx && fxRuntime.audioCtx.state === "suspended") {
-      fxRuntime.audioCtx.resume().catch(() => {});
+    if (!fxRuntime.audioCtx) return null;
+    if (fxRuntime.audioCtx.state === "suspended") {
+      try { await fxRuntime.audioCtx.resume(); } catch { }
     }
     return fxRuntime.audioCtx;
   }
 
-  function _tone(ctx, freq, startOffset, dur, type = "sine", vol = 0.055, endFreq = null) {
+  function _tone(ctx, freq, startOffset, dur, type = "sine", vol = 0.16, endFreq = null) {
     const now = ctx.currentTime + startOffset;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -125,42 +126,79 @@
     osc.frequency.setValueAtTime(freq, now);
     if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(vol, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(vol, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + dur + 0.02);
+    osc.stop(now + dur + 0.025);
   }
 
-  window.playAnimeSfx = (kind = "click", force = false) => {
+  function _bellNote(ctx, freq, startOffset, dur, vol = 0.14) {
+    // Shimmering celesta / anime bell: fundamental + soft octave harmonic
+    _tone(ctx, freq, startOffset, dur, "sine", vol);
+    _tone(ctx, freq * 2, startOffset, dur * 0.65, "sine", vol * 0.32);
+  }
+
+  window.playAnimeSfx = async (kind = "click", force = false, packOverride = "") => {
     if (!force && !_fxFlag("fx_sound", false)) return;
     try {
-      const ctx = _getAudioCtx();
+      const ctx = await _getReadyAudioCtx();
       if (!ctx) return;
-      const pack = (_s().fx_sound_pack || "switch");
+      const selEl = document.getElementById("setFxSoundPack");
+      const pack = packOverride || _s().fx_sound_pack || (selEl ? selEl.value : "") || "switch";
+
       if (kind === "click") {
         if (pack === "anime") {
-          _tone(ctx, 1046, 0, 0.07, "sine", 0.035, 1318);
+          _bellNote(ctx, 1174.66, 0, 0.14, 0.12);
+          _bellNote(ctx, 1567.98, 0.035, 0.16, 0.09);
+        } else if (pack === "retro") {
+          _tone(ctx, 880, 0, 0.055, "square", 0.09, 1320);
         } else {
-          _tone(ctx, 620, 0, 0.045, "triangle", 0.045, 920);
+          // Crisp Switch tactile snap
+          _tone(ctx, 480, 0, 0.04, "triangle", 0.19, 1080);
+          _tone(ctx, 180, 0, 0.028, "sine", 0.14, 95);
         }
       } else if (kind === "nav") {
         if (pack === "anime") {
-          _tone(ctx, 880, 0, 0.08, "sine", 0.035);
-          _tone(ctx, 1175, 0.04, 0.09, "sine", 0.03);
+          _bellNote(ctx, 880, 0, 0.18, 0.12);
+          _bellNote(ctx, 1318.5, 0.06, 0.22, 0.13);
+        } else if (pack === "retro") {
+          _tone(ctx, 660, 0, 0.06, "square", 0.09);
+          _tone(ctx, 990, 0.055, 0.08, "square", 0.09);
         } else {
-          _tone(ctx, 520, 0, 0.04, "triangle", 0.04);
-          _tone(ctx, 780, 0.035, 0.05, "triangle", 0.035);
+          _tone(ctx, 520, 0, 0.045, "triangle", 0.18, 760);
+          _tone(ctx, 920, 0.04, 0.06, "triangle", 0.15, 1140);
         }
       } else if (kind === "gacha_tick") {
-        _tone(ctx, 740, 0, 0.05, "triangle", 0.04, 1120);
+        _tone(ctx, 740, 0, 0.06, pack === "retro" ? "square" : "triangle", 0.14, 1180);
       } else if (kind === "gacha_ssr" || kind === "ach") {
-        const notes = pack === "anime" ? [523.25, 659.25, 783.99, 1046.5, 1318.5] : [587.33, 880, 1174.66];
-        notes.forEach((f, idx) => _tone(ctx, f, idx * 0.075, 0.24, pack === "anime" ? "sine" : "triangle", 0.055));
+        if (pack === "anime") {
+          [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98].forEach((f, idx) =>
+            _bellNote(ctx, f, idx * 0.07, 0.34, 0.13)
+          );
+        } else if (pack === "retro") {
+          [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5].forEach((f, idx) =>
+            _tone(ctx, f, idx * 0.075, 0.11, "square", 0.1)
+          );
+        } else {
+          // Iconic Switch snap + warm triad chime
+          _tone(ctx, 480, 0, 0.04, "triangle", 0.2, 1080);
+          [587.33, 880, 1174.66].forEach((f, idx) =>
+            _tone(ctx, f, 0.07 + idx * 0.085, 0.26, "triangle", 0.16)
+          );
+        }
       } else if (kind === "mascot") {
-        _tone(ctx, 784, 0, 0.07, "sine", 0.04, 1046);
-        _tone(ctx, 1174, 0.06, 0.1, "sine", 0.035);
+        if (pack === "anime") {
+          _bellNote(ctx, 987.77, 0, 0.16, 0.12);
+          _bellNote(ctx, 1479.98, 0.07, 0.22, 0.12);
+        } else if (pack === "retro") {
+          _tone(ctx, 784, 0, 0.06, "square", 0.09);
+          _tone(ctx, 1175, 0.06, 0.09, "square", 0.09);
+        } else {
+          _tone(ctx, 680, 0, 0.06, "triangle", 0.16, 1020);
+          _tone(ctx, 1120, 0.055, 0.1, "triangle", 0.14);
+        }
       }
     } catch { }
   };
@@ -1577,17 +1615,35 @@
     liveToggleMap.forEach(([id, key]) => {
       const el = document.getElementById(id);
       if (!el) return;
-      el.addEventListener("change", () => {
-        _patchSettings({ [key]: el.checked, fx_preset: "custom" });
+      el.addEventListener("change", async () => {
+        if (window.state && window.state.settings) window.state.settings[key] = el.checked;
+        await _patchSettings({ [key]: el.checked, fx_preset: "custom" });
+        if (key === "fx_sound" && el.checked) window.playAnimeSfx("nav", true);
       });
     });
 
     const den = document.getElementById("setFxParticleDensity");
-    if (den) den.addEventListener("change", () => _patchSettings({ fx_particle_density: den.value }));
+    if (den) den.addEventListener("change", async () => {
+      if (window.state && window.state.settings) window.state.settings.fx_particle_density = den.value;
+      await _patchSettings({ fx_particle_density: den.value });
+      if (typeof window.toast === "function") window.toast("粒子密度已更新");
+    });
     const sp = document.getElementById("setFxSoundPack");
-    if (sp) sp.addEventListener("change", () => { _patchSettings({ fx_sound_pack: sp.value }); window.playAnimeSfx("nav", true); });
+    if (sp) sp.addEventListener("change", async () => {
+      const val = sp.value;
+      if (window.state && window.state.settings) window.state.settings.fx_sound_pack = val;
+      window.playAnimeSfx("ach", true, val);
+      await _patchSettings({ fx_sound_pack: val });
+      const labels = { switch: "Switch 清脆咔哒", anime: "日系治愈星铃", retro: "复古 8-bit 像素" };
+      if (typeof window.toast === "function") window.toast(`音效风格已切换为：${labels[val] || val}`);
+    });
     const mn = document.getElementById("setFxMascotName");
-    if (mn) mn.addEventListener("change", () => _patchSettings({ fx_mascot_name: mn.value.trim() || "星璃" }));
+    if (mn) mn.addEventListener("change", async () => {
+      const val = mn.value.trim() || "星璃";
+      if (window.state && window.state.settings) window.state.settings.fx_mascot_name = val;
+      await _patchSettings({ fx_mascot_name: val });
+      if (typeof window.toast === "function") window.toast(`看板娘昵称已改为「${val}」`);
+    });
 
     // Custom Mascot Image Upload / Clear
     const upBtn = document.getElementById("btnUploadMascotImg");

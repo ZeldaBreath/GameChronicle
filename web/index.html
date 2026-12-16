@@ -410,6 +410,15 @@
             </div>
           </div>
         </div>
+
+        <!-- Sticky Floating Save Dock for Settings Page -->
+        <div class="settings-sticky-bar" id="settingsStickyBar">
+          <div class="settings-sticky-info">
+            <span class="settings-sticky-dot" id="settingsDirtyDot"></span>
+            <span id="settingsDirtyHint" class="muted">所有设置项可随时点击右侧按钮保存生效（特效开关切换即自动生效）</span>
+          </div>
+          <button type="button" class="btn btn-accent" id="btnSaveSettings">💾 保存全部设置</button>
+        </div>
       </section>
 
       <!-- VIEW 4: ALL REVIEWS -->
@@ -776,10 +785,8 @@
               </div>
             </details>
 
-            <div class="form-actions">
+            <div class="form-actions" style="margin-top:8px">
               <span id="aiTestResult" class="muted"></span>
-              <div class="spacer"></div>
-              <button class="btn btn-accent" id="btnSaveSettings">💾 保存全部设置</button>
             </div>
           </div>
 
@@ -872,9 +879,10 @@
                   <strong>音效风格</strong>
                   <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px;margin-top:2px" onclick="playAnimeSfx('ach', true)">🔊 试听</button>
                 </div>
-                <select id="setFxSoundPack" class="input input-sm" style="width:130px">
+                <select id="setFxSoundPack" class="input input-sm" style="width:142px">
                   <option value="switch">Switch 清脆咔哒</option>
                   <option value="anime">日系治愈星铃</option>
+                  <option value="retro">复古 8-bit 像素</option>
                 </select>
               </div>
             </div>
@@ -894,6 +902,15 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- Sticky Floating Save Dock for Settings Page -->
+        <div class="settings-sticky-bar" id="settingsStickyBar">
+          <div class="settings-sticky-info">
+            <span class="settings-sticky-dot" id="settingsDirtyDot"></span>
+            <span id="settingsDirtyHint" class="muted">所有设置项可随时点击右侧按钮保存生效（特效开关切换即自动生效）</span>
+          </div>
+          <button type="button" class="btn btn-accent" id="btnSaveSettings">💾 保存全部设置</button>
         </div>
       </section>
     </main>

@@ -5008,6 +5008,16 @@ function collectSettingsPatch() {
     ai_writer_provider_type: $("#setWriterProvider").value,
     ai_writer_api_key: $("#setWriterKey").value.trim(),
     ai_writer_base_url: $("#setWriterBaseUrl").value.trim(),
+    fx_particles: $("#setFxParticles") ? $("#setFxParticles").checked : true,
+    fx_particle_density: $("#setFxParticleDensity") ? $("#setFxParticleDensity").value : "medium",
+    fx_card_holo: $("#setFxCardHolo") ? $("#setFxCardHolo").checked : true,
+    fx_click_sparkle: $("#setFxClickSparkle") ? $("#setFxClickSparkle").checked : true,
+    fx_confetti: $("#setFxConfetti") ? $("#setFxConfetti").checked : true,
+    fx_countup: $("#setFxCountup") ? $("#setFxCountup").checked : true,
+    fx_sound: $("#setFxSound") ? $("#setFxSound").checked : false,
+    fx_sound_pack: $("#setFxSoundPack") ? $("#setFxSoundPack").value : "switch",
+    fx_mascot: $("#setFxMascot") ? $("#setFxMascot").checked : true,
+    fx_mascot_name: $("#setFxMascotName") ? ($("#setFxMascotName").value.trim() || "星璃") : "星璃",
   };
 }
 
@@ -7019,6 +7029,26 @@ function bindEvents() {
   $("#btnOpenShotsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=screenshots", { method: "POST" }).catch((e) => toast(e.message, true)));
   $("#btnOpenExportsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=exports", { method: "POST" }).catch((e) => toast(e.message, true)));
 
+  const _markSettingsDirty = (dirty) => {
+    const bar = $("#settingsStickyBar");
+    const hint = $("#settingsDirtyHint");
+    if (bar) bar.classList.toggle("is-dirty", Boolean(dirty));
+    if (hint) {
+      hint.textContent = dirty
+        ? "检测到设置已修改，点击右侧「保存全部设置」保存生效"
+        : "✓ 全部设置已同步保存（特效开关切换即自动生效）";
+    }
+  };
+  const settingsViewEl = $("#view-settings");
+  if (settingsViewEl) {
+    settingsViewEl.addEventListener("input", (ev) => {
+      if (ev.target && !ev.target.closest("#settingsFxPanel")) _markSettingsDirty(true);
+    });
+    settingsViewEl.addEventListener("change", (ev) => {
+      if (ev.target && !ev.target.closest("#settingsFxPanel")) _markSettingsDirty(true);
+    });
+  }
+
   $("#btnSaveSettings").addEventListener("click", async () => {
     try {
       state.settings = await api("/api/settings", {
@@ -7027,11 +7057,13 @@ function bindEvents() {
         body: JSON.stringify(collectSettingsPatch()),
       });
       if ($("#sbAutoSumToggle")) $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
+      if (window.applyAnimeFxConfig) window.applyAnimeFxConfig(state.settings);
       if (state.games && state.games.length) {
         renderDashboardOverview();
         renderGamesGrid();
       }
       if (state.dashSessions && state.dashSessions.length) renderDashboardSessions();
+      _markSettingsDirty(false);
       toast("全部设置已保存生效！");
       pollStatus();
     } catch (e) { toast(e.message, true); }

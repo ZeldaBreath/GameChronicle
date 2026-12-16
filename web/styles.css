@@ -4049,3 +4049,48 @@ html[data-theme-mode="light"] .hm-l1 { background: #bbf7d0; }
 html[data-theme-mode="light"] .hm-l2 { background: #4ade80; }
 html[data-theme-mode="light"] .hm-l3 { background: #16a34a; }
 html[data-theme-mode="light"] .hm-l4 { background: #15803d; box-shadow: 0 0 6px rgba(21, 128, 61, 0.35); }
+
+/* Settings Page Sticky Floating Save Bar */
+.settings-sticky-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 90;
+  margin-top: 18px;
+  padding: 12px 18px;
+  border-radius: 14px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-elev);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+html[data-theme-mode="light"] .settings-sticky-bar {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 10px 28px rgba(15, 35, 65, 0.14);
+}
+.settings-sticky-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+.settings-sticky-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.settings-sticky-bar.is-dirty {
+  border-color: var(--accent);
+  box-shadow: 0 12px 32px rgba(var(--accent-rgb), 0.25);
+}
+.settings-sticky-bar.is-dirty .settings-sticky-dot {
+  background: var(--gold);
+  box-shadow: 0 0 8px var(--gold);
+}
