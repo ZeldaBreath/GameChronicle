@@ -306,7 +306,7 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
 
 _PC_HOST_PLATFORMS = {
     "Steam", "GOG", "Epic Games", "Ubisoft", "EA App",
-    "Battle.net", "WeGame", "模拟器", "Windows",
+    "Battle.net", "WeGame", "模拟器", "Windows", "其它",
 }
 
 

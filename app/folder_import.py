@@ -630,13 +630,13 @@ def discover_platform_screenshot_dirs() -> list[dict[str, Any]]:
             time_mode="auto",
         )
 
-    # 3. PC Xbox / Windows Game Bar Captures
+    # 3. PC Xbox / Windows Game Bar Captures (records any PC game; non-Microsoft-Store games classify as 其它)
     for xd in [shell["captures"], shell["videos"] / "Captures", home / "Videos" / "Captures"]:
         _add_candidate(
             xd,
             label="PC Xbox / Game Bar 捕获",
-            platform="Xbox / XGP",
-            description="自动识别游戏截图与录像，并智能过滤浏览器/桌面等非游戏录屏",
+            platform="其它",
+            description="自动识别截图与录像，仅微软商店/Xbox 游戏归入 Xbox / XGP，其余非商店游戏归入「其它」",
             include_videos=True,
             time_mode="auto",
         )
@@ -843,8 +843,11 @@ def _scan_screenshot_source_locked(
     # Filter out obvious non-game desktop/browser recordings when scanning Windows Game Bar Captures
     is_xbox_captures = (
         src.get("game_id") is None
-        and root.name.lower() == "captures"
-        and (src.get("platform") or "") in ("Xbox / XGP", "Windows")
+        and (
+            root.name.lower() == "captures"
+            or "game bar" in str(src.get("label") or "").lower()
+        )
+        and (src.get("platform") or "") in ("Xbox / XGP", "Windows", "其它")
     )
     if is_xbox_captures:
         images = [p for p in images if not _is_non_game_capture(p.stem)]
@@ -856,6 +859,26 @@ def _scan_screenshot_source_locked(
     games_by_appid: dict[str, dict[str, Any]] = {
         str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")
     }
+    # For Windows Game Bar Captures, ONLY classify newly discovered games as "Xbox / XGP"
+    # if they genuinely belong to PC Microsoft Store / Xbox; all other games default to "其它".
+    xbox_store_canon_keys: set[str] = set()
+    if is_xbox_captures:
+        for g in existing_games:
+            pl = str(g.get("platform") or "")
+            psrc = str(g.get("playtime_source") or "").lower()
+            ext = str(g.get("external_id") or "").lower()
+            if pl in ("Xbox / XGP", "Xbox 主机") and ("xbox" in psrc or ext.startswith("xbox")):
+                ck_x = _canon_game_key(g["name"])
+                if ck_x:
+                    xbox_store_canon_keys.add(ck_x)
+        try:
+            from app import library_scanner
+            for xit in (library_scanner._scan_xbox_games() or []):
+                ck_x = _canon_game_key(str(xit.get("name") or ""))
+                if ck_x:
+                    xbox_store_canon_keys.add(ck_x)
+        except Exception:
+            pass
     existing_by_appid = _build_steam_appid_map(root, existing_games, resolve_online=True)
     _report(10, f"发现 {len(images)} 张截图、{len(videos)} 段录像，正在读取时间戳与归类...")
 
@@ -880,10 +903,13 @@ def _scan_screenshot_source_locked(
                 cov_src = steam_import._find_local_cover(steam_path, appid)
                 if cov_src:
                     cover_name = steam_import.copy_steam_cover(str(cov_src), appid)
+            target_plat = default_platform
+            if is_xbox_captures:
+                target_plat = "Xbox / XGP" if (ckey and ckey in xbox_store_canon_keys) else "其它"
             g, _created = db.find_or_create_game(
                 {
                     "name": gname,
-                    "platform": default_platform,
+                    "platform": target_plat,
                     "steam_appid": appid,
                     "cover_path": cover_name,
                     "status": "playing",

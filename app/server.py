@@ -423,9 +423,35 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
     )
 
 
+@app.get("/api/sync/catalog/cached")
+def api_sync_catalog_cached() -> dict[str, Any]:
+    cached = platform_sync.load_cached_platform_catalog()
+    return {"ok": True, "has_cache": cached is not None, "data": cached}
+
+
 @app.post("/api/sync/catalog")
-def api_sync_catalog(body: PlatformCatalogReq) -> dict[str, Any]:
-    """List ALL games across configured/local stats platforms (including non-local / uninstalled / console games)."""
+def api_sync_catalog(body: PlatformCatalogReq, async_mode: bool = False) -> dict[str, Any]:
+    """List ALL games across configured/local stats platforms (concurrent fetch + live progress + disk cache)."""
+    if async_mode:
+        srcs = body.sources or None
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return platform_sync.preview_platform_catalog(
+                sources=srcs,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_check=rep.is_cancelled,
+            )
+
+        task = task_manager.submit(
+            kind="platform_catalog",
+            title="聚合全平台云端游戏库",
+            fn=_job,
+            detail="正在并发拉取各平台云端游戏列表...",
+            indeterminate=False,
+            refresh_hint="platform_catalog",
+            dedup_key="platform_catalog",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return platform_sync.preview_platform_catalog(sources=body.sources or None)
     except Exception as exc:

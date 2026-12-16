@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "keep_highlight_lossless": False,        # True=PNG for manual highlights, False=high-quality WebP(92)
     "auto_capture_enabled": True,
     "auto_summarize_on_exit": True,
+    "hide_demo_games": True,                 # hide Demo / Trial / Beta / 体验版 / 试玩版 across all languages by default
     "min_session_seconds": 60,               # ignore accidental <60s launches
     "idle_pause_seconds": 300,               # pause auto-capture if game not foreground for 5 min
     "highlight_hotkey": "Ctrl+Alt+S",        # Win32 RegisterHotKey
@@ -466,6 +467,38 @@ def is_non_game_or_launcher(
         return True
     return False
 
+# Multi-language Demo / Trial / Beta / Playtest / Benchmark / Promo-Prologue patterns
+# Carefully scoped to avoid false positives (e.g. Demon's Souls, Book of Demons, Trials of Mana, Trials Fusion, Test Drive).
+_DEMO_TRIAL_PATTERNS = (
+    # English: demo / free trial / trial version / playable teaser / beta / test server / benchmark / promo prologue
+    re.compile(r"(?:^|[\s\-_:：(\[【（/·\"'’])demo(?:$|[\s\-_:：)\]】）/·.,!\"'’v\d])", re.I),
+    re.compile(r"\b(?:free\s+trial|trial\s+(?:version|edition|ver\.?)|game\s+trial|playable\s+teaser|teaser\s+demo|tech\s+demo|benchmark(?:\s+tool)?)\b", re.I),
+    re.compile(r"\b(?:(?:open|closed|public|network|online|server|multiplayer|technical|early)?\s*beta(?:\s+(?:test|version|ver\.?|weekend|demo|build))?|beta\s+test|network\s+test|stress\s+test|playtest|test\s+server|public\s+test(?:\s+server)?|closed\s+alpha|open\s+alpha|alpha\s+test)\b", re.I),
+    re.compile(r"[:：\-(\[【（]\s*prologue\s*(?:[\)\]】）]|$)", re.I),
+    # Chinese (Simplified & Traditional)
+    re.compile(r"(?:试玩版|試玩版|体验版|體驗版|体验会|體驗會|免费试玩|免費試玩|先行体验|先行體驗|测试版|測試版|公测版|内测版|封测版|网络测试|網路測試|测试服|測試服|体验服|體驗服|试玩|試玩|序章试玩|基准测试|跑分工具)"),
+    # Japanese
+    re.compile(r"(?:体験版|体験会|試遊版|お試し版|おためし版|先行体験|無料体験|ベータ版|ベータテスト|βテスト|ネットワークテスト|テストサーバー|ベンチマーク|プロローグ版)"),
+    # Korean
+    re.compile(r"(?:체험판|데모|시연판|무료\s*체험|베타\s*테스트|베타\s*버전|네트워크\s*테스트|테스트\s*서버)"),
+    # European languages (French / German / Spanish / Portuguese / Italian / Russian / Polish)
+    re.compile(r"\b(?:d[eé]mo|demoversion|testversion|probeversion|demonstra[cç][aã]o)\b", re.I),
+    re.compile(r"(?:version\s+d['’]essai|essai\s+gratuit|b[eê]ta\s+(?:ouverte|ferm[eé]e)|versi[oó]n\s+de\s+prueba|vers[aã]o\s+de\s+(?:teste|avalia[cç][aã]o)|prueba\s+gratuita|teste\s+gratuito|versione\s+di\s+prova|prova\s+gratuita|wersja\s+(?:demonstracyjna|pr[oó]bna))", re.I),
+    re.compile(r"(?:демо(?:-?версия)?|пробная\s+версия|бета-?тест|тестовый\s+сервер)", re.I),
+)
+
+
+def is_demo_or_trial_game(name: str = "") -> bool:
+    """Detect Demo / Trial / Beta / Playtest / 体验版 / 试玩版 / 체험판 titles across major languages."""
+    s = (name or "").strip()
+    if not s:
+        return False
+    # CamelCase/Acronym suffixes like "KRDemo", "KillingFloor2Beta"
+    if re.search(r"[A-Z0-9]Demo$", s) or re.search(r"[A-Za-z0-9]Beta$", s):
+        return True
+    return any(p.search(s) for p in _DEMO_TRIAL_PATTERNS)
+
+
 PLATFORM_PRESETS = [
     "Steam",
     "Epic Games",
@@ -481,6 +514,7 @@ PLATFORM_PRESETS = [
     "PlayStation",
     "Xbox 主机",
     "掌机实机",
+    "其它",
 ]
 
 EMULATOR_SUBPLATFORMS = [

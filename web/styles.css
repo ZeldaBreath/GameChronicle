@@ -326,7 +326,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
 }
 .kpi-card:hover { transform: translateY(-2px); border-color: var(--border-strong); }
-.kpi-val { font-size: 30px; font-weight: 800; color: #fff; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.kpi-val { font-size: 30px; font-weight: 800; color: var(--text); line-height: 1.15; font-variant-numeric: tabular-nums; }
 .kpi-label { font-size: 13px; color: var(--accent); font-weight: 600; margin-top: 4px; }
 .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
 
@@ -476,7 +476,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   flex-wrap: wrap;
   margin-bottom: 8px;
 }
-.session-title { font-weight: 700; font-size: 14.5px; color: #f2faf5; }
+.session-title { font-weight: 700; font-size: 14.5px; color: var(--text); }
 .session-summary {
   background: rgba(8, 16, 12, 0.65);
   border-left: 3px solid var(--accent);
@@ -792,7 +792,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   border-radius: 12px;
   padding: 18px 20px;
 }
-.review-body { margin-top: 12px; font-size: 14px; line-height: 1.8; color: #e2eee6; }
+.review-body { margin-top: 12px; font-size: 14px; line-height: 1.8; color: var(--text); }
 .review-body h1, .review-body h2, .review-body h3 { color: var(--accent); margin: 14px 0 8px; }
 .review-body p { margin: 8px 0; }
 .review-body ul { padding-left: 20px; }
@@ -1321,7 +1321,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   flex-wrap: wrap;
 }
 .gg-title {
-  color: #f4fbf6;
+  color: var(--text);
   font-weight: 800;
   font-size: 16px;
   letter-spacing: 0.2px;
@@ -1477,9 +1477,9 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   margin: 4px 0 6px;
   padding: 4px 9px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(127, 127, 127, 0.08);
   font-size: 12px;
-  color: #b7cfc0;
+  color: var(--text-muted);
   max-width: 100%;
 }
 .session-meta-row {
@@ -1566,11 +1566,11 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   z-index: 2500;
   max-height: 260px;
   overflow-y: auto;
-  background: #0b1811;
+  background: var(--bg-elev);
   border: 1px solid var(--border-strong);
   border-radius: 11px;
   padding: 5px;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
   display: none;
 }
 .sselect-menu.open { display: block; animation: fadeIn 0.12s ease; }
@@ -1578,7 +1578,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   padding: 8px 10px;
   border-radius: 7px;
   font-size: 13px;
-  color: #dcebe0;
+  color: var(--text);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -1588,7 +1588,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
 }
 .sselect-opt:hover, .sselect-opt.hi {
   background: rgba(var(--accent-rgb), 0.14);
-  color: #fff;
+  color: var(--text);
 }
 .sselect-opt.selected {
   background: rgba(var(--accent-rgb), 0.2);
@@ -1636,7 +1636,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   border-radius: 99px;
   background: rgba(var(--accent-rgb), 0.16);
   border: 1px solid rgba(var(--accent-rgb), 0.4);
-  color: #e6f9ec;
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1732,7 +1732,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   transition: background 0.12s ease;
 }
 .merge-pick-row:hover { background: rgba(var(--accent-rgb), 0.1); }
-.merge-pick-row.checked { background: rgba(var(--accent-rgb), 0.16); color: #fff; }
+.merge-pick-row.checked { background: rgba(var(--accent-rgb), 0.16); color: var(--text); }
 
 /* Collapsible Bottom-Right Floating Task Dock */
 .task-dock {
@@ -1784,7 +1784,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   gap: 8px;
   font-size: 13px;
   font-weight: 700;
-  color: #eef9f1;
+  color: var(--text);
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -1934,7 +1934,7 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   flex: 1;
   font-size: 12.5px;
   font-weight: 700;
-  color: #eef8f1;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1984,7 +1984,7 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   font-size: 13px;
   line-height: 1;
 }
-.task-dismiss:hover { color: #fff; }
+.task-dismiss:hover { color: var(--text); }
 
 /* Zero-Injection Performance Telemetry Pills & Settings Capability Card */
 .perf-pill-bar {
@@ -2003,9 +2003,9 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  background: rgba(10, 24, 18, 0.9);
-  border: 1px solid rgba(var(--accent-rgb), 0.2);
-  color: #cfe7d7;
+  background: var(--bg-card-2);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+  color: var(--text);
 }
 .perf-pill.fps {
   border-color: rgba(var(--accent-rgb), 0.42);
@@ -2014,8 +2014,8 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
 }
 .perf-pill.warn {
   border-color: rgba(242, 202, 78, 0.42);
-  color: #f2ca4e;
-  background: rgba(242, 202, 78, 0.1);
+  color: var(--gold);
+  background: rgba(242, 202, 78, 0.12);
 }
 .perf-cap-box {
   padding: 10px 12px;
@@ -2041,10 +2041,10 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   padding: 6px 8px;
   border-radius: 7px;
   background: rgba(0, 0, 0, 0.35);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border);
   font-family: Consolas, monospace;
   font-size: 11px;
-  color: #bfe8cb;
+  color: var(--text);
   overflow-x: auto;
 }
 
@@ -2246,7 +2246,7 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
 .emu-bind-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: #f5ebd0;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2333,7 +2333,7 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   flex: 1;
   min-width: 0;
   font-family: ui-monospace, Consolas, monospace;
-  color: #d6ebe0;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2559,11 +2559,11 @@ html[data-theme="blue-archive"] {
   --accent-ink: #ffffff;
   --cyan: #00b8d9;
   --cyan-rgb: 0, 184, 217;
-  --gold: #e59b00;
+  --gold: #b45309;
   --danger: #e04654;
-  --text: #15253c;
-  --text-muted: #506682;
-  --text-dim: #7f95b0;
+  --text: #102036;
+  --text-muted: #455c78;
+  --text-dim: #6f86a3;
   --border: rgba(0, 130, 224, 0.16);
   --border-strong: rgba(0, 153, 255, 0.42);
   --shadow: 0 10px 28px rgba(21, 56, 102, 0.08);
@@ -2605,11 +2605,11 @@ html[data-theme="peach-cream"] {
   --accent-ink: #ffffff;
   --cyan: #ff9a62;
   --cyan-rgb: 255, 154, 98;
-  --gold: #e69500;
+  --gold: #b45309;
   --danger: #d94350;
-  --text: #3a2328;
-  --text-muted: #7a5860;
-  --text-dim: #a6858d;
+  --text: #2a171c;
+  --text-muted: #66464e;
+  --text-dim: #8c6a72;
   --border: rgba(255, 107, 139, 0.2);
   --border-strong: rgba(255, 107, 139, 0.45);
   --shadow: 0 10px 28px rgba(140, 56, 70, 0.08);
@@ -2668,9 +2668,79 @@ html[data-theme-mode="light"] .kpi-val,
 html[data-theme-mode="light"] .session-title,
 html[data-theme-mode="light"] .task-dock-title,
 html[data-theme-mode="light"] .task-item-name,
+html[data-theme-mode="light"] .gg-title,
 html[data-theme-mode="light"] .game-group-name,
-html[data-theme-mode="light"] .game-card-title {
+html[data-theme-mode="light"] .game-card-title,
+html[data-theme-mode="light"] .review-body,
+html[data-theme-mode="light"] .session-summary {
   color: var(--text);
+}
+html[data-theme-mode="light"] .session-summary {
+  background: rgba(var(--accent-rgb), 0.075);
+}
+html[data-theme-mode="light"] .fs-nav-btn {
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
+  border-color: var(--border);
+  box-shadow: 0 4px 12px rgba(20, 45, 80, 0.14);
+}
+html[data-theme-mode="light"] .gg-stat-gold {
+  color: #b45309;
+}
+html[data-theme-mode="light"] .gg-stat-cyan {
+  color: #0284c7;
+}
+html[data-theme-mode="light"] .gg-stat-hi {
+  color: var(--accent-dim);
+}
+html[data-theme-mode="light"] .gg-cover {
+  background: var(--bg-card-2);
+  border-color: var(--border);
+}
+html[data-theme-mode="light"] .sselect-menu {
+  background: #ffffff;
+  border-color: rgba(20, 45, 80, 0.2);
+  box-shadow: 0 14px 36px rgba(20, 45, 80, 0.16);
+}
+html[data-theme-mode="light"] .sselect-opt {
+  color: var(--text);
+}
+html[data-theme-mode="light"] .sselect-opt:hover,
+html[data-theme-mode="light"] .sselect-opt.hi {
+  background: rgba(var(--accent-rgb), 0.12);
+  color: var(--accent-dim);
+}
+html[data-theme-mode="light"] .toast {
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: 0 10px 30px rgba(20, 45, 80, 0.18);
+}
+html[data-theme-mode="light"] .perf-cmd-box,
+html[data-theme-mode="light"] .perf-pill {
+  background: rgba(20, 45, 80, 0.045);
+  border-color: rgba(20, 45, 80, 0.14);
+  color: var(--text);
+}
+html[data-theme-mode="light"] .game-cover-wrap {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, #e2e8f0), #cbd5e1);
+}
+html[data-theme-mode="light"] .game-cover-fallback {
+  color: rgba(15, 23, 42, 0.35);
+}
+html[data-theme-mode="light"] .game-cover-wrap .badge {
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+html[data-theme-mode="light"] .game-cover-wrap .badge-cyan {
+  color: #7dd3fc;
+}
+html[data-theme-mode="light"] .game-cover-wrap .badge-green {
+  color: #86efac;
+}
+html[data-theme-mode="light"] .game-cover-wrap .badge-gold {
+  color: #fde047;
 }
 html[data-theme-mode="light"] .btn-danger {
   background: rgba(220, 38, 38, 0.09);
@@ -3424,4 +3494,47 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   border-radius: 8px;
   background: var(--bg-card);
   font-size: 12.5px;
+}
+
+/* Platform Cloud Catalog Live Progress Bar */
+.pc-progress-box {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: rgba(var(--accent-rgb), 0.07);
+}
+.pc-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: 12.5px;
+}
+.pc-progress-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pc-progress-pct {
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.pc-progress-track {
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(127, 127, 127, 0.2);
+  overflow: hidden;
+}
+.pc-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--accent), var(--cyan));
+  transition: width 0.25s ease;
 }

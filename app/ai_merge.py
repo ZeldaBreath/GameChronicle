@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app import ai_service, db
-from app.config import DATA_DIR
+from app.config import DATA_DIR, is_demo_or_trial_game
 
 CACHE_PATH = DATA_DIR / "ai_merge_cache.json"
 
@@ -525,9 +525,11 @@ def run_ai_merge_analysis(
 
     _prog(5, "正在读取全平台游戏库（含 PC / 主机 / 掌机 / 模拟器）...")
     all_games = db.list_games()
+    hide_demos = bool(settings.get("hide_demo_games", True))
     games = [
         g for g in all_games
-        if include_emulators or (str(g.get("platform") or "") not in ("模拟器", "掌机实机") and not g.get("sub_platform"))
+        if (include_emulators or (str(g.get("platform") or "") not in ("模拟器", "掌机实机") and not g.get("sub_platform")))
+        and (not hide_demos or not is_demo_or_trial_game(str(g.get("name") or "")))
     ]
     games_by_id = {int(g["id"]): g for g in games}
 

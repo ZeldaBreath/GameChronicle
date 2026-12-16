@@ -561,6 +561,7 @@
             <div class="toggle-stack">
               <label class="checkbox-label"><input type="checkbox" id="setAutoCap" /> 开启自动定时截屏</label>
               <label class="checkbox-label"><input type="checkbox" id="setAutoSum" /> 游戏退出后自动调用 AI 生成本次历程日志</label>
+              <label class="checkbox-label"><input type="checkbox" id="setHideDemoGames" /> 默认隐藏试玩版 / 体验版 / Demo / Beta 测试版（自动识别中、英、日、韩、欧等多语言叫法，关闭即可重新显示）</label>
               <label class="checkbox-label"><input type="checkbox" id="setLosslessHL" /> 手动高光抓拍保存为无损原分辨率 PNG</label>
               <label class="checkbox-label"><input type="checkbox" id="setAntiCheatSafe" /> 反作弊安全保护模式（对 Vanguard / ACE / EAC / BattlEye 等竞技游戏禁用 PrintWindow，严格只做被动桌面抓图）</label>
             </div>
@@ -1386,8 +1387,17 @@
           </label>
           <span id="pcSummary" class="muted"></span>
         </div>
+        <div id="pcProgressBox" class="pc-progress-box" style="display:none">
+          <div class="pc-progress-head">
+            <span class="task-spinner"></span>
+            <span id="pcProgressText" class="pc-progress-text">正在并发拉取各平台云端库...</span>
+            <span id="pcProgressPct" class="pc-progress-pct">0%</span>
+            <button type="button" class="task-cancel-btn" id="btnPcCancelLoad">撤销</button>
+          </div>
+          <div class="pc-progress-track"><div class="pc-progress-fill" id="pcProgressFill" style="width:6%"></div></div>
+        </div>
         <div id="pcList" class="pc-list">
-          <div class="muted">正在聚合各平台游戏库（Steam / GOG Galaxy / PlayStation / Epic / Xbox / Ubisoft）...</div>
+          <div class="muted">正在加载平台云端库...</div>
         </div>
       </div>
       <div class="modal-foot">

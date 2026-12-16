@@ -1415,11 +1415,13 @@ function renderDashboardSessions() {
 
   // In merge mode with search query, also include matching 0-session library games so users can merge into them!
   const q = state.dashMergeMode ? (state.dashMergeQuery || "").trim().toLowerCase() : "";
-  let list = Array.from(groups.values());
+  const hideDemos = shouldHideDemoGames();
+  let list = Array.from(groups.values()).filter((grp) => !hideDemos || !isDemoOrTrialGame(grp.game_name));
   if (q) {
     list = list.filter((grp) => `${grp.game_name} ${grp.game_platform}`.toLowerCase().includes(q));
     for (const lg of state.games) {
       if (groups.has(lg.id)) continue;
+      if (hideDemos && isDemoOrTrialGame(lg.name)) continue;
       if (`${lg.name} ${lg.platform}`.toLowerCase().includes(q)) {
         list.push({
           game_id: lg.id,
@@ -1846,7 +1848,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
       : s.ai_status === "running"
         ? `<span class="badge badge-cyan">AI 总结中...</span>`
         : s.ai_status === "error"
-          ? `<span class="badge" style="color:#ff8e8e" title="${esc(s.ai_error)}">AI 总结失败</span>`
+          ? `<span class="badge badge-danger" title="${esc(s.ai_error)}">AI 总结失败</span>`
           : ``;
 
     const hasAi = s.ai_status === "done" || s.ai_status === "error" || Boolean(s.ai_summary) || Boolean(s.ai_title);
@@ -1994,6 +1996,30 @@ window.deleteSession = async (sid) => {
   } catch (e) { toast(e.message, true); }
 };
 
+const _DEMO_TRIAL_PATTERNS_JS = [
+  /(?:^|[\s\-_:：(\[【（/·"'’])demo(?:$|[\s\-_:：)\]】）/·.,!"'’v\d])/i,
+  /\b(?:free\s+trial|trial\s+(?:version|edition|ver\.?)|game\s+trial|playable\s+teaser|teaser\s+demo|tech\s+demo|benchmark(?:\s+tool)?)\b/i,
+  /\b(?:(?:open|closed|public|network|online|server|multiplayer|technical|early)?\s*beta(?:\s+(?:test|version|ver\.?|weekend|demo|build))?|beta\s+test|network\s+test|stress\s+test|playtest|test\s+server|public\s+test(?:\s+server)?|closed\s+alpha|open\s+alpha|alpha\s+test)\b/i,
+  /[:：\-(\[【（]\s*prologue\s*(?:[\)\]】）]|$)/i,
+  /(?:试玩版|試玩版|体验版|體驗版|体验会|體驗會|免费试玩|免費試玩|先行体验|先行體驗|测试版|測試版|公测版|内测版|封测版|网络测试|網路測試|测试服|測試服|体验服|體驗服|试玩|試玩|序章试玩|基准测试|跑分工具)/,
+  /(?:体験版|体験会|試遊版|お試し版|おためし版|先行体験|無料体験|ベータ版|ベータテスト|βテスト|ネットワークテスト|テストサーバー|ベンチマーク|プロローグ版)/,
+  /(?:체험판|데모|시연판|무료\s*체험|베타\s*테스트|베타\s*버전|네트워크\s*테스트|테스트\s*서버)/,
+  /\b(?:d[eé]mo|demoversion|testversion|probeversion|demonstra[cç][aã]o)\b/i,
+  /(?:version\s+d['’]essai|essai\s+gratuit|b[eê]ta\s+(?:ouverte|ferm[eé]e)|versi[oó]n\s+de\s+prueba|vers[aã]o\s+de\s+(?:teste|avalia[cç][aã]o)|prueba\s+gratuita|teste\s+gratuito|versione\s+di\s+prova|prova\s+gratuita|wersja\s+(?:demonstracyjna|pr[oó]bna))/i,
+  /(?:демо(?:-?версия)?|пробная\s+версия|бета-?тест|тестовый\s+сервер)/i,
+];
+
+function isDemoOrTrialGame(name) {
+  const s = String(name || "").trim();
+  if (!s) return false;
+  if (/[A-Z0-9]Demo$/.test(s) || /[A-Za-z0-9]Beta$/.test(s)) return true;
+  return _DEMO_TRIAL_PATTERNS_JS.some((re) => re.test(s));
+}
+
+function shouldHideDemoGames() {
+  return state.settings.hide_demo_games !== false;
+}
+
 /* --- Platform Colored SVG Icons & Multi-Platform Playtime Model --- */
 const PLATFORM_META = {
   "Steam": {
@@ -2065,6 +2091,11 @@ const PLATFORM_META = {
     short: "PC",
     color: "#38bdf8",
     svg: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3.4 7.4 2.6v4.9H2V3.4Zm6.3-.9L14 1.7v5.8H8.3V2.5ZM2 8.5h5.4v4.9L2 12.6V8.5Zm6.3 0H14v5.8l-5.7-.8V8.5Z"/></svg>`,
+  },
+  "其它": {
+    short: "其它",
+    color: "#94a3b8",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="9" y="2.2" width="4.8" height="4.8" rx="1"/><rect x="2.2" y="9" width="4.8" height="4.8" rx="1"/><rect x="9" y="9" width="4.8" height="4.8" rx="1"/></svg>`,
   },
 };
 
@@ -2521,7 +2552,9 @@ function renderGamesGrid() {
   const defIv = state.settings.default_capture_interval || 20;
   const exclSet = _buildAiExclusionSet();
 
+  const hideDemos = shouldHideDemoGames();
   const filteredRaw = state.games.filter((g) => {
+    if (hideDemos && isDemoOrTrialGame(g.name)) return false;
     if (fStatus && g.status !== fStatus) return false;
     if (fPlat) {
       const plats = g.all_platforms && g.all_platforms.length ? g.all_platforms : [g.platform];
@@ -3281,7 +3314,7 @@ window.openGameDetail = async (gameId) => {
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
         ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
         ${foldersHtml}
-        ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:#cde4d5">📌 ${esc(g.notes)}</div>` : ""}
+        ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:var(--text)">📌 ${esc(g.notes)}</div>` : ""}
       </div>
     `;
 
@@ -4055,7 +4088,7 @@ window.openDiscoverSourcesModal = async () => {
               ${d.already_added ? `<span class="badge badge-gold">已导入（勾选将重新扫描）</span>` : ""}
             </div>
             <div class="muted" style="margin-top:3px;word-break:break-all">${esc(d.folder_path)}</div>
-            <div class="muted" style="margin-top:2px;color:#b2ccb9">${esc(d.description || "")}</div>
+            <div class="muted" style="margin-top:2px">${esc(d.description || "")}</div>
           </div>
         </label>
       `;
@@ -4269,6 +4302,7 @@ function fillSettingsForm() {
   $("#setMinSession").value = s.min_session_seconds ?? 60;
   $("#setAutoCap").checked = Boolean(s.auto_capture_enabled);
   $("#setAutoSum").checked = Boolean(s.auto_summarize_on_exit);
+  if ($("#setHideDemoGames")) $("#setHideDemoGames").checked = s.hide_demo_games !== false;
   $("#setLosslessHL").checked = Boolean(s.keep_highlight_lossless);
   $("#setAntiCheatSafe").checked = s.anti_cheat_safe_mode !== false;
   $("#setPerfMonitor").checked = s.perf_monitor_enabled !== false;
@@ -4306,6 +4340,7 @@ function collectSettingsPatch() {
     min_session_seconds: Math.max(10, Number($("#setMinSession").value || 60)),
     auto_capture_enabled: $("#setAutoCap").checked,
     auto_summarize_on_exit: $("#setAutoSum").checked,
+    hide_demo_games: $("#setHideDemoGames") ? $("#setHideDemoGames").checked : true,
     keep_highlight_lossless: $("#setLosslessHL").checked,
     anti_cheat_safe_mode: $("#setAntiCheatSafe").checked,
     perf_monitor_enabled: $("#setPerfMonitor").checked,
@@ -5044,7 +5079,9 @@ function bindEvents() {
     const onlyNotInLib = Boolean($("#pcOnlyNotInLib")?.checked);
     const onlyPlayed = Boolean($("#pcOnlyPlayed")?.checked);
     const fPlat = state.pcFilterPlatform || "";
+    const hideDemos = shouldHideDemoGames();
     return data.items.filter((it) => {
+      if (hideDemos && (it.is_demo || isDemoOrTrialGame(it.name))) return false;
       if (fPlat && it.platform !== fPlat) return false;
       if (onlyNotLocal && it.installed_locally) return false;
       if (onlyNotInLib && it.in_library) return false;
@@ -5089,7 +5126,8 @@ function bindEvents() {
     const slice = filtered.slice(startIdx, startIdx + pageSize);
 
     if ($("#pcSummary")) {
-      $("#pcSummary").textContent = `当前筛选 ${filtered.length} 款（总计 ${data.total} 款 · 非本机 ${data.not_local_count} 款 · 未入库 ${data.not_in_library_count} 款）`;
+      const tsHint = data.fetched_at ? ` · 更新于 ${(data.fetched_at || "").slice(5, 16)}` : "";
+      $("#pcSummary").textContent = `当前筛选 ${filtered.length} 款（总计 ${data.total} 款 · 非本机 ${data.not_local_count} 款 · 未入库 ${data.not_in_library_count} 款${tsHint}）`;
     }
     if ($("#pcPageLbl")) $("#pcPageLbl").textContent = `第 ${state.pcPage} / ${totalPages} 页`;
     if ($("#pcPrev")) $("#pcPrev").disabled = state.pcPage <= 1;
@@ -5181,25 +5219,148 @@ function bindEvents() {
     }
   };
 
-  async function loadPlatformCatalog(force = false) {
-    if (state.platformCatalog && !force) {
-      renderPlatformCatalogModal();
-      return;
+  let _pcPollTimer = null;
+  let _pcActiveTaskId = null;
+  let _pcAbortCtrl = null;
+
+  function _setPcProgress(visible, pct = 0, text = "") {
+    const box = $("#pcProgressBox");
+    if (!box) return;
+    box.style.display = visible ? "block" : "none";
+    if (!visible) return;
+    const p = Math.max(4, Math.min(100, Number(pct || 0)));
+    if ($("#pcProgressPct")) $("#pcProgressPct").textContent = `${Math.round(p)}%`;
+    if ($("#pcProgressFill")) $("#pcProgressFill").style.width = `${p}%`;
+    if ($("#pcProgressText") && text) $("#pcProgressText").textContent = text;
+  }
+
+  function _stopPcPolling() {
+    if (_pcPollTimer) {
+      clearInterval(_pcPollTimer);
+      _pcPollTimer = null;
     }
-    $("#pcList").innerHTML = `<div class="muted">正在聚合 Steam / GOG Galaxy / PlayStation / Epic / Xbox / Ubisoft 云端与历史平台库...</div>`;
+    if (_pcAbortCtrl) {
+      try { _pcAbortCtrl.abort(); } catch { }
+      _pcAbortCtrl = null;
+    }
+    _pcActiveTaskId = null;
+  }
+
+  async function _startPcAsyncRefresh() {
+    _stopPcPolling();
+    const refBtn = $("#btnPcRefresh");
+    if (refBtn) refBtn.disabled = true;
+    _setPcProgress(true, 6, "正在并发连接 Steam / GOG / PlayStation / Xbox / Epic / Nintendo 云端库...");
+    if (!state.platformCatalog) {
+      $("#pcList").innerHTML = `<div class="muted">正在并发聚合各平台游戏库，首次拉取完成后将自动缓存秒开...</div>`;
+    }
+    _pcAbortCtrl = new AbortController();
     try {
-      const res = await api("/api/sync/catalog", {
+      const res = await api("/api/sync/catalog?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sources: [] }),
+        signal: _pcAbortCtrl.signal,
       });
-      state.platformCatalog = res;
-      state.pcSelectedKeys.clear();
-      state.pcPage = 1;
-      renderPlatformCatalogModal();
+      _pcAbortCtrl = null;
+      if (res && res.async && res.task) {
+        _pcActiveTaskId = res.task.id;
+        attachSubmittedTask(res.task, false);
+        _setPcProgress(true, res.task.progress || 8, res.task.detail || "正在并发拉取各平台...");
+        const checkOnce = async () => {
+          try {
+            const tr = await api("/api/tasks");
+            const t = (tr.tasks || []).find((x) => x.id === _pcActiveTaskId);
+            if (!t) {
+              _stopPcPolling();
+              _setPcProgress(false);
+              if (refBtn) refBtn.disabled = false;
+              return;
+            }
+            if (t.status === "queued" || t.status === "running") {
+              _setPcProgress(true, t.progress || 10, t.detail || "正在并发拉取各平台...");
+            } else if (t.status === "done") {
+              _stopPcPolling();
+              _setPcProgress(true, 100, t.detail || "聚合完成！");
+              const cached = await api("/api/sync/catalog/cached");
+              if (cached && cached.has_cache && cached.data) {
+                state.platformCatalog = cached.data;
+                state.pcSelectedKeys.clear();
+                state.pcPage = 1;
+                renderPlatformCatalogModal();
+              }
+              setTimeout(() => _setPcProgress(false), 700);
+              if (refBtn) refBtn.disabled = false;
+            } else {
+              _stopPcPolling();
+              _setPcProgress(false);
+              if (refBtn) refBtn.disabled = false;
+              if (!state.platformCatalog) {
+                $("#pcList").innerHTML = `<div class="muted">${t.status === "cancelled" ? "已撤销本次云端库拉取，点右上角「↻ 刷新」可随时重新拉取。" : `加载失败：${esc(t.error || t.detail || "未知错误")}`}</div>`;
+              }
+            }
+          } catch { }
+        };
+        _pcPollTimer = setInterval(checkOnce, 550);
+        checkOnce();
+      } else {
+        state.platformCatalog = res;
+        state.pcSelectedKeys.clear();
+        state.pcPage = 1;
+        _setPcProgress(false);
+        if (refBtn) refBtn.disabled = false;
+        renderPlatformCatalogModal();
+      }
     } catch (e) {
+      _stopPcPolling();
+      _setPcProgress(false);
+      if (refBtn) refBtn.disabled = false;
+      if (e && e.name === "AbortError") {
+        if (!state.platformCatalog) {
+          $("#pcList").innerHTML = `<div class="muted">已撤销本次云端库拉取，点右上角「↻ 刷新」可随时重新拉取。</div>`;
+        }
+        return;
+      }
       $("#pcList").innerHTML = `<div class="muted">加载平台云端库失败：${esc(e.message)}</div>`;
     }
+  }
+
+  async function loadPlatformCatalog(force = false) {
+    if (!force) {
+      if (state.platformCatalog) {
+        renderPlatformCatalogModal();
+        return;
+      }
+      // Instant disk cache check (<30ms!) so reopening Cloud Catalog never hangs!
+      try {
+        const cached = await api("/api/sync/catalog/cached");
+        if (cached && cached.has_cache && cached.data) {
+          state.platformCatalog = cached.data;
+          state.pcSelectedKeys.clear();
+          state.pcPage = 1;
+          renderPlatformCatalogModal();
+          return;
+        }
+      } catch { }
+    }
+    await _startPcAsyncRefresh();
+  }
+
+  if ($("#btnPcCancelLoad")) {
+    $("#btnPcCancelLoad").addEventListener("click", async () => {
+      const tid = _pcActiveTaskId;
+      _stopPcPolling();
+      _setPcProgress(false);
+      if ($("#btnPcRefresh")) $("#btnPcRefresh").disabled = false;
+      if (!state.platformCatalog) {
+        $("#pcList").innerHTML = `<div class="muted">已撤销本次云端库拉取，点右上角「↻ 刷新」可随时重新拉取。</div>`;
+      }
+      if (tid) {
+        await window.cancelBgTask(tid);
+      } else {
+        toast("已撤销本次云端库拉取");
+      }
+    });
   }
 
   function openPlatformCatalogModal(forceRefresh = false) {

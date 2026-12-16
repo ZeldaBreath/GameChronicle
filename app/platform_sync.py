@@ -38,9 +38,11 @@ from typing import Any, Callable
 import httpx
 
 from app import db, steam_import
-from app.config import DATA_DIR, is_non_game_or_launcher
+from app.config import DATA_DIR, is_demo_or_trial_game, is_non_game_or_launcher
 
 STEAM_META_CACHE_FILE = DATA_DIR / "steam_meta_cache.json"
+CATALOG_CACHE_FILE = DATA_DIR / "platform_catalog_cache.json"
+EPIC_META_CACHE_FILE = DATA_DIR / "epic_meta_cache.json"
 GOG_GALAXY_DB_PATH = Path(r"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db")
 _STEAMID64_BASE = 76561197960265728
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
@@ -901,7 +903,14 @@ def _collect_xbox(api_key: str, progress_cb: Callable[[str], None] | None = None
                 th = it.get("titleHistory") or {}
                 unlocked = int(ach.get("currentAchievements") or 0)
                 tot = int(ach.get("totalAchievements") or 0)
-                if tot == 0 and int(ach.get("totalGamerscore") or 0) > 0 and int(ach.get("currentGamerscore") or 0) >= int(ach.get("totalGamerscore") or 0):
+                cur_gs = int(ach.get("currentGamerscore") or 0)
+                tot_gs = int(ach.get("totalGamerscore") or 0)
+                devs = [str(d).strip() for d in (it.get("devices") or []) if d]
+                pfn = str(it.get("pfn") or "").strip()
+                # Skip non-Microsoft-Store Win32 PC games passively observed by Windows Game Bar
+                if (not pfn) and devs and all(d.lower() == "win32" for d in devs) and tot == 0 and tot_gs == 0:
+                    continue
+                if tot == 0 and tot_gs > 0 and cur_gs >= tot_gs:
                     tot = max(unlocked, 1)
                 records.append(
                     {
@@ -1419,6 +1428,8 @@ def run_platform_sync(
                 continue
             if is_non_game_or_launcher(name=nm, steam_appid=aid):
                 continue
+            if settings.get("hide_demo_games", True) and is_demo_or_trial_game(nm):
+                continue
             status = "perfect" if (rec.get("is_platinum") or (rec["achievements_total"] >= 3 and rec["achievements_unlocked"] >= rec["achievements_total"])) else "playing"
             created = db.create_game(
                 {
@@ -1499,12 +1510,104 @@ def _get_installed_steam_appids() -> set[str]:
     return out
 
 
-def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]:
-    """Collect & return ALL games across connected platforms — including games NOT installed on this PC.
+_SOURCE_DISPLAY_LABELS = {
+    "steam_local": "Steam 本地",
+    "gog_local": "GOG Galaxy",
+    "steam_api": "Steam 云端",
+    "psn": "PlayStation",
+    "xbox": "Xbox / XGP",
+    "epic": "Epic Games",
+    "exophase": "Exophase",
+    "nintendo": "Nintendo Switch",
+}
+
+
+def _rehydrate_catalog_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Refresh in_library / matched_game_id / installed_locally on cached catalog items against live DB (<20ms)."""
+    existing_games = db.list_games()
+    installed_steam_ids = _get_installed_steam_appids()
+    by_appid = {
+        str(g["steam_appid"]).strip(): g
+        for g in existing_games
+        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
+    }
+    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
+    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    by_edition_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    for g in existing_games:
+        ck_g = _canon_key(g["name"])
+        if ck_g:
+            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
+            by_canon_all.setdefault(ck_g, []).append(g)
+            for ed in (g.get("editions") or []):
+                ed_pf = _platform_family(ed.get("platform") or "")
+                if ed_pf:
+                    by_edition_plat[(ck_g, ed_pf)] = g
+
+    not_local_count = 0
+    not_in_lib_count = 0
+    items = payload.get("items") or []
+    for it in items:
+        aid = str(it.get("steam_appid") or "").strip()
+        ext = str(it.get("external_id") or "").strip().lower()
+        ck = _canon_key(it.get("name") or "")
+        pfam = _platform_family(it.get("platform") or "")
+        matched = (
+            (by_appid.get(aid) if aid else None)
+            or (by_ext.get(ext) if ext else None)
+            or (by_edition_plat.get((ck, pfam)) if ck else None)
+            or (by_canon_plat.get((ck, pfam)) if ck else None)
+        )
+        if not matched and ck and pfam in ("pc", "windows"):
+            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
+            if len(cands) == 1:
+                matched = cands[0]
+        is_local = False
+        if aid and aid in installed_steam_ids:
+            is_local = True
+        elif matched and (matched.get("process_names") or matched.get("editions")):
+            is_local = True
+        in_lib = matched is not None
+        it["in_library"] = in_lib
+        it["matched_game_id"] = matched["id"] if matched else None
+        it["installed_locally"] = is_local
+        if not is_local:
+            not_local_count += 1
+        if not in_lib:
+            not_in_lib_count += 1
+
+    payload["total"] = len(items)
+    payload["not_local_count"] = not_local_count
+    payload["not_in_library_count"] = not_in_lib_count
+    return payload
+
+
+def load_cached_platform_catalog() -> dict[str, Any] | None:
+    if not CATALOG_CACHE_FILE.exists():
+        return None
+    try:
+        raw = json.loads(CATALOG_CACHE_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+            return None
+        hydrated = _rehydrate_catalog_payload(raw)
+        hydrated["cached"] = True
+        return hydrated
+    except Exception:
+        return None
+
+
+def preview_platform_catalog(
+    sources: list[str] | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Collect & return ALL games across connected platforms concurrently with live progress & disk caching.
 
     Cross-fills unnamed Steam localconfig AppIDs using GOG Galaxy 2.0's local DB so uninstalled
-    Steam / PlayStation / Epic / GOG / Xbox / Ubisoft / EA games display with full titles & stats.
+    Steam / PlayStation / Epic / GOG / Xbox / Ubisoft / EA / Switch games display with full titles & stats.
     """
+    t0 = time.perf_counter()
     settings = db.get_all_settings()
     if not sources:
         sources = []
@@ -1525,30 +1628,16 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
         if settings.get("sync_nintendo_session_token"):
             sources.append("nintendo")
 
-    existing_games = db.list_games()
-    installed_steam_ids = _get_installed_steam_appids()
-    by_appid = {
-        str(g["steam_appid"]).strip(): g
-        for g in existing_games
-        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
-    }
-    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
-    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
-    by_canon_all: dict[str, list[dict[str, Any]]] = {}
-    by_edition_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
-    for g in existing_games:
-        ck_g = _canon_key(g["name"])
-        if ck_g:
-            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
-            by_canon_all.setdefault(ck_g, []).append(g)
-            for ed in (g.get("editions") or []):
-                ed_pf = _platform_family(ed.get("platform") or "")
-                if ed_pf:
-                    by_edition_plat[(ck_g, ed_pf)] = (g, ed)
+    def _prog(pct: int, msg: str) -> None:
+        if progress_cb:
+            progress_cb(pct, msg)
 
-    all_records: list[dict[str, Any]] = []
-    source_reports: list[dict[str, Any]] = []
-    for src_key in sources:
+    src_labels = [_SOURCE_DISPLAY_LABELS.get(s, s) for s in sources]
+    _prog(5, f"正在并发拉取 {len(sources)} 个平台云端库（{' / '.join(src_labels) or '本地库'}）...")
+
+    def _run_one(src_key: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        if cancel_check and cancel_check():
+            return src_key, [], {"ok": False, "source": src_key, "message": "已取消"}
         try:
             if src_key == "steam_local":
                 recs, rep = _collect_steam_local()
@@ -1580,11 +1669,51 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
                     locale=str(settings.get("sync_nintendo_locale") or "zh-HK"),
                 )
             else:
-                continue
+                return src_key, [], {"ok": False, "source": src_key, "message": "未知平台"}
+            return src_key, recs, rep
         except Exception as exc:
-            recs, rep = [], {"ok": False, "source": src_key, "message": f"读取异常：{exc}"}
-        all_records.extend(recs)
-        source_reports.append(rep)
+            return src_key, [], {"ok": False, "source": src_key, "message": f"读取异常：{exc}"}
+
+    all_records: list[dict[str, Any]] = []
+    source_reports: list[dict[str, Any]] = []
+    done_names: list[str] = []
+    pending_set = set(sources)
+
+    if sources:
+        workers = max(1, min(6, len(sources)))
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gc-catalog")
+        futs = {pool.submit(_run_one, sk): sk for sk in sources}
+        done_cnt = 0
+        try:
+            for fut in as_completed(futs, timeout=45):
+                if cancel_check and cancel_check():
+                    for f in futs:
+                        f.cancel()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise RuntimeError("已取消平台云端库拉取")
+                sk, recs, rep = fut.result()
+                all_records.extend(recs)
+                source_reports.append(rep)
+                done_cnt += 1
+                pending_set.discard(sk)
+                lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
+                done_names.append(f"{lbl}({len(recs)})")
+                pct = 8 + int((done_cnt / max(1, len(sources))) * 80)
+                wait_txt = (
+                    f" · 等待 {' / '.join(_SOURCE_DISPLAY_LABELS.get(x, x) for x in sources if x in pending_set)}"
+                    if pending_set
+                    else ""
+                )
+                _prog(pct, f"已完成 {done_cnt}/{len(sources)}：{'、'.join(done_names[-4:])}{wait_txt}")
+        except TimeoutError:
+            for sk in list(pending_set):
+                lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
+                source_reports.append({"ok": False, "source": lbl, "message": "连接超时（已跳过）"})
+            pool.shutdown(wait=False, cancel_futures=True)
+        else:
+            pool.shutdown(wait=False)
+
+    _prog(91, f"正在去重汇总 {len(all_records)} 条平台记录并比对本机入库状态...")
 
     # Cross-fill unnamed Steam AppIDs from GOG Galaxy / Steam API records
     steam_names_lookup: dict[str, str] = {}
@@ -1642,34 +1771,10 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
 
     items: list[dict[str, Any]] = []
     plat_counts: dict[str, int] = {}
-    not_local_count = 0
     for key, rec in merged_map.items():
         aid = str(rec.get("steam_appid") or "").strip()
-        ext = str(rec.get("external_id") or "").strip().lower()
-        ck = _canon_key(rec.get("name") or "")
-        pfam = _platform_family(rec.get("platform") or "")
-        matched = (
-            (by_appid.get(aid) if aid else None)
-            or (by_ext.get(ext) if ext else None)
-            or (by_canon_plat.get((ck, pfam)) if ck else None)
-        )
-        if not matched and ck and pfam in ("pc", "windows"):
-            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
-            if len(cands) == 1:
-                matched = cands[0]
-
-        is_local = False
-        if aid and aid in installed_steam_ids:
-            is_local = True
-        elif matched and (matched.get("process_names") or matched.get("editions")):
-            is_local = True
-
-        in_lib = matched is not None
-        if not is_local:
-            not_local_count += 1
         plat = rec.get("platform") or "Windows"
         plat_counts[plat] = plat_counts.get(plat, 0) + 1
-
         items.append(
             {
                 "key": key,
@@ -1688,34 +1793,46 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
                 "release_year": rec.get("release_year"),
                 "genres": rec.get("genres") or [],
                 "cover_url": rec.get("cover_url") or "",
-                "in_library": in_lib,
-                "matched_game_id": matched["id"] if matched else None,
-                "installed_locally": is_local,
+                "is_demo": is_demo_or_trial_game(rec["name"]),
+                "in_library": False,
+                "matched_game_id": None,
+                "installed_locally": False,
             }
         )
 
-    items.sort(
-        key=lambda x: (
-            -(x["playtime_seconds"]),
-            0 if not x["in_library"] else 1,
-            x["name"].lower(),
-        )
-    )
     plat_order = ["Steam", "PlayStation", "Switch / NS2", "Xbox / XGP", "Epic Games", "GOG", "Ubisoft", "EA App", "Windows"]
     ordered_plats = [{"platform": p, "count": plat_counts[p]} for p in plat_order if p in plat_counts]
     for p, cnt in sorted(plat_counts.items()):
         if p not in plat_order:
             ordered_plats.append({"platform": p, "count": cnt})
 
-    return {
+    elapsed = round(time.perf_counter() - t0, 1)
+    payload: dict[str, Any] = {
         "ok": True,
+        "cached": False,
+        "fetched_at": db.now_iso(),
+        "elapsed_seconds": elapsed,
         "total": len(items),
-        "not_local_count": not_local_count,
-        "not_in_library_count": sum(1 for x in items if not x["in_library"]),
+        "not_local_count": 0,
+        "not_in_library_count": 0,
         "platforms": ordered_plats,
         "source_reports": source_reports,
         "items": items,
     }
+    payload = _rehydrate_catalog_payload(payload)
+    payload["items"].sort(
+        key=lambda x: (
+            -(x["playtime_seconds"]),
+            0 if not x["in_library"] else 1,
+            x["name"].lower(),
+        )
+    )
+    try:
+        CATALOG_CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    _prog(100, f"已聚合 {len(payload['items'])} 款全平台云端游戏（并发耗时 {elapsed}s）")
+    return payload
 
 
 def import_platform_catalog_items(
@@ -2355,6 +2472,12 @@ def _collect_xbox_direct(
                 tot = int(ach.get("totalAchievements") or 0)
                 cur_gs = int(ach.get("currentGamerscore") or 0)
                 tot_gs = int(ach.get("totalGamerscore") or 0)
+                devs = [str(d).strip() for d in (it.get("devices") or []) if d]
+                pfn = str(it.get("pfn") or "").strip()
+                # Microsoft TitleHub logs non-Store Win32 Steam/PC games seen by Xbox Game Bar
+                # with devices=["Win32"], pfn=None, and 0 achievements — exclude them from Xbox / XGP!
+                if (not pfn) and (not devs or all(d.lower() == "win32" for d in devs)) and tot == 0 and tot_gs == 0:
+                    continue
                 if tot == 0 and tot_gs > 0 and cur_gs >= tot_gs:
                     tot = max(unlocked, 1)
                 records_by_tid[tid] = {
@@ -2587,7 +2710,7 @@ def _collect_epic_direct(
                 if not cursor or not recs_page:
                     break
 
-            # 3. Resolve clean titles & covers via Epic Catalog Bulk API (skipping DLCs / editors)
+            # 3. Resolve clean titles & covers via Epic Catalog Bulk API with disk cache + 12x parallel fetch!
             by_ns: dict[str, list[dict[str, Any]]] = {}
             for it in lib_items:
                 ns = str(it.get("namespace") or "").strip()
@@ -2595,26 +2718,73 @@ def _collect_epic_direct(
                 if ns and cid:
                     by_ns.setdefault(ns, []).append(it)
 
+            disk_cache: dict[str, dict[str, Any]] = {}
+            if EPIC_META_CACHE_FILE.exists():
+                try:
+                    loaded = json.loads(EPIC_META_CACHE_FILE.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        disk_cache = loaded
+                except Exception:
+                    pass
+
             cat_meta: dict[tuple[str, str], dict[str, Any]] = {}
-            if progress_cb:
-                progress_cb(f"正在补全 {len(lib_items)} 款 Epic 游戏名称与封面...")
+            missing_jobs: list[tuple[str, list[str]]] = []
             for ns, ns_items in by_ns.items():
                 cids = list(dict.fromkeys(str(x.get("catalogItemId") or "") for x in ns_items if x.get("catalogItemId")))
-                for off in range(0, len(cids), 40):
-                    chunk = cids[off : off + 40]
+                need_cids: list[str] = []
+                for c in cids:
+                    ck_d = f"{ns}:{c}"
+                    if ck_d in disk_cache:
+                        cat_meta[(ns, c)] = disk_cache[ck_d]
+                    else:
+                        need_cids.append(c)
+                for off in range(0, len(need_cids), 40):
+                    missing_jobs.append((ns, need_cids[off : off + 40]))
+
+            if missing_jobs:
+                if progress_cb:
+                    progress_cb(f"正在并发补全 {len(missing_jobs)} 组 Epic 游戏名称与封面...")
+
+                def _fetch_epic_ns(ns_arg: str, chunk_arg: list[str]) -> list[tuple[str, str, dict[str, Any]]]:
+                    out_rows: list[tuple[str, str, dict[str, Any]]] = []
                     try:
-                        rc = client.get(
-                            f"https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace/{urllib.parse.quote(ns)}/bulk/items",
-                            params=[("id", c) for c in chunk] + [("includeDLCDetails", "false"), ("country", "US"), ("locale", "zh-CN")],
-                            headers=hdrs,
-                            timeout=10.0,
-                        )
-                        if rc.status_code == 200 and isinstance(rc.json(), dict):
-                            for cid_k, meta_v in rc.json().items():
-                                if isinstance(meta_v, dict):
-                                    cat_meta[(ns, cid_k)] = meta_v
+                        with _build_client(timeout=10.0) as c_sub:
+                            rc = c_sub.get(
+                                f"https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace/{urllib.parse.quote(ns_arg)}/bulk/items",
+                                params=[("id", c) for c in chunk_arg] + [("includeDLCDetails", "false"), ("country", "US"), ("locale", "zh-CN")],
+                                headers=hdrs,
+                                timeout=8.0,
+                            )
+                            if rc.status_code == 200 and isinstance(rc.json(), dict):
+                                for cid_k, meta_v in rc.json().items():
+                                    if isinstance(meta_v, dict):
+                                        # Store compact essential fields in cache
+                                        slim = {
+                                            "title": meta_v.get("title") or "",
+                                            "mainGameItem": bool(meta_v.get("mainGameItem")),
+                                            "categories": meta_v.get("categories") or [],
+                                            "keyImages": (meta_v.get("keyImages") or [])[:6],
+                                            "releaseInfo": (meta_v.get("releaseInfo") or [])[:1],
+                                            "creationDate": meta_v.get("creationDate") or "",
+                                        }
+                                        out_rows.append((ns_arg, cid_k, slim))
                     except Exception:
-                        continue
+                        pass
+                    return out_rows
+
+                cache_dirty = False
+                with ThreadPoolExecutor(max_workers=12, thread_name_prefix="gc-epic-meta") as epool:
+                    efuts = [epool.submit(_fetch_epic_ns, ns_j, ch_j) for ns_j, ch_j in missing_jobs]
+                    for ef in as_completed(efuts):
+                        for ns_r, cid_r, slim_r in ef.result():
+                            cat_meta[(ns_r, cid_r)] = slim_r
+                            disk_cache[f"{ns_r}:{cid_r}"] = slim_r
+                            cache_dirty = True
+                if cache_dirty:
+                    try:
+                        EPIC_META_CACHE_FILE.write_text(json.dumps(disk_cache, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
 
             records: list[dict[str, Any]] = []
             seen_keys: set[str] = set()
