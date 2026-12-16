@@ -748,3 +748,181 @@ def apply_merge_groups(
         "merged_rows": merged_rows,
         "errors": errors,
     }
+
+
+def count_merged_multiplat_games() -> int:
+    """Count multi-platform merged games (`playtime_source == '多平台合计'` with >1 editions)."""
+    with db.get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) FROM games g
+            WHERE g.playtime_source = '多平台合计'
+              AND (SELECT COUNT(*) FROM game_editions e WHERE e.game_id = g.id) > 1
+            """
+        ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def clear_ai_merge_cache(clear_exclusions: bool = True) -> dict[str, Any]:
+    """Delete cached AI merge analysis report and optionally clear persisted Remake/Independent exclusion rules."""
+    removed_cache = False
+    if CACHE_PATH.exists():
+        try:
+            CACHE_PATH.unlink()
+            removed_cache = True
+        except Exception:
+            pass
+    cleared_excl = 0
+    if clear_exclusions:
+        cur = db.get_all_settings().get("ai_merge_exclusions", [])
+        cleared_excl = len(cur) if isinstance(cur, list) else 0
+        db.update_settings({"ai_merge_exclusions": []})
+    return {
+        "ok": True,
+        "removed_cache": removed_cache,
+        "cleared_exclusions": cleared_excl,
+    }
+
+
+def _restore_edition_title(origin_name: str, ed: dict[str, Any]) -> str:
+    """Recover clean original title from an edition_label created by merge_games()."""
+    lbl = str(ed.get("edition_label") or "").strip()
+    plat = str(ed.get("platform") or "").strip()
+    sub = str(ed.get("sub_platform") or "").strip()
+    if not lbl:
+        return origin_name
+    # Pattern from merge_games when names differed: "{sub_or_plat} · {orig_src_name}"
+    if " · " in lbl:
+        prefix, rest = lbl.split(" · ", 1)
+        if rest.strip() and prefix.strip().lower() in (plat.lower(), sub.lower()):
+            return rest.strip()
+    # Pattern from merge_games when names matched: "{sub_or_plat} 版"
+    if lbl.lower() in (f"{plat.lower()} 版", f"{sub.lower()} 版", "原版 版", "版本 版"):
+        return origin_name
+    return origin_name
+
+
+def reset_merged_multiplat_games(
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Split all AI/multi-platform merged games (`playtime_source == '多平台合计'`) back into independent platform cards.
+
+    Preserves every platform's playtime, status, source_label, sessions, screenshots, and emulator ROM/save metadata,
+    while leaving non-merged emulator multi-ROM editions completely untouched.
+    """
+    with db.get_db() as conn:
+        target_rows = conn.execute(
+            """
+            SELECT id FROM games g
+            WHERE g.playtime_source = '多平台合计'
+              AND (SELECT COUNT(*) FROM game_editions e WHERE e.game_id = g.id) > 1
+            ORDER BY id ASC
+            """
+        ).fetchall()
+    target_ids = [int(r["id"]) for r in target_rows]
+    total = len(target_ids)
+    if total == 0:
+        clear_ai_merge_cache(clear_exclusions=False)
+        if progress_cb:
+            progress_cb(100, "当前没有已合并的多平台档案需要拆回")
+        return {"ok": True, "games_unmerged": 0, "editions_split": 0}
+
+    games_unmerged = 0
+    editions_split = 0
+    ts = db.now_iso()
+
+    for idx, gid in enumerate(target_ids, 1):
+        origin = db.get_game(gid)
+        if not origin:
+            continue
+        eds = list(origin.get("editions") or [])
+        if len(eds) <= 1:
+            continue
+
+        if progress_cb:
+            pct = int(((idx - 1) / max(1, total)) * 92)
+            progress_cb(pct, f"正在拆回多平台档案 [{idx}/{total}]：《{origin['name'][:22]}》")
+
+        orig_plat = str(origin.get("platform") or "Windows")
+        orig_sub = str(origin.get("sub_platform") or "")
+        # Pick primary edition matching origin's native (platform, sub_platform), or first edition
+        primary_ed = next(
+            (e for e in eds if str(e.get("platform") or "") == orig_plat and str(e.get("sub_platform") or "") == orig_sub),
+            eds[0],
+        )
+        other_eds = [e for e in eds if int(e["id"]) != int(primary_ed["id"])]
+
+        for ed in other_eds:
+            eid = int(ed["id"])
+            ed_plat = str(ed.get("platform") or "Windows")
+            ed_sub = str(ed.get("sub_platform") or "")
+            new_name = _restore_edition_title(origin["name"], ed)
+            ed_pt = int(ed.get("playtime_seconds") or 0)
+            ed_src = str(ed.get("source_label") or "")
+            # Avoid bogus playtime_source equal to generic platform name when playtime is 0
+            clean_src = ed_src if (ed_pt > 0 or (ed_src and ed_src != ed_plat and ed_src != "历史目录实录")) else ""
+            new_game = db.create_game(
+                {
+                    "name": new_name,
+                    "platform": ed_plat,
+                    "sub_platform": ed_sub,
+                    "status": ed.get("status") or origin.get("status") or "playing",
+                    "genres": origin.get("genres") or [],
+                    "release_year": origin.get("release_year"),
+                    "auto_capture": False if ed_plat in ("PlayStation", "Switch / NS2") else bool(origin.get("auto_capture", False)),
+                    "notes": ed.get("progress_note") or "",
+                }
+            )
+            new_gid = int(new_game["id"])
+            with db.get_db() as conn:
+                if ed_pt > 0 or clean_src or ed.get("last_played"):
+                    conn.execute(
+                        """
+                        UPDATE games
+                        SET platform_playtime_seconds = ?, playtime_source = ?, platform_last_played = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (ed_pt, clean_src, str(ed.get("last_played") or ""), ts, new_gid),
+                    )
+                # Reassign any sessions/screenshots explicitly tagged to this edition
+                s_rows = conn.execute("SELECT id FROM sessions WHERE edition_id = ?", (eid,)).fetchall()
+                sids = [int(r["id"]) for r in s_rows]
+                if sids:
+                    ph = ",".join("?" for _ in sids)
+                    conn.execute(f"UPDATE sessions SET game_id = ?, edition_id = NULL WHERE id IN ({ph})", [new_gid, *sids])
+                    conn.execute(f"UPDATE screenshots SET game_id = ? WHERE session_id IN ({ph})", [new_gid, *sids])
+                if ed.get("rom_path") or ed.get("save_path"):
+                    conn.execute("UPDATE game_editions SET game_id = ?, updated_at = ? WHERE id = ?", (new_gid, ts, eid))
+                else:
+                    conn.execute("DELETE FROM game_editions WHERE id = ?", (eid,))
+            editions_split += 1
+
+        # Restore origin game's single-platform playtime fields from primary_ed and clean synthetic primary edition
+        p_pt = int(primary_ed.get("playtime_seconds") or 0)
+        p_src = str(primary_ed.get("source_label") or "")
+        p_clean_src = p_src if (p_pt > 0 or (p_src and p_src != orig_plat and p_src != "本机/目录实录")) else ""
+        with db.get_db() as conn:
+            conn.execute(
+                """
+                UPDATE games
+                SET platform_playtime_seconds = ?, playtime_source = ?, platform_last_played = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (p_pt, p_clean_src, str(primary_ed.get("last_played") or ""), ts, gid),
+            )
+            if not (primary_ed.get("rom_path") or primary_ed.get("save_path")):
+                conn.execute("UPDATE sessions SET edition_id = NULL WHERE edition_id = ?", (int(primary_ed["id"]),))
+                conn.execute("DELETE FROM game_editions WHERE id = ?", (int(primary_ed["id"]),))
+            conn.execute("DELETE FROM game_visual_digests WHERE game_id = ?", (gid,))
+        games_unmerged += 1
+
+    clear_ai_merge_cache(clear_exclusions=False)
+    summary = f"已拆回 {games_unmerged} 组多平台档案（恢复 {editions_split} 条独立平台卡片）"
+    if progress_cb:
+        progress_cb(100, summary)
+    return {
+        "ok": True,
+        "games_unmerged": games_unmerged,
+        "editions_split": editions_split,
+        "summary_text": summary,
+    }

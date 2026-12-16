@@ -711,7 +711,38 @@ def api_ai_merge_cached() -> dict[str, Any]:
         "has_cache": cached is not None,
         "data": cached,
         "exclusions_count": len(excl) if isinstance(excl, list) else 0,
+        "merged_multiplat_count": ai_merge.count_merged_multiplat_games(),
     }
+
+
+@app.post("/api/games/ai-merge/clear-cache")
+def api_ai_merge_clear_cache(clear_exclusions: bool = True) -> dict[str, Any]:
+    return ai_merge.clear_ai_merge_cache(clear_exclusions=clear_exclusions)
+
+
+@app.post("/api/games/ai-merge/reset-merged")
+def api_ai_merge_reset_merged(async_mode: bool = True) -> dict[str, Any]:
+    cnt = ai_merge.count_merged_multiplat_games()
+    if cnt == 0:
+        ai_merge.clear_ai_merge_cache(clear_exclusions=False)
+        return {"ok": True, "async": False, "games_unmerged": 0, "editions_split": 0}
+    if async_mode and cnt > 10:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return ai_merge.reset_merged_multiplat_games(
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="ai_merge_reset",
+            title=f"清空并拆回已合并多平台档案（{cnt} 组）",
+            fn=_job,
+            detail="正在将多平台档案安全拆回为独立平台卡片...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="ai_merge_reset",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    return ai_merge.reset_merged_multiplat_games()
 
 
 @app.post("/api/games/ai-merge/analyze")

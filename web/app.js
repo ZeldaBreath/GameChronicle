@@ -55,6 +55,7 @@ const state = {
   })(),
   aiMergeData: null,
   aiMergeTab: "merge",
+  aiMergeMergedCount: 0,
   aiMergeSelectedIds: new Set(),
   aiMergeTargetMap: {},
   gamesPage: 1,
@@ -489,7 +490,7 @@ function handleTaskCompletion(task) {
       const m = $("#aiMergeModal");
       if (m && !m.classList.contains("open")) openModal("aiMergeModal");
     });
-  } else if (task.kind === "ai_merge_apply" && task.status === "done") {
+  } else if ((task.kind === "ai_merge_apply" || task.kind === "ai_merge_reset") && task.status === "done") {
     loadAiMergeCached(false).catch(() => { });
   }
   if (state.activeView === "dashboard") loadDashboard();
@@ -3028,6 +3029,7 @@ async function loadAiMergeCached(selectAllByDefault = true) {
   try {
     const res = await api("/api/games/ai-merge/cached");
     state.aiMergeData = res && res.has_cache ? res.data : null;
+    state.aiMergeMergedCount = Number((res && res.merged_multiplat_count) || 0);
     if (state.aiMergeData && Array.isArray(state.aiMergeData.merge_suggestions)) {
       if (selectAllByDefault) {
         state.aiMergeSelectedIds = new Set(state.aiMergeData.merge_suggestions.map((g) => g.id));
@@ -3064,7 +3066,19 @@ function renderAiMergeModal() {
   const chkAll = $("#aiMergeChkAll");
   const applyBtn = $("#btnApplyAiMerges");
   const footEl = $("#aiMergeFootSummary");
+  const clearCacheBtn = $("#btnClearAiMergeCache");
+  const resetMergedBtn = $("#btnResetAiMerged");
   if (!listEl) return;
+
+  const mergedCnt = Number(state.aiMergeMergedCount || 0);
+  if (resetMergedBtn) {
+    resetMergedBtn.style.display = mergedCnt > 0 ? "" : "none";
+    resetMergedBtn.textContent = `↩ 拆回已合并 (${mergedCnt})`;
+  }
+  const exclCntNow = (state.settings && Array.isArray(state.settings.ai_merge_exclusions)) ? state.settings.ai_merge_exclusions.length : 0;
+  if (clearCacheBtn) {
+    clearCacheBtn.disabled = !data && exclCntNow === 0;
+  }
 
   $$(".ai-merge-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.aiMergeTab));
 
@@ -3273,6 +3287,45 @@ async function applySelectedAiMerges() {
       await loadAiMergeCached(false);
     }
   } catch (e) { toast("执行合并失败：" + e.message, true); }
+}
+
+async function clearAiMergeCacheAndRules() {
+  const ok = await showConfirm(
+    "将清空上次 AI 多平台合并分析结果缓存与已记录的重制版/独立作品防误合并规则（不会改动游戏库中的任何游戏或已合并档案）。确定继续吗？",
+    { title: "清空 AI 分析缓存与规则", okText: "确认清空", danger: false }
+  );
+  if (!ok) return;
+  try {
+    const res = await api("/api/games/ai-merge/clear-cache?clear_exclusions=true", { method: "POST" });
+    state.aiMergeData = null;
+    state.aiMergeSelectedIds.clear();
+    state.settings = await api("/api/settings");
+    renderAiMergeModal();
+    renderGamesGrid();
+    toast(`已清空 AI 合并分析缓存${res.cleared_exclusions ? `及 ${res.cleared_exclusions} 条防误合并规则` : ""}！`);
+  } catch (e) { toast("清空失败：" + e.message, true); }
+}
+
+async function resetAllAiMergedMultiplat() {
+  const cnt = Number(state.aiMergeMergedCount || 0);
+  if (cnt <= 0) return toast("当前没有已合并的多平台档案");
+  const ok = await showConfirm(
+    `检测到 ${cnt} 组已合并的多平台档案，确认将它们全部拆回为各自的独立平台卡片吗？\n（各平台的游玩时长、通关状态、会话、截图与模拟器 ROM/存档记录均会完整保留，不会丢失数据，且不影响模拟器多 ROM 版本）`,
+    { title: "清空并拆回已合并多平台档案", okText: `拆回全部 ${cnt} 组`, danger: true }
+  );
+  if (!ok) return;
+  try {
+    const res = await api("/api/games/ai-merge/reset-merged?async_mode=true", { method: "POST" });
+    if (res && res.async && res.task) {
+      attachSubmittedTask(res.task, true);
+      closeModal("aiMergeModal");
+      toast(`已在后台开始拆回 ${cnt} 组多平台档案，完成后将自动刷新游戏库...`);
+    } else {
+      toast(`已拆回 ${res.games_unmerged || 0} 组多平台档案（恢复 ${res.editions_split || 0} 张独立卡片）`);
+      await loadGames();
+      await loadAiMergeCached(false);
+    }
+  } catch (e) { toast("拆回失败：" + e.message, true); }
 }
 
 /* --- Game Detail View --- */
@@ -4525,6 +4578,8 @@ function bindEvents() {
   $("#btnOpenAiMerge").addEventListener("click", () => openAiMergeModal());
   $("#btnRunAiMergeAnalyze").addEventListener("click", () => runAiMergeAnalysis());
   $("#btnApplyAiMerges").addEventListener("click", () => applySelectedAiMerges());
+  if ($("#btnClearAiMergeCache")) $("#btnClearAiMergeCache").addEventListener("click", () => clearAiMergeCacheAndRules());
+  if ($("#btnResetAiMerged")) $("#btnResetAiMerged").addEventListener("click", () => resetAllAiMergedMultiplat());
   $$(".ai-merge-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.aiMergeTab = btn.dataset.tab || "merge";
