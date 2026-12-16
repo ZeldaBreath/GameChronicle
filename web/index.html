@@ -1404,17 +1404,20 @@
   <div class="modal-backdrop" id="themeModal">
     <div class="modal modal-lg" style="max-width:780px">
       <div class="modal-head">
-        <h3>🎨 主题工坊 · 二次元皮肤与自定义外观</h3>
-        <button class="icon-btn" data-close="themeModal">✕</button>
+        <div class="row-inline" style="gap:10px;flex-wrap:wrap">
+          <h3>🎨 主题工坊 · 二次元皮肤与自定义外观</h3>
+          <span class="badge badge-green" id="thPreviewBadge">当前预览：翡翠暗夜</span>
+        </div>
+        <button type="button" class="icon-btn" id="btnCloseThemeX">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-row">
-          <label class="field-label">1. 精选主题预设（点击实时预览）</label>
+          <label class="field-label">1. 选择主题预设（一键套用并同步下方色板）</label>
           <div class="theme-preset-grid" id="themePresetGrid"></div>
         </div>
 
         <div class="interval-box" style="margin-bottom:14px">
-          <label class="field-label" style="margin-bottom:8px">2. 自定义配色（修改后自动切换为「自定义主题」并实时预览）</label>
+          <label class="field-label" style="margin-bottom:8px">2. 基于当前主题微调配色（可选 · 切换明暗会自动匹配协调底色）</label>
           <div class="form-grid-2">
             <div>
               <label class="field-label">明暗基调</label>
@@ -1470,8 +1473,8 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" id="btnResetTheme" title="恢复默认「翡翠暗夜」主题、配色并清除自定义壁纸">↺ 恢复默认设置</button>
         <div class="spacer"></div>
-        <button class="btn btn-ghost" data-close="themeModal">关闭</button>
-        <button class="btn btn-accent" id="btnSaveTheme">💾 保存主题设置</button>
+        <button type="button" class="btn btn-ghost" id="btnCancelTheme">取消</button>
+        <button type="button" class="btn btn-accent" id="btnSaveTheme">💾 保存主题设置</button>
       </div>
     </div>
   </div>

@@ -75,6 +75,9 @@ const THEME_PRESETS = [
     id: "emerald-dark",
     name: "翡翠暗夜",
     mode: "dark",
+    accent: "#7cf24e",
+    cyan: "#4ad8f4",
+    bg: "#08120c",
     desc: "经典 Steam Replay 暗绿霓虹",
     grad: "linear-gradient(135deg, #153620, #050b08)",
     dots: ["#7cf24e", "#4ad8f4", "#f2ca4e"],
@@ -83,6 +86,9 @@ const THEME_PRESETS = [
     id: "sakura-anime",
     name: "樱花物语",
     mode: "dark",
+    accent: "#ff7eb6",
+    cyan: "#ffb8d9",
+    bg: "#160e18",
     desc: "二次元夜樱紫粉柔光",
     grad: "linear-gradient(135deg, #4b1d3d, #160e18)",
     dots: ["#ff7eb6", "#ffb8d9", "#ffd166"],
@@ -91,6 +97,9 @@ const THEME_PRESETS = [
     id: "blue-archive",
     name: "蔚蓝星穹",
     mode: "light",
+    accent: "#0099ff",
+    cyan: "#00b8d9",
+    bg: "#eef5fc",
     desc: "清透学院浅蓝二次元风",
     grad: "linear-gradient(135deg, #d4ecff, #f6faff)",
     dots: ["#0099ff", "#00b8d9", "#15253c"],
@@ -99,6 +108,9 @@ const THEME_PRESETS = [
     id: "cyber-neon",
     name: "赛博夜霓",
     mode: "dark",
+    accent: "#ff4fd8",
+    cyan: "#38f2ff",
+    bg: "#0b0817",
     desc: "电光品红 × 霓虹青夜之城",
     grad: "linear-gradient(135deg, #34135c, #070512)",
     dots: ["#ff4fd8", "#38f2ff", "#ffe45e"],
@@ -107,6 +119,9 @@ const THEME_PRESETS = [
     id: "peach-cream",
     name: "蜜桃奶油",
     mode: "light",
+    accent: "#ff6b8b",
+    cyan: "#ff9a62",
+    bg: "#fff6f2",
     desc: "萌系暖白草莓奶油手账",
     grad: "linear-gradient(135deg, #ffe0d6, #fff8f5)",
     dots: ["#ff6b8b", "#ff9a62", "#3a2328"],
@@ -115,11 +130,34 @@ const THEME_PRESETS = [
     id: "moonlight-violet",
     name: "幻夜月咏",
     mode: "dark",
+    accent: "#a78bfa",
+    cyan: "#7dd3fc",
+    bg: "#0b0f1f",
     desc: "蓝紫星空物语柔光暗夜",
     grad: "linear-gradient(135deg, #272462, #080b18)",
     dots: ["#a78bfa", "#7dd3fc", "#fcd34d"],
   },
 ];
+
+function tintBgForMode(accentHex, mode) {
+  const m = String(accentHex || "").trim().match(/^#?([0-9a-f]{6})$/i);
+  const n = m ? parseInt(m[1], 16) : 0xff7eb6;
+  const ar = (n >> 16) & 255;
+  const ag = (n >> 8) & 255;
+  const ab = n & 255;
+  if (mode === "light") {
+    // Mix 93% pure white + 7% accent for an airy, cohesive anime light tint
+    const r = Math.round(255 * 0.93 + ar * 0.07);
+    const g = Math.round(255 * 0.93 + ag * 0.07);
+    const b = Math.round(255 * 0.93 + ab * 0.07);
+    return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+  }
+  // Mix 92% deep obsidian + 8% accent for a rich cohesive dark backdrop
+  const r = Math.round(12 * 0.92 + ar * 0.08);
+  const g = Math.round(14 * 0.92 + ag * 0.08);
+  const b = Math.round(20 * 0.92 + ab * 0.08);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
 
 function hexToRgbTriplet(hex) {
   const m = String(hex || "").trim().match(/^#?([0-9a-f]{6})$/i);
@@ -165,18 +203,22 @@ function applyThemeConfig(cfg) {
     const isLight = custom.mode === "light";
     const acc = custom.accent || "#ff7eb6";
     const cya = custom.cyan || "#7dd3fc";
-    const bg = custom.bg || (isLight ? "#f4f7fc" : "#150e1c");
+    // Safety net: guarantee background luminance always matches light/dark text mode (no black bg + dark text!)
+    let bg = custom.bg || tintBgForMode(acc, isLight ? "light" : "dark");
+    if (isLight !== isLightHex(bg)) {
+      bg = tintBgForMode(acc, isLight ? "light" : "dark");
+    }
     const accRgb = hexToRgbTriplet(acc);
     const cyaRgb = hexToRgbTriplet(cya);
     const bgRgb = hexToRgbTriplet(bg);
     root.dataset.theme = "custom";
     root.dataset.themeMode = isLight ? "light" : "dark";
     root.style.setProperty("--bg", bg);
-    root.style.setProperty("--bg-elev", isLight ? "#ffffff" : darkenHex(bg, 1.25));
-    root.style.setProperty("--bg-card", isLight ? "rgba(255, 255, 255, 0.86)" : `rgba(${bgRgb}, 0.84)`);
-    root.style.setProperty("--bg-card-2", isLight ? "rgba(255, 255, 255, 0.94)" : `rgba(${bgRgb}, 0.92)`);
-    root.style.setProperty("--sidebar-bg", isLight ? "rgba(255, 255, 255, 0.94)" : `rgba(${bgRgb}, 0.95)`);
-    root.style.setProperty("--bg-grad", `radial-gradient(circle at 16% 10%, rgba(${accRgb}, ${isLight ? 0.16 : 0.24}) 0%, ${bg} 50%, ${darkenHex(bg, isLight ? 0.95 : 0.72)} 100%)`);
+    root.style.setProperty("--bg-elev", isLight ? "#ffffff" : darkenHex(bg, 1.35));
+    root.style.setProperty("--bg-card", isLight ? "rgba(255, 255, 255, 0.88)" : `rgba(${bgRgb}, 0.86)`);
+    root.style.setProperty("--bg-card-2", isLight ? "rgba(255, 255, 255, 0.95)" : `rgba(${bgRgb}, 0.92)`);
+    root.style.setProperty("--sidebar-bg", isLight ? "rgba(255, 255, 255, 0.95)" : `rgba(${bgRgb}, 0.95)`);
+    root.style.setProperty("--bg-grad", `radial-gradient(circle at 16% 10%, rgba(${accRgb}, ${isLight ? 0.14 : 0.24}) 0%, ${bg} 50%, ${darkenHex(bg, isLight ? 0.96 : 0.72)} 100%)`);
     root.style.setProperty("--accent", acc);
     root.style.setProperty("--accent-dim", darkenHex(acc, 0.78));
     root.style.setProperty("--accent-rgb", accRgb);
@@ -186,10 +228,14 @@ function applyThemeConfig(cfg) {
     root.style.setProperty("--border", `rgba(${accRgb}, ${isLight ? 0.2 : 0.22})`);
     root.style.setProperty("--border-strong", `rgba(${accRgb}, 0.48)`);
     if (isLight) {
-      root.style.setProperty("--text", "#1a2536");
-      root.style.setProperty("--text-muted", "#556880");
-      root.style.setProperty("--text-dim", "#8294ab");
+      root.style.setProperty("--text", "#15253c");
+      root.style.setProperty("--text-muted", "#506682");
+      root.style.setProperty("--text-dim", "#7f95b0");
       root.style.setProperty("--shadow", "0 10px 28px rgba(20, 40, 80, 0.08)");
+    } else {
+      root.style.setProperty("--text", "#eef4f8");
+      root.style.setProperty("--text-muted", "#a8b6c4");
+      root.style.setProperty("--text-dim", "#718090");
     }
   } else {
     const preset = THEME_PRESETS.find((p) => p.id === themeId) || THEME_PRESETS[0];
@@ -4822,19 +4868,50 @@ function bindEvents() {
     `).join("");
   }
 
+  function updateThemePreviewBadge() {
+    const b = $("#thPreviewBadge");
+    if (!b) return;
+    const tid = state.themeDraft.ui_theme || "emerald-dark";
+    if (tid === "custom") {
+      const mLbl = (state.themeDraft.ui_theme_custom || {}).mode === "light" ? "浅色自定义" : "深色自定义";
+      b.textContent = `当前预览：${mLbl}`;
+    } else {
+      const p = THEME_PRESETS.find((x) => x.id === tid) || THEME_PRESETS[0];
+      b.textContent = `当前预览：${p.name}`;
+    }
+  }
+
   window.pickThemePreset = (presetId) => {
-    state.themeDraft.ui_theme = presetId;
-    renderThemePresetCards();
+    const preset = THEME_PRESETS.find((p) => p.id === presetId) || THEME_PRESETS[0];
+    state.themeDraft.ui_theme = preset.id;
+    // Sync section 2 color controls to this preset's exact palette so step 1 -> step 2 is seamless!
+    state.themeDraft.ui_theme_custom = {
+      mode: preset.mode,
+      accent: preset.accent,
+      cyan: preset.cyan,
+      bg: preset.bg,
+      card_alpha: 0.84,
+    };
+    syncThemeModalControls();
     applyThemeConfig(state.themeDraft);
   };
 
   function syncThemeModalControls() {
     const d = state.themeDraft;
-    const c = d.ui_theme_custom || {};
-    $("#thCustomMode").value = c.mode || "dark";
-    $("#thCustomAccent").value = c.accent || "#ff7eb6";
+    const preset = d.ui_theme !== "custom" ? THEME_PRESETS.find((p) => p.id === d.ui_theme) : null;
+    const c = preset
+      ? { mode: preset.mode, accent: preset.accent, cyan: preset.cyan, bg: preset.bg }
+      : (d.ui_theme_custom || {});
+    const mode = c.mode === "light" ? "light" : "dark";
+    const acc = c.accent || "#ff7eb6";
+    let bg = c.bg || tintBgForMode(acc, mode);
+    if ((mode === "light") !== isLightHex(bg)) {
+      bg = tintBgForMode(acc, mode);
+    }
+    $("#thCustomMode").value = mode;
+    $("#thCustomAccent").value = acc;
     $("#thCustomCyan").value = c.cyan || "#7dd3fc";
-    $("#thCustomBg").value = c.bg || "#150e1c";
+    $("#thCustomBg").value = bg;
     const opaPct = Math.round(Number(d.ui_theme_bg_opacity ?? 0.28) * 100);
     const blurPx = Math.round(Number(d.ui_theme_bg_blur ?? 4));
     $("#thBgOpacity").value = String(opaPct);
@@ -4843,12 +4920,23 @@ function bindEvents() {
     $("#thBgBlurVal").textContent = `${blurPx}px`;
     $("#thBgStatus").textContent = d.ui_theme_bg_image ? `已加载壁纸：${d.ui_theme_bg_image}` : "当前未使用背景图";
     renderThemePresetCards();
+    updateThemePreviewBadge();
+  }
+
+  function closeThemeModalRevert() {
+    applyThemeConfig(state.settings);
+    closeModal("themeModal");
   }
 
   function openThemeModal() {
+    const savedTheme = state.settings.ui_theme || "emerald-dark";
+    const preset = savedTheme !== "custom" ? THEME_PRESETS.find((p) => p.id === savedTheme) : null;
+    const savedCustom = preset
+      ? { mode: preset.mode, accent: preset.accent, cyan: preset.cyan, bg: preset.bg, card_alpha: 0.84 }
+      : { ...(state.settings.ui_theme_custom || { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 }) };
     state.themeDraft = {
-      ui_theme: state.settings.ui_theme || "emerald-dark",
-      ui_theme_custom: { ...(state.settings.ui_theme_custom || { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 }) },
+      ui_theme: savedTheme,
+      ui_theme_custom: savedCustom,
       ui_theme_bg_image: state.settings.ui_theme_bg_image || "",
       ui_theme_bg_opacity: state.settings.ui_theme_bg_opacity ?? 0.28,
       ui_theme_bg_blur: state.settings.ui_theme_bg_blur ?? 4,
@@ -4860,23 +4948,46 @@ function bindEvents() {
   }
 
   $("#btnOpenThemeModal").addEventListener("click", openThemeModal);
+  if ($("#btnCloseThemeX")) $("#btnCloseThemeX").addEventListener("click", closeThemeModalRevert);
+  if ($("#btnCancelTheme")) $("#btnCancelTheme").addEventListener("click", closeThemeModalRevert);
 
-  const onCustomColorChange = () => {
+  const onCustomColorChange = (changedField) => {
+    let mode = $("#thCustomMode").value === "light" ? "light" : "dark";
+    const acc = $("#thCustomAccent").value || "#ff7eb6";
+    const cya = $("#thCustomCyan").value || "#7dd3fc";
+    let bg = $("#thCustomBg").value || tintBgForMode(acc, mode);
+
+    if (changedField === "mode") {
+      // Switching Dark <-> Light automatically harmonizes the background color so text never clashes!
+      if ((mode === "light") !== isLightHex(bg)) {
+        bg = tintBgForMode(acc, mode);
+        $("#thCustomBg").value = bg;
+      }
+    } else if (changedField === "bg") {
+      // Picking a light/dark custom background automatically aligns the text mode!
+      const bgMode = isLightHex(bg) ? "light" : "dark";
+      if (bgMode !== mode) {
+        mode = bgMode;
+        $("#thCustomMode").value = mode;
+      }
+    }
+
     state.themeDraft.ui_theme = "custom";
     state.themeDraft.ui_theme_custom = {
-      mode: $("#thCustomMode").value || "dark",
-      accent: $("#thCustomAccent").value || "#ff7eb6",
-      cyan: $("#thCustomCyan").value || "#7dd3fc",
-      bg: $("#thCustomBg").value || "#150e1c",
+      mode,
+      accent: acc,
+      cyan: cya,
+      bg,
       card_alpha: 0.84,
     };
     renderThemePresetCards();
+    updateThemePreviewBadge();
     applyThemeConfig(state.themeDraft);
   };
-  $("#thCustomMode").addEventListener("change", onCustomColorChange);
-  $("#thCustomAccent").addEventListener("input", onCustomColorChange);
-  $("#thCustomCyan").addEventListener("input", onCustomColorChange);
-  $("#thCustomBg").addEventListener("input", onCustomColorChange);
+  $("#thCustomMode").addEventListener("change", () => onCustomColorChange("mode"));
+  $("#thCustomAccent").addEventListener("input", () => onCustomColorChange("accent"));
+  $("#thCustomCyan").addEventListener("input", () => onCustomColorChange("cyan"));
+  $("#thCustomBg").addEventListener("input", () => onCustomColorChange("bg"));
 
   $("#thBgOpacity").addEventListener("input", () => {
     const pct = Number($("#thBgOpacity").value || 28);
