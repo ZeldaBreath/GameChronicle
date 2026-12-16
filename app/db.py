@@ -1619,6 +1619,20 @@ def delete_review(review_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def _unlink_poster_file(poster_path: str) -> None:
+    raw = (poster_path or "").strip()
+    if not raw:
+        return
+    p = Path(raw)
+    candidates = [p] if p.is_absolute() else [get_active_exports_dir() / p, EXPORTS_DIR / p]
+    for fp in candidates:
+        if fp.exists() and fp.is_file():
+            try:
+                fp.unlink()
+            except Exception:
+                pass
+
+
 def save_recap(
     period_type: str,
     start_date: str,
@@ -1630,7 +1644,25 @@ def save_recap(
     poster_path: str = "",
 ) -> dict[str, Any]:
     ts = now_iso()
+    old_files: list[str] = []
     with get_db() as conn:
+        # Auto-deduplicate older exported posters for the same recap period/label (keep only the latest!)
+        if period_type == "custom":
+            old_rows = conn.execute(
+                "SELECT id, poster_path FROM recaps WHERE period_type = ? AND start_date = ? AND end_date = ? AND label = ?",
+                (period_type, start_date, end_date, label),
+            ).fetchall()
+        else:
+            old_rows = conn.execute(
+                "SELECT id, poster_path FROM recaps WHERE period_type = ? AND label = ?",
+                (period_type, label),
+            ).fetchall()
+        if old_rows:
+            old_ids = [int(r["id"]) for r in old_rows]
+            old_files = [str(r["poster_path"] or "") for r in old_rows if r["poster_path"] and str(r["poster_path"]) != str(poster_path)]
+            ph = ",".join("?" for _ in old_ids)
+            conn.execute(f"DELETE FROM recaps WHERE id IN ({ph})", old_ids)
+
         cur = conn.execute(
             """
             INSERT INTO recaps (period_type, start_date, end_date, label, ai_quote, ai_summary, stats_json, poster_path, created_at)
@@ -1650,14 +1682,59 @@ def save_recap(
         )
         rid = cur.lastrowid
         row = conn.execute("SELECT * FROM recaps WHERE id = ?", (rid,)).fetchone()
+    for fp in old_files:
+        _unlink_poster_file(fp)
     d = dict(row)
     d["stats"] = json.loads(d.pop("stats_json"))
     return d
 
 
+def delete_recap(recap_id: int) -> bool:
+    """Delete an exported recap record and remove its local PNG poster file."""
+    old_path = ""
+    with get_db() as conn:
+        row = conn.execute("SELECT poster_path FROM recaps WHERE id = ?", (recap_id,)).fetchone()
+        if not row:
+            return False
+        old_path = str(row["poster_path"] or "")
+        conn.execute("DELETE FROM recaps WHERE id = ?", (recap_id,))
+    if old_path:
+        _unlink_poster_file(old_path)
+    return True
+
+
+def deduplicate_recaps() -> dict[str, Any]:
+    """Deduplicate saved recap posters by period/label, keeping only the newest export for each."""
+    removed_ids: list[int] = []
+    removed_files: list[str] = []
+    with get_db() as conn:
+        rows = conn.execute("SELECT id, period_type, start_date, end_date, label, poster_path FROM recaps ORDER BY created_at DESC, id DESC").fetchall()
+        seen: set[tuple[str, str, str, str]] = set()
+        kept_files: set[str] = set()
+        for r in rows:
+            pt = str(r["period_type"] or "")
+            lbl = str(r["label"] or "")
+            key = (pt, lbl, str(r["start_date"] or "") if pt == "custom" else "", str(r["end_date"] or "") if pt == "custom" else "")
+            if key in seen:
+                removed_ids.append(int(r["id"]))
+                if r["poster_path"]:
+                    removed_files.append(str(r["poster_path"]))
+            else:
+                seen.add(key)
+                if r["poster_path"]:
+                    kept_files.add(str(r["poster_path"]).lower())
+        if removed_ids:
+            ph = ",".join("?" for _ in removed_ids)
+            conn.execute(f"DELETE FROM recaps WHERE id IN ({ph})", removed_ids)
+    for fp in removed_files:
+        if fp.lower() not in kept_files:
+            _unlink_poster_file(fp)
+    return {"ok": True, "removed": len(removed_ids)}
+
+
 def list_recaps(limit: int = 30) -> list[dict[str, Any]]:
     with get_db() as conn:
-        rows = conn.execute("SELECT * FROM recaps ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute("SELECT * FROM recaps ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
     out = []
     for r in rows:
         d = dict(r)

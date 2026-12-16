@@ -236,11 +236,11 @@
               <div class="toggle-stack" style="margin-top:0;gap:6px">
                 <label class="checkbox-label">
                   <input type="checkbox" id="revIncludeImages" checked />
-                  结合游戏截图画面写评测（无标星时自动按时间均匀抽帧，不再局限于高光）
+                  结合游戏截图画面写评测（优先参考高光图，无标星时按时间均匀抽帧）
                 </label>
                 <label class="checkbox-label" style="color:var(--text-muted)">
                   <input type="checkbox" id="revDeepScan" checked />
-                  启用深度分批读图（超过 24 帧时多批次扫描最多 288 帧并缓存视觉档案，长评细节更扎实）
+                  启用深度分批读图（超过 24 帧时自动分批扫描最多 288 帧并缓存视觉档案）
                 </label>
               </div>
               <div class="spacer"></div>
@@ -253,19 +253,26 @@
 
       <!-- VIEW 3: STEAM REPLAY STRIP RECAP -->
       <section class="view" id="view-recap">
-        <!-- Optional Screenshot Sources Manager (built-in + custom historical dirs) -->
-        <div class="panel sources-panel">
-          <div class="panel-head" style="margin-bottom:10px">
-            <div>
-              <h3>📁 截图目录来源（可随时增删与自由勾选参与回顾）</h3>
-              <span class="muted">默认包含 GameChronicle 自动截屏目录，也可添加任意历史截图文件夹（Switch / NVIDIA / Steam / OBS）直接生成游戏回顾</span>
+        <!-- Collapsible Screenshot Sources Manager (default collapsed so Replay Strip is front-and-center) -->
+        <div class="panel sources-panel collapsed" id="recapSourcesPanel">
+          <div class="panel-head sources-panel-head" id="recapSourcesHead" style="margin-bottom:0;cursor:pointer" title="点击展开或折叠截图目录来源">
+            <div class="row-inline" style="gap:10px;min-width:0">
+              <span class="sources-chev" id="recapSourcesChev">▾</span>
+              <div>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <h3 style="margin:0">📁 截图目录来源</h3>
+                  <span class="badge badge-cyan" id="recapSourcesSummary">加载中...</span>
+                </div>
+                <span class="muted">可自由增删或勾选参与回顾的本地截图/录像目录（Switch / PS5 / Steam / GOG / Xbox / OBS）</span>
+              </div>
             </div>
-            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap" onclick="event.stopPropagation()">
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleRecapSources">展开管理</button>
               <button class="btn btn-sm btn-outline" id="btnDiscoverSources">自动扫描本机平台截图 (Steam/GOG/Xbox)</button>
               <button class="btn btn-sm btn-accent" id="btnOpenAddSource">+ 添加历史截图目录</button>
             </div>
           </div>
-          <div class="sources-list" id="recapSourcesList"></div>
+          <div class="sources-list" id="recapSourcesList" style="margin-top:12px"></div>
         </div>
 
         <div class="panel recap-controls">
@@ -317,7 +324,7 @@
           <div class="panel-head" style="margin-bottom:10px">
             <div>
               <h3>✍️ 直接生成游戏评测 / 小作文</h3>
-              <span class="muted">无需重新导入游戏！既可以直接从已有游戏生成，也可以直接指定任意本地截图/录像目录看图成稿</span>
+              <span class="muted">支持基于库中已有游戏生成，或直接指定本地截图/录像目录看图成稿</span>
             </div>
           </div>
 
@@ -446,7 +453,7 @@
                   <button type="button" class="btn btn-sm btn-ghost" id="btnOpenExportsDir"
                     style="white-space:nowrap">打开</button>
                 </div>
-                <div class="field-hint">切换目录后，此前拍的旧截图和历史海报依然能正常查看与分析；留空即可恢复默认目录。</div>
+                <div class="field-hint">切换存储路径不影响已有截图与历史海报的查看；留空则使用默认目录。</div>
               </div>
             </div>
 
@@ -952,7 +959,7 @@
         <button class="icon-btn" data-close="mergeModal">✕</button>
       </div>
       <div class="modal-body">
-        <p class="muted" style="margin-top:0">合并后，所有勾选游戏的游玩历程、截图、录像、评测与绑定目录都将无缝整合到你选定的「主保留游戏」下，重扫也不会再拆开。</p>
+        <p class="muted" style="margin-top:0">合并后，所选游戏的游玩历程、截图、录像、评测与绑定目录将统一归入所选主条目下。</p>
 
         <div class="form-row" id="mergePickerSection">
           <label class="field-label">1. 搜索并勾选要合并的游戏（可多选，支持 2 款及以上）</label>
@@ -1195,23 +1202,41 @@
           <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Xbox OpenXBL / Exophase，仅存本机 SQLite）</summary>
           <div class="form-grid-2" style="margin-top:12px">
             <div>
-              <label class="field-label">Steam Web API Key（steamcommunity.com/dev/apikey）</label>
+              <label class="field-label cred-label-row">
+                <span>Steam Web API Key</span>
+                <a class="cred-link" href="https://steamcommunity.com/dev/apikey" target="_blank" rel="noopener noreferrer">获取 API Key ↗</a>
+              </label>
               <input type="password" id="psSteamKey" class="input input-sm" placeholder="可选：拉取云端实时成就与稀有度" />
             </div>
             <div>
-              <label class="field-label">SteamID64（已自动从本机 Steam 账号推算）</label>
+              <label class="field-label cred-label-row">
+                <span>SteamID64（已自动从本机账号推算）</span>
+                <a class="cred-link" href="https://store.steampowered.com/account/" target="_blank" rel="noopener noreferrer">查看账号 ↗</a>
+              </label>
               <input type="text" id="psSteamId" class="input input-sm" placeholder="17位数字 SteamID64" />
             </div>
             <div class="span-2">
-              <label class="field-label">PlayStation npsso Cookie（PS4/PS5 精确分钟时长 + 奖杯/白金）</label>
-              <input type="password" id="psPsnNpsso" class="input input-sm" placeholder="浏览器登录 store.playstation.com 后打开 ca.account.sony.com/api/v1/ssocookie 复制 npsso" />
+              <label class="field-label cred-label-row">
+                <span>PlayStation npsso Cookie（PS4/PS5 精确时长 + 奖杯/白金）</span>
+                <span class="row-inline" style="gap:10px">
+                  <a class="cred-link" href="https://store.playstation.com/" target="_blank" rel="noopener noreferrer">① 登录 PS 商店 ↗</a>
+                  <a class="cred-link" href="https://ca.account.sony.com/api/v1/ssocookie" target="_blank" rel="noopener noreferrer">② 获取 npsso ↗</a>
+                </span>
+              </label>
+              <input type="password" id="psPsnNpsso" class="input input-sm" placeholder="先点右侧 ① 登录，再点 ② 打开页面复制双引号内的 npsso 粘贴到此处" />
             </div>
             <div>
-              <label class="field-label">Xbox / XGP OpenXBL API Key（xbl.io 免费获取）</label>
+              <label class="field-label cred-label-row">
+                <span>Xbox / XGP OpenXBL API Key</span>
+                <a class="cred-link" href="https://xbl.io/" target="_blank" rel="noopener noreferrer">前往 xbl.io 获取 ↗</a>
+              </label>
               <input type="password" id="psXboxKey" class="input input-sm" placeholder="可选：拉取 Xbox / PC Game Pass 成就与时长" />
             </div>
             <div>
-              <label class="field-label">Exophase 公开用户名（跨平台聚合备用）</label>
+              <label class="field-label cred-label-row">
+                <span>Exophase 公开用户名（跨平台聚合备用）</span>
+                <a class="cred-link" href="https://www.exophase.com/" target="_blank" rel="noopener noreferrer">打开 Exophase ↗</a>
+              </label>
               <input type="text" id="psExophaseUser" class="input input-sm" placeholder="如：你的 Exophase 用户名或主页链接" />
             </div>
           </div>

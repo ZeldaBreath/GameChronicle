@@ -55,6 +55,7 @@ const state = {
   unmatchedEmuDismissedHwnd: 0,
   unmatchedEmuCurrent: null,
   sources: [],
+  recapSourcesExpanded: false,
   pickedHwnd: 0,
 };
 
@@ -2529,8 +2530,18 @@ function renderReplayStrip(data) {
 
 function renderSources() {
   const box = $("#recapSourcesList");
+  const sumEl = $("#recapSourcesSummary");
+  const panel = $("#recapSourcesPanel");
+  const tBtn = $("#btnToggleRecapSources");
+  const list = state.sources || [];
+  if (sumEl) {
+    const enCnt = list.filter((s) => s.enabled).length;
+    sumEl.textContent = `已启用 ${enCnt} / ${list.length} 个目录`;
+  }
+  if (panel) panel.classList.toggle("collapsed", !state.recapSourcesExpanded);
+  if (tBtn) tBtn.textContent = state.recapSourcesExpanded ? "收起列表" : "展开管理";
   if (!box) return;
-  box.innerHTML = (state.sources || []).map((src) => `
+  box.innerHTML = list.map((src) => `
     <div class="source-chip ${src.enabled ? "enabled" : ""}">
       <input type="checkbox" ${src.enabled ? "checked" : ""} onchange="toggleSourceEnabled(${src.id}, this.checked)" title="勾选以包含在回顾中" />
       <div class="source-info">
@@ -2831,7 +2842,7 @@ async function loadRecap() {
 function renderExportedPosters(list) {
   const box = $("#exportedPostersList");
   if (!list.length) {
-    box.innerHTML = `<div class="muted">点击「导出高清回顾长图 (PNG)」即可生成可发群/发朋友圈的 Steam 风格高清长图。</div>`;
+    box.innerHTML = `<div class="muted">点击「导出高清回顾长图 (PNG)」即可生成可分享的高清回顾长图。</div>`;
     return;
   }
   box.innerHTML = list.map((r) => `
@@ -2840,10 +2851,28 @@ function renderExportedPosters(list) {
         <div style="font-weight:700;font-size:13px">${esc(r.label)}</div>
         <div class="muted">${esc((r.created_at || "").slice(0, 16))}</div>
       </div>
-      ${r.poster_path ? `<a class="btn btn-sm btn-outline" href="/api/media/export/${r.id}" target="_blank">查看 / 保存</a>` : ""}
+      <div class="row-inline" style="gap:6px">
+        ${r.poster_path ? `<a class="btn btn-sm btn-outline" href="/api/media/export/${r.id}" target="_blank">查看 / 保存</a>` : ""}
+        <button type="button" class="btn btn-sm btn-danger" onclick="deleteRecapPoster(${r.id})" title="删除此导出的海报文件">删除</button>
+      </div>
     </div>
   `).join("");
 }
+
+window.deleteRecapPoster = async (recapId) => {
+  const ok = await showConfirm("确定删除这张已导出的回顾海报吗？（将同时清理本地导出的 PNG 图片文件）", {
+    title: "删除回顾海报",
+    okText: "确认删除",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/recaps/${recapId}`, { method: "DELETE" });
+    toast("已删除回顾海报");
+    const saved = await api("/api/recaps");
+    renderExportedPosters(saved);
+  } catch (e) { toast(e.message, true); }
+};
 
 /* --- Settings --- */
 async function loadPerfCapabilities() {
@@ -3289,7 +3318,7 @@ function bindEvents() {
       closeModal("platformSyncModal");
       if (res.async && res.task) {
         attachSubmittedTask(res.task, true);
-        toast("已开始后台多平台校准，完成后自动刷新并淡出浮窗");
+        toast("已开始后台多平台校准，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -3299,7 +3328,7 @@ function bindEvents() {
       const res = await api("/api/covers/batch-fetch?async_mode=true", { method: "POST" });
       if (res.async && res.task) {
         attachSubmittedTask(res.task, true);
-        toast("已开始后台联网补全缺失封面，完成后浮窗将自动淡出");
+        toast("已开始后台联网补全缺失封面，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
   });
@@ -3978,6 +4007,17 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
+  // Recap collapsible screenshot sources panel (default collapsed)
+  const toggleRecapSources = () => {
+    state.recapSourcesExpanded = !state.recapSourcesExpanded;
+    const panel = $("#recapSourcesPanel");
+    const tBtn = $("#btnToggleRecapSources");
+    if (panel) panel.classList.toggle("collapsed", !state.recapSourcesExpanded);
+    if (tBtn) tBtn.textContent = state.recapSourcesExpanded ? "收起列表" : "展开管理";
+  };
+  if ($("#recapSourcesHead")) $("#recapSourcesHead").addEventListener("click", toggleRecapSources);
+  if ($("#btnToggleRecapSources")) $("#btnToggleRecapSources").addEventListener("click", toggleRecapSources);
+
   // Replay Strip Period Controls
   $$("#periodPills .pill").forEach((p) => p.addEventListener("click", () => {
     $$("#periodPills .pill").forEach((x) => x.classList.remove("active"));
@@ -4285,7 +4325,7 @@ function bindEvents() {
       closeModal("emuScanModal");
       if (res.async && res.task) {
         attachSubmittedTask(res.task, true);
-        toast("已转入后台扫描模拟器游戏库与天马图鉴，完成后自动刷新并淡出浮窗");
+        toast("已开始后台扫描模拟器游戏库与图鉴，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
   });

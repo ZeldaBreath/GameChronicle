@@ -2317,3 +2317,46 @@ select.input option { background: #0c1912; color: var(--text); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Collapsible Screenshot Sources Panel & Credential Direct Links */
+.sources-panel.collapsed .sources-list {
+  display: none;
+}
+.sources-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-muted);
+  font-size: 12px;
+  transition: transform 0.18s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+.sources-panel.collapsed .sources-chev {
+  transform: rotate(-90deg);
+}
+.sources-panel-head:hover .sources-chev {
+  color: var(--accent);
+}
+.cred-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cred-link {
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+  opacity: 0.9;
+  transition: opacity 0.15s ease;
+}
+.cred-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}

@@ -1661,6 +1661,18 @@ def api_list_recaps() -> list[dict[str, Any]]:
     return db.list_recaps(limit=30)
 
 
+@app.delete("/api/recaps/{recap_id}")
+def api_delete_recap(recap_id: int) -> dict[str, Any]:
+    if not db.delete_recap(recap_id):
+        raise HTTPException(status_code=404, detail="未找到该导出海报")
+    return {"ok": True}
+
+
+@app.post("/api/recaps/dedup")
+def api_dedup_recaps() -> dict[str, Any]:
+    return db.deduplicate_recaps()
+
+
 @app.get("/api/heatmap")
 def api_heatmap(year: int | None = None) -> dict[str, Any]:
     return recap.get_year_heatmap(year=year)
