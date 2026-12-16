@@ -316,32 +316,7 @@ def import_video_to_game(
 
 
 def pick_video_files_dialog() -> list[str]:
-    """Open a thread-safe topmost native Windows multi-file video picker via STA PowerShell."""
-    ps_script = (
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$owner = New-Object System.Windows.Forms.Form; "
-        "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
-        "$owner.Width = 1; $owner.Height = 1; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; "
-        "$d = New-Object System.Windows.Forms.OpenFileDialog; "
-        "$d.Title = '选择已保存的游戏录像（支持多选）'; "
-        "$d.Multiselect = $true; "
-        "$d.Filter = '游戏录像|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.flv;*.ts;*.m4v|所有文件|*.*'; "
-        "$owner.Show(); $owner.Activate(); "
-        "$res = $d.ShowDialog($owner); "
-        "$owner.Close(); $owner.Dispose(); "
-        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $d.FileNames -join [Environment]::NewLine }"
-    )
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=CREATE_NO_WINDOW,
-            timeout=120,
-        )
-        return [line.strip() for line in res.stdout.splitlines() if line.strip()]
-    except Exception:
-        return []
+    """Open the modern Windows 11 Explorer-style multi-file video picker (COM IFileOpenDialog)."""
+    from app.win_dialogs import pick_modern_videos
+
+    return pick_modern_videos(title="选择已保存的游戏录像（支持多选）")

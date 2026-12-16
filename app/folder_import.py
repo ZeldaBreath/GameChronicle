@@ -387,32 +387,7 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
 
 
 def pick_folder_dialog(initial_dir: str = "") -> str:
-    """Open a thread-safe topmost native Windows folder browser dialog via STA PowerShell."""
-    ps_script = (
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$owner = New-Object System.Windows.Forms.Form; "
-        "$owner.TopMost = $true; $owner.StartPosition = 'CenterScreen'; "
-        "$owner.Width = 1; $owner.Height = 1; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; "
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        "$d.Description = '选择游戏历史截图/录像目录'; "
-        "$d.ShowNewFolderButton = $false; "
-        "$owner.Show(); $owner.Activate(); "
-        "$res = $d.ShowDialog($owner); "
-        "$owner.Close(); $owner.Dispose(); "
-        "if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
-    )
-    try:
-        create_no_win = 0x08000000 if os.name == "nt" else 0
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="ignore",
-            creationflags=create_no_win,
-            timeout=120,
-        )
-        return res.stdout.strip()
-    except Exception:
-        return ""
+    """Open the modern Windows 11 Explorer-style folder picker (COM IFileOpenDialog)."""
+    from app.win_dialogs import pick_modern_folder
+
+    return pick_modern_folder(title="选择游戏历史截图 / 录像目录", initial_dir=initial_dir)
