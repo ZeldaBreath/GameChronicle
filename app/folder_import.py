@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import string
 import winreg
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -68,6 +69,15 @@ _GENERIC_FOLDERS = {
     "pictures",
     "remote",
     "760",
+    "create",
+    "video clips",
+    "videoclips",
+    "videos",
+    "share",
+    "ps5",
+    "ps4",
+    "playstation",
+    "media",
     "截图",
     "游戏截图",
     "相册",
@@ -422,23 +432,38 @@ def _iter_media(
                     continue
                 kept_dirs.append(d)
             dirnames[:] = kept_dirs
+            # Skip PS5/console sidecar poster thumbnails (e.g. Clip_2022.jpg right next to Clip_2022.webm/.mp4)
+            dir_vid_stems = {
+                Path(fn).stem.lower()
+                for fn in filenames
+                if Path(fn).suffix.lower() in VIDEO_EXTS
+            }
             for fn in filenames:
-                suf = Path(fn).suffix.lower()
+                pfn = Path(fn)
+                suf = pfn.suffix.lower()
                 if suf in IMAGE_EXTS:
+                    if dir_vid_stems and pfn.stem.lower() in dir_vid_stems:
+                        continue
                     images.append(dp / fn)
                 elif include_videos and suf in VIDEO_EXTS:
                     videos.append(dp / fn)
     else:
         try:
-            with os.scandir(root) as it:
-                for entry in it:
-                    if not entry.is_file():
+            entries = [e for e in os.scandir(root) if e.is_file()]
+            dir_vid_stems = {
+                Path(e.name).stem.lower()
+                for e in entries
+                if Path(e.name).suffix.lower() in VIDEO_EXTS
+            }
+            for entry in entries:
+                pfn = Path(entry.name)
+                suf = pfn.suffix.lower()
+                if suf in IMAGE_EXTS:
+                    if dir_vid_stems and pfn.stem.lower() in dir_vid_stems:
                         continue
-                    suf = Path(entry.name).suffix.lower()
-                    if suf in IMAGE_EXTS:
-                        images.append(Path(entry.path))
-                    elif include_videos and suf in VIDEO_EXTS:
-                        videos.append(Path(entry.path))
+                    images.append(Path(entry.path))
+                elif include_videos and suf in VIDEO_EXTS:
+                    videos.append(Path(entry.path))
         except Exception:
             pass
     return images, videos
@@ -639,8 +664,53 @@ def discover_platform_screenshot_dirs() -> list[dict[str, Any]]:
                         include_videos=True,
                         time_mode="auto",
                     )
+                elif any(k in nl for k in ("ps5", "ps4", "playstation")):
+                    _add_candidate(
+                        Path(entry.path),
+                        label=f"PlayStation ({entry.name})",
+                        platform="PlayStation",
+                        description="PS5 / PS4 导出截图与录像（自动跳过 CREATE 层级与视频封面副图）",
+                        include_videos=True,
+                        time_mode="auto",
+                    )
         except Exception:
             pass
+
+    # 7. PS5 / PS4 USB export roots on local drives (e.g. F:\PS5, D:\PS5, E:\PS4)
+    #    Prefer fixed local drives over removable USB sticks so users don't accidentally index an unplug-able drive.
+    fixed_ps_hits: list[tuple[Path, str, str]] = []
+    removable_ps_hits: list[tuple[Path, str, str]] = []
+    try:
+        import ctypes
+        _get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
+    except Exception:
+        _get_drive_type = None
+
+    for letter in string.ascii_uppercase:
+        drv_str = f"{letter}:\\"
+        drv = Path(drv_str)
+        if not drv.exists():
+            continue
+        dtype = _get_drive_type(drv_str) if _get_drive_type else 3
+        is_removable = dtype == 2  # DRIVE_REMOVABLE
+        for sub, base_lbl in (
+            ("PS5", "PS5 截图与录像库"),
+            ("PS4", "PS4 截图与录像库"),
+            ("PlayStation", "PlayStation 截图与录像库"),
+        ):
+            cand = drv / sub
+            if cand.exists() and cand.is_dir():
+                if is_removable:
+                    removable_ps_hits.append((cand, f"{base_lbl} ({letter}: 移动盘)", "移动存储中的 PS 导出目录（建议优先勾选已拷到本地硬盘的副本）"))
+                else:
+                    fixed_ps_hits.append((cand, f"{base_lbl} ({letter}:)", "PS5 / PS4 导出目录（自动识别 CREATE/Screenshots 与 Video Clips 游戏名、过滤视频封面副图）"))
+
+    # If local fixed drive already has a copy, still list fixed ones first; only add removable if no fixed copy with identical counts
+    for cand, lbl, desc in fixed_ps_hits:
+        _add_candidate(cand, label=lbl, platform="PlayStation", description=desc, include_videos=True, time_mode="auto")
+    if not fixed_ps_hits:
+        for cand, lbl, desc in removable_ps_hits:
+            _add_candidate(cand, label=lbl, platform="PlayStation", description=desc, include_videos=True, time_mode="auto")
 
     return candidates
 
