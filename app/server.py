@@ -934,7 +934,7 @@ def api_serve_screenshot(shot_id: int) -> FileResponse:
 # --- Sessions & Screenshots ---
 
 @app.get("/api/sessions")
-def api_list_sessions(game_id: int | None = None, limit: int = Query(default=60, le=300)) -> list[dict[str, Any]]:
+def api_list_sessions(game_id: int | None = None, limit: int = Query(default=60, le=2000)) -> list[dict[str, Any]]:
     return db.list_sessions(game_id=game_id, limit=limit)
 
 
@@ -1050,13 +1050,14 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
             rep.update(detail="正在汇总历史日志与高光截图，调用写作模型成稿...")
-            rev = ai_service.generate_game_review(
+            res = ai_service.generate_game_review(
                 game_id=game_id,
                 style=body.style,
                 custom_prompt=body.custom_prompt,
                 include_images=body.include_images,
             )
-            return {"review": rev, "summary_text": f"《{g['name']}》评测已完成：{rev.get('title', '')[:28]}"}
+            r_title = ((res.get("review") or {}).get("title") or "")[:28]
+            return {"review": res.get("review"), "summary_text": f"《{g['name']}》评测已完成：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",
@@ -1093,7 +1094,7 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
             rep.update(detail="正在挑选目录截图并调用多模态写作模型...")
-            rev = ai_service.generate_review_from_folder(
+            res = ai_service.generate_review_from_folder(
                 folder_path=folder,
                 game_name=body.game_name,
                 game_id=body.game_id,
@@ -1101,7 +1102,8 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
                 custom_prompt=body.custom_prompt,
                 include_videos=body.include_videos,
             )
-            return {"review": rev, "summary_text": f"评测已生成：{rev.get('title', '')[:28]}"}
+            r_title = ((res.get("review") or {}).get("title") or "")[:28]
+            return {"review": res.get("review"), "summary_text": f"评测已生成：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",

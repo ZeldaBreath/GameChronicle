@@ -1,5 +1,6 @@
 """SQLite database layer for GameChronicle."""
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -453,6 +454,36 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
     return get_game(game_id)
 
 
+def _canon_name_key(name: str) -> str:
+    s = (name or "").strip().lower().replace("™", "").replace("®", "").replace("©", "")
+    return re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）/\\]+", "", s)
+
+
+def find_or_create_game(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Thread-safe atomic game lookup/creation by steam_appid, lowercase name, or canonical name.
+
+    Prevents duplicate game rows when two background directory scans run concurrently.
+    Returns (game_dict, created_bool).
+    """
+    name = str(data.get("name") or "").strip() or "未命名游戏"
+    appid = str(data.get("steam_appid") or "").strip()
+    key_l = name.lower()
+    key_c = _canon_name_key(name)
+
+    with _LOCK:
+        with get_db() as conn:
+            rows = conn.execute("SELECT id, name, steam_appid FROM games").fetchall()
+            for r in rows:
+                if appid and r["steam_appid"] and str(r["steam_appid"]).strip() == appid:
+                    return get_game(r["id"]), False  # type: ignore
+                rn = (r["name"] or "").strip()
+                if rn.lower() == key_l:
+                    return get_game(r["id"]), False  # type: ignore
+                if key_c and _canon_name_key(rn) == key_c:
+                    return get_game(r["id"]), False  # type: ignore
+        return create_game(data), True
+
+
 def delete_game(game_id: int) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
@@ -484,6 +515,13 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
     merged_ext = dst.get("external_id") or src.get("external_id") or ""
     merged_year = dst.get("release_year") or src.get("release_year")
     merged_rating = dst.get("rating") if dst.get("rating") is not None else src.get("rating")
+    merged_interval = dst.get("capture_interval") or src.get("capture_interval")
+    merged_auto_cap = bool(dst.get("auto_capture")) or bool(src.get("auto_capture"))
+    merged_cap_bg = bool(dst.get("capture_in_background")) or bool(src.get("capture_in_background"))
+    merged_crop = dst.get("capture_crop") or src.get("capture_crop") or {}
+    merged_ach_u = max(int(dst.get("achievements_unlocked") or 0), int(src.get("achievements_unlocked") or 0))
+    merged_ach_t = max(int(dst.get("achievements_total") or 0), int(src.get("achievements_total") or 0))
+    merged_ach_r = max(int(dst.get("rare_achievements") or 0), int(src.get("rare_achievements") or 0))
 
     with get_db() as conn:
         # Find custom sources that only had records for source_game_id so re-scanning won't recreate the duplicate
@@ -513,7 +551,10 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
             UPDATE games
             SET process_names = ?, window_keywords = ?, genres = ?, notes = ?,
                 cover_path = ?, steam_appid = ?, external_id = ?,
-                release_year = ?, rating = ?, updated_at = ?
+                release_year = ?, rating = ?, capture_interval = ?,
+                auto_capture = ?, capture_in_background = ?, capture_crop = ?,
+                achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?,
+                updated_at = ?
             WHERE id = ?
             """,
             (
@@ -526,6 +567,13 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
                 merged_ext,
                 merged_year,
                 merged_rating,
+                merged_interval,
+                1 if merged_auto_cap else 0,
+                1 if merged_cap_bg else 0,
+                json.dumps(merged_crop, ensure_ascii=False),
+                merged_ach_u,
+                merged_ach_t,
+                merged_ach_r,
                 now_iso(),
                 target_game_id,
             ),
@@ -699,17 +747,27 @@ def list_sessions(game_id: int | None = None, limit: int = 100) -> list[dict[str
                 """,
                 (limit,),
             ).fetchall()
+        sids = [row["id"] for row in rows]
+        shots_by_sid: dict[int, list[dict[str, Any]]] = {sid: [] for sid in sids}
+        # Batch-load screenshots in chunks (avoids N+1 queries and stays under SQLite's 999 variable limit)
+        for i in range(0, len(sids), 400):
+            chunk = sids[i:i + 400]
+            ph = ",".join("?" for _ in chunk)
+            sh_rows = conn.execute(
+                f"""
+                SELECT * FROM screenshots WHERE session_id IN ({ph})
+                ORDER BY is_ai_picked DESC, is_highlight DESC, captured_at ASC, id ASC
+                """,
+                chunk,
+            ).fetchall()
+            for sr in sh_rows:
+                shots_by_sid[sr["session_id"]].append(dict(sr))
+
         out = []
         for row in rows:
             d = _hydrate_session(row)
-            shots = conn.execute(
-                """
-                SELECT * FROM screenshots WHERE session_id = ?
-                ORDER BY is_ai_picked DESC, is_highlight DESC, captured_at ASC
-                """,
-                (d["id"],),
-            ).fetchall()
-            d["screenshots"] = [dict(s) for s in shots]
+            shots = shots_by_sid.get(d["id"], [])
+            d["screenshots"] = shots
             d["screenshot_count"] = len(shots)
             out.append(d)
         return out

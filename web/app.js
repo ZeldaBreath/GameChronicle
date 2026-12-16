@@ -404,7 +404,11 @@ document.addEventListener("click", (e) => {
     _closeAllSearchSelects();
   }
 });
-window.addEventListener("scroll", () => _closeAllSearchSelects(), true);
+window.addEventListener("scroll", (e) => {
+  // Never close the searchable dropdown while the user is scrolling inside the dropdown menu itself!
+  if (e.target && e.target.closest && e.target.closest(".sselect-menu")) return;
+  _closeAllSearchSelects();
+}, true);
 
 async function api(url, opts = {}) {
   const res = await fetch(url, opts);
@@ -496,7 +500,14 @@ function renderMarkdown(md) {
 }
 
 /* --- Navigation --- */
+function pauseAllPageVideos(root = document) {
+  root.querySelectorAll("video").forEach((v) => {
+    try { if (!v.paused) v.pause(); } catch { }
+  });
+}
+
 function switchView(view) {
+  pauseAllPageVideos(document);
   state.activeView = view;
   $$(".view").forEach((v) => v.classList.remove("active"));
   const target = $(`#view-${view}`);
@@ -530,7 +541,8 @@ function renderStatus(st) {
   const lDot = $("#liveDot");
   const lBar = $("#liveBar");
   const sbPause = $("#sbPauseBtn");
-  const hk = st.hotkey_registered || state.settings.highlight_hotkey || "Ctrl+Alt+S";
+  const cfgHk = state.settings.highlight_hotkey || "Ctrl+Alt+S";
+  const hk = st.hotkey_registered ? `热键 ${st.hotkey_registered}` : `热键 ${cfgHk} 冲突(未生效)`;
 
   if (st.paused) {
     dot.className = "pulse-dot paused";
@@ -554,7 +566,7 @@ function renderStatus(st) {
     $("#sbStateText").textContent = `记录中：${g.name}`;
     $("#sbMeta").textContent = `每 ${st.effective_interval}s 截屏 · 已拍 ${st.session_captures} 张 (高光 ${st.session_highlights})`;
     $("#liveTitle").textContent = `正在记录《${g.name}》 · ${fmtDuration(st.elapsed_seconds)}`;
-    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· 热键 ${hk}`;
+    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· ${hk}`;
     $("#liveRight").innerHTML = `
       <button class="btn btn-accent" onclick="triggerHighlight()">📷 抓拍高光</button>
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
@@ -566,7 +578,7 @@ function renderStatus(st) {
     lBar.classList.remove("recording");
     const defIv = state.settings.default_capture_interval || 20;
     $("#sbStateText").textContent = "自动监控待命";
-    $("#sbMeta").textContent = `默认每 ${defIv}s 截屏 · 热键 ${hk}`;
+    $("#sbMeta").textContent = `默认每 ${defIv}s 截屏 · ${hk}`;
     $("#liveTitle").textContent = "自动追踪运行中 · 等待已登记的游戏启动";
     $("#liveSub").textContent = `${st.last_event || "纯窗口截图模式（无注入/反作弊安全）"} · 默认每 ${defIv} 秒截屏 + 智能画面去重`;
     $("#liveRight").innerHTML = `
@@ -616,7 +628,7 @@ async function loadDashboard() {
   try {
     const [games, sessions] = await Promise.all([
       api("/api/games"),
-      api("/api/sessions?limit=200"),
+      api("/api/sessions?limit=1000"),
     ]);
     state.games = games;
     state.dashSessions = sessions;
@@ -978,6 +990,8 @@ window.toggleGameGroup = (gid) => {
   const grp = state.gameGroupsMap[gid];
   if (next) {
     renderGroupDrawerContent(gid);
+  } else {
+    pauseAllPageVideos(card);
   }
   card.classList.toggle("expanded", next);
   const lbl = card.querySelector(".gg-toggle-lbl");
@@ -1529,7 +1543,8 @@ window.copyReview = async (id) => {
 };
 
 window.deleteReview = async (id) => {
-  if (!confirm("确定删除这篇评测吗？")) return;
+  const ok = await showConfirm("确定删除这篇评测吗？此操作不可撤销。", { title: "删除评测", okText: "确认删除", danger: true });
+  if (!ok) return;
   try {
     await api(`/api/reviews/${id}`, { method: "DELETE" });
     toast("已删除评测");
@@ -2193,7 +2208,12 @@ window.openAddSourceForGame = async (preselectGameId = null) => {
 };
 
 window.deleteSource = async (id) => {
-  if (!confirm("确定从回顾中移除该历史截图目录吗？（仅清理索引，绝不会删除你电脑上的原图文件）")) return;
+  const ok = await showConfirm("确定从回顾中移除该历史截图目录吗？（仅清理索引，绝不会删除你电脑上的原图文件）", {
+    title: "移除历史截图目录",
+    okText: "确认移除",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/sources/${id}`, { method: "DELETE" });
     toast("已移除该截图目录");
@@ -2625,7 +2645,13 @@ function bindEvents() {
 
   $("#btnDeleteGame").addEventListener("click", async () => {
     const id = $("#gmId").value;
-    if (!id || !confirm("确定删除该游戏及所有游玩历史、截图与评测吗？此操作不可撤销。")) return;
+    if (!id) return;
+    const ok = await showConfirm("确定删除该游戏及所有游玩历史、截图索引与评测吗？（不会删除你历史目录中的原图/原视频）", {
+      title: "删除游戏",
+      okText: "确认删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api(`/api/games/${id}`, { method: "DELETE" });
       closeModal("gameModal");
@@ -3041,11 +3067,18 @@ function bindEvents() {
       $("#lbToggleHL").textContent = updated.is_highlight ? "★ 取消高光" : "☆ 标为高光";
       toast(updated.is_highlight ? "已标为高光瞬间" : "已取消高光标记");
       if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+      else if (state.activeView === "dashboard") loadDashboard();
     } catch (e) { toast(e.message, true); }
   });
 
   $("#lbDelete").addEventListener("click", async () => {
-    if (!state.lightboxShot || !confirm("确定删除这张截图吗？")) return;
+    if (!state.lightboxShot) return;
+    const ok = await showConfirm("确定删除这张截图吗？（历史目录原图不会被删，仅移除索引）", {
+      title: "删除截图",
+      okText: "确认删除",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api(`/api/screenshots/${state.lightboxShot.id}`, { method: "DELETE" });
       closeModal("lightboxModal");
@@ -3105,7 +3138,12 @@ function bindEvents() {
   });
 
   $("#btnClearRecapAI").addEventListener("click", async () => {
-    if (!confirm("确定清空当前时间段的 AI 金句与阶段总结缓存吗？")) return;
+    const ok = await showConfirm("确定清空当前时间段的 AI 金句与阶段总结缓存吗？", {
+      title: "清空 AI 阶段总结缓存",
+      okText: "确认清空",
+      danger: false,
+    });
+    if (!ok) return;
     try {
       await api("/api/recap/ai-cache/clear", {
         method: "POST",

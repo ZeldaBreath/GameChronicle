@@ -141,12 +141,16 @@ class GameTracker:
 
     def _stop_hotkey_thread(self) -> None:
         tid = self._hotkey_tid
+        th = self._hotkey_thread
         if tid:
             try:
                 ctypes.windll.user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
             except Exception:
                 pass
+        if th and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=0.6)
         self._hotkey_tid = 0
+        self._hotkey_thread = None
         self._hotkey_registered = ""
 
     def reload_hotkey(self) -> None:
@@ -157,11 +161,14 @@ class GameTracker:
         if not parsed:
             return
         mods, vk = parsed
-        self._hotkey_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        my_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        self._hotkey_tid = my_tid
         user32 = ctypes.windll.user32
         ok = user32.RegisterHotKey(None, HOTKEY_ID, mods, vk)
         if not ok:
             self._hotkey_registered = ""
+            if self._hotkey_tid == my_tid:
+                self._hotkey_tid = 0
             return
         self._hotkey_registered = spec
         msg = ctypes.wintypes.MSG()
@@ -177,7 +184,8 @@ class GameTracker:
                 user32.UnregisterHotKey(None, HOTKEY_ID)
             except Exception:
                 pass
-            self._hotkey_tid = 0
+            if self._hotkey_tid == my_tid:
+                self._hotkey_tid = 0
 
     def set_paused(self, paused: bool) -> dict[str, Any]:
         with self._lock:
@@ -528,7 +536,11 @@ class GameTracker:
 
                 if should_capture:
                     self._last_capture_mono = now_m
-                    img = capture.capture_window_image(hwnd, crop=fresh.get("capture_crop"))
+                    img = capture.capture_window_image(
+                        hwnd,
+                        crop=fresh.get("capture_crop"),
+                        is_foreground=is_fg,
+                    )
                     if img is not None:
                         dh = capture.compute_dhash(img)
                         thresh = int(settings.get("dedup_threshold", 6))

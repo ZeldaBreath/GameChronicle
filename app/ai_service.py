@@ -707,7 +707,7 @@ def generate_review_from_folder(
             )
 
     # Gather chronological image items (up to 64 frames packed into 16 2x2 sheets)
-    dated_imgs = [(folder_import._extract_timestamp(p), p) for p in images]
+    dated_imgs = [(folder_import._extract_timestamp(p)[0], p) for p in images]
     dated_imgs.sort(key=lambda x: x[0])
 
     # Optionally sample keyframes from videos in this folder into temp files if images are few

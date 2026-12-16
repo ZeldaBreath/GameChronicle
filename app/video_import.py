@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +28,13 @@ CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 _DUR_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 _RES_RE = re.compile(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})(?:[\s,\[]|$)")
-_CREATE_RE = re.compile(r"creation_time\s*:\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})")
+_CREATE_RE = re.compile(r"creation_time\s*:\s*(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z)?", re.IGNORECASE)
 
 _TS_PATTERNS = [
     re.compile(r"(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\d{2}[-_]"),
-    re.compile(r"(20\d{2})[-._]?(\d{2})[-._]?(\d{2})[T _.-](\d{2})[-._:]?(\d{2})[-._:]?(\d{2})"),
+    re.compile(r"(20\d{2})[-._](\d{1,2})[-._](\d{1,2})[T _.-](\d{1,2})[-._:](\d{1,2})[-._:](\d{1,2})"),
     re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?!\d)"),
-    re.compile(r"(?<!\d)(20\d{2})[-._](\d{2})[-._](\d{2})(?!\d)"),
+    re.compile(r"(?<!\d)(20\d{2})[-._](\d{1,2})[-._](\d{1,2})(?!\d)"),
 ]
 
 
@@ -71,7 +71,7 @@ def _extract_filename_ts(fp: Path) -> datetime | None:
     return None
 
 
-def probe_video(video_path: Path) -> dict[str, Any]:
+def probe_video(video_path: Path, time_mode: str = "auto") -> dict[str, Any]:
     """Read video duration, resolution, and recording start time via ffmpeg header inspection."""
     ff = get_ffmpeg_exe()
     res = subprocess.run(
@@ -95,15 +95,21 @@ def probe_video(video_path: Path) -> dict[str, Any]:
     if m_res:
         width, height = int(m_res.group(1)), int(m_res.group(2))
 
-    # Determine real start timestamp: filename (local time) -> container metadata -> file mtime - duration
-    started_dt = _extract_filename_ts(video_path)
-    if started_dt is None:
-        m_cr = _CREATE_RE.search(info)
-        if m_cr:
-            try:
-                started_dt = datetime.strptime(f"{m_cr.group(1)} {m_cr.group(2)}", "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                started_dt = None
+    # Determine real start timestamp (respecting time_mode="mtime" & converting UTC Z metadata to local time!)
+    started_dt = None
+    if (time_mode or "auto").lower() != "mtime":
+        started_dt = _extract_filename_ts(video_path)
+        if started_dt is None:
+            m_cr = _CREATE_RE.search(info)
+            if m_cr:
+                try:
+                    raw_dt = datetime.strptime(f"{m_cr.group(1)} {m_cr.group(2)}", "%Y-%m-%d %H:%M:%S")
+                    if m_cr.group(3):  # UTC 'Z' suffix -> convert cleanly to system local time
+                        started_dt = raw_dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+                    else:
+                        started_dt = raw_dt
+                except ValueError:
+                    started_dt = None
     if started_dt is None:
         try:
             mtime = datetime.fromtimestamp(video_path.stat().st_mtime)
@@ -221,6 +227,7 @@ def import_video_to_game(
     dedup: bool = True,
     source_id: int | None = None,
     max_frames: int = 180,
+    time_mode: str = "auto",
 ) -> dict[str, Any]:
     """Parse a saved gameplay video into a real session + deduplicated timeline screenshots."""
     vp = Path(str(video_path).strip().strip('"'))
@@ -231,7 +238,7 @@ def import_video_to_game(
         raise ValueError("未找到目标游戏")
 
     settings = db.get_all_settings()
-    meta = probe_video(vp)
+    meta = probe_video(vp, time_mode=time_mode)
     dur = float(meta["duration_seconds"] or 0.0)
     started_dt: datetime = meta["started_at"]
     ended_dt = started_dt + timedelta(seconds=dur)
@@ -271,6 +278,7 @@ def import_video_to_game(
     skipped = 0
     # Extracted video frames stay normal frames (2x2 AI packed); ★ Highlight is reserved for user-starred moments
     mark_hl = False
+    bulk_rows: list[dict[str, Any]] = []
 
     for offset_sec, img in raw_frames:
         dh = capture.compute_dhash(img)
@@ -286,22 +294,27 @@ def import_video_to_game(
             dhash=dh,
         )
         frame_ts = (started_dt + timedelta(seconds=offset_sec)).strftime("%Y-%m-%d %H:%M:%S")
-        db.add_screenshot(
-            game_id=game_id,
-            session_id=sess["id"],
-            file_path=saved_meta["file_path"],
-            capture_type="video",
-            is_highlight=mark_hl,
-            dhash=dh,
-            width=saved_meta["width"],
-            height=saved_meta["height"],
-            file_size=saved_meta["file_size"],
-            captured_at=frame_ts,
-            caption=f"{vp.name} @{int(offset_sec // 60):02d}:{int(offset_sec % 60):02d}",
-            source_id=source_id,
+        bulk_rows.append(
+            {
+                "game_id": game_id,
+                "session_id": sess["id"],
+                "file_path": saved_meta["file_path"],
+                "capture_type": "video",
+                "is_highlight": mark_hl,
+                "dhash": dh,
+                "width": saved_meta["width"],
+                "height": saved_meta["height"],
+                "file_size": saved_meta["file_size"],
+                "captured_at": frame_ts,
+                "caption": f"{vp.name} @{int(offset_sec // 60):02d}:{int(offset_sec % 60):02d}",
+                "source_id": source_id,
+            }
         )
         last_hash = dh
         kept += 1
+
+    if bulk_rows:
+        db.add_screenshots_bulk(bulk_rows)
 
     return {
         "ok": True,

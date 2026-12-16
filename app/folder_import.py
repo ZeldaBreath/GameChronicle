@@ -10,6 +10,7 @@ import json
 import os
 import re
 import string
+import threading
 import winreg
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,6 +27,18 @@ from app.config import DATA_DIR
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXTS = video_import.VIDEO_EXTS
 STEAM_APPID_CACHE_FILE = DATA_DIR / "steam_appid_cache.json"
+
+_SCAN_LOCKS_GUARD = threading.Lock()
+_SOURCE_SCAN_LOCKS: dict[int, threading.Lock] = {}
+
+
+def _get_source_scan_lock(source_id: int) -> threading.Lock:
+    with _SCAN_LOCKS_GUARD:
+        lk = _SOURCE_SCAN_LOCKS.get(source_id)
+        if lk is None:
+            lk = threading.Lock()
+            _SOURCE_SCAN_LOCKS[source_id] = lk
+        return lk
 
 # Filename timestamp patterns (most specific first)
 _TS_PATTERNS = [
@@ -724,7 +737,18 @@ def scan_screenshot_source(
 
     Zero-copy: references user's original files via `external_path` and never modifies or deletes them.
     Preserves any previously generated AI session summaries if matching sessions still exist.
+    Serialized per `source_id` so accidental double-clicks never clobber an active scan.
     """
+    src_lock = _get_source_scan_lock(source_id)
+    with src_lock:
+        return _scan_screenshot_source_locked(source_id, gap_minutes=gap_minutes, progress_cb=progress_cb)
+
+
+def _scan_screenshot_source_locked(
+    source_id: int,
+    gap_minutes: int = 90,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
     def _report(pct: int, msg: str) -> None:
         if progress_cb:
             try:
@@ -840,7 +864,7 @@ def scan_screenshot_source(
                 cov_src = steam_import._find_local_cover(steam_path, appid)
                 if cov_src:
                     cover_name = steam_import.copy_steam_cover(str(cov_src), appid)
-            g = db.create_game(
+            g, _created = db.find_or_create_game(
                 {
                     "name": gname,
                     "platform": default_platform,
@@ -999,6 +1023,7 @@ def scan_screenshot_source(
                 dedup=True,
                 source_id=source_id,
                 max_frames=36,
+                time_mode=time_mode,
             )
             vsess = res_v.get("session")
             if vsess:

@@ -70,13 +70,12 @@ def _cover_image(cover_path: str, size: tuple[int, int], seed_text: str = "") ->
         if raw_p.is_absolute() and raw_p.exists():
             p = raw_p
         else:
-            cand = COVERS_DIR / cover_path
-            if cand.exists():
-                p = cand
-            else:
-                cand2 = SCREENSHOTS_DIR / cover_path
-                if cand2.exists():
-                    p = cand2
+            from app import db as _db
+            for base_d in (COVERS_DIR, _db.get_active_screenshots_dir(), SCREENSHOTS_DIR):
+                cand = base_d / cover_path
+                if cand.exists():
+                    p = cand
+                    break
     if p is not None:
         try:
             with Image.open(p) as im:

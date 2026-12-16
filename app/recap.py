@@ -25,8 +25,12 @@ def resolve_period_bounds(
     pt = (period_type or "year").strip().lower()
 
     if pt == "custom" and start_date and end_date:
-        s = date.fromisoformat(start_date[:10])
-        e = date.fromisoformat(end_date[:10])
+        try:
+            s = date.fromisoformat(start_date[:10])
+            e = date.fromisoformat(end_date[:10])
+        except ValueError:
+            s = today - timedelta(days=29)
+            e = today
         if e < s:
             s, e = e, s
         return (
@@ -167,8 +171,14 @@ def _build_time_buckets(
             if cur_m > 12:
                 cur_m = 1
                 cur_y += 1
+    elif span_days > 550:
+        # Multi-year all-time / custom span (> 18 months): aggregate cleanly by Year so history isn't truncated!
+        mode = "year"
+        title = "每年游戏时间"
+        keys = [str(y) for y in range(s_dt.year, e_dt.year + 1)]
+        labels = {str(y): f"{y}年" for y in range(s_dt.year, e_dt.year + 1)}
     else:
-        # Multi-month custom or all-time -> last 12 active/calendar months
+        # Multi-month custom (<= 18 months) -> calendar months
         mode = "month"
         title = "每月游戏时间"
         keys = []
@@ -196,6 +206,8 @@ def _build_time_buckets(
         gid = sess["game_id"]
         if mode == "day":
             k = d_str
+        elif mode == "year":
+            k = d_str[:4]
         elif mode == "month":
             k = d_str[:7]
         else:

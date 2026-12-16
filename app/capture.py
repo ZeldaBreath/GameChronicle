@@ -205,15 +205,31 @@ def apply_crop(img: Image.Image, crop: dict[str, Any] | None) -> Image.Image:
     return img.crop((x0, y0, x1, y1))
 
 
-def capture_window_image(hwnd: int, crop: dict[str, Any] | None = None) -> Image.Image | None:
-    """Capture the given window safely using MSS clamped to virtual screen, with optional OBS crop."""
+def capture_window_image(
+    hwnd: int,
+    crop: dict[str, Any] | None = None,
+    is_foreground: bool = True,
+) -> Image.Image | None:
+    """Capture the given window safely.
+
+    - Foreground windows: MSS clamped to virtual screen (fast & works with DirectX/Vulkan fullscreen),
+      falling back to PrintWindow if black.
+    - Background / unfocused windows (e.g. OBS covered by Chrome/QQ): try PrintWindow(PW_RENDERFULLCONTENT)
+      FIRST so we capture the actual target window instead of whatever window sits on top of it!
+    """
     ensure_dpi_awareness()
     rect = get_window_rect(hwnd)
     if not rect:
         return None
     left, top, right, bottom = rect
-    if right - left < 120 or bottom - top < 120:
+    w, h = right - left, bottom - top
+    if w < 120 or h < 120:
         return None
+
+    if not is_foreground:
+        pw_img = _capture_via_printwindow(hwnd, w, h)
+        if pw_img and not is_mostly_black(pw_img):
+            return apply_crop(pw_img, crop)
 
     with mss.mss() as sct:
         virt = sct.monitors[0]
@@ -232,7 +248,7 @@ def capture_window_image(hwnd: int, crop: dict[str, Any] | None = None) -> Image
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
     if is_mostly_black(img):
-        alt = _capture_via_printwindow(hwnd, right - left, bottom - top)
+        alt = _capture_via_printwindow(hwnd, w, h)
         if alt and not is_mostly_black(alt):
             img = alt
     return apply_crop(img, crop)
