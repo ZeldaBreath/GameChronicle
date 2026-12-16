@@ -383,6 +383,12 @@ _NON_GAME_SUBSTRINGS = (
     "pc xbox / game bar",
     "配置文件_ 未命名",
     "游戏加加",
+    "winbin2iso",
+    "ssf previewver",
+    "internalbackupram",
+    "isobuster",
+    "chdman",
+    "ultraiso",
 )
 
 _NON_GAME_REGEXES = (

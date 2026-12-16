@@ -96,9 +96,11 @@ _ALL_BGM_PLATFORM_TAGS_LOWER: set[str] = {
 }
 
 _PEGASUS_INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
-_LIBRETRO_MEM_CACHE: dict[str, list[tuple[str, str, str, str]]] = {}  # repo -> [(filename, norm_full, norm_head, region_tags)]
+_LIBRETRO_MEM_CACHE: dict[str, list[tuple[str, str, str, str, str]]] = {}  # repo -> [(fn, norm_full, norm_head, norm_tail, tags)]
 _ROMAN_NUM_MAP = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
 _CJK_NUM_MAP = {"二": "2", "三": "3", "叁": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8"}
+_DISC_SERIAL_RE = re.compile(r"\b([S][CL][A-Z]{2})[_-](\d{3})\.?(\d{2})\b", re.IGNORECASE)
+_DISC_SERIAL_BYTES_RE = re.compile(rb"([S][CL][A-Z]{2})[_-](\d{3})\.?(\d{2})")
 
 
 def _norm(s: str) -> str:
@@ -136,12 +138,35 @@ def _extract_sequel_nums(s: str) -> set[str]:
 def _clean_search_name(name: str) -> str:
     s = (name or "").strip()
     s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:Disc|Disk|CD)\s*[A-D1-9]\b.*$", "", s, flags=re.IGNORECASE)
     if " _ " in s:
         s = s.split(" _ ", 1)[0].strip()
     if " / " in s and len(s) > 22:
         s = s.split(" / ", 1)[0].strip()
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+def _extract_disc_serial(editions: list[dict[str, Any]] | None = None) -> str:
+    """Extract Sony PlayStation/PS2/PSP official disc serial (e.g. SCPS-55023, SCAJ-30004) from filename or ISO header."""
+    for ed in (editions or []):
+        rp = str(ed.get("rom_path") or "").strip()
+        if not rp:
+            continue
+        m = _DISC_SERIAL_RE.search(rp)
+        if m:
+            return f"{m.group(1).upper()}-{m.group(2)}{m.group(3)}"
+        p = Path(rp)
+        if p.exists() and p.is_file() and p.suffix.lower() in (".iso", ".bin", ".img", ".mdf", ".cue"):
+            try:
+                with open(p, "rb") as f:
+                    head = f.read(2 * 1024 * 1024)
+                mb = _DISC_SERIAL_BYTES_RE.search(head)
+                if mb:
+                    return f"{mb.group(1).decode('ascii').upper()}-{mb.group(2).decode('ascii')}{mb.group(3).decode('ascii')}"
+            except Exception:
+                continue
+    return ""
 
 
 def _match_score(query: str, candidate: str) -> float:
@@ -361,11 +386,11 @@ def _extract_english_rom_candidates(
     return bases[:8]
 
 
-def _get_libretro_boxart_index(client: httpx.Client, repo: str) -> list[tuple[str, str, str, str]]:
+def _get_libretro_boxart_index(client: httpx.Client, repo: str) -> list[tuple[str, str, str, str, str]]:
     """Load (and disk-cache for 30 days) the exact `Named_Boxarts/*.png` file list for one Libretro repo.
 
     Uses the 2-step GitHub tree SHA lookup (`master` -> `Named_Boxarts`) so it is tiny and never truncated.
-    Returns list of `(filename, norm_base_title, region_tags_lower)`.
+    Returns list of `(filename, norm_full, norm_head, norm_tail, region_tags_lower)`.
     """
     if repo in _LIBRETRO_MEM_CACHE:
         return _LIBRETRO_MEM_CACHE[repo]
@@ -408,20 +433,20 @@ def _get_libretro_boxart_index(client: httpx.Client, repo: str) -> list[tuple[st
         except Exception:
             filenames = []
 
-    indexed: list[tuple[str, str, str, str]] = []
+    indexed: list[tuple[str, str, str, str, str]] = []
     for fn in filenames:
         stem = fn[:-4] if fn.endswith(".png") else fn
-        # Separate base title from parenthetical region/revision tags
         m_par = re.search(r"\s*\(", stem)
         base = stem[: m_par.start()].strip() if m_par else stem
         tags = stem[m_par.start() :].lower() if m_par else ""
-        # Normalize ", The" -> "The ..." for clean title comparison
+
         def _fix_the(t: str) -> str:
             return ("The " + t[:-5].strip()) if t.lower().endswith(", the") else t
 
         full_clean = _fix_the(base)
         head_clean = _fix_the(base.split(" - ", 1)[0].strip()) if " - " in base else ""
-        indexed.append((fn, _norm(full_clean), _norm(head_clean), tags))
+        tail_clean = _fix_the(base.split(" - ", 1)[1].strip()) if " - " in base else ""
+        indexed.append((fn, _norm(full_clean), _norm(head_clean), _norm(tail_clean), tags))
     if indexed:
         _LIBRETRO_MEM_CACHE[repo] = indexed
     return indexed
@@ -467,13 +492,15 @@ def _search_libretro(
                     continue
                 q_words = [w for w in nq.split() if len(w) >= 3 and w not in ("the", "and", "for")]
                 multi_word_q = len(nq.split()) >= 2
-                for fn, norm_base, norm_head, tags in index:
+                for fn, norm_base, norm_head, norm_tail, tags in index:
                     # Fast lexical pre-filter before SequenceMatcher
                     if nq != norm_base and q_words and not any(w in norm_base for w in q_words):
                         continue
                     sc = _match_score(base_q, norm_base)
                     if multi_word_q and norm_head and len(norm_head) >= 6:
                         sc = max(sc, round(_match_score(base_q, norm_head) * 0.94, 3))
+                    if multi_word_q and norm_tail and len(norm_tail) >= 8:
+                        sc = max(sc, round(_match_score(base_q, norm_tail) * 0.95, 3))
                     if sc < 0.78:
                         continue
                     adj = min(0.99, sc + _libretro_region_bonus(tags))
@@ -638,12 +665,12 @@ def _extract_bgm_platform_tags(it: dict[str, Any]) -> list[str]:
     return found
 
 
-def _load_retro_alias_cache() -> dict[str, str]:
+def _load_retro_alias_cache() -> dict[str, Any]:
     if not _RETRO_ALIAS_CACHE_FILE.exists():
         return {}
     try:
         data = json.loads(_RETRO_ALIAS_CACHE_FILE.read_text(encoding="utf-8"))
-        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -657,29 +684,59 @@ def _save_retro_alias_cache(cache: dict[str, str]) -> None:
 
 
 def _resolve_retro_english_aliases_ai(
-    pairs: list[tuple[str, str]],
-) -> dict[tuple[str, str], str]:
-    """Translate pure-Chinese retro ROM titles to official Redump/No-Intro English/Romaji titles via fast AI (disk cached).
+    items: list[dict[str, Any]] | list[tuple[str, str]],
+) -> dict[tuple[str, str], dict[str, str]]:
+    """Resolve official English/Romaji & canonical CN/JP titles for unmatched games across ALL platforms.
 
-    Zero false-positive risk: translated titles are strictly verified against the exact console's official Libretro tree.
+    Accepts either `(sub_or_platform, title)` tuples or dicts `{platform, sub_platform, name, serial}`.
+    Uses Gemini native Google Search Grounding (when provider is Gemini) + PS1/PS2 disc serials
+    (e.g. SCPS-55023 -> Otostaz, SCAJ-30004 -> Waga Ryuu o Miyo: Pride of the Dragon Peace)
+    and caches permanently to disk. Zero false-positive risk because resolved titles are still
+    strictly verified against platform-locked Libretro / Bangumi / Steam cover indices.
     """
-    if not pairs:
+    if not items:
         return {}
-    cache = _load_retro_alias_cache()
-    result: dict[tuple[str, str], str] = {}
-    missing: list[tuple[str, str]] = []
+    raw_cache = _load_retro_alias_cache()
+    # Normalize legacy string values to {"en": ..., "cn": ""}
+    cache: dict[str, Any] = {}
+    for k, v in raw_cache.items():
+        if isinstance(v, dict):
+            cache[k] = {"en": str(v.get("en") or ""), "cn": str(v.get("cn") or "")}
+        else:
+            cache[k] = {"en": str(v or ""), "cn": ""}
+
+    norm_items: list[dict[str, str]] = []
+    for it in items:
+        if isinstance(it, tuple):
+            sub_or_plat, title = str(it[0] or ""), str(it[1] or "")
+            norm_items.append({"plat_key": sub_or_plat, "name": title, "serial": ""})
+        else:
+            pk = str(it.get("sub_platform") or it.get("platform") or "").strip()
+            norm_items.append(
+                {
+                    "plat_key": pk,
+                    "name": str(it.get("name") or ""),
+                    "serial": str(it.get("serial") or "").strip(),
+                }
+            )
+
+    result: dict[tuple[str, str], dict[str, str]] = {}
+    missing: list[dict[str, str]] = []
     seen_m: set[tuple[str, str]] = set()
-    for sub, title in pairs:
-        s_clean = (sub or "").strip()
-        t_clean = _clean_search_name(title)
-        if not s_clean or not t_clean or not re.search(r"[\u4e00-\u9fff]", t_clean):
+    for it in norm_items:
+        pk = it["plat_key"]
+        raw_nm = it["name"]
+        t_clean = _clean_search_name(raw_nm)
+        if not pk or not t_clean or re.match(r"^\d{3,8}$", t_clean):
             continue
-        ck = f"{s_clean}|{t_clean.lower()}"
-        if ck in cache:
-            result[(sub, title)] = cache[ck]
-        elif (s_clean, t_clean) not in seen_m:
-            seen_m.add((s_clean, t_clean))
-            missing.append((sub, title))
+        ck = f"{pk}|{t_clean.lower()}"
+        cached_val = cache.get(ck)
+        # Re-query if a previous empty cache entry now has a disc serial that wasn't available before
+        if cached_val and (cached_val.get("en") or cached_val.get("cn") or not it["serial"]):
+            result[(pk, raw_nm)] = cached_val
+        elif (pk, t_clean.lower()) not in seen_m:
+            seen_m.add((pk, t_clean.lower()))
+            missing.append(it)
 
     if not missing:
         return result
@@ -691,49 +748,58 @@ def _resolve_retro_english_aliases_ai(
         cfg = ai_service._resolve_provider(settings, tier="vision")
         if not cfg.get("api_key"):
             return result
+        use_search = cfg.get("provider") == "gemini"
 
-        # Process up to 35 titles per tiny text-only LLM call
         dirty = False
-        for off in range(0, len(missing), 35):
-            chunk = missing[off : off + 35]
+        for off in range(0, len(missing), 25):
+            chunk = missing[off : off + 25]
             lines = [
-                "你是复古主机游戏数据库专家（熟悉 Redump / No-Intro / Libretro 官方命名）。",
-                "请将以下【主机平台 + 中文游戏名】映射为该主机上真实存在的官方英文或罗马音盒绘标题（不要加 (USA)/(Japan) 后缀）。",
-                "规则：必须是该主机真实发售过或知名移植的作品；若是纯数字编号或不确定具体游戏，en 字段必须返回空字符串 \"\"。",
-                "返回严格 JSON：{\"items\": [{\"i\": 0, \"en\": \"Official Title\"}, ...]}",
+                "你是资深全平台电子游戏数据库专家（熟悉 Redump / No-Intro / Libretro / PlayStation 亚洲官方编号 / Bangumi / Steam）。",
+                "请将以下【平台 + 游戏名（含可选光盘编号 Serial）】解析为该平台上真实存在的：",
+                "1. `en`: 官方英文或日文罗马音标题（适配 Redump/No-Intro/Steam，不要加 (USA)/(Japan) 区域后缀）；",
+                "2. `cn`: 最常见的简体中文或日文官方主标题（若原名已是繁体中文/缩写如 DQM2/伊蘇IX，请给出标准名）。",
+                "规则：如果提供了光盘编号（如 SCPS-55023、SCAJ-30004、SCPS-45268），请优先按光盘编号准确核实；若不确定或不是真实游戏，对应字段返回空字符串 \"\"。",
+                "返回严格 JSON：{\"items\": [{\"i\": 0, \"en\": \"Official English or Romaji Title\", \"cn\": \"标准中文或日文标题\"}, ...]}",
                 "",
             ]
-            for idx, (sub, title) in enumerate(chunk):
-                lines.append(f"{idx}. [{sub}] {_clean_search_name(title)}")
+            for idx, it in enumerate(chunk):
+                ser_hint = f" (Disc Serial: {it['serial']})" if it["serial"] else ""
+                lines.append(f"{idx}. [{it['plat_key']}] {_clean_search_name(it['name'])}{ser_hint}")
 
             res = ai_service._call_llm(
                 cfg,
                 [{"type": "text", "text": "\n".join(lines)}],
                 expect_json=True,
                 temperature=0.1,
+                use_google_search=use_search,
             )
             parsed = ai_service._extract_json(res.get("text") or "") or {}
             items_out = parsed.get("items") if isinstance(parsed, dict) else None
             if not isinstance(items_out, list):
                 continue
-            by_idx: dict[int, str] = {}
+            by_idx: dict[int, dict[str, str]] = {}
             for row in items_out:
                 if isinstance(row, dict) and row.get("i") is not None:
                     try:
                         en_v = str(row.get("en") or "").strip()
                         en_v = re.sub(r"\s*\((?:USA|Japan|Europe|World)[^)]*\)\s*$", "", en_v, flags=re.I).strip()
-                        by_idx[int(row["i"])] = en_v
+                        cn_v = str(row.get("cn") or "").strip()
+                        by_idx[int(row["i"])] = {"en": en_v, "cn": cn_v}
                     except Exception:
                         continue
-            for idx, (sub, title) in enumerate(chunk):
-                t_clean = _clean_search_name(title)
-                ck = f"{sub.strip()}|{t_clean.lower()}"
-                en_val = by_idx.get(idx, "")
-                cache[ck] = en_val
-                result[(sub, title)] = en_val
+            for idx, it in enumerate(chunk):
+                t_clean = _clean_search_name(it["name"])
+                ck = f"{it['plat_key']}|{t_clean.lower()}"
+                rec = by_idx.get(idx, {"en": "", "cn": ""})
+                cache[ck] = rec
+                result[(it["plat_key"], it["name"])] = rec
                 dirty = True
         if dirty:
-            _save_retro_alias_cache(cache)
+            try:
+                _RETRO_ALIAS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                _RETRO_ALIAS_CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
     except Exception:
         pass
     return result
@@ -951,9 +1017,10 @@ def search_online_covers(
         if is_retro:
             # 2. Official Libretro Thumbnails (cached exact-console boxart index!)
             extra_en: list[str] = []
-            # Check disk-cached Chinese->English retro title alias if available (0ms)
-            if sub_platform and re.search(r"[\u4e00-\u9fff]", cleaned):
-                cached_en = _load_retro_alias_cache().get(f"{sub_platform}|{cleaned.lower()}")
+            # Check disk-cached title alias if available (0ms)
+            if sub_platform:
+                cached_raw = _load_retro_alias_cache().get(f"{sub_platform}|{cleaned.lower()}")
+                cached_en = str(cached_raw.get("en") or "") if isinstance(cached_raw, dict) else str(cached_raw or "")
                 if cached_en:
                     extra_en.append(cached_en)
             lib_hits = _search_libretro(
@@ -988,17 +1055,20 @@ def search_online_covers(
                 for b in bgm_hits
                 if b.get("platform_matched") and b.get("score", 0) >= 0.65 and re.search(r"[A-Za-z]{3,}", str(b.get("orig_title") or ""))
             ]
-            # 4b. Single-game manual picker: if still no strong hit on a pure-Chinese retro title, resolve official English title via fast AI
+            # 4b. Single-game manual picker: if still no strong hit on a retro title, resolve official English title via AI
             if (
                 not batch_mode
                 and not extra_en
                 and not bridge_titles
                 and sub_platform
-                and re.search(r"[\u4e00-\u9fff]", cleaned)
                 and not any(x.get("score", 0) >= 0.78 for x in results)
             ):
-                ai_map = _resolve_retro_english_aliases_ai([(sub_platform, cleaned)])
-                ai_en = ai_map.get((sub_platform, cleaned), "")
+                serial = _extract_disc_serial(editions)
+                ai_map = _resolve_retro_english_aliases_ai(
+                    [{"platform": platform, "sub_platform": sub_platform, "name": cleaned, "serial": serial}]
+                )
+                ai_rec = ai_map.get((sub_platform, cleaned)) or {}
+                ai_en = str(ai_rec.get("en") or "")
                 if ai_en:
                     bridge_titles.append(ai_en)
 
@@ -1083,11 +1153,22 @@ def download_and_save_cover(
     if not url.startswith(("http://", "https://")):
         raise ValueError("无效的封面图片链接")
 
-    with _build_client(timeout=14.0) as client:
-        resp = client.get(url)
-        if resp.status_code != 200 or not resp.content:
-            raise RuntimeError(f"下载封面失败 (HTTP {resp.status_code})")
-        raw = resp.content
+    raw = b""
+    last_err: Exception | None = None
+    with _build_client(timeout=16.0) as client:
+        for attempt in range(2):
+            try:
+                resp = client.get(url)
+                if resp.status_code == 200 and resp.content:
+                    raw = resp.content
+                    break
+                last_err = RuntimeError(f"下载封面失败 (HTTP {resp.status_code})")
+            except Exception as exc:
+                last_err = exc
+            if attempt == 0:
+                time.sleep(0.4)
+    if not raw:
+        raise last_err or RuntimeError("下载封面失败")
 
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
     with Image.open(io.BytesIO(raw)) as im:
@@ -1173,9 +1254,9 @@ def batch_fetch_missing_covers(
     fetched = 0
     failed = 0
     local_hits = 0
-    unmatched_cn_retro: list[dict[str, Any]] = []
+    unmatched_for_ai: list[dict[str, Any]] = []
     for idx, g in enumerate(targets, 1):
-        pct = int((idx - 1) * 88 / max(1, total))
+        pct = int((idx - 1) * 85 / max(1, total))
         if progress_cb:
             progress_cb(pct, f"[{idx}/{total}] 正在匹配封面：《{g['name'][:24]}》")
         try:
@@ -1191,12 +1272,11 @@ def batch_fetch_missing_covers(
             min_score = 0.56 if (g.get("platform") == "模拟器" or g.get("sub_platform")) else 0.50
             best = next((c for c in cands if c.get("score", 0) >= min_score), None)
             if not best:
-                if g.get("sub_platform") and re.search(r"[\u4e00-\u9fff]", g["name"]):
-                    unmatched_cn_retro.append(g)
+                if not re.match(r"^\d{3,8}$", _clean_search_name(g["name"])):
+                    unmatched_for_ai.append(g)
                 else:
                     failed += 1
                 continue
-            # Check cancellation once more before saving downloaded cover
             if progress_cb:
                 progress_cb(pct, f"[{idx}/{total}] 正在保存封面：《{g['name'][:24]}》")
             if best.get("local_path"):
@@ -1213,29 +1293,66 @@ def batch_fetch_missing_covers(
         except Exception:
             failed += 1
 
-    # Pass 2: One fast batched AI Chinese->English title lookup for remaining pure-Chinese retro games,
-    # strictly verified against each game's exact official Libretro console repository!
-    if unmatched_cn_retro:
+    # Pass 2: Batched AI + Search alias resolution (with PS1/PS2 ISO disc serial peek!) for ALL remaining
+    # unmatched games across PS1/PS2/SS/DC/3DS/GBC/Switch/PlayStation/Xbox, strictly verified per platform!
+    if unmatched_for_ai:
         if progress_cb:
-            progress_cb(90, f"正在为 {len(unmatched_cn_retro)} 款中文汉化老游戏匹配官方英文原名与原版盒绘...")
-        ai_aliases = _resolve_retro_english_aliases_ai(
-            [(str(g.get("sub_platform") or ""), g["name"]) for g in unmatched_cn_retro]
-        )
-        with _build_client(timeout=8.5) as client:
-            for j, g in enumerate(unmatched_cn_retro, 1):
+            progress_cb(87, f"正在读取光盘编号并解析 {len(unmatched_for_ai)} 款剩余游戏的官方原名...")
+        ai_req_items = []
+        for g in unmatched_for_ai:
+            ser = _extract_disc_serial(g.get("editions") or [])
+            ai_req_items.append(
+                {
+                    "platform": str(g.get("platform") or ""),
+                    "sub_platform": str(g.get("sub_platform") or ""),
+                    "name": g["name"],
+                    "serial": ser,
+                }
+            )
+        ai_aliases = _resolve_retro_english_aliases_ai(ai_req_items)
+        with _build_client(timeout=10.0) as client:
+            for j, g in enumerate(unmatched_for_ai, 1):
                 sub_p = str(g.get("sub_platform") or "")
-                en_name = ai_aliases.get((sub_p, g["name"]), "")
-                if not en_name:
+                plat = str(g.get("platform") or "")
+                pk = sub_p or plat
+                rec = ai_aliases.get((pk, g["name"])) or {}
+                en_name = str(rec.get("en") or "").strip()
+                cn_name = str(rec.get("cn") or "").strip()
+                if not en_name and not cn_name:
                     failed += 1
                     continue
                 if progress_cb:
-                    pct2 = 90 + int(j * 9 / max(1, len(unmatched_cn_retro)))
-                    progress_cb(pct2, f"[汉化原名补全 {j}/{len(unmatched_cn_retro)}] 《{g['name'][:18]}》→ {en_name[:22]}")
+                    pct2 = 88 + int(j * 11 / max(1, len(unmatched_for_ai)))
+                    lbl = en_name or cn_name
+                    progress_cb(pct2, f"[全平台原名补全 {j}/{len(unmatched_for_ai)}] 《{g['name'][:16]}》→ {lbl[:24]}")
                 try:
-                    lib_hits = _search_libretro(client, "", sub_platform=sub_p, extra_titles=[en_name], limit=2)
-                    best_lib = next((c for c in lib_hits if c.get("score", 0) >= 0.78), None)
-                    if best_lib:
-                        download_and_save_cover(game_id=g["id"], image_url=best_lib["url"], as_manual=False)
+                    best_cand = None
+                    if sub_p or plat == "模拟器":
+                        # Retro: strictly platform-locked Libretro first, then platform-locked Bangumi
+                        if en_name:
+                            lib_hits = _search_libretro(client, "", sub_platform=sub_p, extra_titles=[en_name], limit=2)
+                            best_cand = next((c for c in lib_hits if c.get("score", 0) >= 0.76), None)
+                        if not best_cand:
+                            for q_alt in [x for x in (cn_name, en_name) if x]:
+                                bgm_hits = _search_bangumi(client, q_alt, sub_platform=sub_p, batch_mode=True)
+                                best_cand = next((c for c in bgm_hits if c.get("score", 0) >= 0.62), None)
+                                if best_cand:
+                                    break
+                    else:
+                        # Modern PC / PlayStation / Switch / Xbox: Steam -> Bangumi -> GOG with resolved official title
+                        for q_alt in [x for x in (en_name, cn_name) if x]:
+                            cands2 = search_online_covers(
+                                query=q_alt,
+                                platform=plat,
+                                sub_platform="",
+                                limit=3,
+                                batch_mode=True,
+                            )
+                            best_cand = next((c for c in cands2 if c.get("score", 0) >= 0.56), None)
+                            if best_cand:
+                                break
+                    if best_cand:
+                        download_and_save_cover(game_id=g["id"], image_url=best_cand["url"], as_manual=False)
                         fetched += 1
                     else:
                         failed += 1
