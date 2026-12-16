@@ -275,7 +275,7 @@ class GameTracker:
         return self.get_status()
 
     def _start_session_locked(self, game: dict[str, Any], manual: bool = False) -> None:
-        sess = db.create_session(game["id"], source="manual" if manual else "auto")
+        sess = db.create_session(game["id"], source="manual_track" if manual else "auto")
         now_m = time.monotonic()
         self._active_game = game
         self._active_session_id = sess["id"]
@@ -345,11 +345,13 @@ class GameTracker:
         self._last_matched_hwnd = 0
         self._last_matched_pid = 0
 
-        if not was_manual and duration < min_sec and highlights == 0:
-            # Drop brief accidental launches (safely handles custom storage dir without ever touching external files)
-            sess = db.get_session(sid)
-            if sess:
-                for sh in sess.get("screenshots", []):
+        sess_now = db.get_session(sid)
+        actual_shots = len((sess_now or {}).get("screenshots") or [])
+
+        # Never keep empty 0-screenshot live tracking sessions or accidental <min_sec launches!
+        if actual_shots == 0 or (not was_manual and duration < min_sec and highlights == 0):
+            if sess_now:
+                for sh in sess_now.get("screenshots", []):
                     if not sh.get("external_path") and sh.get("file_path"):
                         p = db.resolve_screenshot_path(sh)
                         if p.exists() and p.is_file():
@@ -358,7 +360,10 @@ class GameTracker:
                             except Exception:
                                 pass
             db.delete_session(sid)
-            self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
+            if actual_shots == 0:
+                self._last_event = f"《{game['name']}》本次未产生任何游戏截图，已自动忽略空历程"
+            else:
+                self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
             return
 
         patch: dict[str, Any] = {

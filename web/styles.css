@@ -2004,3 +2004,68 @@ select.input option { background: #0c1912; color: var(--text); }
   gap: 6px;
   margin-top: 2px;
 }
+
+/* Task dock auto-fade transition */
+.task-dock {
+  transition: opacity 0.45s ease, transform 0.45s ease, border-color 0.2s ease;
+}
+.task-dock.fading-out {
+  opacity: 0;
+  transform: translateY(14px);
+  pointer-events: none;
+}
+
+/* Online Cover Picker Modal Grid */
+.cover-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 12px;
+}
+.cover-cand-card {
+  border-radius: 11px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: rgba(8, 16, 12, 0.85);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.cover-cand-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--accent);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.cover-cand-img-wrap {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  background: #0b1610;
+  overflow: hidden;
+}
+.cover-cand-img-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.cover-cand-src {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(5, 12, 8, 0.86);
+  border: 1px solid rgba(124, 242, 78, 0.35);
+  color: var(--accent);
+}
+.cover-cand-meta {
+  padding: 8px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

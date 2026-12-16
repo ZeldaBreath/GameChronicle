@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
     "perf_monitor_enabled": True,            # zero-injection intermittent GPU/VRAM/Temp/CPU + ETW FPS telemetry
     "perf_fps_enabled": True,                # use official signed PresentMon ETW for intermittent FPS/1% Low when permitted
     "perf_sample_interval": 10,              # hardware telemetry interval (seconds)
+    "cover_priority": ["local", "online", "screenshot"],  # ordered fallback priority: local > online > screenshot
     "steam_screenshots_dir": "",             # auto-detected if empty
     # Custom storage paths (empty = use default F:\GameChronicle\data\...)
     "custom_screenshots_dir": "",

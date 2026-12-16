@@ -409,18 +409,32 @@ def compute_recap(
         int(game_map.get(gid, {}).get("rare_achievements") or 0) for gid in played_gids
     )
 
-    # Top games ranking
+    # Top games ranking (honoring user's cover_priority: local > online > screenshot)
+    cov_prio = settings.get("cover_priority")
+    if not isinstance(cov_prio, list) or not cov_prio:
+        cov_prio = ["local", "online", "screenshot"]
     top_games: list[dict[str, Any]] = []
     for gid, sec in sorted(per_game_sec.items(), key=lambda kv: kv[1], reverse=True):
         g = game_map.get(gid)
         if not g:
             continue
         fb = fallback_shot_map.get(gid)
-        cov_path = g["cover_path"]
+        cov_path = ""
         cov_shot_id = None
-        if not cov_path and fb:
-            cov_shot_id = fb["id"]
-            cov_path = str(db.resolve_screenshot_path(fb))
+        if g.get("cover_source") == "manual" and g.get("cover_path"):
+            cov_path = g["cover_path"]
+        else:
+            for slot in cov_prio:
+                if slot == "local" and g.get("cover_path") and g.get("cover_source") != "online":
+                    cov_path = g["cover_path"]
+                    break
+                if slot == "online" and g.get("online_cover_path"):
+                    cov_path = g["online_cover_path"]
+                    break
+                if slot == "screenshot" and fb:
+                    cov_shot_id = fb["id"]
+                    cov_path = str(db.resolve_screenshot_path(fb))
+                    break
         top_games.append(
             {
                 "id": gid,

@@ -1101,6 +1101,21 @@ def _scan_screenshot_source_locked(
         except Exception:
             continue
 
+    # Prune any empty 0-screenshot sessions (e.g. corrupted video where ffmpeg extracted 0 frames)
+    with db.get_db() as conn:
+        empty_rows = conn.execute(
+            """
+            SELECT id FROM sessions
+            WHERE source_id = ? AND NOT EXISTS (SELECT 1 FROM screenshots sh WHERE sh.session_id = sessions.id)
+            """,
+            (source_id,),
+        ).fetchall()
+        if empty_rows:
+            eids = [r["id"] for r in empty_rows]
+            ph = ",".join("?" for _ in eids)
+            conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", eids)
+            total_sessions = max(0, total_sessions - len(eids))
+
     updated_src = db.update_screenshot_source(
         source_id,
         {"last_scanned_at": db.now_iso(), "file_count": total_files},

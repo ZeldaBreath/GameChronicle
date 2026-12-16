@@ -134,6 +134,7 @@
           </select>
           <div class="spacer"></div>
           <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
+          <button class="btn btn-outline" id="btnBatchFetchCovers">🖼 一键联网补全封面</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
           <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
         </div>
@@ -160,6 +161,7 @@
           <button class="btn btn-sm btn-outline" id="btnDetailBindFolder">📁 绑定更多目录</button>
           <button class="btn btn-sm btn-outline" id="btnDetailUploadShots">⬆ 导入主机/本地截图</button>
           <button class="btn btn-sm btn-outline" id="btnDetailImportSteam" style="display:none">导入 Steam 截图</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailFetchCover">🖼 联网换封面</button>
           <button class="btn btn-sm btn-ghost" id="btnDetailMergeGame">🔀 合并</button>
           <button class="btn btn-sm btn-ghost" id="btnDetailEditGame">⚙ 编辑设置/频率</button>
         </div>
@@ -416,6 +418,21 @@
                     style="white-space:nowrap">打开</button>
                 </div>
                 <div class="field-hint">切换目录后，此前拍的旧截图和历史海报依然能正常查看与分析；留空即可恢复默认目录。</div>
+              </div>
+            </div>
+
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+              <h3 style="margin-bottom:10px">🖼 游戏封面显示优先级</h3>
+              <div class="form-row" style="margin-bottom:0">
+                <label class="field-label">封面自动回退策略（单款游戏手动上传/指定的封面始终最优先）</label>
+                <select id="setCoverPriority" class="input input-sm">
+                  <option value="local,online,screenshot">现成封面 &gt; 网络导入 &gt; 游戏截图（默认推荐）</option>
+                  <option value="local,screenshot,online">现成封面 &gt; 游戏截图 &gt; 网络导入</option>
+                  <option value="online,local,screenshot">网络导入 &gt; 现成封面 &gt; 游戏截图</option>
+                  <option value="local,online">仅现成封面 &gt; 网络导入（不用截图顶替）</option>
+                  <option value="local,screenshot">仅现成封面 &gt; 游戏截图（不用网络封面）</option>
+                </select>
+                <div class="field-hint">切换顺序后立即生效且不会丢失已下载的网络封面；可在游戏库点「一键联网补全封面」或单游戏页「联网换封面」。</div>
               </div>
             </div>
           </div>
@@ -1046,9 +1063,34 @@
         <div class="row-inline" style="gap:8px;flex-wrap:wrap">
           <input type="text" id="lbCaption" class="input input-sm" placeholder="给这张截图写一句备注..." style="width:240px" />
           <button class="btn btn-sm btn-outline" id="lbSaveCap">保存备注</button>
+          <button class="btn btn-sm btn-outline" id="lbSetCover" title="将此截图设为该游戏的封面">🖼 设为封面</button>
           <button class="btn btn-sm btn-accent" id="lbToggleHL">★ 高光</button>
           <button class="btn btn-sm btn-danger" id="lbDelete">删除</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ONLINE COVER PICKER -->
+  <div class="modal-backdrop" id="coverPickerModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="cpModalTitle">🖼 联网搜索游戏封面</h3>
+        <button class="icon-btn" data-close="coverPickerModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="cpGameId" />
+        <div class="row-inline" style="gap:8px;margin-bottom:12px">
+          <input type="text" id="cpSearchInput" class="input input-sm" style="flex:1" placeholder="输入游戏中文或英文原名搜索（支持 Steam / Bangumi / GOG）..." />
+          <button type="button" class="btn btn-sm btn-accent" id="btnCpSearch">🔍 搜索封面</button>
+        </div>
+        <div id="cpStatus" class="muted" style="margin-bottom:10px"></div>
+        <div id="cpGrid" class="cover-picker-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted">点击任意封面卡片即可下载缓存到本机并立即生效</span>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" data-close="coverPickerModal">关闭</button>
       </div>
     </div>
   </div>

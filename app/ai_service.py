@@ -540,6 +540,9 @@ def summarize_session(session_id: int) -> dict[str, Any]:
 
     try:
         shots = sess.get("screenshots") or []
+        if not shots and not (sess.get("user_note") or "").strip():
+            db.update_session(session_id, {"ai_status": "skipped", "ai_error": ""})
+            raise ValueError("该次历程没有任何截图或个人笔记，已跳过 AI 总结（避免无依据编造）")
         highlights = [s for s in shots if s.get("is_highlight")]
         process_shots = [s for s in shots if not s.get("is_highlight")]
 

@@ -23,6 +23,8 @@ const state = {
   taskDockCollapsed: false,
   taskSeenDone: new Set(),
   taskPollTimer: null,
+  taskAutoHideTimer: null,
+  taskDockHovered: false,
   reviewStyle: "deep",
   hubRevMode: "folder",
   hubRevStyle: "deep",
@@ -88,12 +90,47 @@ function _finishConfirm(val) {
   }
 }
 
-/* --- Collapsible Bottom-Right Floating Task Dock --- */
+/* --- Collapsible Bottom-Right Floating Task Dock (Auto-Fades when all done) --- */
+function cancelTaskDockAutoHide() {
+  if (state.taskAutoHideTimer) {
+    clearTimeout(state.taskAutoHideTimer);
+    state.taskAutoHideTimer = null;
+  }
+  const dock = $("#taskDock");
+  if (dock) dock.classList.remove("fading-out");
+}
+
+function scheduleTaskDockAutoHide() {
+  if (state.taskAutoHideTimer || state.taskDockHovered) return;
+  state.taskAutoHideTimer = setTimeout(() => {
+    state.taskAutoHideTimer = null;
+    if (state.taskDockHovered) return;
+    const tasks = state.bgTasks || [];
+    const stillActive = tasks.some((t) => t.status === "queued" || t.status === "running");
+    const hasErr = tasks.some((t) => t.status === "error");
+    if (stillActive || hasErr || !tasks.length) return;
+    const dock = $("#taskDock");
+    if (!dock) return;
+    dock.classList.add("fading-out");
+    setTimeout(async () => {
+      if (state.taskDockHovered) {
+        dock.classList.remove("fading-out");
+        return;
+      }
+      try { await api("/api/tasks/clear", { method: "POST" }); } catch { }
+      state.bgTasks = (state.bgTasks || []).filter((t) => t.status === "queued" || t.status === "running" || t.status === "error");
+      dock.classList.remove("fading-out");
+      renderTaskDock();
+    }, 460);
+  }, 3800);
+}
+
 function renderTaskDock() {
   const dock = $("#taskDock");
   if (!dock) return;
   const tasks = state.bgTasks || [];
   if (!tasks.length) {
+    cancelTaskDockAutoHide();
     dock.classList.remove("visible", "has-active");
     return;
   }
@@ -104,6 +141,12 @@ function renderTaskDock() {
   dock.classList.add("visible");
   dock.classList.toggle("has-active", active.length > 0);
   dock.classList.toggle("collapsed", Boolean(state.taskDockCollapsed));
+
+  if (active.length > 0 || errCnt > 0) {
+    cancelTaskDockAutoHide();
+  } else if (doneCnt > 0) {
+    scheduleTaskDockAutoHide();
+  }
 
   const dot = $("#taskDockDot");
   dot.className = active.length > 0
@@ -501,6 +544,30 @@ function coverUrl(path) {
   return `/media/covers/${encodeURIComponent(path)}`;
 }
 
+function resolveGameCoverUrl(g, extraFallbackShot = null) {
+  if (!g) return extraFallbackShot ? shotUrl(extraFallbackShot) : "";
+  // Explicit user-uploaded or user-picked cover always wins
+  if (g.cover_source === "manual" && g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
+    return coverUrl(g.cover_path);
+  }
+  const prio = Array.isArray(state.settings.cover_priority) && state.settings.cover_priority.length
+    ? state.settings.cover_priority
+    : ["local", "online", "screenshot"];
+  for (const slot of prio) {
+    if (slot === "local" && g.cover_path && g.cover_source !== "online" && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
+      return coverUrl(g.cover_path);
+    }
+    if (slot === "online" && g.online_cover_path) {
+      return coverUrl(g.online_cover_path);
+    }
+    if (slot === "screenshot") {
+      if (g.fallback_shot_id) return `/api/media/shot/${g.fallback_shot_id}`;
+      if (extraFallbackShot) return shotUrl(extraFallbackShot);
+    }
+  }
+  return "";
+}
+
 function shotUrl(shotOrPath) {
   if (shotOrPath && typeof shotOrPath === "object") {
     if (shotOrPath.id) return `/api/media/shot/${shotOrPath.id}`;
@@ -768,9 +835,7 @@ function refreshAllFilmstrips(root = document) {
 
 function getGameCoverThumb(gameId, fallbackShot) {
   const g = state.games.find((x) => x.id === gameId);
-  if (g && g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
-    return coverUrl(g.cover_path);
-  }
+  if (g) return resolveGameCoverUrl(g, fallbackShot);
   if (fallbackShot) return shotUrl(fallbackShot);
   return "";
 }
@@ -1559,8 +1624,9 @@ function renderGamesGrid() {
   }
 
   grid.innerHTML = list.map((g) => {
-    const cov = g.cover_path
-      ? `<img src="${coverUrl(g.cover_path)}" alt="${esc(g.name)}" loading="lazy" />`
+    const covSrc = resolveGameCoverUrl(g);
+    const cov = covSrc
+      ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
     const stLabel = state.presets.status_labels[g.status] || g.status;
     const ivText = !g.auto_capture
@@ -1627,8 +1693,9 @@ window.openGameDetail = async (gameId) => {
     $("#btnDetailImportSteam").style.display = g.steam_appid ? "" : "none";
     $("#revGameName").textContent = g.name;
 
-    const covHtml = g.cover_path
-      ? `<img src="${coverUrl(g.cover_path)}" alt="${esc(g.name)}" />`
+    const covSrc = resolveGameCoverUrl(g);
+    const covHtml = covSrc
+      ? `<img src="${covSrc}" alt="${esc(g.name)}" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
 
     const foldersHtml = linkedSources.length
@@ -2499,6 +2566,15 @@ function fillSettingsForm() {
   $("#setNickname").value = s.user_nickname || "玩家";
   $("#setCustomShotsDir").value = s.custom_screenshots_dir || "";
   $("#setCustomExportsDir").value = s.custom_exports_dir || "";
+  const covPrioStr = Array.isArray(s.cover_priority) && s.cover_priority.length
+    ? s.cover_priority.join(",")
+    : "local,online,screenshot";
+  const covSel = $("#setCoverPriority");
+  if (covSel) {
+    covSel.value = Array.from(covSel.options).some((o) => o.value === covPrioStr)
+      ? covPrioStr
+      : "local,online,screenshot";
+  }
   $("#setAvatarPreview").src = s.user_avatar ? coverUrl(s.user_avatar) : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect width='72' height='72' fill='%23183022'/%3E%3Ctext x='36' y='44' font-size='26' text-anchor='middle' fill='%237cf24e' font-family='sans-serif'%3EGC%3C/text%3E%3C/svg%3E";
   $("#setDefaultInterval").value = s.default_capture_interval ?? 20;
   $("#setHotkey").value = s.highlight_hotkey || "Ctrl+Alt+S";
@@ -2536,6 +2612,7 @@ function collectSettingsPatch() {
     user_nickname: $("#setNickname").value.trim() || "玩家",
     custom_screenshots_dir: $("#setCustomShotsDir").value.trim(),
     custom_exports_dir: $("#setCustomExportsDir").value.trim(),
+    cover_priority: ($("#setCoverPriority")?.value || "local,online,screenshot").split(",").filter(Boolean),
     default_capture_interval: Math.max(3, Number($("#setDefaultInterval").value || 20)),
     highlight_hotkey: $("#setHotkey").value.trim() || "Ctrl+Alt+S",
     dedup_threshold: Math.max(0, Number($("#setDedup").value || 6)),
@@ -2594,8 +2671,23 @@ function bindEvents() {
   });
   $("#taskDockHead").addEventListener("click", toggleTaskDockCollapsed);
   $("#btnToggleTaskDock").addEventListener("click", toggleTaskDockCollapsed);
+  const tdEl = $("#taskDock");
+  if (tdEl) {
+    tdEl.addEventListener("mouseenter", () => {
+      state.taskDockHovered = true;
+      cancelTaskDockAutoHide();
+    });
+    tdEl.addEventListener("mouseleave", () => {
+      state.taskDockHovered = false;
+      const tasks = state.bgTasks || [];
+      const active = tasks.some((t) => t.status === "queued" || t.status === "running");
+      const hasErr = tasks.some((t) => t.status === "error");
+      if (!active && !hasErr && tasks.length) scheduleTaskDockAutoHide();
+    });
+  }
   $("#btnClearTasks").addEventListener("click", async () => {
     try {
+      cancelTaskDockAutoHide();
       await api("/api/tasks/clear", { method: "POST" });
       await pollBgTasks(true);
     } catch { }
@@ -2732,6 +2824,94 @@ function bindEvents() {
   $("#gameFilterPlatform").addEventListener("change", renderGamesGrid);
   $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
   $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
+  $("#btnBatchFetchCovers").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/covers/batch-fetch?async_mode=true", { method: "POST" });
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("已开始后台联网补全缺失封面，完成后浮窗将自动淡出");
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // Online Cover Picker (single game)
+  async function runCoverSearch() {
+    const gid = Number($("#cpGameId").value || 0);
+    const q = ($("#cpSearchInput").value || "").trim();
+    const g = state.games.find((x) => x.id === gid) || {};
+    if (!q && !g.steam_appid) return toast("请输入游戏名称", true);
+    $("#cpStatus").textContent = `正在从 Steam / Bangumi / GOG 搜寻「${q || g.name}」的官方封面...`;
+    $("#cpGrid").innerHTML = "";
+    try {
+      const params = new URLSearchParams({
+        q,
+        steam_appid: g.steam_appid || "",
+        platform: g.platform || "",
+        limit: "8",
+      });
+      const res = await api(`/api/covers/search?${params.toString()}`);
+      const items = res.items || [];
+      if (!items.length) {
+        $("#cpStatus").textContent = "未搜到匹配封面，试试换英文原名或简称（例如去掉副标题）。";
+        return;
+      }
+      $("#cpStatus").textContent = `找到 ${items.length} 张候选封面，点击任意一张即可保存到本机：`;
+      $("#cpGrid").innerHTML = items.map((it) => `
+        <div class="cover-cand-card" data-url="${esc(it.url)}" data-appid="${esc(it.steam_appid || "")}">
+          <div class="cover-cand-img-wrap">
+            <img src="${esc(it.url)}" referrerpolicy="no-referrer" loading="lazy" alt="${esc(it.title)}" />
+            <span class="cover-cand-src">${esc(it.source)}</span>
+          </div>
+          <div class="cover-cand-meta" title="${esc(it.title)}">${esc(it.title)}</div>
+        </div>
+      `).join("");
+      $("#cpGrid").querySelectorAll(".cover-cand-card").forEach((card) => {
+        card.addEventListener("click", async () => {
+          $("#cpStatus").textContent = "正在下载并缓存高清封面到本机...";
+          try {
+            await api(`/api/games/${gid}/cover/online`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url: card.dataset.url,
+                as_manual: true,
+                steam_appid: card.dataset.appid || "",
+              }),
+            });
+            closeModal("coverPickerModal");
+            toast("官方封面已下载并生效！");
+            if (state.activeView === "game-detail" && state.activeGameId === gid) openGameDetail(gid);
+            else loadGames();
+          } catch (err) {
+            toast("下载封面失败：" + err.message, true);
+            $("#cpStatus").textContent = "下载失败：" + err.message;
+          }
+        });
+      });
+    } catch (e) {
+      $("#cpStatus").textContent = "搜索失败：" + e.message;
+    }
+  }
+
+  window.openCoverPickerModal = async (gameId) => {
+    let g = state.games.find((x) => x.id === gameId);
+    if (!g) {
+      try { g = await api(`/api/games/${gameId}`); } catch { return; }
+    }
+    $("#cpGameId").value = String(g.id);
+    $("#cpModalTitle").textContent = `🖼 为《${g.name}》联网挑选封面`;
+    $("#cpSearchInput").value = g.name || "";
+    openModal("coverPickerModal");
+    runCoverSearch();
+  };
+
+  $("#btnDetailFetchCover").addEventListener("click", () => {
+    if (state.activeGameId) openCoverPickerModal(state.activeGameId);
+  });
+  $("#btnCpSearch").addEventListener("click", runCoverSearch);
+  $("#cpSearchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); runCoverSearch(); }
+  });
 
   // Interval quick presets inside Add/Edit Game modal
   $$(".chip-btn[data-iv]").forEach((btn) => {
@@ -3263,6 +3443,19 @@ function bindEvents() {
       state.shotMap[updated.id] = updated;
       if (state.lightboxIdx >= 0 && state.lightboxList[state.lightboxIdx]) state.lightboxList[state.lightboxIdx] = updated;
       toast("截图备注已保存");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  $("#lbSetCover").addEventListener("click", async () => {
+    if (!state.lightboxShot || !state.lightboxShot.game_id) return;
+    try {
+      await api(`/api/games/${state.lightboxShot.game_id}/cover/from-shot/${state.lightboxShot.id}`, {
+        method: "POST",
+      });
+      toast("已将此截图设为游戏封面！");
+      if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+      else if (state.activeView === "games") loadGames();
+      else loadDashboard();
     } catch (e) { toast(e.message, true); }
   });
 

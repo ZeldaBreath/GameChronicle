@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_service, capture, db, folder_import, library_scanner, perf_monitor, poster, recap, steam_import, video_import
+from app import ai_service, capture, cover_fetcher, db, folder_import, library_scanner, perf_monitor, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EXPORTS_DIR,
@@ -95,6 +95,12 @@ class GameUpdate(BaseModel):
     achievements_total: int | None = None
     rare_achievements: int | None = None
     notes: str | None = None
+
+
+class OnlineCoverReq(BaseModel):
+    url: str
+    as_manual: bool = True
+    steam_appid: str = ""
 
 
 class GameMergeReq(BaseModel):
@@ -392,8 +398,61 @@ async def api_upload_cover(game_id: int, file: UploadFile = File(...)) -> dict[s
             im.save(COVERS_DIR / fname, format="WEBP", quality=88)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"图片解析失败: {exc}")
-    updated = db.update_game(game_id, {"cover_path": fname})
+    updated = db.update_game(game_id, {"cover_path": fname, "cover_source": "manual"})
     return {"ok": True, "cover_path": fname, "game": updated}
+
+
+@app.get("/api/covers/search")
+def api_search_covers(
+    q: str = "",
+    steam_appid: str = "",
+    platform: str = "",
+    limit: int = 8,
+) -> dict[str, Any]:
+    items = cover_fetcher.search_online_covers(query=q, steam_appid=steam_appid, platform=platform, limit=limit)
+    return {"ok": True, "count": len(items), "items": items}
+
+
+@app.post("/api/games/{game_id}/cover/online")
+def api_set_online_cover(game_id: int, body: OnlineCoverReq) -> dict[str, Any]:
+    try:
+        return cover_fetcher.download_and_save_cover(
+            game_id=game_id,
+            image_url=body.url,
+            as_manual=body.as_manual,
+            steam_appid=body.steam_appid,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/cover/from-shot/{shot_id}")
+def api_set_cover_from_shot(game_id: int, shot_id: int) -> dict[str, Any]:
+    try:
+        return cover_fetcher.set_cover_from_screenshot(game_id=game_id, shot_id=shot_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/covers/batch-fetch")
+def api_batch_fetch_covers(overwrite_online: bool = False, async_mode: bool = True) -> dict[str, Any]:
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return cover_fetcher.batch_fetch_missing_covers(
+                overwrite_online=overwrite_online,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="cover_fetch",
+            title="一键联网补全缺失游戏封面",
+            fn=_job,
+            detail="正在从 Steam / Bangumi / GOG 检索官方封面...",
+            indeterminate=False,
+            refresh_hint="games",
+        )
+        return {"ok": True, "async": True, "task": task}
+    return cover_fetcher.batch_fetch_missing_covers(overwrite_online=overwrite_online)
 
 
 @app.post("/api/games/{game_id}/sessions")
@@ -941,6 +1000,12 @@ def api_consolidate_sessions(gap_minutes: int = 90, game_id: int | None = None) 
     return db.consolidate_nearby_sessions(gap_minutes=gap_minutes, game_id=game_id)
 
 
+@app.post("/api/sessions/cleanup-empty")
+def api_cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, Any]:
+    """Remove 0-screenshot empty ghost sessions (preserving intentional manual playtime logs)."""
+    return db.cleanup_empty_sessions(include_short_manual=include_short_manual)
+
+
 @app.get("/api/media/shot/{shot_id}")
 def api_serve_screenshot(shot_id: int) -> FileResponse:
     """Serve either built-in or zero-copy external historical folder screenshots safely."""
@@ -1041,6 +1106,8 @@ def api_update_screenshot(shot_id: int, body: ScreenshotUpdate) -> dict[str, Any
 
 @app.delete("/api/screenshots/{shot_id}")
 def api_delete_screenshot(shot_id: int) -> dict[str, Any]:
+    shot_before = db.get_screenshot(shot_id)
+    parent_sid = shot_before.get("session_id") if shot_before else None
     fp, is_ext = db.delete_screenshot(shot_id)
     if fp is None and not is_ext:
         raise HTTPException(status_code=404, detail="未找到截图")
@@ -1053,6 +1120,11 @@ def api_delete_screenshot(shot_id: int) -> dict[str, Any]:
                 p.unlink()
             except Exception:
                 pass
+    # If deleting this screenshot leaves a non-manual session with 0 frames, auto-clean that empty session
+    if parent_sid:
+        parent = db.get_session(parent_sid)
+        if parent and parent.get("source") != "manual" and not (parent.get("screenshots") or []):
+            db.delete_session(parent_sid)
     return {"ok": True}
 
 

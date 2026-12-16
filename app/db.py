@@ -193,11 +193,14 @@ def init_db() -> None:
             ("sessions", "videos_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("screenshots", "video_path", "TEXT NOT NULL DEFAULT ''"),
             ("screenshots", "video_offset", "REAL NOT NULL DEFAULT 0"),
+            ("games", "cover_source", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "online_cover_path", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if col not in cols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+        conn.execute("UPDATE games SET cover_source = 'local' WHERE cover_path != '' AND cover_source = ''")
 
         # Seed builtin screenshot source (GameChronicle's own capture folder)
         builtin = conn.execute("SELECT id FROM screenshot_sources WHERE is_builtin = 1 LIMIT 1").fetchone()
@@ -276,7 +279,12 @@ def list_games() -> list[dict[str, Any]]:
             """
             SELECT game_id,
                    COUNT(*) AS screenshot_count,
-                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count
+                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count,
+                   COALESCE(
+                       MAX(CASE WHEN is_highlight = 1 THEN id END),
+                       MAX(CASE WHEN is_ai_picked = 1 THEN id END),
+                       MAX(id)
+                   ) AS fallback_shot_id
             FROM screenshots
             GROUP BY game_id
             """
@@ -298,6 +306,7 @@ def list_games() -> list[dict[str, Any]]:
                 "last_played_at": s_map.get(gid, {}).get("last_played_at") or "",
                 "screenshot_count": sh_map.get(gid, {}).get("screenshot_count", 0),
                 "highlight_count": sh_map.get(gid, {}).get("highlight_count", 0) or 0,
+                "fallback_shot_id": sh_map.get(gid, {}).get("fallback_shot_id"),
                 "review_count": r_map.get(gid, 0),
             }
             result.append(_hydrate_game(row, st))
@@ -322,7 +331,12 @@ def get_game(game_id: int) -> dict[str, Any] | None:
         sh = conn.execute(
             """
             SELECT COUNT(*) AS screenshot_count,
-                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count
+                   SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS highlight_count,
+                   COALESCE(
+                       MAX(CASE WHEN is_highlight = 1 THEN id END),
+                       MAX(CASE WHEN is_ai_picked = 1 THEN id END),
+                       MAX(id)
+                   ) AS fallback_shot_id
             FROM screenshots WHERE game_id = ?
             """,
             (game_id,),
@@ -336,6 +350,7 @@ def get_game(game_id: int) -> dict[str, Any] | None:
                 "last_played_at": s["last_played_at"] or "",
                 "screenshot_count": sh["screenshot_count"],
                 "highlight_count": sh["highlight_count"] or 0,
+                "fallback_shot_id": sh["fallback_shot_id"],
                 "review_count": rc,
             },
         )
@@ -364,16 +379,20 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(crop, dict):
         crop = {}
 
+    cov_p = data.get("cover_path") or ""
+    cov_src = str(data.get("cover_source") or ("local" if cov_p else ""))
+    online_cov = str(data.get("online_cover_path") or "")
+
     with get_db() as conn:
         cur = conn.execute(
             """
             INSERT INTO games (
                 name, process_names, window_keywords, platform, genres, release_year,
                 status, rating, capture_interval, auto_capture, capture_in_background,
-                capture_crop, cover_path, steam_appid, external_id,
+                capture_crop, cover_path, cover_source, online_cover_path, steam_appid, external_id,
                 achievements_unlocked, achievements_total, rare_achievements, notes,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["name"].strip(),
@@ -388,7 +407,9 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
                 1 if data.get("auto_capture", True) else 0,
                 1 if data.get("capture_in_background", False) else 0,
                 json.dumps(crop, ensure_ascii=False),
-                data.get("cover_path") or "",
+                cov_p,
+                cov_src,
+                online_cov,
                 str(data.get("steam_appid") or ""),
                 str(data.get("external_id") or ""),
                 int(data.get("achievements_unlocked") or 0),
@@ -414,6 +435,8 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "platform",
         "status",
         "cover_path",
+        "cover_source",
+        "online_cover_path",
         "steam_appid",
         "external_id",
         "notes",
@@ -424,6 +447,9 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         if k in patch:
             fields.append(f"{k} = ?")
             values.append(patch[k])
+    if "cover_path" in patch and "cover_source" not in patch:
+        fields.append("cover_source = ?")
+        values.append("local" if patch["cover_path"] else "")
     if "capture_in_background" in patch:
         fields.append("capture_in_background = ?")
         values.append(1 if patch["capture_in_background"] else 0)
@@ -564,7 +590,7 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
             """
             UPDATE games
             SET process_names = ?, window_keywords = ?, genres = ?, notes = ?,
-                cover_path = ?, steam_appid = ?, external_id = ?,
+                cover_path = ?, cover_source = ?, online_cover_path = ?, steam_appid = ?, external_id = ?,
                 release_year = ?, rating = ?, capture_interval = ?,
                 auto_capture = ?, capture_in_background = ?, capture_crop = ?,
                 achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?,
@@ -577,6 +603,8 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
                 json.dumps(merged_genres, ensure_ascii=False),
                 merged_notes,
                 merged_cover,
+                (dst.get("cover_source") or src.get("cover_source") or ("local" if merged_cover else "")),
+                (dst.get("online_cover_path") or src.get("online_cover_path") or ""),
                 merged_steam,
                 merged_ext,
                 merged_year,
@@ -1749,4 +1777,32 @@ def consolidate_nearby_sessions(
         "removed_sessions": removed_sessions,
         "affected_games": len(affected_games),
     }
+
+
+def cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, Any]:
+    """Remove 0-screenshot ghost sessions (never touches intentional manual playtime logs >= 60s)."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.source, s.duration_seconds, s.user_note, s.video_path, s.videos_json
+            FROM sessions s
+            WHERE NOT EXISTS (SELECT 1 FROM screenshots sh WHERE sh.session_id = s.id)
+            """
+        ).fetchall()
+        to_delete: list[int] = []
+        for r in rows:
+            src = str(r["source"] or "")
+            dur = int(r["duration_seconds"] or 0)
+            note = (r["user_note"] or "").strip()
+            # Keep intentional manual console time-logs (source='manual' with duration >= 60s or explicit user note)
+            if src == "manual":
+                if include_short_manual and dur < 60 and not note:
+                    to_delete.append(int(r["id"]))
+                continue
+            # All other 0-screenshot sessions (auto / manual_track / folder / video / import) are empty ghosts -> remove
+            to_delete.append(int(r["id"]))
+        if to_delete:
+            ph = ",".join("?" for _ in to_delete)
+            conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", to_delete)
+    return {"ok": True, "removed": len(to_delete), "session_ids": to_delete}
 
