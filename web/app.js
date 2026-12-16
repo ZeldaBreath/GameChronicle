@@ -7,6 +7,9 @@ const state = {
   activeGameId: null,
   activeView: "dashboard",
   dashGroupMode: "grouped",
+  dashSelectedPlatform: "",
+  dashPlatSort: "hours",
+  dashRightTab: "top",
   dashSessions: [],
   gameGroupsMap: {},
   expandedGameGroups: {},
@@ -1152,6 +1155,407 @@ function syncCachedGame(updated) {
 }
 
 /* --- Dashboard --- */
+window.selectDashPlatform = (plat) => {
+  const next = state.dashSelectedPlatform === plat ? "" : (plat || "");
+  state.dashSelectedPlatform = next;
+  renderDashboardOverview();
+};
+
+window.focusDashRightTab = (tab) => {
+  state.dashRightTab = tab || "top";
+  $$("#dashRightTabToggle .seg-btn").forEach((x) => {
+    x.classList.toggle("active", (x.dataset.tab || "top") === state.dashRightTab);
+  });
+  renderDashboardOverview();
+  const panel = $("#dashTopGamesPanel");
+  if (panel) panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+};
+
+window.jumpToGamesByPlatform = (plat, sub = "") => {
+  const sel = $("#gameFilterPlatform");
+  if (sel) sel.value = plat || "";
+  state.libFilterSubPlatform = plat === "模拟器" ? (sub || "") : "";
+  const stSel = $("#gameFilterStatus");
+  if (stSel) stSel.value = "";
+  const qEl = $("#gameSearch");
+  if (qEl) qEl.value = "";
+  state.gamesPage = 1;
+  switchView("games");
+};
+
+window.jumpToGamesByStatus = (statusVal) => {
+  const stSel = $("#gameFilterStatus");
+  if (stSel) stSel.value = statusVal || "";
+  const pSel = $("#gameFilterPlatform");
+  if (pSel) pSel.value = state.dashSelectedPlatform || "";
+  state.libFilterSubPlatform = "";
+  state.gamesPage = 1;
+  switchView("games");
+};
+
+function _computeDashPlatformStats(visGames) {
+  const byPlat = new Map();
+  const emuSubs = new Map();
+  let totalSecAll = 0;
+
+  for (const g of visGames) {
+    const bd = _getGameBreakdown(g);
+    const seenPlatOnGame = new Set();
+    const seenPlayedPlatOnGame = new Set();
+    for (const b of bd) {
+      const p = b.platform || "Windows";
+      const sec = Math.max(0, Number(b.seconds || 0));
+      totalSecAll += sec;
+      let cur = byPlat.get(p);
+      if (!cur) {
+        cur = { platform: p, seconds: 0, games: 0, playedGames: 0 };
+        byPlat.set(p, cur);
+      }
+      cur.seconds += sec;
+      if (!seenPlatOnGame.has(p)) {
+        seenPlatOnGame.add(p);
+        cur.games += 1;
+      }
+      if (sec > 0 && !seenPlayedPlatOnGame.has(p)) {
+        seenPlayedPlatOnGame.add(p);
+        cur.playedGames += 1;
+      }
+      if (p === "模拟器" && b.sub_platform) {
+        const sc = emuSubs.get(b.sub_platform) || { sub: b.sub_platform, seconds: 0, games: 0 };
+        sc.seconds += sec;
+        sc.games += 1;
+        emuSubs.set(b.sub_platform, sc);
+      }
+    }
+  }
+
+  const platRows = Array.from(byPlat.values());
+  const emuSubRows = Array.from(emuSubs.values()).sort((a, b) => (b.seconds - a.seconds) || (b.games - a.games));
+  return { platRows, emuSubRows, totalSecAll };
+}
+
+function renderDashboardOverview() {
+  const hideDemos = shouldHideDemoGames();
+  const visGames = (state.games || []).filter((g) => !hideDemos || !isDemoOrTrialGame(g.name));
+  const sessions = state.dashSessions || [];
+
+  const { platRows, emuSubRows, totalSecAll } = _computeDashPlatformStats(visGames);
+  const byHoursDesc = [...platRows].sort((a, b) => (b.seconds - a.seconds) || (b.games - a.games));
+  const recSec = visGames.reduce((a, g) => a + Number(g.recorded_seconds || 0), 0);
+  const totalShots = visGames.reduce((a, g) => a + Number(g.screenshot_count || 0), 0);
+  const totalHL = visGames.reduce((a, g) => a + Number(g.highlight_count || 0), 0);
+  const totalReviews = visGames.reduce((a, g) => a + Number(g.review_count || 0), 0);
+  const totalAchUnlocked = visGames.reduce((a, g) => a + Number(g.achievements_unlocked || 0), 0);
+  const totalAchAll = visGames.reduce((a, g) => a + Number(g.achievements_total || 0), 0);
+  const totalRareAch = visGames.reduce((a, g) => a + Number(g.rare_achievements || 0), 0);
+  const completed = visGames.filter((g) => g.status === "completed" || g.status === "perfect").length;
+  const perfect = visGames.filter((g) => g.status === "perfect").length;
+  const playing = visGames.filter((g) => g.status === "playing").length;
+  const activePlatCount = platRows.filter((p) => p.seconds > 0).length || platRows.length;
+  const videoSessCnt = sessions.filter((s) => Boolean((s.videos && s.videos.length) || s.video_path)).length;
+
+  const top3PlatsTxt = byHoursDesc
+    .filter((p) => p.seconds >= 360)
+    .slice(0, 3)
+    .map((p) => `${getPlatformMeta(p.platform).short} ${fmtHours(p.seconds)}h`)
+    .join(" · ");
+  const kpiTimeSub = top3PlatsTxt
+    ? `${top3PlatsTxt}（跨 ${activePlatCount} 平台 · 本机实录 ${fmtHours(recSec)}h）`
+    : `跨 ${visGames.length} 款游戏（本机实录 ${fmtHours(recSec)}h）`;
+
+  $("#dashKpis").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-val">${fmtHours(totalSecAll)}h</div>
+      <div class="kpi-label">全平台累计时长</div>
+      <div class="kpi-sub">${esc(kpiTimeSub)}</div>
+    </div>
+    <div class="kpi-card kpi-clickable" onclick="switchView('games')" title="点击进入游戏库">
+      <div class="kpi-val">${visGames.length.toLocaleString()}</div>
+      <div class="kpi-label">游戏库收录</div>
+      <div class="kpi-sub">在玩 ${playing} · 通关/白金 ${completed}${perfect ? `（🏆${perfect}）` : ""}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-val">${totalShots.toLocaleString()}</div>
+      <div class="kpi-label">已记录游戏画面</div>
+      <div class="kpi-sub">${sessions.length} 次历程${videoSessCnt ? ` · ${videoSessCnt} 段录像` : ""}${totalHL ? ` · ★ ${totalHL} 高光` : ""}</div>
+    </div>
+    <div class="kpi-card kpi-clickable" onclick="${totalAchUnlocked > 0 ? "focusDashRightTab('profile')" : "switchView('reviews')"}" title="${totalAchUnlocked > 0 ? "点击查看成就与收藏画像" : "点击查看评测文集"}">
+      <div class="kpi-val">${totalAchUnlocked > 0 ? `🏆 ${totalAchUnlocked.toLocaleString()}` : totalReviews}</div>
+      <div class="kpi-label">${totalAchUnlocked > 0 ? "已解锁成就 / 奖杯" : "AI 评测小作文"}</div>
+      <div class="kpi-sub">${totalAchUnlocked > 0 ? `共 ${totalAchAll.toLocaleString()} 项${totalRareAch ? ` · 稀有 ${totalRareAch}` : ""} · <span class="kpi-inline-link" onclick="event.stopPropagation();switchView('reviews')" title="点击进入评测文集">评测 ${totalReviews} 篇 →</span>` : "随时把历程沉淀成深度文章"}</div>
+    </div>
+  `;
+
+  // --- Left Bento Panel: Per-Platform Playtime Distribution ---
+  const selPlat = state.dashSelectedPlatform || "";
+  if (selPlat && !platRows.some((p) => p.platform === selPlat)) {
+    state.dashSelectedPlatform = "";
+  }
+  const activePlat = state.dashSelectedPlatform || "";
+  const sortByCount = state.dashPlatSort === "count";
+  const sortedPlats = [...platRows].sort((a, b) =>
+    sortByCount
+      ? ((b.games - a.games) || (b.seconds - a.seconds))
+      : ((b.seconds - a.seconds) || (b.games - a.games))
+  );
+  const stackBase = sortByCount
+    ? sortedPlats.reduce((acc, x) => acc + x.games, 0)
+    : totalSecAll;
+  const maxVal = sortedPlats.length
+    ? Math.max(1, ...sortedPlats.map((x) => (sortByCount ? x.games : x.seconds)))
+    : 1;
+
+  const stackEl = $("#dashPlatStackbar");
+  if (stackEl) {
+    const segs = sortedPlats
+      .filter((p) => (sortByCount ? p.games : p.seconds) > 0)
+      .map((p) => {
+        const val = sortByCount ? p.games : p.seconds;
+        const pct = stackBase > 0 ? (val / stackBase) * 100 : 0;
+        const meta = getPlatformMeta(p.platform);
+        const isAct = activePlat === p.platform;
+        const isDim = Boolean(activePlat) && !isAct;
+        const tip = `${p.platform}：${fmtHours(p.seconds)}h（${totalSecAll > 0 ? ((p.seconds / totalSecAll) * 100).toFixed(1) : "0.0"}%）· 共 ${p.games} 款（已玩 ${p.playedGames} 款）· 点击筛选`;
+        return `<div class="dash-stack-seg${isAct ? " active" : ""}${isDim ? " dim" : ""}" style="width:${Math.max(1.2, pct).toFixed(2)}%;background:${meta.color}" title="${esc(tip)}" onclick="selectDashPlatform('${esc(p.platform)}')"></div>`;
+      })
+      .join("");
+    stackEl.innerHTML = segs || `<div class="muted" style="padding:4px 0">暂无平台游玩数据</div>`;
+  }
+
+  const listEl = $("#dashPlatList");
+  if (listEl) {
+    if (!sortedPlats.length) {
+      listEl.innerHTML = `<div class="empty-state">暂未收录任何平台游戏</div>`;
+    } else {
+      listEl.innerHTML = sortedPlats.map((p) => {
+        const meta = getPlatformMeta(p.platform);
+        const hrs = fmtHours(p.seconds);
+        const pctShare = totalSecAll > 0 ? ((p.seconds / totalSecAll) * 100) : 0;
+        const barPct = Math.max(p.seconds > 0 || (sortByCount && p.games > 0) ? 3 : 0, ((sortByCount ? p.games : p.seconds) / maxVal) * 100);
+        const isAct = activePlat === p.platform;
+        const isDim = Boolean(activePlat) && !isAct;
+        return `
+          <div class="dash-plat-row${isAct ? " active" : ""}${isDim ? " dim" : ""}" onclick="selectDashPlatform('${esc(p.platform)}')" title="点击筛选「${esc(p.platform)}」独立时长榜单（共 ${p.games} 款 · 已玩 ${p.playedGames} 款）">
+            <div class="dash-plat-left">
+              <span class="dash-plat-ico" style="--plat-c:${meta.color}">${meta.svg}</span>
+              <span class="dash-plat-name">${esc(p.platform)}</span>
+            </div>
+            <div class="dash-plat-bar-wrap">
+              <div class="dash-plat-bar-fill" style="width:${barPct.toFixed(1)}%;background:${meta.color}"></div>
+            </div>
+            <div class="dash-plat-nums">
+              <strong class="dash-plat-hrs">${hrs}h</strong>
+              <span class="dash-plat-pct">${pctShare >= 0.1 ? `${pctShare.toFixed(1)}%` : (p.seconds > 0 ? "<0.1%" : "0%")}</span>
+              <span class="dash-plat-cnt">${p.games}款</span>
+            </div>
+            <button type="button" class="dash-plat-go" onclick="event.stopPropagation();jumpToGamesByPlatform('${esc(p.platform)}')" title="在游戏库中查看 ${esc(p.platform)}">→</button>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  const emuRowEl = $("#dashEmuSubrow");
+  if (emuRowEl) {
+    if (activePlat === "模拟器" && emuSubRows.length) {
+      emuRowEl.style.display = "flex";
+      emuRowEl.innerHTML = `<span class="muted" style="font-size:11.5px;margin-right:4px">模拟器子机种：</span>` + emuSubRows.slice(0, 12).map((s) =>
+        `<button type="button" class="emu-sub-pill" style="padding:3px 9px;font-size:11px" onclick="jumpToGamesByPlatform('模拟器','${esc(s.sub)}')">${esc(s.sub)} <span class="sub-cnt">${s.seconds > 0 ? `${fmtHours(s.seconds)}h · ` : ""}${s.games}款</span></button>`
+      ).join("");
+    } else {
+      emuRowEl.style.display = "none";
+    }
+  }
+
+  // --- Right Bento Panel: Top Games / Recent Active / Collection Profile (Cross-Filtered by activePlat!) ---
+  const rightTitleEl = $("#dashRightTitle");
+  const rightBadgeEl = $("#dashRightFilterBadge");
+  const rightSubEl = $("#dashRightSub");
+  const rightBodyEl = $("#dashRightBody");
+  if (!rightBodyEl) return;
+
+  // Build scoped game items with STRICT independent playtime when activePlat is chosen
+  const scopedItems = [];
+  for (const g of visGames) {
+    const bd = _getGameBreakdown(g);
+    if (activePlat) {
+      const matched = bd.filter((b) => b.platform === activePlat);
+      if (!matched.length) continue;
+      const platSec = matched.reduce((acc, b) => acc + b.seconds, 0);
+      const matchedEd = (g.editions || []).find((e) => e.platform === activePlat);
+      scopedItems.push({
+        game: g,
+        seconds: platSec,
+        breakdown: bd,
+        lastPlayed: (matchedEd && matchedEd.last_played) || g.last_played_at || "",
+        status: (matchedEd && matchedEd.status) || g.status,
+      });
+    } else {
+      scopedItems.push({
+        game: g,
+        seconds: Number(g.total_seconds || 0),
+        breakdown: bd,
+        lastPlayed: g.last_played_at || "",
+        status: g.status,
+      });
+    }
+  }
+
+  if (rightBadgeEl) {
+    if (activePlat) {
+      const pm = getPlatformMeta(activePlat);
+      rightBadgeEl.innerHTML = `
+        <span class="plat-ico-pill active clickable" style="--plat-c:${pm.color}" onclick="selectDashPlatform('')" title="点击取消筛选，回到全平台视图">${pm.svg}<span>${esc(activePlat)}</span><span style="opacity:0.75;margin-left:2px">×</span></span>
+        <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="jumpToGamesByPlatform('${esc(activePlat)}')">进入游戏库 →</button>
+      `;
+    } else {
+      rightBadgeEl.innerHTML = "";
+    }
+  }
+
+  const tab = state.dashRightTab || "top";
+  if (tab === "top") {
+    if (rightTitleEl) rightTitleEl.textContent = activePlat ? `🏆 ${activePlat} 时长 TOP 榜` : "🏆 全平台时长风云榜";
+    if (rightSubEl) rightSubEl.textContent = activePlat ? `仅统计 ${activePlat} 独立时长 · 点击直达游戏详情` : "跨平台独立时长合并排行 · 点击游戏直达详情";
+    const ranked = [...scopedItems].filter((x) => x.seconds > 0).sort((a, b) => b.seconds - a.seconds).slice(0, 8);
+    if (!ranked.length) {
+      rightBodyEl.innerHTML = `<div class="empty-state">${activePlat ? `${esc(activePlat)} 暂无大于 0h 的游玩记录` : "暂无游玩时长记录，启动游戏或同步平台数据后即可展示排行榜"}</div>`;
+    } else {
+      const topMax = Math.max(1, ranked[0].seconds);
+      rightBodyEl.innerHTML = `<div class="dash-rank-list">${ranked.map((it, idx) => {
+        const g = it.game;
+        const cov = resolveGameCoverUrl(g, null, 240);
+        const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
+        const barW = Math.max(4, (it.seconds / topMax) * 100);
+        const rankCls = idx === 0 ? "r1" : idx === 1 ? "r2" : idx === 2 ? "r3" : "";
+        const platStrip = renderPlatformStripHtml(it.breakdown, { compact: true, activePlatform: activePlat });
+        return `
+          <div class="dash-rank-row" onclick="openGameDetail(${g.id})">
+            <span class="dash-rank-num ${rankCls}">${idx + 1}</span>
+            <div class="dash-rank-cov">${covHtml}</div>
+            <div class="dash-rank-info">
+              <div class="dash-rank-top">
+                <span class="dash-rank-name" title="${esc(g.name)}">${esc(g.name)}</span>
+                <strong class="dash-rank-hrs">${fmtHours(it.seconds)}h</strong>
+              </div>
+              <div class="dash-rank-sub">
+                ${platStrip}
+                <div class="dash-rank-bar"><div class="dash-rank-bar-fill" style="width:${barW.toFixed(1)}%"></div></div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")}</div>`;
+    }
+  } else if (tab === "recent") {
+    if (rightTitleEl) rightTitleEl.textContent = activePlat ? `🕒 ${activePlat} 最近活跃` : "🕒 全平台最近活跃";
+    if (rightSubEl) rightSubEl.textContent = "按最近游玩时间倒序 · 涵盖实录与云端同步记录";
+    const recent = [...scopedItems]
+      .filter((x) => Boolean(x.lastPlayed))
+      .sort((a, b) => (b.lastPlayed || "").localeCompare(a.lastPlayed || ""))
+      .slice(0, 8);
+    if (!recent.length) {
+      rightBodyEl.innerHTML = `<div class="empty-state">暂无近期游玩时间记录</div>`;
+    } else {
+      rightBodyEl.innerHTML = `<div class="dash-rank-list">${recent.map((it) => {
+        const g = it.game;
+        const cov = resolveGameCoverUrl(g, null, 240);
+        const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
+        const platStrip = renderPlatformStripHtml(it.breakdown, { compact: true, activePlatform: activePlat });
+        const dTxt = (it.lastPlayed || "").slice(0, 10);
+        return `
+          <div class="dash-rank-row" onclick="openGameDetail(${g.id})">
+            <div class="dash-rank-cov">${covHtml}</div>
+            <div class="dash-rank-info">
+              <div class="dash-rank-top">
+                <span class="dash-rank-name" title="${esc(g.name)}">${esc(g.name)}</span>
+                <span class="muted" style="font-variant-numeric:tabular-nums;flex-shrink:0">${esc(dTxt)}</span>
+              </div>
+              <div class="dash-rank-sub">
+                ${platStrip}
+                <span class="muted" style="margin-left:auto;font-variant-numeric:tabular-nums">⏱ ${fmtHours(it.seconds)}h</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")}</div>`;
+    }
+  } else {
+    if (rightTitleEl) rightTitleEl.textContent = activePlat ? `🏅 ${activePlat} 收藏与游玩画像` : "🏅 全库收藏与游玩画像";
+    if (rightSubEl) rightSubEl.textContent = "游玩状态分布 · 成就完成度 · 偏爱游戏类型";
+    const stLabels = state.presets.status_labels || { playing: "在玩", completed: "已通关", perfect: "全成就 / 白金", wishlist: "计划玩", dropped: "搁置 / 弃坑" };
+    const stOrder = ["playing", "completed", "perfect", "wishlist", "dropped"];
+    const stCounts = {};
+    let scAchU = 0, scAchT = 0, scRare = 0, scMulti = 0;
+    const genreMap = new Map();
+    for (const it of scopedItems) {
+      stCounts[it.status] = (stCounts[it.status] || 0) + 1;
+      scAchU += Number(it.game.achievements_unlocked || 0);
+      scAchT += Number(it.game.achievements_total || 0);
+      scRare += Number(it.game.rare_achievements || 0);
+      if (it.breakdown.length > 1) scMulti += 1;
+      for (const gn of (it.game.genres || [])) {
+        const cur = genreMap.get(gn) || { genre: gn, seconds: 0, games: 0 };
+        cur.seconds += it.seconds;
+        cur.games += 1;
+        genreMap.set(gn, cur);
+      }
+    }
+    const topGenres = Array.from(genreMap.values()).sort((a, b) => (b.seconds - a.seconds) || (b.games - a.games)).slice(0, 8);
+    const achRate = scAchT > 0 ? ((scAchU / scAchT) * 100).toFixed(1) : "0.0";
+    const stColors = { playing: "var(--accent)", completed: "var(--cyan)", perfect: "var(--gold)", wishlist: "#94a3b8", dropped: "#ef4444" };
+    const totalScope = Math.max(1, scopedItems.length);
+
+    rightBodyEl.innerHTML = `
+      <div class="dash-profile-wrap">
+        <div class="dash-prof-sec">
+          <div class="dash-prof-label">游玩状态分布（共 ${scopedItems.length} 款 · 其中跨平台 ${scMulti} 款）</div>
+          <div class="dash-status-grid">
+            ${stOrder.map((k) => {
+              const c = stCounts[k] || 0;
+              const pct = ((c / totalScope) * 100).toFixed(0);
+              return `
+                <button type="button" class="dash-status-card" onclick="jumpToGamesByStatus('${k}')" title="点击在游戏库筛选「${esc(stLabels[k] || k)}」">
+                  <span class="dash-st-dot" style="background:${stColors[k] || "var(--accent)"}"></span>
+                  <div class="dash-st-meta">
+                    <span class="dash-st-name">${esc(stLabels[k] || k)}</span>
+                    <strong>${c} <span class="muted" style="font-weight:500">(${pct}%)</span></strong>
+                  </div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        </div>
+        ${scAchT > 0 ? `
+          <div class="dash-prof-sec">
+            <div class="dash-prof-label">🏆 成就 / 奖杯完成率</div>
+            <div class="dash-ach-box">
+              <div class="dash-ach-nums">
+                <strong>${scAchU.toLocaleString()}</strong> <span class="muted">/ ${scAchT.toLocaleString()} 项（${achRate}%）${scRare ? ` · ✨ 稀有成就 ${scRare} 项` : ""}</span>
+              </div>
+              <div class="dash-ach-bar"><div class="dash-ach-fill" style="width:${Math.min(100, Number(achRate))}%"></div></div>
+            </div>
+          </div>
+        ` : ""}
+        <div class="dash-prof-sec">
+          <div class="dash-prof-label">🎯 最爱游玩类型 TOP</div>
+          ${topGenres.length ? `
+            <div class="dash-genre-pills">
+              ${topGenres.map((gn) => `
+                <span class="dash-genre-pill">
+                  <span>${esc(gn.genre)}</span>
+                  <strong>${fmtHours(gn.seconds)}h</strong>
+                  <span class="muted">${gn.games}款</span>
+                </span>
+              `).join("")}
+            </div>
+          ` : `<div class="muted">同步 Steam / 平台元数据后将自动展示类型分布</div>`}
+        </div>
+      </div>
+    `;
+  }
+}
+
 async function loadDashboard() {
   try {
     const [games, sessions] = await Promise.all([
@@ -1161,39 +1565,7 @@ async function loadDashboard() {
     state.games = games;
     state.dashSessions = sessions;
 
-    const totalSec = games.reduce((a, g) => a + (g.total_seconds || 0), 0);
-    const recSec = games.reduce((a, g) => a + (g.recorded_seconds || 0), 0);
-    const kpiTimeSub = totalSec > recSec + 600
-      ? `跨 ${games.length} 款游戏 · 含平台校准（本机实录 ${fmtHours(recSec)}h）`
-      : `跨 ${games.length} 款已登记游戏`;
-    const totalShots = games.reduce((a, g) => a + (g.screenshot_count || 0), 0);
-    const totalHL = games.reduce((a, g) => a + (g.highlight_count || 0), 0);
-    const totalReviews = games.reduce((a, g) => a + (g.review_count || 0), 0);
-    const completed = games.filter((g) => g.status === "completed" || g.status === "perfect").length;
-
-    $("#dashKpis").innerHTML = `
-      <div class="kpi-card">
-        <div class="kpi-val">${fmtHours(totalSec)}h</div>
-        <div class="kpi-label">累计游戏时长</div>
-        <div class="kpi-sub">${kpiTimeSub}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-val">${games.length}</div>
-        <div class="kpi-label">游戏库收录</div>
-        <div class="kpi-sub">已通关 / 全成就 ${completed} 款</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-val">${totalShots.toLocaleString()}</div>
-        <div class="kpi-label">已记录游戏画面</div>
-        <div class="kpi-sub">其中高光瞬间 ${totalHL} 张</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-val">${totalReviews}</div>
-        <div class="kpi-label">AI 评测小作文</div>
-        <div class="kpi-sub">随时把历程沉淀成文章</div>
-      </div>
-    `;
-
+    renderDashboardOverview();
     renderHeatmap(Number($("#heatmapYear").value || new Date().getFullYear()));
     renderDashboardSessions();
   } catch (e) {
@@ -1588,26 +1960,56 @@ async function renderHeatmap(year) {
       sel.innerHTML = data.years.map((y) => `<option value="${y}">${y} 年</option>`).join("");
       sel.value = curVal;
     }
-    $("#heatmapSummary").textContent = `${data.year} 年共活跃 ${data.active_days} 天 · 累计 ${data.total_hours} 小时`;
     const start = new Date(year, 0, 1);
     const end = new Date(year, 11, 31);
     let cells = "";
-    // Pad start of first week
     const pad = start.getDay();
-    for (let i = 0; i < pad; i++) cells += `<div class="hm-cell" style="opacity:0"></div>`;
+    for (let i = 0; i < pad; i++) cells += `<div class="hm-cell hm-pad"></div>`;
+
+    let curStreak = 0, maxStreak = 0, peakDay = "", peakSec = 0;
+    const monthCols = [];
+    let dayIdx = pad;
+    let lastMonth = -1;
+
     for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const m = d.getMonth();
+      if (m !== lastMonth) {
+        monthCols.push({ col: Math.floor(dayIdx / 7), label: `${m + 1}月` });
+        lastMonth = m;
+      }
+      const iso = `${d.getFullYear()}-${String(m + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
       const info = data.days[iso];
       let cls = "";
       let tip = `${iso} · 无记录`;
       if (info && info.seconds > 0) {
+        curStreak += 1;
+        if (curStreak > maxStreak) maxStreak = curStreak;
+        if (info.seconds > peakSec) { peakSec = info.seconds; peakDay = iso; }
         const hrs = info.seconds / 3600;
         cls = hrs >= 4 ? "hm-l4" : hrs >= 2 ? "hm-l3" : hrs >= 0.7 ? "hm-l2" : "hm-l1";
         tip = `${iso} · ${hrs.toFixed(1)} 小时（${info.sessions} 次会话）`;
+      } else {
+        curStreak = 0;
       }
       cells += `<div class="hm-cell ${cls}" title="${esc(tip)}"></div>`;
+      dayIdx += 1;
     }
-    $("#heatmapWrap").innerHTML = `<div class="heatmap-grid">${cells}</div>`;
+
+    const totalCols = Math.ceil(dayIdx / 7);
+    const streakTxt = maxStreak > 1 ? ` · 最长连续 ${maxStreak} 天` : "";
+    const peakTxt = peakDay ? ` · 最肝单日 ${peakDay.slice(5)} (${(peakSec / 3600).toFixed(1)}h)` : "";
+    $("#heatmapSummary").textContent = `${data.year} 年共活跃 ${data.active_days} 天 · 累计 ${data.total_hours} 小时${streakTxt}${peakTxt}`;
+
+    const monthLabelsHtml = monthCols.map((mc) =>
+      `<span class="hm-month-lbl" style="left:${mc.col * 16}px">${mc.label}</span>`
+    ).join("");
+
+    $("#heatmapWrap").innerHTML = `
+      <div class="heatmap-inner" style="width:${totalCols * 16}px">
+        <div class="hm-months">${monthLabelsHtml}</div>
+        <div class="heatmap-grid">${cells}</div>
+      </div>
+    `;
   } catch { }
 }
 
@@ -4586,6 +4988,18 @@ function bindEvents() {
     state.dashGroupMode = b.dataset.mode;
     renderDashboardSessions();
   }));
+  $$("#dashPlatSortToggle .seg-btn").forEach((b) => b.addEventListener("click", () => {
+    $$("#dashPlatSortToggle .seg-btn").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    state.dashPlatSort = b.dataset.sort || "hours";
+    renderDashboardOverview();
+  }));
+  $$("#dashRightTabToggle .seg-btn").forEach((b) => b.addEventListener("click", () => {
+    $$("#dashRightTabToggle .seg-btn").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    state.dashRightTab = b.dataset.tab || "top";
+    renderDashboardOverview();
+  }));
   $("#btnDashDiscoverSources").addEventListener("click", openDiscoverSourcesModal);
   $("#btnDiscoverSources").addEventListener("click", openDiscoverSourcesModal);
   $("#btnDiscoverSelectAll").addEventListener("click", () => {
@@ -6563,7 +6977,10 @@ function bindEvents() {
         body: JSON.stringify(collectSettingsPatch()),
       });
       if ($("#sbAutoSumToggle")) $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
-      if (state.games && state.games.length) renderGamesGrid();
+      if (state.games && state.games.length) {
+        renderDashboardOverview();
+        renderGamesGrid();
+      }
       if (state.dashSessions && state.dashSessions.length) renderDashboardSessions();
       toast("全部设置已保存生效！");
       pollStatus();

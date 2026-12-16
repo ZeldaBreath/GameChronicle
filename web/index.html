@@ -95,13 +95,61 @@
       <section class="view active" id="view-dashboard">
         <div class="kpi-grid" id="dashKpis"></div>
 
+        <!-- RICH OVERVIEW BENTO: PER-PLATFORM PLAYTIME + TOP GAMES / PROFILE -->
+        <div class="dash-bento-grid" id="dashBentoGrid">
+          <div class="panel dash-bento-card" id="dashPlatformPanel">
+            <div class="panel-head" style="margin-bottom:12px">
+              <div>
+                <h3>🎮 各平台游戏时长分布</h3>
+                <span class="muted" id="dashPlatSub">独立平台时长精确汇总 · 点击平台可联动筛选右侧榜单</span>
+              </div>
+              <div class="seg-toggle" id="dashPlatSortToggle">
+                <button type="button" class="seg-btn active" data-sort="hours">按时长</button>
+                <button type="button" class="seg-btn" data-sort="count">按游戏数</button>
+              </div>
+            </div>
+            <div class="dash-plat-stackbar" id="dashPlatStackbar"></div>
+            <div class="dash-plat-list" id="dashPlatList"></div>
+            <div class="dash-emu-subrow" id="dashEmuSubrow" style="display:none"></div>
+          </div>
+
+          <div class="panel dash-bento-card" id="dashTopGamesPanel">
+            <div class="panel-head" style="margin-bottom:12px">
+              <div style="min-width:0">
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <h3 id="dashRightTitle">🏆 游戏时长风云榜</h3>
+                  <span id="dashRightFilterBadge"></span>
+                </div>
+                <span class="muted" id="dashRightSub">全平台合并计时 TOP 排行 · 点击游戏直达详情</span>
+              </div>
+              <div class="seg-toggle" id="dashRightTabToggle">
+                <button type="button" class="seg-btn active" data-tab="top">时长榜</button>
+                <button type="button" class="seg-btn" data-tab="recent">最近活跃</button>
+                <button type="button" class="seg-btn" data-tab="profile">收藏画像</button>
+              </div>
+            </div>
+            <div id="dashRightBody"></div>
+          </div>
+        </div>
+
         <div class="panel">
           <div class="panel-head">
             <div>
               <h3>年度游玩热力图</h3>
               <span class="muted" id="heatmapSummary">统计今年每日游戏活跃度</span>
             </div>
-            <select id="heatmapYear" class="input input-sm" style="width:110px"></select>
+            <div class="row-inline" style="gap:12px;flex-wrap:wrap">
+              <div class="hm-legend" title="单日游戏时长活跃强度">
+                <span class="muted">少</span>
+                <span class="hm-cell"></span>
+                <span class="hm-cell hm-l1"></span>
+                <span class="hm-cell hm-l2"></span>
+                <span class="hm-cell hm-l3"></span>
+                <span class="hm-cell hm-l4"></span>
+                <span class="muted">多</span>
+              </div>
+              <select id="heatmapYear" class="input input-sm" style="width:110px"></select>
+            </div>
           </div>
           <div class="heatmap-wrap" id="heatmapWrap"></div>
         </div>
