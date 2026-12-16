@@ -47,9 +47,17 @@ const state = {
   steamScanItems: [],
   libFilterPlatform: "",
   libFilterSubPlatform: "",
+  gamesPage: 1,
+  gamesPageSize: (() => {
+    try {
+      const saved = Number(localStorage.getItem("gc_games_page_size"));
+      return [0, 20, 30, 50, 100, 200].includes(saved) && localStorage.getItem("gc_games_page_size") !== null ? saved : 30;
+    } catch { return 30; }
+  })(),
   emuRoots: [],
   emuCatSub: "",
   emuCatPage: 1,
+  emuCatPageSize: 48,
   emuCatTotalPages: 1,
   emuCatSearchTimer: null,
   unmatchedEmuDismissedHwnd: 0,
@@ -63,6 +71,7 @@ const state = {
   platformCatalog: null,
   pcFilterPlatform: "",
   pcPage: 1,
+  pcPageSize: 60,
   pcSelectedKeys: new Set(),
   switchImportItems: [],
   themeDraft: {
@@ -2042,9 +2051,129 @@ function renderEmuSubPlatformBar() {
 
 window.selectEmuSubPlatform = (sp) => {
   state.libFilterSubPlatform = sp || "";
+  state.gamesPage = 1;
   renderEmuSubPlatformBar();
   renderGamesGrid();
 };
+
+function _buildPageNumbers(cur, total) {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages = [1];
+  const left = Math.max(2, cur - 2);
+  const right = Math.min(total - 1, cur + 2);
+  if (left > 2) pages.push("...");
+  for (let p = left; p <= right; p++) pages.push(p);
+  if (right < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+window.setGamesPage = (page, scrollTop = false) => {
+  state.gamesPage = Math.max(1, Number(page) || 1);
+  renderGamesGrid();
+  if (scrollTop) {
+    const view = $("#view-games");
+    if (view && typeof view.scrollIntoView === "function") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+};
+
+window.setGamesPageSize = (sizeVal) => {
+  const n = Number(sizeVal);
+  state.gamesPageSize = [0, 20, 30, 50, 100, 200].includes(n) ? n : 30;
+  try { localStorage.setItem("gc_games_page_size", String(state.gamesPageSize)); } catch { }
+  state.gamesPage = 1;
+  renderGamesGrid();
+};
+
+window.jumpGamesPageFromInput = (inputId, totalPages) => {
+  const el = document.getElementById(inputId);
+  if (!el) return;
+  const target = Math.min(Math.max(1, Number(el.value || 1)), totalPages);
+  window.setGamesPage(target, true);
+};
+
+function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, endIdx) {
+  const topEl = $("#gamesPagerTop");
+  const botEl = $("#gamesPagerBottom");
+  if (!topEl || !botEl) return;
+  if (!totalItems) {
+    topEl.style.display = "none";
+    botEl.style.display = "none";
+    return;
+  }
+
+  const sizeOptions = [
+    [20, "20 / 页"],
+    [30, "30 / 页"],
+    [50, "50 / 页"],
+    [100, "100 / 页"],
+    [200, "200 / 页"],
+    [0, "全部显示"],
+  ];
+  const selectHtml = (idSuffix) => `
+    <label class="pager-size-wrap">
+      <span class="muted">每页</span>
+      <select class="input input-sm pager-size-select" id="gamesPageSizeSel_${idSuffix}" onchange="setGamesPageSize(this.value)">
+        ${sizeOptions.map(([v, lbl]) => `<option value="${v}" ${state.gamesPageSize === v ? "selected" : ""}>${lbl}</option>`).join("")}
+      </select>
+    </label>
+  `;
+
+  const rangeTxt = totalItems > 0 ? `第 ${startIdx + 1}–${endIdx} 款` : "0 款";
+  const pageBtnsHtml = (scrollTop) => {
+    if (pageSize <= 0 || totalPages <= 1) return "";
+    const nums = _buildPageNumbers(curPage, totalPages);
+    return `
+      <div class="pager-pages">
+        <button type="button" class="btn btn-sm btn-outline" ${curPage <= 1 ? "disabled" : ""} onclick="setGamesPage(${curPage - 1}, ${scrollTop})">◀ 上一页</button>
+        ${nums.map((p) => (p === "..."
+          ? `<span class="pager-ellipsis">…</span>`
+          : `<button type="button" class="pager-num-btn ${p === curPage ? "active" : ""}" onclick="setGamesPage(${p}, ${scrollTop})">${p}</button>`
+        )).join("")}
+        <button type="button" class="btn btn-sm btn-outline" ${curPage >= totalPages ? "disabled" : ""} onclick="setGamesPage(${curPage + 1}, ${scrollTop})">下一页 ▶</button>
+      </div>
+    `;
+  };
+
+  // Top compact bar
+  topEl.style.display = "flex";
+  topEl.innerHTML = `
+    <div class="pager-info">
+      共 <strong>${totalItems.toLocaleString()}</strong> 款游戏 · 当前显示 ${rangeTxt}${totalPages > 1 ? `（第 ${curPage} / ${totalPages} 页）` : ""}
+    </div>
+    <div class="pager-controls">
+      ${selectHtml("top")}
+      ${pageSize > 0 && totalPages > 1 ? `
+        <div class="pager-compact-nav">
+          <button type="button" class="btn btn-sm btn-outline" ${curPage <= 1 ? "disabled" : ""} onclick="setGamesPage(${curPage - 1}, false)" title="上一页">◀</button>
+          <span class="pager-page-tag">${curPage} / ${totalPages}</span>
+          <button type="button" class="btn btn-sm btn-outline" ${curPage >= totalPages ? "disabled" : ""} onclick="setGamesPage(${curPage + 1}, false)" title="下一页">▶</button>
+        </div>
+      ` : ""}
+    </div>
+  `;
+
+  // Bottom full numbered bar
+  botEl.style.display = "flex";
+  botEl.innerHTML = `
+    <div class="pager-controls">
+      ${selectHtml("bot")}
+      <span class="muted">共 ${totalItems.toLocaleString()} 款</span>
+    </div>
+    ${pageBtnsHtml(true)}
+    ${pageSize > 0 && totalPages > 1 ? `
+      <div class="pager-jump">
+        <span class="muted">跳至</span>
+        <input type="number" id="gamesPageJumpInput" class="input input-sm pager-jump-input" min="1" max="${totalPages}" value="${curPage}"
+          onkeydown="if(event.key==='Enter'){jumpGamesPageFromInput('gamesPageJumpInput', ${totalPages})}" />
+        <span class="muted">页</span>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="jumpGamesPageFromInput('gamesPageJumpInput', ${totalPages})">跳转</button>
+      </div>
+    ` : ""}
+  `;
+}
 
 function renderGamesGrid() {
   renderEmuSubPlatformBar();
@@ -2076,9 +2205,18 @@ function renderGamesGrid() {
   const grid = $("#gamesGrid");
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!list.length) {
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">还没有登记的游戏。点击右上角「+ 添加游戏」或「从本地 Steam 导入」开始你的游戏编年史！</div>`;
+    renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0);
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。</div>`;
     return;
   }
+
+  const pageSize = Number(state.gamesPageSize || 0);
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(list.length / pageSize)) : 1;
+  if (state.gamesPage > totalPages) state.gamesPage = totalPages;
+  if (state.gamesPage < 1) state.gamesPage = 1;
+  const startIdx = pageSize > 0 ? (state.gamesPage - 1) * pageSize : 0;
+  const endIdx = pageSize > 0 ? Math.min(list.length, startIdx + pageSize) : list.length;
+  const pageSlice = list.slice(startIdx, endIdx);
 
   const renderOneGameCard = (g) => {
     const covSrc = resolveGameCoverUrl(g, null, 360);
@@ -2135,34 +2273,8 @@ function renderGamesGrid() {
     `;
   };
 
-  const pageSize = 48;
-  let rendered = 0;
-  grid.innerHTML = "";
-
-  const appendGamesChunk = () => {
-    const oldSent = grid.querySelector(".scroll-sentinel");
-    if (oldSent) oldSent.remove();
-    const slice = list.slice(rendered, rendered + pageSize);
-    if (!slice.length) return;
-    const tmp = document.createElement("div");
-    tmp.innerHTML = slice.map(renderOneGameCard).join("");
-    for (const node of Array.from(tmp.children)) grid.appendChild(node);
-    rendered += slice.length;
-    if (rendered < list.length) {
-      const sent = document.createElement("div");
-      sent.className = "scroll-sentinel";
-      sent.textContent = `已加载 ${rendered} / ${list.length} 款游戏，下滑自动加载更多...`;
-      grid.appendChild(sent);
-      if (state._gamesObs) state._gamesObs.observe(sent);
-    }
-  };
-
-  if (typeof IntersectionObserver !== "undefined") {
-    state._gamesObs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) appendGamesChunk();
-    }, { rootMargin: "500px 0px" });
-  }
-  appendGamesChunk();
+  grid.innerHTML = pageSlice.map(renderOneGameCard).join("");
+  renderGamesPagers(list.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx);
 }
 
 window.startManualTrack = async (gameId, editionId = null, hwnd = null) => {
@@ -3543,9 +3655,9 @@ function bindEvents() {
   });
   $("#heatmapYear").addEventListener("change", (e) => renderHeatmap(Number(e.target.value)));
 
-  $("#gameSearch").addEventListener("input", renderGamesGrid);
-  $("#gameFilterStatus").addEventListener("change", renderGamesGrid);
-  $("#gameFilterPlatform").addEventListener("change", renderGamesGrid);
+  $("#gameSearch").addEventListener("input", () => { state.gamesPage = 1; renderGamesGrid(); });
+  $("#gameFilterStatus").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
+  $("#gameFilterPlatform").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
   $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
 
@@ -3866,7 +3978,7 @@ function bindEvents() {
       ].join("");
     }
     const filtered = getFilteredPlatformCatalog();
-    const pageSize = 60;
+    const pageSize = Number(state.pcPageSize || 60);
     const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
     if (state.pcPage > totalPages) state.pcPage = totalPages;
     if (state.pcPage < 1) state.pcPage = 1;
@@ -4006,6 +4118,7 @@ function bindEvents() {
   if ($("#pcOnlyPlayed")) $("#pcOnlyPlayed").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
   if ($("#pcPrev")) $("#pcPrev").addEventListener("click", () => { if (state.pcPage > 1) { state.pcPage -= 1; renderPlatformCatalogModal(); } });
   if ($("#pcNext")) $("#pcNext").addEventListener("click", () => { state.pcPage += 1; renderPlatformCatalogModal(); });
+  if ($("#pcPageSize")) $("#pcPageSize").addEventListener("change", (e) => { state.pcPageSize = Math.max(10, Number(e.target.value || 60)); state.pcPage = 1; renderPlatformCatalogModal(); });
   if ($("#pcSelectAllChk")) {
     $("#pcSelectAllChk").addEventListener("change", (e) => {
       const ck = e.target.checked;
@@ -5117,7 +5230,7 @@ function bindEvents() {
         q: ($("#emuCatSearch").value || "").trim(),
         only_played: $("#emuCatOnlyPlayed").checked ? "true" : "false",
         page: String(state.emuCatPage),
-        page_size: "48",
+        page_size: String(state.emuCatPageSize || 48),
       });
       const res = await api(`/api/emulators/catalog?${params.toString()}`);
       const subs = res.sub_platforms || [];
@@ -5206,6 +5319,7 @@ function bindEvents() {
   $("#emuCatOnlyPlayed").addEventListener("change", () => { state.emuCatPage = 1; loadEmuCatalogPage(); });
   $("#emuCatPrev").addEventListener("click", () => { if (state.emuCatPage > 1) { state.emuCatPage -= 1; loadEmuCatalogPage(); } });
   $("#emuCatNext").addEventListener("click", () => { if (state.emuCatPage < state.emuCatTotalPages) { state.emuCatPage += 1; loadEmuCatalogPage(); } });
+  if ($("#emuCatPageSize")) $("#emuCatPageSize").addEventListener("change", (e) => { state.emuCatPageSize = Math.max(12, Number(e.target.value || 48)); state.emuCatPage = 1; loadEmuCatalogPage(); });
 
   // Collapsible Review Composer & Expand/Collapse All Reviews
   const toggleHubComposer = () => {

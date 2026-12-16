@@ -175,7 +175,9 @@
           </div>
           <div class="merge-chips-row" id="libMergeChips"></div>
         </div>
+        <div class="lib-pager lib-pager-top" id="gamesPagerTop" style="display:none"></div>
         <div class="game-grid" id="gamesGrid"></div>
+        <div class="lib-pager lib-pager-bottom" id="gamesPagerBottom" style="display:none"></div>
       </section>
 
       <!-- VIEW 2B: GAME DETAIL (TIMELINE + REVIEWS) -->
@@ -1330,6 +1332,12 @@
         <button type="button" class="btn btn-sm btn-outline" id="pcPrev">◀ 上一页</button>
         <span id="pcPageLbl" class="muted">第 1 / 1 页</span>
         <button type="button" class="btn btn-sm btn-outline" id="pcNext">下一页 ▶</button>
+        <select id="pcPageSize" class="input input-sm" style="width:92px" title="每页显示数量">
+          <option value="30">30 / 页</option>
+          <option value="60" selected>60 / 页</option>
+          <option value="100">100 / 页</option>
+          <option value="200">200 / 页</option>
+        </select>
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="platformCatalogModal">关闭</button>
         <button class="btn btn-accent" id="btnPcImportSelected" disabled>✦ 导入选中游戏 (0)</button>
@@ -1421,6 +1429,11 @@
         <button type="button" class="btn btn-sm btn-outline" id="emuCatPrev">◀ 上一页</button>
         <span id="emuCatPageLbl" class="muted">第 1 / 1 页</span>
         <button type="button" class="btn btn-sm btn-outline" id="emuCatNext">下一页 ▶</button>
+        <select id="emuCatPageSize" class="input input-sm" style="width:92px" title="每页显示数量">
+          <option value="24">24 / 页</option>
+          <option value="48" selected>48 / 页</option>
+          <option value="96">96 / 页</option>
+        </select>
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="emuCatalogModal">关闭</button>
       </div>
