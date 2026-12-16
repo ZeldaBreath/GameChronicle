@@ -242,6 +242,7 @@ NON_GAME_STEAM_APPIDS = {
     "993090",   # Lossless Scaling
     "223850",   # 3DMark
     "400040",   # ShareX
+    "1118310",  # RetroArch (emulator software, not a game)
     "1070560",  # Steam Linux Runtime
     "1391110",
     "1493710",  # Proton Experimental
@@ -285,31 +286,71 @@ _NON_GAME_EXACT = {
     "geforce experience",
     "discord",
     "全能模拟器",
+    "小鸡模拟器",
+    "雷电模拟器",
+    "mumu模拟器",
+    "网易mumu",
+    "蓝叠模拟器",
+    "夜神模拟器",
+    "逍遥模拟器",
+    "腾讯手游助手",
+    "bluestacks",
+    "ldplayer",
+    "noxplayer",
+    "memu",
     "天马g",
+    "天马模拟器",
     "pegasus",
+    "pegasus frontend",
+    "launchbox",
+    "bigbox",
+    "emulationstation",
     "retroarch",
     "pcsx2",
     "duckstation",
+    "epsxe",
     "dolphin",
+    "dolphin emulator",
     "rpcs3",
     "cemu",
     "citra",
+    "lime3ds",
+    "azahar",
     "flycast",
+    "redream",
     "xenia",
     "xenia canary",
     "xemu",
     "project64",
     "ares",
+    "simple64",
     "medsat",
     "bizhawk",
     "emuhawk",
     "sameboy",
     "bgb",
+    "mgba",
+    "visualboyadvance",
+    "snes9x",
+    "bsnes",
+    "fceux",
+    "mesen",
     "desmume",
+    "melonds",
     "ppsspp",
+    "vita3k",
     "yuzu",
+    "suyu",
     "ryujinx",
+    "citron",
+    "eden",
+    "shadps4",
+    "mame",
+    "hbmame",
+    "fbneo",
+    "finalburn neo",
     "teknoparrot",
+    "openbor",
 }
 
 _NON_GAME_SUBSTRINGS = (
@@ -341,17 +382,23 @@ _NON_GAME_REGEXES = (
     # Old PCSX2 / emulator live FPS status-bar window titles (no game name present)
     re.compile(r"^slot\s*[:_]\s*\d+\s*[_|]\s*speed\s*[:_]", re.IGNORECASE),
     re.compile(r"speed\s*[:_]\s*\d+%.*(?:opengl|vulkan|d3d|dx11|dx12|interlaced|limiter\s*[:_])", re.IGNORECASE),
-    # Bare emulator window titles with only a version tag (e.g. "xemu _ v0.8.118", "Dolphin 5.0", "PCSX2 v1.7.2834")
+    # Bare emulator software titles with optional build/version suffix (e.g. "xemu _ v0.8.118", "Dolphin 5.0", "PCSX2 v1.7")
     re.compile(
-        r"^(?:全能模拟器|天马\s*g|pegasus|retroarch|pcsx2|duckstation|dolphin|rpcs3|cemu|citra|flycast|xenia(?:\s+canary)?|xemu|project64|ares|medsat|bizhawk|emuhawk|sameboy|bgb|desmume|ppsspp|yuzu|suyu|ryujinx|mgba|melonds)"
-        r"(?:\s*(?:[_|\-]|early\s+access)?\s*v?[\d.]+[\w.\-]*)*$",
+        r"^(?:全能模拟器|天马\s*g|pegasus(?:\s+frontend)?|retroarch|pcsx2|duckstation|epsxe|dolphin(?:\s+emulator)?|rpcs3|cemu|citra|lime3ds|azahar|flycast|redream|xenia(?:\s+canary)?|xemu|project64|ares|simple64|medsat|bizhawk|emuhawk|sameboy|bgb|mgba|desmume|melonds|ppsspp|vita3k|yuzu|suyu|ryujinx|citron|eden|shadps4|snes9x|bsnes|fceux|mesen|mame|hbmame|fbneo|teknoparrot|openbor|bluestacks|ldplayer|noxplayer|memu)"
+        r"(?:\s*(?:[_|\-]|early\s+access|canary|nightly|qt|x64|win64)?\s*v?[\d.]+[\w.\-]*)*$",
         re.IGNORECASE,
     ),
+    # Console / handheld / arcade / Android emulator software names in Chinese (never blocks real "山羊模拟器/割草模拟器" games!)
+    re.compile(
+        r"^(?:全能|天马|小鸡|雷电|蓝叠|夜神|逍遥|mumu|网易\s*mumu|安卓|手游|街机|掌机|主机|复古|fc|nes|sfc|snes|md|gb|gbc|gba|nds|3ds|n64|ngc|wii\s*u?|ps[1-5]|psx|psp|psv|dc|ss|土星|世嘉|任天堂|switch|ns|xbox(?:\s*360)?)\s*模拟器(?:\s*[\d.v]+)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\(?仅限模拟器运行\)?$"),
 )
 
 _EMULATOR_PREFIX_RE = re.compile(
-    r"^(?:yuzu|suyu|ryujinx|citron|eden|dolphin|pcsx2|rpcs3|cemu|retroarch|mgba|sameboy|melonds|duckstation|ppsspp|xenia)"
-    r"(?:\s+early\s+access)?(?:\s+v?\d[\w.\-]*)?\s*(?:_|\||-|–|—)\s*",
+    r"^(?:yuzu|suyu|ryujinx|citron|eden|citra|lime3ds|azahar|dolphin|pcsx2|rpcs3|cemu|retroarch|mgba|sameboy|melonds|duckstation|ppsspp|xenia|flycast|ares|project64)"
+    r"(?:\s+(?:early\s+access|canary|nightly))?(?:\s+v?\d[\w.\-]*)?\s*(?:_|\||-|–|—)\s*",
     re.IGNORECASE,
 )
 _EMULATOR_SUFFIX_RE = re.compile(

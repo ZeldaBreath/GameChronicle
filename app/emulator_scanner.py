@@ -25,6 +25,7 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -36,6 +37,7 @@ from app.config import COVERS_DIR, DATA_DIR, EMULATOR_SUBPLATFORMS, is_non_game_
 
 CREATE_NO_WINDOW = 0x08000000
 PEGASUS_CATALOG_FILE = DATA_DIR / "pegasus_catalog.json"
+_EMU_SCAN_LOCK = threading.Lock()
 
 # Default auto-detected root candidates (only included if they actually exist on this PC)
 _DEFAULT_ROOT_CANDIDATES = (
@@ -214,12 +216,20 @@ def parse_rom_identity(
     # Remove disc markers first
     cleaned = _DISC_RE.sub(" ", cleaned)
 
-    # Bilingual case like "Tenchu San [Japan][SLPS-25234]天诛 叁" -> extract Chinese tail if present!
+    # Bilingual case like "Tenchu San [Japan][SLPS-25234]天诛 叁" -> extract Chinese tail ONLY if head has no CJK
+    # and tail is not itself a parenthetical tag like "(仅限模拟器运行)"!
     after_brackets = ""
     if "]" in cleaned:
-        tail = cleaned.rsplit("]", 1)[-1].strip(" -_.")
-        if tail and re.search(r"[\u4e00-\u9fff]", tail) and not re.match(r"^(?:版|汉化|中文|简|繁)", tail):
-            after_brackets = tail
+        en_head_raw = _BRACKET_TAG_RE.sub(" ", cleaned.split("[", 1)[0]).strip(" -_.")
+        tail_raw = cleaned.rsplit("]", 1)[-1].strip(" -_.")
+        tail_clean = _BRACKET_TAG_RE.sub(" ", tail_raw).strip(" -_.")
+        if (
+            tail_clean
+            and not re.search(r"[\u4e00-\u9fff]", en_head_raw)
+            and re.search(r"[\u4e00-\u9fff]", tail_clean)
+            and not re.match(r"^(?:版|汉化|中文|简|繁|仅限)", tail_clean)
+        ):
+            after_brackets = tail_clean
 
     # Remove all bracketed tags
     no_brackets = _BRACKET_TAG_RE.sub(" ", cleaned)
@@ -1312,7 +1322,7 @@ def _import_item_into_library(
     created_game = False
 
     if target is None:
-        # Create new master game under platform='模拟器' with sub_platform
+        # Use atomic find_or_create_game so concurrent scans/imports can NEVER create duplicate game rows
         status = "playing" if (item.get("playtime_seconds") or item.get("save_path") or item.get("play_count")) else "wishlist"
         g_data = {
             "name": item["title"],
@@ -1324,8 +1334,7 @@ def _import_item_into_library(
             "auto_capture": True,
             "notes": item.get("description") or f"由模拟器目录扫描导入（{item.get('source_label') or item.get('emulator_name') or '模拟器'}）",
         }
-        target = db.create_game(g_data)
-        created_game = True
+        target, created_game = db.find_or_create_game(g_data)
         if ck:
             existing_by_canon[ck] = target
         if alt_ck and alt_ck not in existing_by_canon:
@@ -1436,7 +1445,15 @@ def scan_emulator_libraries(
     roots: list[str] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run tiered scan across configured Pegasus G & standalone emulator directories."""
+    """Run tiered scan across configured Pegasus G & standalone emulator directories (serialized by lock)."""
+    with _EMU_SCAN_LOCK:
+        return _scan_emulator_libraries_locked(roots=roots, progress_cb=progress_cb)
+
+
+def _scan_emulator_libraries_locked(
+    roots: list[str] | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
     def _rep(pct: int, msg: str) -> None:
         if progress_cb:
             try:
