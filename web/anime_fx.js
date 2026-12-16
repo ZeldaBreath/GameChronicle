@@ -760,23 +760,30 @@
       { label: "成就猎人", val: Math.round(Math.min(100, 18 + Math.sqrt((achU + perfect * 80) / 2500) * 82)) },
     ];
 
-    // Unlockable Titles
+    // Unlockable Titles (each strictly derived from live library stats, with unlock condition tooltip)
     const titles = [];
-    if (platSet.size >= 6) titles.push("🌌 全世代全平台制霸者");
-    if (totalHrs >= 3000) titles.push("👑 三千小时次元旅人");
-    else if (totalHrs >= 1000) titles.push("⚔ 千时异界冒险家");
-    if (retroCnt >= 100) titles.push("👾 复古主机考古学家");
-    if (achU >= 1000) titles.push("🏆 千座奖杯成就猎人");
-    if (vis.length >= 1000) titles.push("📚 千游大收藏家");
-    const hasZelda = vis.some((g) => /zelda|ゼルダ|塞尔达/i.test(g.name || "") && Number(g.total_seconds || 0) >= 36000);
-    if (hasZelda) titles.push("🗡 海拉鲁常驻居民");
-    const hasMh = vis.some((g) => /monster hunter|怪物猎人/i.test(g.name || "") && Number(g.total_seconds || 0) >= 36000);
-    if (hasMh) titles.push("🐉 苍蓝星老猎人");
-    if (reviews >= 1) titles.push("✍ 深度游戏鉴赏家");
-    if (!titles.length) titles.push("🌱 初出茅庐的游戏旅人");
+    if (platSet.size >= 6) titles.push({ label: "🌌 全世代全平台制霸者", tip: `解锁条件：制霸 ≥ 6 个平台（当前 ${platSet.size} 个）` });
+    if (totalHrs >= 3000) titles.push({ label: "👑 三千小时次元旅人", tip: `解锁条件：全平台累计 ≥ 3000 小时（当前 ${totalHrs.toFixed(1)}h）` });
+    else if (totalHrs >= 1000) titles.push({ label: "⚔ 千时异界冒险家", tip: `解锁条件：全平台累计 ≥ 1000 小时（当前 ${totalHrs.toFixed(1)}h）` });
+    if (retroCnt >= 100) titles.push({ label: "👾 复古主机考古学家", tip: `解锁条件：收录 ≥ 100 款复古模拟器/掌机游戏（当前 ${retroCnt} 款）` });
+    if (achU >= 1000) titles.push({ label: "🏆 千座奖杯成就猎人", tip: `解锁条件：解锁 ≥ 1000 项成就/奖杯（当前 ${achU.toLocaleString()} 项）` });
+    if (vis.length >= 1000) titles.push({ label: "📚 千游大收藏家", tip: `解锁条件：游戏库收录 ≥ 1000 款（当前 ${vis.length.toLocaleString()} 款）` });
+    const zeldaH = vis.filter((g) => /zelda|ゼルダ|塞尔达/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
+    if (zeldaH >= 10) titles.push({ label: "🗡 海拉鲁常驻居民", tip: `解锁条件：《塞尔达传说》系列累计 ≥ 10 小时（当前 ${zeldaH.toFixed(1)}h）` });
+    const mhH = vis.filter((g) => /monster hunter|怪物猎人/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
+    if (mhH >= 10) titles.push({ label: "🐉 苍蓝星老猎人", tip: `解锁条件：《怪物猎人》系列累计 ≥ 10 小时（当前 ${mhH.toFixed(1)}h）` });
+    const soulsH = vis.filter((g) => /elden ring|dark souls|sekiro|bloodborne|demon'?s souls|黑魂|黑暗之魂|只狼|艾尔登/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
+    if (soulsH >= 30) titles.push({ label: "🔥 传火褪色者", tip: `解锁条件：魂系/法环作品累计 ≥ 30 小时（当前 ${soulsH.toFixed(1)}h）` });
+    const mikuH = vis.filter((g) => /初音|project diva|miku/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
+    if (mikuH >= 20) titles.push({ label: "🎤 歌姬殿堂音游人", tip: `解锁条件：《初音未来》系列累计 ≥ 20 小时（当前 ${mikuH.toFixed(1)}h）` });
+    const witcherH = vis.filter((g) => /witcher|巫师/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
+    if (witcherH >= 30) titles.push({ label: "🐺 凯尔莫罕猎魔人", tip: `解锁条件：《巫师》系列累计 ≥ 30 小时（当前 ${witcherH.toFixed(1)}h）` });
+    if (reviews >= 1) titles.push({ label: "✍ 深度游戏鉴赏家", tip: `解锁条件：撰写 ≥ 1 篇深度评测文（当前 ${reviews} 篇）` });
+    if (!titles.length) titles.push({ label: "🌱 初出茅庐的游戏旅人", tip: "初始新手称号" });
 
     const savedTitle = _s().guild_title || "";
-    const activeTitle = titles.includes(savedTitle) ? savedTitle : titles[0];
+    const titleLabels = titles.map((t) => t.label);
+    const activeTitle = titleLabels.includes(savedTitle) ? savedTitle : titleLabels[0];
     const nickname = _s().user_nickname || "玩家";
 
     return {
@@ -800,7 +807,7 @@
   }
 
   function _renderRadarSvg(axes) {
-    const cx = 120, cy = 112, R = 74;
+    const cx = 165, cy = 114, R = 68;
     const n = axes.length;
     const pt = (idx, frac) => {
       const ang = -Math.PI / 2 + (Math.PI * 2 * idx) / n;
@@ -820,12 +827,14 @@
       return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.6" fill="var(--accent)"/>`;
     }).join("");
     const labels = axes.map((a, i) => {
-      const [x, y] = pt(i, 1.24);
+      const isTopOrBot = i === 0 || i === 3;
+      const [x, y] = pt(i, isTopOrBot ? 1.24 : 1.18);
       const anchor = Math.abs(x - cx) < 10 ? "middle" : (x < cx ? "end" : "start");
-      return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" fill="var(--text)" font-size="11" font-weight="700">${_esc(a.label)} ${a.val}</text>`;
+      const dy = i === 0 ? -2 : (i === 3 ? 10 : 4);
+      return `<text x="${x.toFixed(1)}" y="${(y + dy).toFixed(1)}" text-anchor="${anchor}" fill="var(--text)" font-size="11.5" font-weight="700">${_esc(a.label)} ${a.val}</text>`;
     }).join("");
     return `
-      <svg class="guild-radar-svg" viewBox="0 0 240 224">
+      <svg class="guild-radar-svg" viewBox="0 0 330 228">
         ${rings}
         ${spokes}
         <polygon points="${dataPts}" fill="var(--accent)" fill-opacity="0.24" stroke="var(--accent)" stroke-width="2.2"/>
@@ -878,7 +887,7 @@
             <div>
               <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:7px">🏅 已解锁称号徽章（点击切换佩戴）</div>
               <div class="guild-titles-wrap">
-                ${p.titles.map((t) => `<button type="button" class="guild-title-chip${t === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t)}')">${_esc(t)}</button>`).join("")}
+                ${p.titles.map((t) => `<button type="button" class="guild-title-chip${t.label === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t.label)}')" title="${_esc(t.tip)}">${_esc(t.label)}</button>`).join("")}
               </div>
             </div>
           </div>
