@@ -1148,6 +1148,7 @@ def run_platform_sync(
     min_import_hours: float = 1.0,
     enrich_steam_meta: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Run multi-platform playtime, achievement & metadata calibration cleanly without polluting heatmaps."""
     def _rep(pct: int, msg: str) -> None:
@@ -1199,6 +1200,8 @@ def run_platform_sync(
     n_src = max(1, len(sources))
 
     for idx, src_key in enumerate(sources):
+        if cancel_check and cancel_check():
+            raise RuntimeError("平台同步已撤销")
         base_pct = int(5 + idx * 65 / n_src)
         _rep(base_pct, f"正在读取同步源：{src_key}...")
         try:

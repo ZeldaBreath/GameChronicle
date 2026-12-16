@@ -11,6 +11,7 @@ from typing import Any
 
 from app import db
 from app.ai_service import _fallback_quote
+from app.config import is_demo_or_trial_game
 
 
 def resolve_period_bounds(
@@ -311,7 +312,12 @@ def compute_recap(
             """,
             [start_ts, end_ts, *src_params],
         ).fetchall()
-        sessions = [dict(r) for r in sess_rows]
+        hide_demos = bool(settings.get("hide_demo_games", True))
+        sessions = [
+            dict(r)
+            for r in sess_rows
+            if not (hide_demos and is_demo_or_trial_game(str(game_map.get(r["game_id"], {}).get("name") or "")))
+        ]
 
         # First ever played timestamp per game (to detect "首次玩")
         first_rows = conn.execute(
@@ -385,12 +391,15 @@ def compute_recap(
         per_game_sec[gid] += int(s["duration_seconds"] or 0)
         per_game_sess[gid] += 1
 
-    # For All-Time Recap ('all'), reflect dual-track official playtime calibration on played games without fabricating daily sessions
+    # For All-Time Recap ('all'), reflect multi-platform / official playtime calibration without fabricating daily sessions
     if pt == "all":
         for gid in list(per_game_sec.keys()):
             g = game_map.get(gid)
-            if g and g.get("use_platform_playtime") and int(g.get("platform_playtime_seconds") or 0) > per_game_sec[gid]:
-                per_game_sec[gid] = int(g["platform_playtime_seconds"])
+            if not g:
+                continue
+            eff_tot = int(g.get("total_seconds") or 0)
+            if eff_tot > per_game_sec[gid]:
+                per_game_sec[gid] = eff_tot
 
     total_seconds = sum(per_game_sec.values())
     total_hours = round(total_seconds / 3600.0, 1)

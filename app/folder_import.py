@@ -873,7 +873,7 @@ def _scan_screenshot_source_locked(
                     xbox_store_canon_keys.add(ck_x)
         try:
             from app import library_scanner
-            for xit in (library_scanner._scan_xbox_games() or []):
+            for xit in (library_scanner._scan_xbox_xgp() or []):
                 ck_x = _canon_game_key(str(xit.get("name") or ""))
                 if ck_x:
                     xbox_store_canon_keys.add(ck_x)

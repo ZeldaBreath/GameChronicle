@@ -311,7 +311,8 @@ function esc(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function toast(msg, isErr = false) {
@@ -5109,11 +5110,23 @@ function bindEvents() {
   function renderPlatformCatalogModal() {
     const data = state.platformCatalog;
     if (!data) return;
-    const plats = data.platforms || [];
+    const hideDemos = shouldHideDemoGames();
+    const visibleBase = (data.items || []).filter((it) => !hideDemos || !(it.is_demo || isDemoOrTrialGame(it.name)));
+    const visPlatCounts = {};
+    for (const it of visibleBase) {
+      visPlatCounts[it.platform] = (visPlatCounts[it.platform] || 0) + 1;
+    }
+    const visTotal = visibleBase.length;
+    const visNotLocal = visibleBase.filter((it) => !it.installed_locally).length;
+    const visNotInLib = visibleBase.filter((it) => !it.in_library).length;
+    const plats = (data.platforms || []).map((p) => ({
+      platform: p.platform,
+      count: visPlatCounts[p.platform] || 0,
+    })).filter((p) => p.count > 0);
     const platBar = $("#pcPlatBar");
     if (platBar) {
       platBar.innerHTML = [
-        `<button type="button" class="emu-sub-pill ${!state.pcFilterPlatform ? "active" : ""}" onclick="selectPcPlatform('')">全部平台 <span class="sub-cnt">${data.total || 0}</span></button>`,
+        `<button type="button" class="emu-sub-pill ${!state.pcFilterPlatform ? "active" : ""}" onclick="selectPcPlatform('')">全部平台 <span class="sub-cnt">${visTotal}</span></button>`,
         ...plats.map((p) => `<button type="button" class="emu-sub-pill ${state.pcFilterPlatform === p.platform ? "active" : ""}" onclick="selectPcPlatform('${esc(p.platform)}')">${esc(p.platform)} <span class="sub-cnt">${p.count}</span></button>`),
       ].join("");
     }
@@ -5127,7 +5140,7 @@ function bindEvents() {
 
     if ($("#pcSummary")) {
       const tsHint = data.fetched_at ? ` · 更新于 ${(data.fetched_at || "").slice(5, 16)}` : "";
-      $("#pcSummary").textContent = `当前筛选 ${filtered.length} 款（总计 ${data.total} 款 · 非本机 ${data.not_local_count} 款 · 未入库 ${data.not_in_library_count} 款${tsHint}）`;
+      $("#pcSummary").textContent = `当前筛选 ${filtered.length} 款（总计 ${visTotal} 款 · 非本机 ${visNotLocal} 款 · 未入库 ${visNotInLib} 款${tsHint}）`;
     }
     if ($("#pcPageLbl")) $("#pcPageLbl").textContent = `第 ${state.pcPage} / ${totalPages} 页`;
     if ($("#pcPrev")) $("#pcPrev").disabled = state.pcPage <= 1;
@@ -6319,6 +6332,8 @@ function bindEvents() {
         body: JSON.stringify(collectSettingsPatch()),
       });
       if ($("#sbAutoSumToggle")) $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
+      if (state.games && state.games.length) renderGamesGrid();
+      if (state.dashSessions && state.dashSessions.length) renderDashboardSessions();
       toast("全部设置已保存生效！");
       pollStatus();
     } catch (e) { toast(e.message, true); }

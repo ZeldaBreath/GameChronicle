@@ -12,12 +12,15 @@ Zero API key required.
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import re
 import secrets
+import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
@@ -26,7 +29,7 @@ import httpx
 from PIL import Image
 
 from app import db
-from app.config import COVERS_DIR, DATA_DIR
+from app.config import COVERS_DIR, DATA_DIR, is_demo_or_trial_game
 
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
 _PEGASUS_CATALOG_FILE = DATA_DIR / "pegasus_catalog.json"
@@ -135,6 +138,8 @@ _ALL_BGM_PLATFORM_TAGS_LOWER: set[str] = {
     "pce", "ws", "wsc", "ngp", "3do", "atari",
 }
 
+_CACHE_LOCK = threading.RLock()
+_LIBRETRO_REPO_LOCKS: dict[str, threading.Lock] = {}
 _PEGASUS_INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _LIBRETRO_MEM_CACHE: dict[str, list[tuple[str, str, str, str, str]]] = {}  # repo -> [(fn, norm_full, norm_head, norm_tail, tags)]
 _ROMAN_NUM_MAP = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
@@ -347,11 +352,13 @@ def _load_pegasus_index() -> list[dict[str, Any]]:
         return []
     try:
         mt = _PEGASUS_CATALOG_FILE.stat().st_mtime
-        if _PEGASUS_INDEX_CACHE is not None and _PEGASUS_INDEX_CACHE[0] == mt:
-            return _PEGASUS_INDEX_CACHE[1]
+        with _CACHE_LOCK:
+            if _PEGASUS_INDEX_CACHE is not None and _PEGASUS_INDEX_CACHE[0] == mt:
+                return _PEGASUS_INDEX_CACHE[1]
         data = json.loads(_PEGASUS_CATALOG_FILE.read_text(encoding="utf-8"))
         items = [it for it in (data.get("items") or []) if it.get("cover_local_path")]
-        _PEGASUS_INDEX_CACHE = (mt, items)
+        with _CACHE_LOCK:
+            _PEGASUS_INDEX_CACHE = (mt, items)
         return items
     except Exception:
         return []
@@ -486,64 +493,74 @@ def _get_libretro_boxart_index(client: httpx.Client, repo: str) -> list[tuple[st
     Uses the 2-step GitHub tree SHA lookup (`master` -> `Named_Boxarts`) so it is tiny and never truncated.
     Returns list of `(filename, norm_full, norm_head, norm_tail, region_tags_lower)`.
     """
-    if repo in _LIBRETRO_MEM_CACHE:
-        return _LIBRETRO_MEM_CACHE[repo]
+    with _CACHE_LOCK:
+        if repo in _LIBRETRO_MEM_CACHE:
+            return _LIBRETRO_MEM_CACHE[repo]
+        repo_lock = _LIBRETRO_REPO_LOCKS.setdefault(repo, threading.Lock())
 
-    _LIBRETRO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = _LIBRETRO_CACHE_DIR / f"{repo}.json"
-    filenames: list[str] = []
+    with repo_lock:
+        with _CACHE_LOCK:
+            if repo in _LIBRETRO_MEM_CACHE:
+                return _LIBRETRO_MEM_CACHE[repo]
 
-    if cache_file.exists():
-        try:
-            age = time.time() - cache_file.stat().st_mtime
-            if age < _LIBRETRO_CACHE_TTL_SEC:
-                data = json.loads(cache_file.read_text(encoding="utf-8"))
-                if isinstance(data, list) and data:
-                    filenames = [str(x) for x in data]
-        except Exception:
-            filenames = []
+        _LIBRETRO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_file = _LIBRETRO_CACHE_DIR / f"{repo}.json"
+        filenames: list[str] = []
 
-    if not filenames:
-        try:
-            r1 = client.get(f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master", timeout=7.0)
-            if r1.status_code == 200:
-                sha = next(
-                    (x.get("sha") for x in (r1.json().get("tree") or []) if x.get("path") == "Named_Boxarts"),
-                    "",
-                )
-                if sha:
-                    r2 = client.get(
-                        f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/{sha}",
-                        timeout=12.0,
+        if cache_file.exists():
+            try:
+                age = time.time() - cache_file.stat().st_mtime
+                if age < _LIBRETRO_CACHE_TTL_SEC:
+                    data = json.loads(cache_file.read_text(encoding="utf-8"))
+                    if isinstance(data, list) and data:
+                        filenames = [str(x) for x in data]
+            except Exception:
+                filenames = []
+
+        if not filenames:
+            try:
+                r1 = client.get(f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master", timeout=7.0)
+                if r1.status_code == 200:
+                    sha = next(
+                        (x.get("sha") for x in (r1.json().get("tree") or []) if x.get("path") == "Named_Boxarts"),
+                        "",
                     )
-                    if r2.status_code == 200:
-                        filenames = [
-                            str(x["path"])
-                            for x in (r2.json().get("tree") or [])
-                            if isinstance(x.get("path"), str) and x["path"].endswith(".png")
-                        ]
-                        if filenames:
-                            cache_file.write_text(json.dumps(filenames, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            filenames = []
+                    if sha:
+                        r2 = client.get(
+                            f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/{sha}",
+                            timeout=12.0,
+                        )
+                        if r2.status_code == 200:
+                            filenames = [
+                                str(x["path"])
+                                for x in (r2.json().get("tree") or [])
+                                if isinstance(x.get("path"), str) and x["path"].endswith(".png")
+                            ]
+                            if filenames:
+                                tmp_f = cache_file.with_suffix(".json.tmp")
+                                tmp_f.write_text(json.dumps(filenames, ensure_ascii=False), encoding="utf-8")
+                                tmp_f.replace(cache_file)
+            except Exception:
+                filenames = []
 
-    indexed: list[tuple[str, str, str, str, str]] = []
-    for fn in filenames:
-        stem = fn[:-4] if fn.endswith(".png") else fn
-        m_par = re.search(r"\s*\(", stem)
-        base = stem[: m_par.start()].strip() if m_par else stem
-        tags = stem[m_par.start() :].lower() if m_par else ""
+        indexed: list[tuple[str, str, str, str, str]] = []
+        for fn in filenames:
+            stem = fn[:-4] if fn.endswith(".png") else fn
+            m_par = re.search(r"\s*\(", stem)
+            base = stem[: m_par.start()].strip() if m_par else stem
+            tags = stem[m_par.start() :].lower() if m_par else ""
 
-        def _fix_the(t: str) -> str:
-            return ("The " + t[:-5].strip()) if t.lower().endswith(", the") else t
+            def _fix_the(t: str) -> str:
+                return ("The " + t[:-5].strip()) if t.lower().endswith(", the") else t
 
-        full_clean = _fix_the(base)
-        head_clean = _fix_the(base.split(" - ", 1)[0].strip()) if " - " in base else ""
-        tail_clean = _fix_the(base.split(" - ", 1)[1].strip()) if " - " in base else ""
-        indexed.append((fn, _norm(full_clean), _norm(head_clean), _norm(tail_clean), tags))
-    if indexed:
-        _LIBRETRO_MEM_CACHE[repo] = indexed
-    return indexed
+            full_clean = _fix_the(base)
+            head_clean = _fix_the(base.split(" - ", 1)[0].strip()) if " - " in base else ""
+            tail_clean = _fix_the(base.split(" - ", 1)[1].strip()) if " - " in base else ""
+            indexed.append((fn, _norm(full_clean), _norm(head_clean), _norm(tail_clean), tags))
+        if indexed:
+            with _CACHE_LOCK:
+                _LIBRETRO_MEM_CACHE[repo] = indexed
+        return indexed
 
 
 def _libretro_region_bonus(tags_lower: str) -> float:
@@ -1341,6 +1358,7 @@ def search_online_covers(
     editions: list[dict[str, Any]] | None = None,
     limit: int = 8,
     batch_mode: bool = False,
+    client: httpx.Client | None = None,
 ) -> list[dict[str, Any]]:
     """Search authentic game covers using strictly platform-locked source routing for ALL platforms."""
     cleaned = _clean_search_name(query)
@@ -1379,7 +1397,8 @@ def search_online_covers(
     elif isinstance(cached_raw, str) and cached_raw.strip():
         cached_aliases.append(cached_raw.strip())
 
-    with _build_client(timeout=8.5) as client:
+    ctx = contextlib.nullcontext(client) if client is not None else _build_client(timeout=8.5)
+    with ctx as client:
         if is_retro:
             # 2. Official Libretro Thumbnails (cached exact-console boxart index!)
             extra_en = [x for x in cached_aliases if re.search(r"[A-Za-z]{3,}", x)]
@@ -1633,6 +1652,7 @@ def download_and_save_cover(
     image_url: str,
     as_manual: bool = False,
     steam_appid: str = "",
+    client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Download an online cover URL (or copy a local Pegasus catalog cover) into data/covers/ as WebP."""
     g = db.get_game(game_id)
@@ -1653,7 +1673,8 @@ def download_and_save_cover(
     raw = b""
     last_err: Exception | None = None
     cur_url = url
-    with _build_client(timeout=16.0) as client:
+    ctx_dl = contextlib.nullcontext(client) if client is not None else _build_client(timeout=16.0)
+    with ctx_dl as client:
         for attempt in range(3):
             try:
                 resp = client.get(cur_url)
@@ -1729,8 +1750,12 @@ def set_cover_from_screenshot(game_id: int, shot_id: int) -> dict[str, Any]:
 def batch_fetch_missing_covers(
     overwrite_online: bool = False,
     progress_cb: Callable[[int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    max_workers: int = 8,
 ) -> dict[str, Any]:
-    """Batch-fetch authentic covers (local Pegasus -> Libretro CDN -> Bangumi v0 for retro; Steam/Bangumi/GOG for PC)."""
+    """8-way concurrent authentic cover fetcher with persistent per-thread HTTP clients & instant cancellation."""
+    settings = db.get_all_settings()
+    hide_demos = bool(settings.get("hide_demo_games", True))
     games = db.list_games()
     targets: list[dict[str, Any]] = []
     for g in games:
@@ -1743,7 +1768,18 @@ def batch_fetch_missing_covers(
         nm = (g.get("name") or "").strip()
         if not nm or nm.startswith("Steam App ") or nm in ("历史截图集", "录像游玩记录") or _is_ambiguous_title(nm):
             continue
+        if hide_demos and is_demo_or_trial_game(nm):
+            continue
         targets.append(g)
+
+    # Prioritize played & recently active games first so top of library lights up with covers immediately
+    targets.sort(
+        key=lambda g: (
+            -(int(g.get("total_seconds") or 0) + int(g.get("session_count") or 0) * 600),
+            -(int(g.get("screenshot_count") or 0)),
+            str(g.get("last_played_at") or ""),
+        )
+    )
 
     total = len(targets)
     if total == 0:
@@ -1757,14 +1793,38 @@ def batch_fetch_missing_covers(
             "summary_text": "所有游戏均已有封面，无需补全",
         }
 
+    # Pre-warm shared local caches once before fanning out threads
+    _load_pegasus_index()
+    _load_retro_alias_cache()
+
+    workers = max(1, min(int(max_workers or 8), total, 10))
+    tl_state = threading.local()
+    clients_lock = threading.Lock()
+    all_clients: list[httpx.Client] = []
+
+    def _thread_client() -> httpx.Client:
+        cli = getattr(tl_state, "client", None)
+        if cli is None:
+            cli = _build_client(timeout=10.0)
+            tl_state.client = cli
+            with clients_lock:
+                all_clients.append(cli)
+        return cli
+
     fetched = 0
     failed = 0
     local_hits = 0
+    done_cnt = 0
     unmatched_for_ai: list[dict[str, Any]] = []
-    for idx, g in enumerate(targets, 1):
-        pct = int((idx - 1) * 85 / max(1, total))
-        if progress_cb:
-            progress_cb(pct, f"[{idx}/{total}] 正在匹配封面：《{g['name'][:24]}》")
+    stat_lock = threading.Lock()
+
+    if progress_cb:
+        progress_cb(1, f"启动 {workers} 路并发补全 {total} 款游戏封面...")
+
+    def _work_pass1(g: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        if cancel_check and cancel_check():
+            return "cancelled", g, False
+        cli = _thread_client()
         try:
             cands = search_online_covers(
                 query=g["name"],
@@ -1774,60 +1834,88 @@ def batch_fetch_missing_covers(
                 editions=g.get("editions") or [],
                 limit=4,
                 batch_mode=True,
+                client=cli,
             )
             min_score = 0.58 if (g.get("platform") in ("模拟器", "Switch / NS2", "PlayStation") or g.get("sub_platform")) else 0.54
             valid_cands = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
             if not valid_cands:
                 if not _is_ambiguous_title(g["name"]):
-                    unmatched_for_ai.append(g)
-                else:
-                    failed += 1
-                continue
-            if progress_cb:
-                progress_cb(pct, f"[{idx}/{total}] 正在保存封面：《{g['name'][:24]}》")
-            saved_ok = False
+                    return "unmatched", g, False
+                return "failed", g, False
+
+            if cancel_check and cancel_check():
+                return "cancelled", g, False
+
             for cand in valid_cands[:3]:
                 try:
                     if cand.get("local_path"):
                         _save_cover_from_local_file(g["id"], Path(cand["local_path"]), as_manual=False)
-                        local_hits += 1
-                    else:
-                        download_and_save_cover(
-                            game_id=g["id"],
-                            image_url=cand["url"],
-                            as_manual=False,
-                            steam_appid=cand.get("steam_appid") or "",
-                        )
-                    saved_ok = True
-                    break
+                        return "fetched", g, True
+                    download_and_save_cover(
+                        game_id=g["id"],
+                        image_url=cand["url"],
+                        as_manual=False,
+                        steam_appid=cand.get("steam_appid") or "",
+                        client=cli,
+                    )
+                    return "fetched", g, False
                 except Exception:
                     continue
-            if saved_ok:
-                fetched += 1
-            else:
-                failed += 1
+            return "failed", g, False
         except Exception:
-            failed += 1
+            return "failed", g, False
 
-    # Pass 2: Batched AI + Search alias resolution (with PS1/PS2 ISO disc serial peek!) for ALL remaining
-    # unmatched games across PS1/PS2/SS/DC/3DS/GBC/Switch/PlayStation/Xbox, strictly verified per platform!
-    if unmatched_for_ai:
-        if progress_cb:
-            progress_cb(87, f"正在读取光盘编号并解析 {len(unmatched_for_ai)} 款剩余游戏的官方原名...")
-        ai_req_items = []
-        for g in unmatched_for_ai:
-            ser = _extract_disc_serial(g.get("editions") or [])
-            ai_req_items.append(
-                {
-                    "platform": str(g.get("platform") or ""),
-                    "sub_platform": str(g.get("sub_platform") or ""),
-                    "name": g["name"],
-                    "serial": ser,
-                }
-            )
-        ai_aliases = _resolve_retro_english_aliases_ai(ai_req_items)
-        with _build_client(timeout=10.0) as client:
-            for j, g in enumerate(unmatched_for_ai, 1):
+    try:
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gc-cover")
+        futs = [pool.submit(_work_pass1, g) for g in targets]
+        try:
+            for fut in as_completed(futs):
+                if cancel_check and cancel_check():
+                    for f in futs:
+                        f.cancel()
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise RuntimeError("封面补全已撤销")
+                outcome, g, was_local = fut.result()
+                with stat_lock:
+                    done_cnt += 1
+                    if outcome == "fetched":
+                        fetched += 1
+                        if was_local:
+                            local_hits += 1
+                    elif outcome == "unmatched":
+                        unmatched_for_ai.append(g)
+                    elif outcome == "failed":
+                        failed += 1
+                    cur_done = done_cnt
+                    cur_fetched = fetched
+                pct = max(1, int(cur_done * 85 / max(1, total)))
+                if progress_cb:
+                    progress_cb(
+                        pct,
+                        f"[{cur_done}/{total} · 成功 {cur_fetched}] {workers}路并发：《{g['name'][:22]}》",
+                    )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        # Pass 2: Batched AI + Search alias resolution (with PS1/PS2 ISO disc serial peek!), also concurrent!
+        if unmatched_for_ai and not (cancel_check and cancel_check()):
+            if progress_cb:
+                progress_cb(87, f"正在解析 {len(unmatched_for_ai)} 款剩余游戏的官方原名并并发补全...")
+            ai_req_items = []
+            for g in unmatched_for_ai:
+                ser = _extract_disc_serial(g.get("editions") or [])
+                ai_req_items.append(
+                    {
+                        "platform": str(g.get("platform") or ""),
+                        "sub_platform": str(g.get("sub_platform") or ""),
+                        "name": g["name"],
+                        "serial": ser,
+                    }
+                )
+            ai_aliases = _resolve_retro_english_aliases_ai(ai_req_items)
+
+            pass2_jobs: list[tuple[dict[str, Any], str, str]] = []
+            for g in unmatched_for_ai:
                 sub_p = str(g.get("sub_platform") or "")
                 plat = str(g.get("platform") or "")
                 pk = sub_p or plat
@@ -1836,26 +1924,29 @@ def batch_fetch_missing_covers(
                 cn_name = str(rec.get("cn") or "").strip()
                 if not en_name and not cn_name:
                     failed += 1
-                    continue
-                if progress_cb:
-                    pct2 = 88 + int(j * 11 / max(1, len(unmatched_for_ai)))
-                    lbl = en_name or cn_name
-                    progress_cb(pct2, f"[全平台原名补全 {j}/{len(unmatched_for_ai)}] 《{g['name'][:16]}》→ {lbl[:24]}")
+                else:
+                    pass2_jobs.append((g, en_name, cn_name))
+
+            def _work_pass2(job: tuple[dict[str, Any], str, str]) -> tuple[bool, dict[str, Any], str]:
+                g, en_name, cn_name = job
+                if cancel_check and cancel_check():
+                    return False, g, en_name or cn_name
+                cli = _thread_client()
+                sub_p = str(g.get("sub_platform") or "")
+                plat = str(g.get("platform") or "")
                 try:
                     best_cand = None
                     if sub_p or plat == "模拟器":
-                        # Retro: strictly platform-locked Libretro first, then platform-locked Bangumi
                         if en_name:
-                            lib_hits = _search_libretro(client, "", sub_platform=sub_p, extra_titles=[en_name], limit=2)
+                            lib_hits = _search_libretro(cli, "", sub_platform=sub_p, extra_titles=[en_name], limit=2)
                             best_cand = next((c for c in lib_hits if c.get("score", 0) >= 0.76), None)
                         if not best_cand:
                             for q_alt in [x for x in (cn_name, en_name) if x]:
-                                bgm_hits = _search_bangumi(client, q_alt, sub_platform=sub_p, batch_mode=True)
+                                bgm_hits = _search_bangumi(cli, q_alt, sub_platform=sub_p, batch_mode=True)
                                 best_cand = next((c for c in bgm_hits if c.get("score", 0) >= 0.62), None)
                                 if best_cand:
                                     break
                     else:
-                        # Modern PC / PlayStation / Switch / Xbox: Steam -> Bangumi -> GOG with resolved official title
                         for q_alt in [x for x in (en_name, cn_name) if x]:
                             cands2 = search_online_covers(
                                 query=q_alt,
@@ -1863,17 +1954,47 @@ def batch_fetch_missing_covers(
                                 sub_platform="",
                                 limit=3,
                                 batch_mode=True,
+                                client=cli,
                             )
                             best_cand = next((c for c in cands2 if c.get("score", 0) >= 0.56), None)
                             if best_cand:
                                 break
                     if best_cand:
-                        download_and_save_cover(game_id=g["id"], image_url=best_cand["url"], as_manual=False)
-                        fetched += 1
-                    else:
-                        failed += 1
+                        download_and_save_cover(game_id=g["id"], image_url=best_cand["url"], as_manual=False, client=cli)
+                        return True, g, en_name or cn_name
                 except Exception:
-                    failed += 1
+                    pass
+                return False, g, en_name or cn_name
+
+            if pass2_jobs:
+                pool2 = ThreadPoolExecutor(max_workers=min(workers, len(pass2_jobs)), thread_name_prefix="gc-cover-p2")
+                futs2 = [pool2.submit(_work_pass2, jb) for jb in pass2_jobs]
+                p2_done = 0
+                try:
+                    for fut2 in as_completed(futs2):
+                        if cancel_check and cancel_check():
+                            for f in futs2:
+                                f.cancel()
+                            pool2.shutdown(wait=False, cancel_futures=True)
+                            raise RuntimeError("封面补全已撤销")
+                        ok2, g2, lbl2 = fut2.result()
+                        p2_done += 1
+                        if ok2:
+                            fetched += 1
+                        else:
+                            failed += 1
+                        if progress_cb:
+                            pct2 = 88 + int(p2_done * 11 / max(1, len(pass2_jobs)))
+                            progress_cb(pct2, f"[原名补全 {p2_done}/{len(pass2_jobs)}] 《{g2['name'][:16]}》→ {lbl2[:22]}")
+                finally:
+                    pool2.shutdown(wait=False, cancel_futures=True)
+    finally:
+        with clients_lock:
+            for c in all_clients:
+                try:
+                    c.close()
+                except Exception:
+                    pass
 
     extra = f"（含 {local_hits} 款本地原版盒绘）" if local_hits else ""
     summary = f"封面补全完成：成功匹配 {fetched}/{total} 款{extra}，宁缺毋滥跳过 {failed} 款"

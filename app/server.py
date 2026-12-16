@@ -403,6 +403,7 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
                 min_import_hours=body.min_import_hours,
                 enrich_steam_meta=body.enrich_steam_meta,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_check=rep.is_cancelled,
             )
 
         task = task_manager.submit(
@@ -1022,6 +1023,7 @@ def api_batch_fetch_covers(overwrite_online: bool = False, async_mode: bool = Tr
             return cover_fetcher.batch_fetch_missing_covers(
                 overwrite_online=overwrite_online,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_check=rep.is_cancelled,
             )
 
         task = task_manager.submit(
