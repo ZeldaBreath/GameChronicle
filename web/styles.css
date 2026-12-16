@@ -2492,6 +2492,27 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
 .review-card.collapsed .review-body {
   display: none;
 }
+.review-card.selected {
+  border-color: rgba(var(--accent-rgb), 0.72);
+  background: rgba(var(--accent-rgb), 0.08);
+  box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.28);
+}
+.rev-card-chk {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+.rev-select-all-wrap {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(var(--accent-rgb), 0.05);
+  font-size: 12px;
+  user-select: none;
+}
 
 /* =====================================================================
    ANIME & CUSTOM THEME PRESETS

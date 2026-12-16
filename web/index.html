@@ -434,6 +434,13 @@
               <span class="muted">点击任意卡片标题即可展开阅读或收起全文，支持复制与导出 Markdown</span>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <label class="checkbox-label rev-select-all-wrap" title="全选或取消全选当前列表中的评测">
+                <input type="checkbox" id="chkSelectAllReviews" />
+                全选
+              </label>
+              <button type="button" class="btn btn-sm btn-danger" id="btnBatchDeleteReviews" style="display:none">
+                删除选中 (<span id="revSelectedCount">0</span>)
+              </button>
               <input type="text" id="reviewsSearch" class="input input-sm" placeholder="搜索游戏名或评测标题..." style="width:200px" />
               <button type="button" class="btn btn-sm btn-outline" id="btnExpandAllReviews">展开全部</button>
               <button type="button" class="btn btn-sm btn-ghost" id="btnCollapseAllReviews">折叠全部</button>

@@ -59,6 +59,7 @@ const state = {
   allReviewsCache: [],
   hubComposerCollapsed: false,
   reviewExpandedMap: {},
+  reviewSelectedIds: new Set(),
   themeDraft: {
     ui_theme: "emerald-dark",
     ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
@@ -2286,16 +2287,22 @@ function renderReviewCards(sel, reviews, opts = {}) {
   }
   const defaultCollapsed = Boolean(opts.defaultCollapsed);
   const collapseAfterFirst = Boolean(opts.collapseAfterFirst);
+  const selectable = Boolean(opts.selectable);
   box.innerHTML = reviews.map((r, idx) => {
     const hasExplicit = Object.prototype.hasOwnProperty.call(state.reviewExpandedMap, r.id);
     const isExpanded = hasExplicit
       ? Boolean(state.reviewExpandedMap[r.id])
       : (defaultCollapsed ? false : !(collapseAfterFirst && idx > 0));
+    const isSel = selectable && state.reviewSelectedIds.has(r.id);
     const excerpt = makeReviewExcerpt(r.content);
+    const chkHtml = selectable
+      ? `<input type="checkbox" class="rev-card-chk" ${isSel ? "checked" : ""} onclick="event.stopPropagation(); toggleReviewSelect(${r.id}, this.checked)" title="勾选此评测" />`
+      : "";
     return `
-    <div class="review-card ${isExpanded ? "" : "collapsed"}" data-rid="${r.id}">
+    <div class="review-card ${isExpanded ? "" : "collapsed"}${isSel ? " selected" : ""}" data-rid="${r.id}">
       <div class="review-card-head" onclick="toggleReviewCard(${r.id})">
         <div class="review-card-head-left">
+          ${chkHtml}
           <span class="review-chev">▾</span>
           <span class="badge badge-green">${esc(state.presets.review_styles[r.style] || r.style)}</span>
           ${r.game_name ? `<span class="muted">《${esc(r.game_name)}》</span>` : ""}
@@ -2327,15 +2334,48 @@ window.toggleReviewCard = (rid) => {
   if (btn) btn.textContent = nowCollapsed ? "展开" : "收起";
 };
 
-function renderFilteredAllReviews() {
+function getFilteredReviewsList() {
   const q = ($("#reviewsSearch") ? $("#reviewsSearch").value : "").trim().toLowerCase();
-  const list = (state.allReviewsCache || []).filter((r) => {
+  return (state.allReviewsCache || []).filter((r) => {
     if (!q) return true;
     return `${r.game_name || ""} ${r.title || ""} ${r.content || ""}`.toLowerCase().includes(q);
   });
+}
+
+function updateReviewsBatchControls(visibleList = null) {
+  const list = visibleList || getFilteredReviewsList();
+  const validIds = new Set((state.allReviewsCache || []).map((r) => r.id));
+  for (const id of [...state.reviewSelectedIds]) {
+    if (!validIds.has(id)) state.reviewSelectedIds.delete(id);
+  }
+  const visSelected = list.filter((r) => state.reviewSelectedIds.has(r.id)).length;
+  const totalSelected = state.reviewSelectedIds.size;
+  const chkAll = $("#chkSelectAllReviews");
+  if (chkAll) {
+    chkAll.disabled = list.length === 0;
+    chkAll.checked = list.length > 0 && visSelected === list.length;
+    chkAll.indeterminate = visSelected > 0 && visSelected < list.length;
+  }
+  const delBtn = $("#btnBatchDeleteReviews");
+  const cntEl = $("#revSelectedCount");
+  if (cntEl) cntEl.textContent = String(totalSelected);
+  if (delBtn) delBtn.style.display = totalSelected > 0 ? "" : "none";
+}
+
+window.toggleReviewSelect = (rid, checked) => {
+  if (checked) state.reviewSelectedIds.add(rid);
+  else state.reviewSelectedIds.delete(rid);
+  const card = document.querySelector(`#allReviewsList .review-card[data-rid="${rid}"]`);
+  if (card) card.classList.toggle("selected", Boolean(checked));
+  updateReviewsBatchControls();
+};
+
+function renderFilteredAllReviews() {
+  const list = getFilteredReviewsList();
   const cntBadge = $("#reviewsCountBadge");
   if (cntBadge) cntBadge.textContent = `${list.length} 篇`;
-  renderReviewCards("#allReviewsList", list, { defaultCollapsed: true });
+  renderReviewCards("#allReviewsList", list, { defaultCollapsed: true, selectable: true });
+  updateReviewsBatchControls(list);
 }
 
 window.copyReview = async (id) => {
@@ -4724,6 +4764,43 @@ function bindEvents() {
     $("#btnCollapseAllReviews").addEventListener("click", () => {
       for (const r of state.allReviewsCache || []) state.reviewExpandedMap[r.id] = false;
       renderFilteredAllReviews();
+    });
+  }
+  if ($("#chkSelectAllReviews")) {
+    $("#chkSelectAllReviews").addEventListener("change", (e) => {
+      const checked = Boolean(e.target.checked);
+      const list = getFilteredReviewsList();
+      for (const r of list) {
+        if (checked) state.reviewSelectedIds.add(r.id);
+        else state.reviewSelectedIds.delete(r.id);
+      }
+      renderFilteredAllReviews();
+    });
+  }
+  if ($("#btnBatchDeleteReviews")) {
+    $("#btnBatchDeleteReviews").addEventListener("click", async () => {
+      const ids = [...state.reviewSelectedIds];
+      if (!ids.length) return;
+      const ok = await showConfirm(
+        `确定永久删除选中的 ${ids.length} 篇评测吗？此操作不可撤销。`,
+        { title: "批量删除评测", okText: `确认删除 (${ids.length})`, danger: true }
+      );
+      if (!ok) return;
+      try {
+        const res = await api("/api/reviews/batch-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids }),
+        });
+        for (const id of ids) {
+          state.reviewSelectedIds.delete(id);
+          delete state.reviewExpandedMap[id];
+        }
+        toast(`已批量删除 ${res.deleted || ids.length} 篇评测`);
+        await loadAllReviews();
+      } catch (e) {
+        toast("批量删除失败：" + e.message, true);
+      }
     });
   }
 

@@ -1619,6 +1619,16 @@ def delete_review(review_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def delete_reviews_batch(review_ids: list[int]) -> int:
+    clean_ids = sorted({int(x) for x in review_ids if str(x).isdigit() or isinstance(x, int)})
+    if not clean_ids:
+        return 0
+    ph = ",".join("?" for _ in clean_ids)
+    with get_db() as conn:
+        cur = conn.execute(f"DELETE FROM reviews WHERE id IN ({ph})", clean_ids)
+        return int(cur.rowcount or 0)
+
+
 def _unlink_poster_file(poster_path: str) -> None:
     raw = (poster_path or "").strip()
     if not raw:

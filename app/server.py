@@ -214,6 +214,10 @@ class FolderReviewReq(BaseModel):
     include_web_reviews: bool = True
 
 
+class ReviewBatchDeleteReq(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+
+
 class RecapQuoteReq(BaseModel):
     period_type: str = "year"
     start_date: str | None = None
@@ -1552,6 +1556,14 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/reviews/batch-delete")
+def api_batch_delete_reviews(body: ReviewBatchDeleteReq) -> dict[str, Any]:
+    if not body.ids:
+        raise HTTPException(status_code=400, detail="请先勾选要删除的评测")
+    deleted = db.delete_reviews_batch(body.ids)
+    return {"ok": True, "deleted": deleted}
 
 
 @app.delete("/api/reviews/{review_id}")
