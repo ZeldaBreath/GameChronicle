@@ -16,6 +16,7 @@ import io
 import json
 import re
 import secrets
+import time
 import urllib.parse
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -29,6 +30,8 @@ from app.config import COVERS_DIR, DATA_DIR
 
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
 _PEGASUS_CATALOG_FILE = DATA_DIR / "pegasus_catalog.json"
+_LIBRETRO_CACHE_DIR = DATA_DIR / "libretro_cache"
+_LIBRETRO_CACHE_TTL_SEC = 30 * 86400
 
 # Map GameChronicle canonical sub_platform -> official libretro-thumbnails GitHub repo names
 _LIBRETRO_REPOS: dict[str, list[str]] = {
@@ -48,14 +51,53 @@ _LIBRETRO_REPOS: dict[str, list[str]] = {
     "3DS": ["Nintendo_-_Nintendo_3DS"],
     "N64": ["Nintendo_-_Nintendo_64"],
     "NGC": ["Nintendo_-_GameCube"],
-    "Wii": ["Nintendo_-_Wii", "Nintendo_-_GameCube"],
+    "Wii": ["Nintendo_-_Wii"],
     "Wii U": ["Nintendo_-_Wii_U"],
     "Xbox / 360": ["Microsoft_-_Xbox_360", "Microsoft_-_Xbox"],
     "街机 Arcade": ["FBNeo_-_Arcade_Games", "MAME"],
     "Atari / 其它": ["Atari_-_2600", "Atari_-_5200", "Atari_-_7800", "Atari_-_Lynx"],
 }
 
+# Map canonical sub_platform -> Bangumi v0 `meta_tags` primary query tags & acceptable tag aliases
+_BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
+    "PS1": ["PS", "PS1", "PSX"],
+    "PS2": ["PS2"],
+    "PS3": ["PS3"],
+    "PSP": ["PSP"],
+    "PSV": ["PSV", "PSVita"],
+    "SS": ["SS", "Saturn"],
+    "DC": ["DC", "Dreamcast"],
+    "MD": ["MD", "MegaDrive", "Genesis"],
+    "FC": ["FC", "NES", "FDS"],
+    "SFC": ["SFC", "SNES"],
+    "GB / GBC": ["GBC", "GB"],
+    "GBA": ["GBA"],
+    "NDS": ["NDS", "DS"],
+    "3DS": ["3DS"],
+    "N64": ["N64"],
+    "NGC": ["NGC", "GC", "GameCube"],
+    "Wii": ["Wii"],
+    "Wii U": ["WiiU", "Wii U"],
+    "Xbox / 360": ["Xbox360", "X360", "Xbox", "XBOX"],
+    "街机 Arcade": ["街机", "ARC", "Arcade"],
+    "Switch 模拟": ["NS", "Switch"],
+}
+
+# Complete vocabulary of Bangumi hardware platform tags used to detect cross-platform conflicts
+_ALL_BGM_PLATFORM_TAGS_LOWER: set[str] = {
+    "pc", "windows", "mac", "linux", "web", "android", "ios", "mobile", "手游",
+    "ns", "switch", "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
+    "ss", "saturn", "dc", "dreamcast", "md", "megadrive", "genesis",
+    "fc", "nes", "fds", "sfc", "snes", "gb", "gbc", "gba", "nds", "ds", "3ds",
+    "n64", "ngc", "gc", "gamecube", "wii", "wiiu", "wii u",
+    "xbox", "xbox360", "x360", "xboxone", "xsx", "街机", "arc", "arcade",
+    "pce", "ws", "wsc", "ngp", "3do", "atari",
+}
+
 _PEGASUS_INDEX_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_LIBRETRO_MEM_CACHE: dict[str, list[tuple[str, str, str, str]]] = {}  # repo -> [(filename, norm_full, norm_head, region_tags)]
+_ROMAN_NUM_MAP = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
+_CJK_NUM_MAP = {"二": "2", "三": "3", "叁": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8"}
 
 
 def _norm(s: str) -> str:
@@ -70,6 +112,26 @@ def _cjk_compact(s: str) -> str:
     return re.sub(r"[的之]", "", s)
 
 
+def _extract_sequel_nums(s: str) -> set[str]:
+    """Extract significant sequel numbers (>1) from a title, normalizing Roman II/III/IV."""
+    ns = _norm(s)
+    nums: set[str] = set()
+    for d in re.findall(r"\d+", ns):
+        # Ignore 4-digit years like 1999 / 2006 / 1943
+        if len(d) == 4 and (d.startswith(("19", "20"))):
+            continue
+        if d != "1":
+            nums.add(d)
+    for tok in ns.split():
+        if tok in _ROMAN_NUM_MAP:
+            nums.add(_ROMAN_NUM_MAP[tok])
+    # Single trailing CJK sequel numeral (e.g. "天诛 叁")
+    m_cjk = re.search(r"([二三叁四五六七八])$", ns)
+    if m_cjk and m_cjk.group(1) in _CJK_NUM_MAP:
+        nums.add(_CJK_NUM_MAP[m_cjk.group(1)])
+    return nums
+
+
 def _clean_search_name(name: str) -> str:
     s = (name or "").strip()
     s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
@@ -82,7 +144,7 @@ def _clean_search_name(name: str) -> str:
 
 
 def _match_score(query: str, candidate: str) -> float:
-    """Strict, bilingual-aware similarity score in [0.0, 1.0]."""
+    """Strict, bilingual-aware similarity score in [0.0, 1.0] with sequel-number guard."""
     nq = _norm(query)
     nc = _norm(candidate)
     if not nq or not nc:
@@ -90,43 +152,61 @@ def _match_score(query: str, candidate: str) -> float:
     if nq == nc:
         return 1.0
 
+    # Sequel-number mismatch penalty (prevents "俄罗斯方块4D" matching "俄罗斯方块" or "恐龙危机" matching "恐龙危机2")
+    nums_q = _extract_sequel_nums(nq)
+    nums_c = _extract_sequel_nums(nc)
+    num_penalty = 1.0
+    if nums_q != nums_c:
+        if nums_q and nums_c:
+            num_penalty = 0.58 if not (nums_q & nums_c) else 0.85
+        else:
+            num_penalty = 0.66
+
     # Compact CJK comparison (handles "公主的皇冠" vs "公主皇冠", "恶魔城 月下夜想曲" vs "恶魔城X月下夜想曲")
     cq = _cjk_compact(nq)
     cc = _cjk_compact(nc)
     if cq and cc:
         if cq == cc:
-            return 0.98
+            return round(0.98 * num_penalty, 3)
         if len(cq) >= 3 and (cq in cc or cc in cq):
             shorter = min(len(cq), len(cc))
             longer = max(len(cq), len(cc))
             if shorter / float(max(1, longer)) >= 0.45:
-                return 0.72 + 0.24 * (shorter / float(longer))
+                return round((0.72 + 0.24 * (shorter / float(longer))) * num_penalty, 3)
 
-    if nq in nc or nc in nq:
+    if len(nq) >= 3 and len(nc) >= 3 and (nq in nc or nc in nq):
         shorter = min(len(nq), len(nc))
         longer = max(len(nq), len(nc))
         if shorter / float(max(1, longer)) >= 0.45:
-            return 0.70 + 0.25 * (shorter / float(longer))
+            return round((0.70 + 0.25 * (shorter / float(longer))) * num_penalty, 3)
+    elif len(nq) >= 2 and (nq in nc or nc in nq):
+        # Short 2-char CJK titles like "上海" matching "上海 王朝": only modest bonus when sequel numbers match
+        shorter = min(len(nq), len(nc))
+        longer = max(len(nq), len(nc))
+        if shorter / float(max(1, longer)) >= 0.40:
+            return round((0.64 + 0.24 * (shorter / float(longer))) * num_penalty, 3)
 
     # Character-set F1 guard for CJK queries (prevents "公主的皇冠" matching "重生长公主的日常"!)
     has_cjk_q = bool(re.search(r"[\u4e00-\u9fff]", cq))
     has_cjk_c = bool(re.search(r"[\u4e00-\u9fff]", cc))
     seq_ratio = SequenceMatcher(None, cq or nq, cc or nc).ratio()
     if has_cjk_q and has_cjk_c:
-        # Also test matching against any space-separated sub-clause (e.g. "托尔传说2 精灵王纪传" vs "托尔 〜精灵王纪传〜")
         parts_q = [_cjk_compact(p) for p in nq.split() if len(_cjk_compact(p)) >= 3]
         for pq in parts_q:
             if pq in cc:
-                return max(seq_ratio, 0.68 + 0.22 * (len(pq) / float(max(len(cc), len(pq)))))
-        return seq_ratio
+                return round(max(seq_ratio, 0.68 + 0.22 * (len(pq) / float(max(len(cc), len(pq))))) * num_penalty, 3)
+        return round(seq_ratio * num_penalty, 3)
 
-    # Token Jaccard blend for Latin/English titles
-    tq = {w for w in nq.split() if len(w) >= 2 and w not in ("the", "of", "and", "to", "in")}
-    tc = {w for w in nc.split() if len(w) >= 2 and w not in ("the", "of", "and", "to", "in")}
+    # Token Jaccard blend for Latin/English titles (normalize Roman numerals in tokens too)
+    def _norm_tok(w: str) -> str:
+        return _ROMAN_NUM_MAP.get(w, w)
+
+    tq = {_norm_tok(w) for w in nq.split() if (len(w) >= 2 or w.isdigit()) and w not in ("the", "of", "and", "to", "in")}
+    tc = {_norm_tok(w) for w in nc.split() if (len(w) >= 2 or w.isdigit()) and w not in ("the", "of", "and", "to", "in")}
     if tq and tc:
         jacc = len(tq & tc) / float(len(tq | tc))
-        return max(seq_ratio, 0.55 * jacc + 0.45 * seq_ratio)
-    return seq_ratio
+        return round(max(seq_ratio, 0.58 * jacc + 0.42 * seq_ratio) * num_penalty, 3)
+    return round(seq_ratio * num_penalty, 3)
 
 
 def _build_client(timeout: float = 10.0) -> httpx.Client:
@@ -174,12 +254,10 @@ def _search_pegasus_local(
     scored: list[dict[str, Any]] = []
     for it in items:
         it_sub = str(it.get("sub_platform") or "")
-        # Prefer exact sub_platform; allow cross-platform only on very high match
+        # Strict platform isolation: never apply another console's boxart onto a retro game
         same_sub = bool(sub_platform and it_sub == sub_platform)
         if sub_platform and not same_sub:
-            # Skip mismatched platforms unless both are closely related retro families
-            if not (sub_platform in ("NGC", "Wii") and it_sub in ("NGC", "Wii")):
-                continue
+            continue
 
         cand_names = [it.get("title") or "", it.get("raw_title") or "", it.get("alt_title") or ""]
         best_sc = 0.0
@@ -217,53 +295,149 @@ def _libretro_sanitize(name: str) -> str:
     return re.sub(r'[&*/:`<>?\\|"]', "_", (name or "").strip())
 
 
-def _extract_english_rom_candidates(query: str, editions: list[dict[str, Any]] | None = None) -> list[str]:
-    """Build clean Redump/No-Intro candidate stems (e.g. 'MediEvil (USA)', 'Astal (USA)') from query & ROM paths."""
+def _clean_english_rom_stem(raw: str) -> str:
+    """Turn noisy Chinese-patched ROM stems like `BORDER_DOWN_C_HACK_BY_YZB1` or `SHANGHAI_DYNASTY` into clean English titles."""
+    s = re.sub(r"\[[^\]]*\]", " ", raw or "")
+    s = re.sub(r"[\u4e00-\u9fff]+.*", "", s).strip(" -_.")
+    s = s.replace("_", " ")
+    # Strip fan-translation / ripper noise tokens
+    s = re.sub(
+        r"\b(?:c\s+hack\s+by\s+\w+|hack\s+by\s+\w+|by\s+yzb\w*|yzb\w*|dclt\w*|chs\d*|chn\d*|rip\d*|full|700m|80min|test\d*|track\d+|disc\s*\d+|disk\s*[a-z0-9]+|cd\d+|v\d[\d.]*)\b.*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\s*\((?:Disc\s*\d+|Disk\s*\w+|Rev\s*\w+|v[\d.]+|\d+[SM]|En[^)]*|Beta|Proto|Unl|700m[^)]*)\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip(" -_.")
+    # Strip dangling single letter like trailing " C" from "GRANDIA2 C" or "SGGG C"
+    s = re.sub(r"\s+[cC]$", "", s).strip()
+    return s
+
+
+def _extract_english_rom_candidates(
+    query: str,
+    editions: list[dict[str, Any]] | None = None,
+    extra_titles: list[str] | None = None,
+) -> list[str]:
+    """Build clean English base title candidates from query, extra titles, and edition ROM paths."""
     raw_names: list[str] = []
+    for t in (extra_titles or []):
+        if t and re.search(r"[A-Za-z]{3,}", t):
+            raw_names.append(t)
+    if re.search(r"[A-Za-z]{3,}", query or ""):
+        raw_names.append(query)
     for ed in (editions or []):
         rp = str(ed.get("rom_path") or "").strip()
         if rp:
             p = Path(rp)
-            # Parent dir often holds the Redump title (e.g. "...\ps1\MediEvil (USA)\MediEvil.cue")
-            if p.parent.name and re.search(r"[A-Za-z]{3,}", p.parent.name) and p.parent.name.lower() not in ("roms", "games", "ps1", "ps2", "ss", "dc", "wii", "wiiu"):
+            if p.parent.name and re.search(r"[A-Za-z]{3,}", p.parent.name) and p.parent.name.lower() not in (
+                "roms", "games", "ps1", "ps2", "ps3", "psp", "ss", "dc", "wii", "wiiu", "ngc", "gba", "gb", "gbc", "fc", "sfc", "md", "3ds", "nds",
+            ):
                 raw_names.append(p.parent.name)
             if p.stem and re.search(r"[A-Za-z]{3,}", p.stem):
                 raw_names.append(p.stem)
-    if re.search(r"[A-Za-z]{3,}", query or ""):
-        raw_names.append(query)
 
-    cands: list[str] = []
+    bases: list[str] = []
     seen: set[str] = set()
-
-    def _add(s: str) -> None:
-        ss = _libretro_sanitize(s)
-        if ss and ss.lower() not in seen:
-            seen.add(ss.lower())
-            cands.append(ss)
-
     for rn in raw_names:
-        # Remove Chinese brackets/tails like "[Japan][SLPS-25234]天诛 叁" or "[简][yzb]"
-        s0 = re.sub(r"\[[^\]]*\]", " ", rn)
-        s0 = re.sub(r"[\u4e00-\u9fff]+.*", "", s0).strip(" -_.")
-        s0 = re.sub(r"\s+", " ", s0).strip()
-        if not s0 or not re.search(r"[A-Za-z]{3,}", s0):
-            continue
-        # 1. Exact Redump name if it already has (USA)/(Japan)/(Europe)
-        _add(s0)
-        # 2. Strip extra trailing tags like "(3S)", "(2M)", "(v2.00)", "(EnFrDe)", "(Disc 1)" keeping region
-        s_region = re.sub(r"\s*\((?:Disc\s*\d+|Disk\s*\d+|Rev\s*\w+|v[\d.]+|\d+[SM]|En[^)]*|Beta|Proto|Unl)\)", "", s0, flags=re.IGNORECASE).strip()
-        _add(s_region)
-        # 3. Base title without parentheses -> try (USA), (Japan), (Europe), (World)
-        base = re.sub(r"\([^)]*\)", "", s0).strip(" -_.")
+        cleaned = _clean_english_rom_stem(rn)
+        base = re.sub(r"\([^)]*\)", "", cleaned).strip(" -_.")
         base = re.sub(r"\s+", " ", base)
-        if base and len(base) >= 3:
-            bases = [base]
-            if base.lower().startswith("the "):
-                bases.append(f"{base[4:]}, The")
-            for b in bases:
-                for reg in ("(USA)", "(Japan)", "(Europe)", "(World)"):
-                    _add(f"{b} {reg}")
-    return cands[:12]
+        if not base or len(base) < 3 or not re.search(r"[A-Za-z]{3,}", base):
+            continue
+        # Skip generic ripper placeholders like "test0music" or "slps 25234"
+        if re.match(r"^(?:test\d*\w*|track\s*\d+|s[lc][pu][ms]\s*\d+|game|image|rom)$", base, re.IGNORECASE):
+            continue
+        k = base.lower()
+        if k not in seen:
+            seen.add(k)
+            bases.append(base)
+        # Also split trailing glued digit like "GRANDIA2" -> "GRANDIA 2" / "LAST BLADE2" -> "LAST BLADE 2"
+        spaced = re.sub(r"([A-Za-z])(\d+)$", r"\1 \2", base)
+        if spaced != base and spaced.lower() not in seen:
+            seen.add(spaced.lower())
+            bases.append(spaced)
+    return bases[:8]
+
+
+def _get_libretro_boxart_index(client: httpx.Client, repo: str) -> list[tuple[str, str, str, str]]:
+    """Load (and disk-cache for 30 days) the exact `Named_Boxarts/*.png` file list for one Libretro repo.
+
+    Uses the 2-step GitHub tree SHA lookup (`master` -> `Named_Boxarts`) so it is tiny and never truncated.
+    Returns list of `(filename, norm_base_title, region_tags_lower)`.
+    """
+    if repo in _LIBRETRO_MEM_CACHE:
+        return _LIBRETRO_MEM_CACHE[repo]
+
+    _LIBRETRO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_file = _LIBRETRO_CACHE_DIR / f"{repo}.json"
+    filenames: list[str] = []
+
+    if cache_file.exists():
+        try:
+            age = time.time() - cache_file.stat().st_mtime
+            if age < _LIBRETRO_CACHE_TTL_SEC:
+                data = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(data, list) and data:
+                    filenames = [str(x) for x in data]
+        except Exception:
+            filenames = []
+
+    if not filenames:
+        try:
+            r1 = client.get(f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master", timeout=7.0)
+            if r1.status_code == 200:
+                sha = next(
+                    (x.get("sha") for x in (r1.json().get("tree") or []) if x.get("path") == "Named_Boxarts"),
+                    "",
+                )
+                if sha:
+                    r2 = client.get(
+                        f"https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/{sha}",
+                        timeout=12.0,
+                    )
+                    if r2.status_code == 200:
+                        filenames = [
+                            str(x["path"])
+                            for x in (r2.json().get("tree") or [])
+                            if isinstance(x.get("path"), str) and x["path"].endswith(".png")
+                        ]
+                        if filenames:
+                            cache_file.write_text(json.dumps(filenames, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            filenames = []
+
+    indexed: list[tuple[str, str, str, str]] = []
+    for fn in filenames:
+        stem = fn[:-4] if fn.endswith(".png") else fn
+        # Separate base title from parenthetical region/revision tags
+        m_par = re.search(r"\s*\(", stem)
+        base = stem[: m_par.start()].strip() if m_par else stem
+        tags = stem[m_par.start() :].lower() if m_par else ""
+        # Normalize ", The" -> "The ..." for clean title comparison
+        def _fix_the(t: str) -> str:
+            return ("The " + t[:-5].strip()) if t.lower().endswith(", the") else t
+
+        full_clean = _fix_the(base)
+        head_clean = _fix_the(base.split(" - ", 1)[0].strip()) if " - " in base else ""
+        indexed.append((fn, _norm(full_clean), _norm(head_clean), tags))
+    if indexed:
+        _LIBRETRO_MEM_CACHE[repo] = indexed
+    return indexed
+
+
+def _libretro_region_bonus(tags_lower: str) -> float:
+    if any(k in tags_lower for k in ("demo", "beta", "proto", "taikenban", "sample", "promo", "kiosk", "trial", "unl")):
+        return -0.14
+    if "(usa)" in tags_lower or "(usa," in tags_lower:
+        return 0.03
+    if "(japan)" in tags_lower or "(japan," in tags_lower:
+        return 0.025
+    if "(world)" in tags_lower:
+        return 0.02
+    if "(europe)" in tags_lower:
+        return 0.015
+    return 0.0
 
 
 def _search_libretro(
@@ -271,34 +445,83 @@ def _search_libretro(
     query: str,
     sub_platform: str = "",
     editions: list[dict[str, Any]] | None = None,
+    extra_titles: list[str] | None = None,
+    limit: int = 3,
 ) -> list[dict[str, Any]]:
-    """Search official libretro-thumbnails GitHub CDN for authentic No-Intro / Redump console boxarts."""
+    """Search official libretro-thumbnails for authentic console-exact boxart using cached repo index."""
     repos = _LIBRETRO_REPOS.get(sub_platform)
     if not repos:
         return []
-    cand_stems = _extract_english_rom_candidates(query, editions=editions)
-    if not cand_stems:
+    cand_bases = _extract_english_rom_candidates(query, editions=editions, extra_titles=extra_titles)
+    if not cand_bases:
         return []
 
-    out: list[dict[str, Any]] = []
+    scored: list[dict[str, Any]] = []
     for repo in repos[:2]:
-        for stem in cand_stems:
-            url = f"https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{urllib.parse.quote(stem + '.png')}"
-            try:
-                r = client.head(url, timeout=4.0)
-                if r.status_code == 200 and "image" in (r.headers.get("content-type") or "").lower():
-                    out.append(
+        index = _get_libretro_boxart_index(client, repo)
+        if index:
+            for base_q in cand_bases:
+                nq = _norm(base_q)
+                if not nq:
+                    continue
+                q_words = [w for w in nq.split() if len(w) >= 3 and w not in ("the", "and", "for")]
+                multi_word_q = len(nq.split()) >= 2
+                for fn, norm_base, norm_head, tags in index:
+                    # Fast lexical pre-filter before SequenceMatcher
+                    if nq != norm_base and q_words and not any(w in norm_base for w in q_words):
+                        continue
+                    sc = _match_score(base_q, norm_base)
+                    if multi_word_q and norm_head and len(norm_head) >= 6:
+                        sc = max(sc, round(_match_score(base_q, norm_head) * 0.94, 3))
+                    if sc < 0.78:
+                        continue
+                    adj = min(0.99, sc + _libretro_region_bonus(tags))
+                    url = f"https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{urllib.parse.quote(fn)}"
+                    scored.append(
                         {
-                            "title": stem,
-                            "source": f"Libretro ({sub_platform})",
+                            "title": fn[:-4],
+                            "source": f"Libretro · {sub_platform}",
                             "url": url,
                             "steam_appid": "",
-                            "score": 0.96,
+                            "score": round(adj, 3),
                         }
                     )
-                    return out  # Exact official boxart match found!
-            except Exception:
-                continue
+        else:
+            # Offline/rate-limited fallback: direct HEAD probes for standard No-Intro/Redump filenames
+            for base_q in cand_bases[:4]:
+                variants = [base_q]
+                if base_q.lower().startswith("the "):
+                    variants.append(f"{base_q[4:]}, The")
+                for b in variants:
+                    for reg in ("(USA)", "(Japan)", "(Europe)", "(World)"):
+                        stem = _libretro_sanitize(f"{b} {reg}")
+                        url = f"https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{urllib.parse.quote(stem + '.png')}"
+                        try:
+                            r = client.head(url, timeout=4.0)
+                            if r.status_code == 200 and "image" in (r.headers.get("content-type") or "").lower():
+                                scored.append(
+                                    {
+                                        "title": stem,
+                                        "source": f"Libretro · {sub_platform}",
+                                        "url": url,
+                                        "steam_appid": "",
+                                        "score": 0.96,
+                                    }
+                                )
+                                return scored[:limit]
+                        except Exception:
+                            continue
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    # Deduplicate by URL
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for it in scored:
+        if it["url"] not in seen:
+            seen.add(it["url"])
+            out.append(it)
+            if len(out) >= limit:
+                break
     return out
 
 
@@ -394,13 +617,43 @@ def _search_steam(
     return out
 
 
-def _search_bangumi(client: httpx.Client, query: str) -> list[dict[str, Any]]:
-    """Search Bangumi v0 Game DB (`type=4`) with smart Chinese particle normalization & strict scoring."""
+def _extract_bgm_platform_tags(it: dict[str, Any]) -> list[str]:
+    """Return ordered list of hardware platform tags declared on a Bangumi v0 subject."""
+    found: list[str] = []
+    seen: set[str] = set()
+    raw_tags: list[str] = []
+    for mt in (it.get("meta_tags") or []):
+        if isinstance(mt, str) and mt.strip():
+            raw_tags.append(mt.strip())
+    for tg in (it.get("tags") or [])[:12]:
+        nm = tg.get("name") if isinstance(tg, dict) else (tg if isinstance(tg, str) else "")
+        if isinstance(nm, str) and nm.strip():
+            raw_tags.append(nm.strip())
+    for t in raw_tags:
+        tl = t.lower()
+        if tl in _ALL_BGM_PLATFORM_TAGS_LOWER and tl not in seen:
+            seen.add(tl)
+            found.append(t)
+    return found
+
+
+def _search_bangumi(
+    client: httpx.Client,
+    query: str,
+    sub_platform: str = "",
+    batch_mode: bool = False,
+) -> list[dict[str, Any]]:
+    """Search Bangumi v0 Game DB (`type=4`) with strict console platform isolation.
+
+    For retro games (`sub_platform` set):
+    - Pass 1 queries Bangumi directly with `filter.meta_tags = [console_tag]` (e.g. `DC`, `SS`, `PS`, `PS2`).
+    - Pass 2 (unfiltered fallback) HARD-REJECTS any entry whose declared platform tags belong exclusively
+      to another console (e.g. GBC / FC / Wii / NDS / PC / Android on a DC game) in `batch_mode`.
+    """
     out: list[dict[str, Any]] = []
     if not query:
         return out
 
-    # Build concise query variants (e.g. "公主的皇冠" -> also try "公主皇冠"; "托尔传说2 精灵王纪传" -> also try "精灵王纪传")
     variants = [query]
     no_de = re.sub(r"[的之]", "", query).strip()
     if no_de and no_de != query and len(no_de) >= 3:
@@ -410,54 +663,108 @@ def _search_bangumi(client: httpx.Client, query: str) -> list[dict[str, Any]]:
         if len(parts) >= 2 and parts[-1] not in variants:
             variants.append(parts[-1])
 
+    target_tags = _BANGUMI_PLATFORM_TAGS.get(sub_platform, []) if sub_platform else []
+    target_lower = {t.lower() for t in target_tags}
     seen_ids: set[int] = set()
-    for qv in variants[:2]:
-        try:
-            r = client.post(
-                "https://api.bgm.tv/v0/search/subjects?limit=6",
-                json={"keyword": qv, "filter": {"type": [4]}},
-                timeout=7.5,
-            )
-            if r.status_code != 200:
+
+    def _consume_items(items: list[dict[str, Any]], qv: str, forced_platform_match: bool) -> None:
+        for it in items[:8]:
+            sid = int(it.get("id") or 0)
+            if sid and sid in seen_ids:
                 continue
-            items = (r.json() or {}).get("data") or []
-            for it in items[:6]:
-                sid = int(it.get("id") or 0)
-                if sid and sid in seen_ids:
+            imgs = it.get("images") or {}
+            img_url = str(imgs.get("large") or imgs.get("common") or "").strip()
+            if not img_url:
+                continue
+            if img_url.startswith("http://"):
+                img_url = "https://" + img_url[len("http://") :]
+            cn = str(it.get("name_cn") or "").strip()
+            orig = str(it.get("name") or "").strip()
+            title = cn or orig
+
+            sc = max(
+                _match_score(query, cn),
+                _match_score(query, orig),
+                _match_score(qv, cn),
+                _match_score(qv, orig),
+            )
+            if sc < 0.42:
+                continue
+
+            item_plats = _extract_bgm_platform_tags(it)
+            item_plat_lower = {p.lower() for p in item_plats}
+
+            plat_matched = forced_platform_match or bool(target_lower and (item_plat_lower & target_lower))
+            if target_lower:
+                if plat_matched:
+                    adj_sc = min(0.98, sc + 0.08)
+                    src_lbl = f"Bangumi · {sub_platform}"
+                elif not item_plat_lower:
+                    # Bangumi entry has NO platform tags at all (e.g. untagged DC title "午夜凶铃无限"):
+                    # allow only when title similarity is strong
+                    if batch_mode and sc < 0.70:
+                        continue
+                    adj_sc = max(0.0, sc - 0.04)
+                    src_lbl = "Bangumi"
+                else:
+                    # EXPLICIT platform conflict (e.g. GBC/FC/Wii/PC entry for a DC game)!
+                    if batch_mode:
+                        continue
+                    adj_sc = max(0.22, sc - 0.36)
+                    src_lbl = f"Bangumi · 仅{'/'.join(item_plats[:2])}"
+            else:
+                adj_sc = sc
+                src_lbl = f"Bangumi · {'/'.join(item_plats[:2])}" if item_plats else "Bangumi"
+
+            if sid:
+                seen_ids.add(sid)
+            out.append(
+                {
+                    "title": title,
+                    "orig_title": orig,
+                    "source": src_lbl,
+                    "url": img_url,
+                    "steam_appid": "",
+                    "score": round(adj_sc, 3),
+                    "platform_matched": plat_matched,
+                }
+            )
+
+    # Pass 1: Platform-filtered Bangumi search (exact console first!)
+    if target_tags:
+        filter_tags = target_tags[:2] if sub_platform == "GB / GBC" else target_tags[:1]
+        for ptag in filter_tags:
+            for qv in variants[:2]:
+                try:
+                    r = client.post(
+                        "https://api.bgm.tv/v0/search/subjects?limit=8",
+                        json={"keyword": qv, "filter": {"type": [4], "meta_tags": [ptag]}},
+                        timeout=7.5,
+                    )
+                    if r.status_code == 200:
+                        _consume_items((r.json() or {}).get("data") or [], qv, forced_platform_match=True)
+                except Exception:
                     continue
-                if sid:
-                    seen_ids.add(sid)
-                imgs = it.get("images") or {}
-                img_url = str(imgs.get("large") or imgs.get("common") or "").strip()
-                if not img_url:
-                    continue
-                if img_url.startswith("http://"):
-                    img_url = "https://" + img_url[len("http://") :]
-                cn = str(it.get("name_cn") or "").strip()
-                orig = str(it.get("name") or "").strip()
-                title = cn or orig
-                sc = max(
-                    _match_score(query, cn),
-                    _match_score(query, orig),
-                    _match_score(qv, cn),
-                    _match_score(qv, orig),
+                if any(x["platform_matched"] and x["score"] >= 0.80 for x in out):
+                    break
+            if any(x["platform_matched"] and x["score"] >= 0.80 for x in out):
+                break
+
+    # Pass 2: Unfiltered Bangumi search ONLY if Pass 1 didn't already find a strong console-exact match
+    if not any(x.get("platform_matched") and x["score"] >= 0.72 for x in out):
+        for qv in variants[:2]:
+            try:
+                r = client.post(
+                    "https://api.bgm.tv/v0/search/subjects?limit=8",
+                    json={"keyword": qv, "filter": {"type": [4]}},
+                    timeout=7.5,
                 )
-                # Strict threshold: reject unrelated anime games (no blind #1 score floor!)
-                if sc < 0.42:
-                    continue
-                out.append(
-                    {
-                        "title": title,
-                        "source": "Bangumi",
-                        "url": img_url,
-                        "steam_appid": "",
-                        "score": round(sc, 3),
-                    }
-                )
-        except Exception:
-            continue
-        if any(x["score"] >= 0.85 for x in out):
-            break
+                if r.status_code == 200:
+                    _consume_items((r.json() or {}).get("data") or [], qv, forced_platform_match=False)
+            except Exception:
+                continue
+            if any(x["score"] >= 0.85 for x in out):
+                break
 
     out.sort(key=lambda x: x["score"], reverse=True)
     return out[:6]
@@ -530,23 +837,42 @@ def search_online_covers(
 
     with _build_client(timeout=8.5) as client:
         if is_retro:
-            # 2. Official Libretro Thumbnails CDN (authentic Redump/No-Intro console boxart!)
+            # 2. Official Libretro Thumbnails (cached exact-console boxart index!)
             lib_hits = _search_libretro(client, cleaned, sub_platform=sub_platform, editions=editions)
             results.extend(lib_hits)
-            if batch_mode and lib_hits:
+            if batch_mode and any(x["score"] >= 0.85 for x in lib_hits):
                 return results[:limit]
 
-            # 3. Bangumi v0 Game DB (excellent for Japanese/Chinese retro classics!)
-            results.extend(_search_bangumi(client, cleaned))
+            # 3. Platform-locked Bangumi v0 Game DB (filters by console meta_tags, rejects cross-console conflicts)
+            bgm_hits = _search_bangumi(client, cleaned, sub_platform=sub_platform, batch_mode=batch_mode)
+            results.extend(bgm_hits)
 
-            # 4. In manual picker only, allow strict-match Steam fallback (NEVER pollute batch retro fetch with Steam!)
+            # 4. Bangumi -> Libretro bridge: use Bangumi's verified console-matched English title
+            #    (e.g. "再生侠" -> "Spawn: In the Demon's Hand") to fetch exact console boxart from Libretro!
+            bridge_titles = [
+                str(b.get("orig_title") or "")
+                for b in bgm_hits
+                if b.get("platform_matched") and b.get("score", 0) >= 0.65 and re.search(r"[A-Za-z]{3,}", str(b.get("orig_title") or ""))
+            ]
+            if bridge_titles and not any(x["score"] >= 0.90 for x in lib_hits):
+                bridged_lib = _search_libretro(
+                    client,
+                    "",
+                    sub_platform=sub_platform,
+                    editions=None,
+                    extra_titles=bridge_titles[:2],
+                    limit=2,
+                )
+                results.extend(bridged_lib)
+
+            # 5. In manual picker only, allow strict-match Steam fallback (NEVER pollute batch retro fetch with Steam!)
             if not batch_mode:
                 results.extend(_search_steam(client, cleaned, steam_appid="", strict=True))
         else:
             if steam_appid:
                 results.extend(_search_steam(client, cleaned, steam_appid=steam_appid))
             if is_console_or_cn:
-                results.extend(_search_bangumi(client, cleaned))
+                results.extend(_search_bangumi(client, cleaned, sub_platform="", batch_mode=batch_mode))
                 if not steam_appid:
                     results.extend(_search_steam(client, cleaned, strict=batch_mode and platform in ("Switch / NS2", "PlayStation")))
                 results.extend(_search_gog(client, cleaned))
@@ -554,7 +880,7 @@ def search_online_covers(
                 if not steam_appid:
                     results.extend(_search_steam(client, cleaned))
                 results.extend(_search_gog(client, cleaned))
-                results.extend(_search_bangumi(client, cleaned))
+                results.extend(_search_bangumi(client, cleaned, sub_platform="", batch_mode=batch_mode))
 
     seen_urls: set[str] = set()
     deduped: list[dict[str, Any]] = []
