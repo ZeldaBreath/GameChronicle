@@ -1055,6 +1055,9 @@ function renderVideoKeyframeThumbHtml(sh, sid, seekSec) {
 
 const _hoverVidTimers = new WeakMap();
 window.startHoverVideo = (el, sid) => {
+  // Don't start muted hover preview if user is actively watching a real video on the page
+  const activeRealVid = Array.from(document.querySelectorAll("video:not(.hover-vid)")).some((v) => !v.paused);
+  if (activeRealVid) return;
   const prev = _hoverVidTimers.get(el);
   if (prev) clearTimeout(prev);
   const tid = setTimeout(() => {
@@ -2966,6 +2969,20 @@ function bindEvents() {
   $("#confirmModal").addEventListener("click", (e) => {
     if (e.target === $("#confirmModal")) _finishConfirm(false);
   });
+
+  // Ensure only one video plays at a time across the entire page (inline players + theater modal)
+  document.addEventListener("play", (e) => {
+    const cur = e.target;
+    if (!(cur instanceof HTMLVideoElement)) return;
+    const isHover = cur.classList.contains("hover-vid");
+    document.querySelectorAll("video").forEach((v) => {
+      if (v === cur || v.paused) return;
+      // Real video playback pauses every other video; hover preview only pauses other hover previews
+      if (!isHover || v.classList.contains("hover-vid")) {
+        try { v.pause(); } catch { }
+      }
+    });
+  }, true);
 
   // Smooth horizontal wheel scroll on filmstrips & responsive resize recalculation
   document.addEventListener("wheel", (e) => {
