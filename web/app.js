@@ -4738,6 +4738,8 @@ function bindEvents() {
     };
     syncThemeModalControls();
     openModal("themeModal");
+    const mBody = $("#themeModal .modal-body");
+    if (mBody) mBody.scrollTop = 0;
   }
 
   $("#btnOpenThemeModal").addEventListener("click", openThemeModal);
@@ -4797,6 +4799,36 @@ function bindEvents() {
       $("#thBgStatus").textContent = "当前未使用背景图";
       applyThemeConfig(state.themeDraft);
       toast("已清除背景壁纸");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("#btnResetTheme").addEventListener("click", async () => {
+    try {
+      if (state.themeDraft.ui_theme_bg_image || state.settings.ui_theme_bg_image) {
+        try { await api("/api/settings/theme-bg", { method: "DELETE" }); } catch { }
+      }
+      const defaults = {
+        ui_theme: "emerald-dark",
+        ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
+        ui_theme_bg_image: "",
+        ui_theme_bg_opacity: 0.28,
+        ui_theme_bg_blur: 4,
+      };
+      state.settings = await api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(defaults),
+      });
+      state.themeDraft = {
+        ui_theme: defaults.ui_theme,
+        ui_theme_custom: { ...defaults.ui_theme_custom },
+        ui_theme_bg_image: "",
+        ui_theme_bg_opacity: defaults.ui_theme_bg_opacity,
+        ui_theme_bg_blur: defaults.ui_theme_bg_blur,
+      };
+      syncThemeModalControls();
+      applyThemeConfig(state.settings);
+      toast("已恢复默认「翡翠暗夜」主题与外观设置！");
     } catch (err) { toast(err.message, true); }
   });
 
