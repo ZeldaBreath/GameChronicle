@@ -97,7 +97,8 @@ class GameUpdate(BaseModel):
 
 
 class GameMergeReq(BaseModel):
-    source_game_id: int
+    source_game_id: int | None = None
+    source_game_ids: list[int] = Field(default_factory=list)
     target_game_id: int
 
 
@@ -301,10 +302,22 @@ def api_create_game(body: GameCreate) -> dict[str, Any]:
 
 @app.post("/api/games/merge")
 def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
-    """Merge duplicate game (sessions, screenshots, videos, reviews & linked folders) into target game."""
+    """Merge one or more duplicate games (sessions, screenshots, videos, reviews & linked folders) into target game."""
+    src_ids: list[int] = []
+    if body.source_game_ids:
+        src_ids.extend(int(x) for x in body.source_game_ids if int(x) != body.target_game_id)
+    if body.source_game_id is not None and int(body.source_game_id) != body.target_game_id:
+        if int(body.source_game_id) not in src_ids:
+            src_ids.append(int(body.source_game_id))
+    # Deduplicate while preserving order
+    src_ids = list(dict.fromkeys(src_ids))
+    if not src_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一款与目标不同的游戏进行合并")
     try:
-        merged = db.merge_games(body.source_game_id, body.target_game_id)
-        return {"ok": True, "game": merged}
+        merged = None
+        for sid in src_ids:
+            merged = db.merge_games(sid, body.target_game_id)
+        return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

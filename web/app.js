@@ -12,6 +12,13 @@ const state = {
   expandedGameGroups: {},
   groupFilters: {},
   groupLimits: {},
+  dashMergeMode: false,
+  dashMergeSelected: new Set(),
+  dashMergeQuery: "",
+  libMergeMode: false,
+  libMergeSelected: new Set(),
+  mergeModalSelected: new Set(),
+  mergeModalTargetId: null,
   reviewStyle: "deep",
   hubRevMode: "folder",
   hubRevStyle: "deep",
@@ -74,6 +81,189 @@ function _finishConfirm(val) {
     fn(val);
   }
 }
+
+/* --- Reusable Searchable Combobox (enhances native <select> with live search) --- */
+const _sselectRegistry = new Map();
+
+function _closeAllSearchSelects(exceptId = null) {
+  for (const [id, ctx] of _sselectRegistry.entries()) {
+    if (id !== exceptId) {
+      ctx.wrap.classList.remove("open");
+      ctx.menu.classList.remove("open");
+    }
+  }
+}
+
+function enhanceSearchSelect(selectId, placeholder = "输入关键词搜索或下拉选择...") {
+  const sel = $(`#${selectId}`);
+  if (!sel || _sselectRegistry.has(selectId)) return;
+
+  const wrap = document.createElement("div");
+  wrap.className = "sselect";
+  sel.parentNode.insertBefore(wrap, sel);
+  sel.style.display = "none";
+  wrap.appendChild(sel);
+
+  const ctrl = document.createElement("div");
+  ctrl.className = "sselect-control";
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "sselect-input";
+  inp.placeholder = placeholder;
+  inp.autocomplete = "off";
+  const arrow = document.createElement("span");
+  arrow.className = "sselect-arrow";
+  arrow.textContent = "▾";
+  ctrl.appendChild(inp);
+  ctrl.appendChild(arrow);
+  wrap.appendChild(ctrl);
+
+  // Append menu to body with fixed positioning so modals never clip it!
+  const menu = document.createElement("div");
+  menu.className = "sselect-menu";
+  document.body.appendChild(menu);
+
+  const ctx = { sel, wrap, inp, menu, hiIdx: -1, visibleOpts: [] };
+  _sselectRegistry.set(selectId, ctx);
+
+  function getSelectedLabel() {
+    const opt = sel.options[sel.selectedIndex];
+    return opt ? opt.textContent : "";
+  }
+
+  function positionMenu() {
+    const rect = inp.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    menu.style.width = `${rect.width}px`;
+    menu.style.left = `${rect.left}px`;
+    if (spaceBelow >= 180 || spaceBelow >= spaceAbove) {
+      menu.style.top = `${rect.bottom + 4}px`;
+      menu.style.bottom = "";
+      menu.style.maxHeight = `${Math.min(260, Math.max(120, spaceBelow))}px`;
+    } else {
+      menu.style.top = "";
+      menu.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+      menu.style.maxHeight = `${Math.min(260, Math.max(120, spaceAbove))}px`;
+    }
+  }
+
+  function renderOptions(filterText = "") {
+    const q = filterText.trim().toLowerCase();
+    const opts = Array.from(sel.options).filter((o) => !q || o.textContent.toLowerCase().includes(q));
+    ctx.visibleOpts = opts;
+    ctx.hiIdx = opts.findIndex((o) => o.value === sel.value);
+    if (!opts.length) {
+      menu.innerHTML = `<div class="sselect-empty">未找到匹配项，试试换个关键词</div>`;
+      return;
+    }
+    menu.innerHTML = opts.map((o, idx) => `
+      <div class="sselect-opt ${o.value === sel.value ? "selected" : ""} ${idx === ctx.hiIdx ? "hi" : ""}" data-idx="${idx}">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.textContent)}</span>
+        ${o.value === sel.value ? `<span style="font-size:11px;flex-shrink:0">✓</span>` : ""}
+      </div>
+    `).join("");
+    menu.querySelectorAll(".sselect-opt").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const chosen = ctx.visibleOpts[Number(el.dataset.idx)];
+        if (chosen) {
+          sel.value = chosen.value;
+          inp.value = chosen.textContent;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        _closeAllSearchSelects();
+      });
+    });
+  }
+
+  function openMenu(clearQuery = false) {
+    _closeAllSearchSelects(selectId);
+    wrap.classList.add("open");
+    menu.classList.add("open");
+    positionMenu();
+    renderOptions(clearQuery ? "" : inp.value);
+  }
+
+  inp.addEventListener("focus", () => {
+    inp.select();
+    openMenu(true);
+  });
+  inp.addEventListener("click", () => {
+    if (!menu.classList.contains("open")) openMenu(true);
+  });
+  inp.addEventListener("input", () => {
+    if (!menu.classList.contains("open")) openMenu(false);
+    else {
+      positionMenu();
+      renderOptions(inp.value);
+    }
+  });
+  inp.addEventListener("keydown", (e) => {
+    if (!menu.classList.contains("open")) {
+      if (e.key === "ArrowDown" || e.key === "Enter") {
+        e.preventDefault();
+        openMenu(true);
+      }
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (ctx.visibleOpts.length) {
+        ctx.hiIdx = (ctx.hiIdx + 1) % ctx.visibleOpts.length;
+        menu.querySelectorAll(".sselect-opt").forEach((el, i) => el.classList.toggle("hi", i === ctx.hiIdx));
+        const activeEl = menu.querySelector(".sselect-opt.hi");
+        if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (ctx.visibleOpts.length) {
+        ctx.hiIdx = (ctx.hiIdx - 1 + ctx.visibleOpts.length) % ctx.visibleOpts.length;
+        menu.querySelectorAll(".sselect-opt").forEach((el, i) => el.classList.toggle("hi", i === ctx.hiIdx));
+        const activeEl = menu.querySelector(".sselect-opt.hi");
+        if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const chosen = ctx.visibleOpts[ctx.hiIdx >= 0 ? ctx.hiIdx : 0];
+      if (chosen) {
+        sel.value = chosen.value;
+        inp.value = chosen.textContent;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      _closeAllSearchSelects();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      inp.value = getSelectedLabel();
+      _closeAllSearchSelects();
+    }
+  });
+  inp.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (!menu.classList.contains("open")) return;
+      inp.value = getSelectedLabel();
+      _closeAllSearchSelects();
+    }, 150);
+  });
+
+  ctx.sync = () => {
+    inp.value = getSelectedLabel();
+  };
+  ctx.sync();
+}
+
+function syncSearchSelect(selectId) {
+  const ctx = _sselectRegistry.get(selectId);
+  if (ctx) ctx.sync();
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest || (!e.target.closest(".sselect") && !e.target.closest(".sselect-menu"))) {
+    _closeAllSearchSelects();
+  }
+});
+window.addEventListener("scroll", () => _closeAllSearchSelects(), true);
 
 async function api(url, opts = {}) {
   const res = await fetch(url, opts);
@@ -422,6 +612,61 @@ window.setGroupFilter = (gid, filter) => {
   renderGroupDrawerContent(gid);
 };
 
+function renderDashMergeBar() {
+  const bar = $("#dashMergeBar");
+  const btnMode = $("#btnDashMergeMode");
+  if (!bar) return;
+  bar.classList.toggle("open", state.dashMergeMode);
+  if (btnMode) {
+    btnMode.className = state.dashMergeMode ? "btn btn-sm btn-accent" : "btn btn-sm btn-outline";
+    btnMode.textContent = state.dashMergeMode ? "退出合并选择" : "合并游戏";
+  }
+  if (!state.dashMergeMode) return;
+
+  const ids = Array.from(state.dashMergeSelected);
+  const confirmBtn = $("#btnDashConfirmMerge");
+  confirmBtn.disabled = ids.length < 2;
+  confirmBtn.textContent = `合并已选 (${ids.length})`;
+  $("#dashMergeHint").textContent = ids.length < 2
+    ? "勾选左侧复选框选择至少 2 款要合并的游戏（可输入关键词跨库搜索）"
+    : `已选 ${ids.length} 款游戏，点击右侧「合并已选」即可选择主保留条目并一键合并`;
+
+  const chipsEl = $("#dashMergeChips");
+  chipsEl.innerHTML = ids.map((gid) => {
+    const g = state.gameGroupsMap[gid] || state.games.find((x) => x.id === gid);
+    const name = g ? (g.game_name || g.name) : `#${gid}`;
+    return `<span class="merge-chip"><span>${esc(name)}</span><button type="button" onclick="toggleDashMergeSelect(${gid})" title="取消勾选">×</button></span>`;
+  }).join("");
+}
+
+window.toggleDashMergeSelect = (gid) => {
+  if (state.dashMergeSelected.has(gid)) state.dashMergeSelected.delete(gid);
+  else state.dashMergeSelected.add(gid);
+  renderDashMergeBar();
+  const card = document.querySelector(`.game-group-card[data-gid="${gid}"]`);
+  if (card) {
+    const sel = state.dashMergeSelected.has(gid);
+    card.classList.toggle("merge-selected", sel);
+    const chk = card.querySelector(".merge-chk");
+    if (chk) chk.checked = sel;
+  }
+};
+
+function setDashMergeMode(active) {
+  state.dashMergeMode = active;
+  if (!active) {
+    state.dashMergeSelected.clear();
+    state.dashMergeQuery = "";
+    if ($("#dashMergeSearch")) $("#dashMergeSearch").value = "";
+  } else if (state.dashGroupMode !== "grouped") {
+    state.dashGroupMode = "grouped";
+    $$("#dashGroupToggle .seg-btn").forEach((x) => x.classList.toggle("active", x.dataset.mode === "grouped"));
+  }
+  renderDashMergeBar();
+  renderDashboardSessions();
+  if (active && $("#dashMergeSearch")) setTimeout(() => $("#dashMergeSearch").focus(), 40);
+}
+
 function renderDashboardSessions() {
   const sessions = state.dashSessions || [];
   if (state.dashGroupMode === "flat") {
@@ -430,8 +675,8 @@ function renderDashboardSessions() {
     return;
   }
   const box = $("#dashSessions");
-  if (!sessions.length) {
-    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「扫描/解析录像」「+ 截图/录像目录」。</div>`;
+  if (!sessions.length && !state.dashMergeMode) {
+    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「自动扫描平台截图」「扫描/解析录像」。</div>`;
     return;
   }
 
@@ -463,7 +708,6 @@ function renderDashboardSessions() {
     state.sessionStartedMap[s.id] = s.started_at || "";
     if (g.preview_shots.length < 14) {
       if (s.video_path && shs.length) {
-        // Pick a representative non-black frame (frame #1 if available) for each video clip
         const rep = shs[Math.min(1, shs.length - 1)];
         g.preview_shots.push({ sh: rep, sid: s.id, isVideo: true, dur: Number(s.duration_seconds || 0) });
       } else {
@@ -474,11 +718,40 @@ function renderDashboardSessions() {
     }
   }
 
-  state.gameGroupsMap = {};
-  for (const grp of groups.values()) state.gameGroupsMap[grp.game_id] = grp;
+  // In merge mode with search query, also include matching 0-session library games so users can merge into them!
+  const q = state.dashMergeMode ? (state.dashMergeQuery || "").trim().toLowerCase() : "";
+  let list = Array.from(groups.values());
+  if (q) {
+    list = list.filter((grp) => `${grp.game_name} ${grp.game_platform}`.toLowerCase().includes(q));
+    for (const lg of state.games) {
+      if (groups.has(lg.id)) continue;
+      if (`${lg.name} ${lg.platform}`.toLowerCase().includes(q)) {
+        list.push({
+          game_id: lg.id,
+          game_name: lg.name,
+          game_platform: lg.platform || "",
+          sessions: [],
+          total_seconds: lg.total_seconds || 0,
+          total_shots: lg.screenshot_count || 0,
+          video_count: 0,
+          ai_done_count: 0,
+          preview_shots: [],
+        });
+      }
+    }
+  }
 
-  box.innerHTML = Array.from(groups.values()).map((grp) => {
-    const isExp = Boolean(state.expandedGameGroups[grp.game_id]);
+  state.gameGroupsMap = {};
+  for (const grp of list) state.gameGroupsMap[grp.game_id] = grp;
+
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-state">没有找到匹配「${esc(state.dashMergeQuery)}」的游戏</div>`;
+    return;
+  }
+
+  box.innerHTML = list.map((grp) => {
+    const isExp = !state.dashMergeMode && Boolean(state.expandedGameGroups[grp.game_id]);
+    const isSel = state.dashMergeMode && state.dashMergeSelected.has(grp.game_id);
     const latest = (grp.sessions[0]?.started_at || "").slice(0, 10);
     const earliest = (grp.sessions[grp.sessions.length - 1]?.started_at || "").slice(0, 10);
     const spanTxt = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : latest;
@@ -490,15 +763,23 @@ function renderDashboardSessions() {
     const covHtml = covSrc
       ? `<img src="${covSrc}" loading="lazy" alt="" />`
       : `<span>${esc(grp.game_name.slice(0, 2))}</span>`;
+    const headerClick = state.dashMergeMode
+      ? `toggleDashMergeSelect(${grp.game_id})`
+      : `toggleGameGroup(${grp.game_id})`;
 
     return `
-      <div class="game-group-card ${isExp ? "expanded" : ""}" data-gid="${grp.game_id}">
-        <div class="gg-header" onclick="toggleGameGroup(${grp.game_id})">
+      <div class="game-group-card ${isExp ? "expanded" : ""} ${isSel ? "merge-selected" : ""}" data-gid="${grp.game_id}">
+        <div class="gg-header" onclick="${headerClick}">
           <div class="gg-left">
+            ${state.dashMergeMode ? `
+              <label class="gg-check-wrap" onclick="event.stopPropagation()">
+                <input type="checkbox" class="merge-chk" ${isSel ? "checked" : ""} onchange="toggleDashMergeSelect(${grp.game_id})" />
+              </label>
+            ` : ""}
             <div class="gg-cover">${covHtml}</div>
             <div class="gg-info">
               <div class="gg-title-row">
-                <a href="javascript:void(0)" class="gg-title" onclick="event.stopPropagation();openGameDetail(${grp.game_id})">${esc(grp.game_name)}</a>
+                <a href="javascript:void(0)" class="gg-title" onclick="event.stopPropagation();${state.dashMergeMode ? `toggleDashMergeSelect(${grp.game_id})` : `openGameDetail(${grp.game_id})`}">${esc(grp.game_name)}</a>
                 ${grp.game_platform ? `<span class="badge">${esc(grp.game_platform)}</span>` : ""}
               </div>
               <div class="gg-stats">
@@ -515,11 +796,12 @@ function renderDashboardSessions() {
           </div>
           <div class="gg-actions" onclick="event.stopPropagation()">
             <button type="button" class="btn btn-sm btn-ghost" onclick="openGameDetail(${grp.game_id})">详情 / 评测</button>
-            <button type="button" class="btn btn-sm btn-ghost" onclick="openMergeModal(${grp.game_id})" title="如与其他重复游戏是同一款，可一键合并">合并</button>
-            <button type="button" class="gg-chevron-btn" onclick="toggleGameGroup(${grp.game_id})">
-              <span class="gg-toggle-lbl">${isExp ? "收起" : `展开 ${grp.sessions.length} 条`}</span>
-              <span class="gg-chevron-icon">▾</span>
-            </button>
+            ${grp.sessions.length ? `
+              <button type="button" class="gg-chevron-btn" onclick="toggleGameGroup(${grp.game_id})">
+                <span class="gg-toggle-lbl">${isExp ? "收起" : `展开 ${grp.sessions.length} 条`}</span>
+                <span class="gg-chevron-icon">▾</span>
+              </button>
+            ` : `<span class="muted">库中游戏</span>`}
           </div>
         </div>
         ${thumbs ? `<div class="gg-preview-strip">${renderFilmstripHtml(thumbs)}</div>` : ""}
@@ -534,9 +816,11 @@ function renderDashboardSessions() {
   }).join("");
 
   // Populate already-expanded groups
-  for (const grp of groups.values()) {
-    if (state.expandedGameGroups[grp.game_id]) {
-      renderGroupDrawerContent(grp.game_id);
+  if (!state.dashMergeMode) {
+    for (const grp of list) {
+      if (state.expandedGameGroups[grp.game_id] && grp.sessions.length) {
+        renderGroupDrawerContent(grp.game_id);
+      }
     }
   }
   refreshAllFilmstrips(box);
@@ -888,9 +1172,45 @@ window.deleteSession = async (sid) => {
 };
 
 /* --- Games Library --- */
+function renderLibMergeBar() {
+  const bar = $("#libMergeBar");
+  const btn = $("#btnOpenMergeGames");
+  if (!bar) return;
+  bar.classList.toggle("open", state.libMergeMode);
+  if (btn) {
+    btn.className = state.libMergeMode ? "btn btn-accent" : "btn btn-ghost";
+    btn.textContent = state.libMergeMode ? "退出合并选择" : "合并重复游戏";
+  }
+  if (!state.libMergeMode) return;
+  const ids = Array.from(state.libMergeSelected);
+  const cBtn = $("#btnLibConfirmMerge");
+  cBtn.disabled = ids.length < 2;
+  cBtn.textContent = `合并已选 (${ids.length})`;
+  $("#libMergeChips").innerHTML = ids.map((gid) => {
+    const g = state.games.find((x) => x.id === gid);
+    return `<span class="merge-chip"><span>${esc(g ? g.name : `#${gid}`)}</span><button type="button" onclick="toggleLibMergeSelect(${gid})" title="取消勾选">×</button></span>`;
+  }).join("");
+}
+
+window.toggleLibMergeSelect = (gid) => {
+  if (state.libMergeSelected.has(gid)) state.libMergeSelected.delete(gid);
+  else state.libMergeSelected.add(gid);
+  renderLibMergeBar();
+  renderGamesGrid();
+};
+
+function setLibMergeMode(active) {
+  state.libMergeMode = active;
+  if (!active) state.libMergeSelected.clear();
+  renderLibMergeBar();
+  renderGamesGrid();
+  if (active && $("#gameSearch")) setTimeout(() => $("#gameSearch").focus(), 40);
+}
+
 async function loadGames() {
   try {
     state.games = await api("/api/games");
+    renderLibMergeBar();
     renderGamesGrid();
   } catch (e) { toast(e.message, true); }
 }
@@ -926,12 +1246,18 @@ function renderGamesGrid() {
       ? "关闭截屏"
       : (g.capture_interval ? `${g.capture_interval}s/帧` : `默认${defIv}s`);
     const ivCls = !g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green");
+    const isSel = state.libMergeMode && state.libMergeSelected.has(g.id);
+    const cardClick = state.libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
 
     return `
-      <div class="game-card" onclick="openGameDetail(${g.id})">
+      <div class="game-card ${isSel ? "merge-selected" : ""}" onclick="${cardClick}">
         <div class="game-cover-wrap">
           ${cov}
-          <span class="badge badge-tl ${g.status === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>
+          ${state.libMergeMode ? `
+            <div class="gc-check-overlay" onclick="event.stopPropagation()">
+              <input type="checkbox" class="merge-chk" ${isSel ? "checked" : ""} onchange="toggleLibMergeSelect(${g.id})" />
+            </div>
+          ` : `<span class="badge badge-tl ${g.status === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>`}
           <span class="badge badge-tr ${ivCls}">${esc(ivText)}</span>
         </div>
         <div class="game-card-body">
@@ -1078,12 +1404,14 @@ async function loadAllReviews() {
     if (srcSel) {
       srcSel.innerHTML = `<option value="">-- 从已登记目录快捷填充 --</option>` +
         sources.map((s) => `<option value="${esc(s.folder_path)}" data-label="${esc(s.game_name || s.label)}">${esc(s.label)} (${s.file_count}张)</option>`).join("");
+      syncSearchSelect("hubRevSourceSelect");
     }
     const gSel = $("#hubRevGameSelect");
     if (gSel) {
       gSel.innerHTML = games.length
         ? games.map((g) => `<option value="${g.id}">${esc(g.name)}（${fmtHours(g.total_seconds)}h · ${g.screenshot_count}帧）</option>`).join("")
         : `<option value="">暂无已登记游戏，请先切到「直接基于自定义截图目录」模式</option>`;
+      syncSearchSelect("hubRevGameSelect");
     }
 
     renderReviewCards("#allReviewsList", reviews);
@@ -1534,23 +1862,104 @@ window.rescanSource = async (id, btn) => {
   finally { btn.disabled = false; btn.textContent = old; }
 };
 
-window.openMergeModal = async (preselectSourceId = null) => {
+function renderMergeModalLists() {
+  const q = ($("#mergeModalSearch").value || "").trim().toLowerCase();
+  const games = state.games || [];
+  const filtered = games.filter((g) => !q || `${g.name} ${g.platform}`.toLowerCase().includes(q));
+  // Keep already-checked items at the top when not searching
+  const sorted = [...filtered].sort((a, b) => {
+    const ac = state.mergeModalSelected.has(a.id) ? 0 : 1;
+    const bc = state.mergeModalSelected.has(b.id) ? 0 : 1;
+    if (ac !== bc) return ac - bc;
+    return (b.session_count + b.screenshot_count) - (a.session_count + a.screenshot_count);
+  });
+
+  const pickBox = $("#mergeModalPickList");
+  pickBox.innerHTML = sorted.map((g) => {
+    const chk = state.mergeModalSelected.has(g.id);
+    return `
+      <label class="merge-pick-row ${chk ? "checked" : ""}">
+        <input type="checkbox" class="merge-chk" ${chk ? "checked" : ""} onchange="toggleMergeModalPick(${g.id})" />
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><strong>${esc(g.name)}</strong></span>
+        <span class="badge">${esc(g.platform || "Windows")}</span>
+        <span class="muted" style="font-variant-numeric:tabular-nums">${g.session_count}次 · ${g.screenshot_count}帧</span>
+      </label>
+    `;
+  }).join("") || `<div class="sselect-empty">未找到匹配「${esc(q)}」的游戏</div>`;
+
+  const pickedGames = Array.from(state.mergeModalSelected)
+    .map((id) => games.find((x) => x.id === id))
+    .filter(Boolean);
+
+  if (!pickedGames.length) {
+    state.mergeModalTargetId = null;
+  } else if (!state.mergeModalTargetId || !state.mergeModalSelected.has(state.mergeModalTargetId)) {
+    // Auto-default target to the game with the most sessions / screenshots
+    const best = [...pickedGames].sort((a, b) =>
+      (b.session_count * 100 + b.screenshot_count) - (a.session_count * 100 + a.screenshot_count)
+    )[0];
+    state.mergeModalTargetId = best.id;
+  }
+
+  const targetBox = $("#mergeTargetList");
+  if (pickedGames.length < 2) {
+    targetBox.innerHTML = `<div class="muted" style="padding:10px 4px">请先在上方搜索并勾选至少 2 款要合并的游戏</div>`;
+  } else {
+    targetBox.innerHTML = pickedGames.map((g) => {
+      const isT = g.id === state.mergeModalTargetId;
+      return `
+        <label class="merge-target-opt ${isT ? "selected" : ""}" onclick="selectMergeTarget(${g.id})">
+          <input type="radio" name="mergeTargetRadio" ${isT ? "checked" : ""} />
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>${esc(g.name)}</strong>
+              <span class="badge">${esc(g.platform || "Windows")}</span>
+              ${isT ? `<span class="badge badge-green">主保留条目</span>` : `<span class="badge">将被合并</span>`}
+            </div>
+            <div class="muted" style="margin-top:2px">${g.session_count} 次历程 · ${g.screenshot_count} 帧 · ${fmtHours(g.total_seconds)}h</div>
+          </div>
+        </label>
+      `;
+    }).join("");
+  }
+
+  const btn = $("#btnDoMergeGames");
+  const canMerge = pickedGames.length >= 2 && Boolean(state.mergeModalTargetId);
+  btn.disabled = !canMerge;
+  $("#mergeModalSummary").textContent = canMerge
+    ? `将把 ${pickedGames.length - 1} 款重复游戏合并进所选主条目`
+    : `已选 ${pickedGames.length} 款（需至少 2 款）`;
+}
+
+window.toggleMergeModalPick = (gid) => {
+  if (state.mergeModalSelected.has(gid)) state.mergeModalSelected.delete(gid);
+  else state.mergeModalSelected.add(gid);
+  renderMergeModalLists();
+};
+
+window.selectMergeTarget = (gid) => {
+  state.mergeModalTargetId = gid;
+  renderMergeModalLists();
+};
+
+window.openMergeModal = async (preselectIds = null) => {
   try {
     const games = await api("/api/games");
     state.games = games;
     if (games.length < 2) return toast("至少需要 2 款游戏才能执行合并", true);
-    const opts = games.map((g) => `<option value="${g.id}">${esc(g.name)}（${g.session_count}次 · ${g.screenshot_count}帧）</option>`).join("");
-    $("#mergeSourceGame").innerHTML = opts;
-    $("#mergeTargetGame").innerHTML = opts;
-    if (preselectSourceId) {
-      $("#mergeSourceGame").value = String(preselectSourceId);
-      const other = games.find((g) => g.id !== preselectSourceId);
-      if (other) $("#mergeTargetGame").value = String(other.id);
-    } else if (games.length >= 2) {
-      $("#mergeSourceGame").value = String(games[0].id);
-      $("#mergeTargetGame").value = String(games[1].id);
+    state.mergeModalSelected = new Set();
+    state.mergeModalTargetId = null;
+    if (Array.isArray(preselectIds)) {
+      for (const id of preselectIds) state.mergeModalSelected.add(Number(id));
+    } else if (preselectIds) {
+      state.mergeModalSelected.add(Number(preselectIds));
     }
+    $("#mergeModalSearch").value = "";
+    renderMergeModalLists();
     openModal("mergeModal");
+    if (state.mergeModalSelected.size < 2) {
+      setTimeout(() => $("#mergeModalSearch").focus(), 40);
+    }
   } catch (e) { toast(e.message, true); }
 };
 
@@ -1605,6 +2014,7 @@ window.openRebindSourceModal = async (sourceId) => {
     $("#rebindSrcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
       games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
     $("#rebindSrcGameId").value = src.game_id ? String(src.game_id) : "";
+    syncSearchSelect("rebindSrcGameId");
     $("#rebindSrcTimeMode").value = src.time_mode || "auto";
     openModal("rebindSourceModal");
   } catch (e) { toast(e.message, true); }
@@ -1622,6 +2032,8 @@ window.openAddSourceForGame = async (preselectGameId = null) => {
     $("#srcGameId").innerHTML = `<option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>` +
       games.map((g) => `<option value="${g.id}">绑定至：《${esc(g.name)}》</option>`).join("");
     if (preselectGameId) $("#srcGameId").value = String(preselectGameId);
+    else $("#srcGameId").value = "";
+    syncSearchSelect("srcGameId");
   } catch { }
   openModal("sourceModal");
 };
@@ -1833,14 +2245,35 @@ function bindEvents() {
     finally { btn.disabled = false; btn.textContent = old; }
   });
   $("#btnDashAddSource").addEventListener("click", () => openAddSourceForGame(null));
-  $("#btnOpenMergeGames").addEventListener("click", () => openMergeModal(null));
+  $("#btnDashMergeMode").addEventListener("click", () => setDashMergeMode(!state.dashMergeMode));
+  $("#btnDashExitMerge").addEventListener("click", () => setDashMergeMode(false));
+  $("#dashMergeSearch").addEventListener("input", (e) => {
+    state.dashMergeQuery = e.target.value || "";
+    renderDashboardSessions();
+  });
+  $("#btnDashConfirmMerge").addEventListener("click", () => {
+    const ids = Array.from(state.dashMergeSelected);
+    if (ids.length < 2) return toast("请至少勾选 2 款要合并的游戏", true);
+    openMergeModal(ids);
+  });
+
+  $("#btnOpenMergeGames").addEventListener("click", () => setLibMergeMode(!state.libMergeMode));
+  $("#btnLibExitMerge").addEventListener("click", () => setLibMergeMode(false));
+  $("#btnLibConfirmMerge").addEventListener("click", () => {
+    const ids = Array.from(state.libMergeSelected);
+    if (ids.length < 2) return toast("请至少勾选 2 款要合并的游戏", true);
+    openMergeModal(ids);
+  });
+
+  $("#mergeModalSearch").addEventListener("input", renderMergeModalLists);
   $("#btnDoMergeGames").addEventListener("click", async () => {
-    const srcId = Number($("#mergeSourceGame").value);
-    const dstId = Number($("#mergeTargetGame").value);
-    if (!srcId || !dstId || srcId === dstId) return toast("请选择两款不同的游戏进行合并", true);
-    const ok = await showConfirm("被合并游戏的全部历程、截图、录像、评测及绑定目录都将迁移到目标游戏下，且不可撤销。", {
-      title: "确认合并重复游戏",
-      okText: "确认合并",
+    const dstId = Number(state.mergeModalTargetId || 0);
+    const srcIds = Array.from(state.mergeModalSelected).filter((id) => id !== dstId);
+    if (!dstId || !srcIds.length) return toast("请至少勾选 2 款游戏并选择要保留的主条目", true);
+    const dstGame = state.games.find((x) => x.id === dstId);
+    const ok = await showConfirm(`将把 ${srcIds.length} 款重复游戏的全部历程、截图、录像、评测及绑定目录合并进《${dstGame ? dstGame.name : dstId}》，且不可撤销。`, {
+      title: "确认批量合并游戏",
+      okText: `合并这 ${srcIds.length + 1} 款游戏`,
       danger: false,
     });
     if (!ok) return;
@@ -1848,10 +2281,12 @@ function bindEvents() {
       const res = await api("/api/games/merge", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_game_id: srcId, target_game_id: dstId }),
+        body: JSON.stringify({ source_game_ids: srcIds, target_game_id: dstId }),
       });
       closeModal("mergeModal");
-      toast(`合并成功！已整合至《${res.game.name}》（共 ${res.game.session_count} 次历程 · ${res.game.screenshot_count} 帧）`);
+      setDashMergeMode(false);
+      setLibMergeMode(false);
+      toast(`合并成功！已将 ${res.merged_count || srcIds.length} 款整合至《${res.game.name}》（共 ${res.game.session_count} 次历程 · ${res.game.screenshot_count} 帧）`);
       if (state.activeView === "game-detail") openGameDetail(res.game.id);
       else if (state.activeView === "games") loadGames();
       else loadDashboard();
@@ -1894,6 +2329,8 @@ function bindEvents() {
       state.games = games;
       $("#vidGameId").innerHTML = `<option value="">✨ 自动按右侧名称或所在文件夹名创建</option>` +
         games.map((g) => `<option value="${g.id}">归属至：《${esc(g.name)}》</option>`).join("");
+      $("#vidGameId").value = "";
+      syncSearchSelect("vidGameId");
     } catch { }
     openModal("videoModal");
   });
@@ -2640,6 +3077,13 @@ async function init() {
     const dStart = new Date(Date.now() - 29 * 86400000);
     $("#recapEnd").value = dEnd.toISOString().slice(0, 10);
     $("#recapStart").value = dStart.toISOString().slice(0, 10);
+
+    // Upgrade all game/source selector dropdowns into sleek searchable comboboxes
+    enhanceSearchSelect("srcGameId", "搜索游戏名或留空自动识别...");
+    enhanceSearchSelect("rebindSrcGameId", "搜索要绑定到的目标游戏...");
+    enhanceSearchSelect("vidGameId", "搜索归属游戏或留空自动创建...");
+    enhanceSearchSelect("hubRevGameSelect", "搜索游戏库里的游戏...");
+    enhanceSearchSelect("hubRevSourceSelect", "搜索已登记的目录...");
 
     bindEvents();
     loadDashboard();

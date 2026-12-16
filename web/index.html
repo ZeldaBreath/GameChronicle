@@ -90,6 +90,7 @@
               <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="btnDashMergeMode" title="多选重复游戏一键合并">合并游戏</button>
               <div class="seg-toggle" id="dashGroupToggle">
                 <button type="button" class="seg-btn active" data-mode="grouped">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/></svg>
@@ -106,6 +107,17 @@
               <button class="btn btn-sm btn-ghost" id="btnRefreshDash">刷新</button>
             </div>
           </div>
+          <div class="merge-mode-bar" id="dashMergeBar">
+            <div class="merge-bar-top">
+              <input type="text" id="dashMergeSearch" class="input input-sm" style="max-width:340px"
+                placeholder="搜索游戏名快速勾选（可跨全部游戏库搜索）..." />
+              <span class="muted" id="dashMergeHint">勾选左侧复选框选择至少 2 款要合并的同一游戏</span>
+              <div class="spacer"></div>
+              <button type="button" class="btn btn-sm btn-accent" id="btnDashConfirmMerge" disabled>合并已选 (0)</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnDashExitMerge">退出选择</button>
+            </div>
+            <div class="merge-chips-row" id="dashMergeChips"></div>
+          </div>
           <div class="session-list" id="dashSessions"></div>
         </div>
       </section>
@@ -121,9 +133,18 @@
             <option value="">全部平台</option>
           </select>
           <div class="spacer"></div>
-          <button class="btn btn-ghost" id="btnOpenMergeGames">🔀 合并重复游戏</button>
+          <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
           <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
           <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
+        </div>
+        <div class="merge-mode-bar" id="libMergeBar">
+          <div class="merge-bar-top">
+            <span class="muted" id="libMergeHint">使用上方搜索框筛选并勾选至少 2 款要合并的游戏（已勾选的跨搜索自动保留）</span>
+            <div class="spacer"></div>
+            <button type="button" class="btn btn-sm btn-accent" id="btnLibConfirmMerge" disabled>合并已选 (0)</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnLibExitMerge">退出选择</button>
+          </div>
+          <div class="merge-chips-row" id="libMergeChips"></div>
         </div>
         <div class="game-grid" id="gamesGrid"></div>
       </section>
@@ -825,27 +846,32 @@
     </div>
   </div>
 
-  <!-- MODAL: MERGE DUPLICATE GAMES -->
+  <!-- MODAL: MULTI-GAME MERGE & TARGET PICKER -->
   <div class="modal-backdrop" id="mergeModal">
-    <div class="modal modal-sm" style="max-width:520px">
+    <div class="modal modal-sm" style="max-width:580px">
       <div class="modal-head">
-        <h3>🔀 合并重复游戏（合并所有历程、截图、录像与关联目录）</h3>
+        <h3>合并重复游戏</h3>
         <button class="icon-btn" data-close="mergeModal">✕</button>
       </div>
       <div class="modal-body">
-        <p class="muted" style="margin-top:0">比如《动森》和《集合啦！动物森友会》其实是同一款游戏时，合并后两个文件夹都会永久绑定到目标游戏下，所有截图/录像/日志无缝整合。</p>
-        <div class="form-row">
-          <label class="field-label">被合并的游戏（合并后删除此重复条目）</label>
-          <select id="mergeSourceGame" class="input"></select>
+        <p class="muted" style="margin-top:0">合并后，所有勾选游戏的游玩历程、截图、录像、评测与绑定目录都将无缝整合到你选定的「主保留游戏」下，重扫也不会再拆开。</p>
+
+        <div class="form-row" id="mergePickerSection">
+          <label class="field-label">1. 搜索并勾选要合并的游戏（可多选，支持 2 款及以上）</label>
+          <input type="text" id="mergeModalSearch" class="input input-sm" placeholder="输入关键词搜索游戏名或平台..." style="margin-bottom:8px" />
+          <div class="merge-modal-search-list" id="mergeModalPickList"></div>
         </div>
+
         <div class="form-row" style="margin-bottom:0">
-          <label class="field-label">合并到目标游戏（保留此条目与全部合并后的数据）</label>
-          <select id="mergeTargetGame" class="input"></select>
+          <label class="field-label">2. 选择要保留作为「主条目」的游戏（其它勾选条目将合并进它）</label>
+          <div class="merge-target-list" id="mergeTargetList"></div>
         </div>
       </div>
       <div class="modal-foot">
+        <span class="muted" id="mergeModalSummary"></span>
+        <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="mergeModal">取消</button>
-        <button class="btn btn-accent" id="btnDoMergeGames">🔀 确认合并</button>
+        <button class="btn btn-accent" id="btnDoMergeGames" disabled>确认合并</button>
       </div>
     </div>
   </div>
