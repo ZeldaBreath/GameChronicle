@@ -461,16 +461,16 @@ def compute_recap(
             }
         )
 
-    # Platform breakdown
+    # Platform breakdown (derived from per_game_sec so 'all' calibrated shares always sum to 100%)
     plat_sec: dict[str, int] = defaultdict(int)
     plat_sess: dict[str, int] = defaultdict(int)
     plat_games: dict[str, set[int]] = defaultdict(set)
-    for s in sessions:
-        g = game_map.get(s["game_id"])
+    for gid, sec in per_game_sec.items():
+        g = game_map.get(gid)
         plat = (g.get("platform") if g else None) or "Windows"
-        plat_sec[plat] += int(s["duration_seconds"] or 0)
-        plat_sess[plat] += 1
-        plat_games[plat].add(s["game_id"])
+        plat_sec[plat] += sec
+        plat_sess[plat] += per_game_sess[gid]
+        plat_games[plat].add(gid)
 
     platforms = []
     for plat, sec in sorted(plat_sec.items(), key=lambda kv: kv[1], reverse=True):

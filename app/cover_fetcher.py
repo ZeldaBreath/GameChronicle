@@ -194,7 +194,8 @@ def _search_bangumi(client: httpx.Client, query: str) -> list[dict[str, Any]]:
 
 def _search_gog(client: httpx.Client, query: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    if not query:
+    if not query or not re.search(r"[A-Za-z0-9]", query):
+        # GOG catalog search is English-only and returns unrelated titles for pure-CJK queries
         return out
     try:
         r = client.get(
@@ -210,6 +211,8 @@ def _search_gog(client: httpx.Client, query: str) -> list[dict[str, Any]]:
             if not img_url:
                 continue
             sc = _match_score(query, title)
+            if sc < 0.22:
+                continue
             out.append(
                 {
                     "title": title,

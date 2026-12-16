@@ -1018,16 +1018,7 @@ def _scan_screenshot_source_locked(
             else:
                 default_note = f"来自历史目录：{src['label']}"
 
-            clips_meta = [
-                {
-                    "path": str(v["path"]),
-                    "name": v["path"].name,
-                    "started_at": v["ts"].strftime("%Y-%m-%d %H:%M:%S"),
-                    "duration_seconds": int(v["duration"]),
-                }
-                for v in cl_vids
-            ]
-
+            # Start with empty videos list; only clips whose ffmpeg extraction succeeds get attached cleanly
             sess = db.create_session(
                 game_id=gid,
                 started_at=start_iso,
@@ -1036,8 +1027,8 @@ def _scan_screenshot_source_locked(
                 source="folder",
                 user_note=default_note,
                 source_id=source_id,
-                video_path=clips_meta[0]["path"] if clips_meta else "",
-                videos=clips_meta,
+                video_path="",
+                videos=[],
             )
             prev = preserved_ai.get((gid, start_iso))
             if prev:

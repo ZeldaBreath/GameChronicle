@@ -41,6 +41,18 @@ def _auto_summarize_callback(session_id: int) -> None:
         pass
 
 
+def _cleanup_shot_thumbs(shot_ids: list[int]) -> None:
+    """Remove disk-cached WebP thumbnails for deleted screenshots so data/thumbs never leaks."""
+    for sid in shot_ids:
+        for bucket in (360, 640, 960):
+            tp = THUMBS_DIR / f"s{sid}_{bucket}.webp"
+            if tp.exists():
+                try:
+                    tp.unlink()
+                except Exception:
+                    pass
+
+
 tracker = GameTracker(on_session_ended=_auto_summarize_callback)
 
 app = FastAPI(title="GameChronicle", version="0.1.0")
@@ -373,9 +385,13 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
     if not src_ids:
         raise HTTPException(status_code=400, detail="请至少选择一款与目标不同的游戏进行合并")
     try:
-        merged = None
         for sid in src_ids:
-            merged = db.merge_games(sid, body.target_game_id)
+            db.merge_games(sid, body.target_game_id)
+        try:
+            db.consolidate_nearby_sessions(gap_minutes=90, game_id=body.target_game_id)
+        except Exception:
+            pass
+        merged = db.get_game(body.target_game_id)
         return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -408,6 +424,7 @@ def api_update_game(game_id: int, body: GameUpdate) -> dict[str, Any]:
 def api_delete_game(game_id: int) -> dict[str, Any]:
     # Collect GameChronicle-owned screenshots BEFORE cascade delete (never touch external historical files!)
     shots = db.list_screenshots(game_id)
+    shot_ids = [int(sh["id"]) for sh in shots if sh.get("id")]
     owned_files = [
         db.resolve_screenshot_path(sh)
         for sh in shots
@@ -416,6 +433,7 @@ def api_delete_game(game_id: int) -> dict[str, Any]:
     ok = db.delete_game(game_id)
     if not ok:
         raise HTTPException(status_code=404, detail="未找到该游戏")
+    _cleanup_shot_thumbs(shot_ids)
     for fp in owned_files:
         if fp.exists() and fp.is_file():
             try:
@@ -1065,6 +1083,7 @@ def api_serve_screenshot(shot_id: int, w: int | None = None) -> FileResponse:
         # Snap width to clean buckets so cache hits stay near 100%
         bucket = 360 if tw <= 420 else (640 if tw <= 720 else 960)
         thumb_path = THUMBS_DIR / f"s{shot_id}_{bucket}.webp"
+        tmp_out: Path | None = None
         try:
             src_mtime = p.stat().st_mtime
             if not thumb_path.exists() or thumb_path.stat().st_mtime < src_mtime:
@@ -1075,14 +1094,26 @@ def api_serve_screenshot(shot_id: int, w: int | None = None) -> FileResponse:
                         im = im.resize((bucket, h), Image.Resampling.BILINEAR)
                     tmp_out = THUMBS_DIR / f"s{shot_id}_{bucket}_{secrets.token_hex(3)}.tmp.webp"
                     im.save(tmp_out, format="WEBP", quality=76, method=0)
-                    os.replace(tmp_out, thumb_path)
-            return FileResponse(
-                thumb_path,
-                media_type="image/webp",
-                headers={"Cache-Control": "public, max-age=604800"},
-            )
+                    try:
+                        os.replace(tmp_out, thumb_path)
+                        tmp_out = None
+                    except PermissionError:
+                        # Another concurrent request on Windows is already replacing/reading thumb_path
+                        pass
+            if thumb_path.exists():
+                return FileResponse(
+                    thumb_path,
+                    media_type="image/webp",
+                    headers={"Cache-Control": "public, max-age=604800"},
+                )
         except Exception:
             pass
+        finally:
+            if tmp_out is not None and tmp_out.exists():
+                try:
+                    tmp_out.unlink()
+                except Exception:
+                    pass
     return FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
 
 
@@ -1114,6 +1145,7 @@ def api_delete_session(session_id: int) -> dict[str, Any]:
     s = db.get_session(session_id)
     if not s:
         raise HTTPException(status_code=404, detail="未找到游玩记录")
+    shot_ids = [int(sh["id"]) for sh in (s.get("screenshots") or []) if sh.get("id")]
     for sh in s.get("screenshots") or []:
         if not sh.get("external_path") and sh.get("file_path"):
             p = db.resolve_screenshot_path(sh)
@@ -1123,6 +1155,7 @@ def api_delete_session(session_id: int) -> dict[str, Any]:
                 except Exception:
                     pass
     db.delete_session(session_id)
+    _cleanup_shot_thumbs(shot_ids)
     return {"ok": True}
 
 
@@ -1179,6 +1212,7 @@ def api_delete_screenshot(shot_id: int) -> dict[str, Any]:
     fp, is_ext = db.delete_screenshot(shot_id)
     if fp is None and not is_ext:
         raise HTTPException(status_code=404, detail="未找到截图")
+    _cleanup_shot_thumbs([shot_id])
     if not is_ext and fp:
         p = Path(fp) if Path(fp).is_absolute() else (db.get_active_screenshots_dir() / fp)
         if not p.exists():

@@ -663,6 +663,7 @@ def merge_games(source_game_id: int, target_game_id: int) -> dict[str, Any]:
                 target_game_id,
             ),
         )
+        conn.execute("DELETE FROM game_visual_digests WHERE game_id IN (?, ?)", (source_game_id, target_game_id))
         conn.execute("DELETE FROM games WHERE id = ?", (source_game_id,))
 
     return get_game(target_game_id)  # type: ignore
@@ -820,9 +821,9 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
     with get_db() as conn:
         old_row = None
         if "started_at" in patch and patch["started_at"]:
-            old_row = conn.execute("SELECT started_at, duration_seconds FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            old_row = conn.execute("SELECT started_at, duration_seconds, videos_json FROM sessions WHERE id = ?", (session_id,)).fetchone()
         conn.execute(f"UPDATE sessions SET {', '.join(fields)} WHERE id = ?", values)
-        # Keep ended_at & screenshot timestamps aligned when user manually corrects a session's date/time
+        # Keep ended_at, screenshot timestamps & multi-clip video timestamps aligned when user corrects session date/time
         if old_row and "started_at" in patch and patch["started_at"] and old_row["started_at"] != patch["started_at"]:
             try:
                 old_dt = datetime.strptime(str(old_row["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
@@ -833,6 +834,20 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
                     from datetime import timedelta
                     new_end = (new_dt + timedelta(seconds=dur)).strftime("%Y-%m-%d %H:%M:%S")
                     conn.execute("UPDATE sessions SET ended_at = ? WHERE id = ?", (new_end, session_id))
+                if "videos" not in patch and old_row["videos_json"]:
+                    try:
+                        vlist = json.loads(old_row["videos_json"])
+                        if isinstance(vlist, list) and vlist:
+                            for vc in vlist:
+                                if isinstance(vc, dict) and vc.get("started_at"):
+                                    vdt = datetime.strptime(str(vc["started_at"])[:19], "%Y-%m-%d %H:%M:%S")
+                                    vc["started_at"] = (vdt + delta).strftime("%Y-%m-%d %H:%M:%S")
+                            conn.execute(
+                                "UPDATE sessions SET videos_json = ? WHERE id = ?",
+                                (json.dumps(vlist, ensure_ascii=False), session_id),
+                            )
+                    except Exception:
+                        pass
                 sh_rows = conn.execute("SELECT id, captured_at FROM screenshots WHERE session_id = ?", (session_id,)).fetchall()
                 for sr in sh_rows:
                     try:

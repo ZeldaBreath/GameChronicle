@@ -66,6 +66,25 @@ _GENRE_MAP_RULES: list[tuple[tuple[str, ...], str]] = [
 ]
 
 
+def _platform_family(plat: str) -> str:
+    p = (plat or "").strip().lower()
+    if "playstation" in p or "ps" in p:
+        return "psn"
+    if "switch" in p or "ns" in p:
+        return "nintendo"
+    if "xbox" in p or "xgp" in p:
+        return "xbox"
+    if "steam" in p:
+        return "steam"
+    if "gog" in p:
+        return "gog"
+    if "epic" in p:
+        return "epic"
+    if "ubisoft" in p or "uplay" in p:
+        return "ubisoft"
+    return "pc"
+
+
 def _canon_key(name: str) -> str:
     s = (name or "").strip().lower()
     s = s.replace("™", "").replace("®", "").replace("©", "")
@@ -1109,7 +1128,13 @@ def run_platform_sync(
     existing_games = db.list_games()
     by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
-    by_canon = {_canon_key(g["name"]): g for g in existing_games if _canon_key(g["name"])}
+    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    for g in existing_games:
+        ck_g = _canon_key(g["name"])
+        if ck_g:
+            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
+            by_canon_all.setdefault(ck_g, []).append(g)
 
     all_records: list[dict[str, Any]] = []
     source_reports: list[dict[str, Any]] = []
@@ -1151,13 +1176,14 @@ def run_platform_sync(
 
     _rep(72, f"已收集 {len(all_records)} 条平台记录，正在合并匹配并校准游戏库...")
 
-    # Merge multi-source records per canonical game key (higher source_rank wins playtime; metadata merges additively!)
+    # Merge multi-source records per (game + platform_family) so Steam & PlayStation editions of the same title stay distinct
     merged_map: dict[str, dict[str, Any]] = {}
     for rec in all_records:
         aid = str(rec.get("steam_appid") or "").strip()
         ck = _canon_key(rec.get("name") or "")
         ext = str(rec.get("external_id") or "").strip().lower()
-        key = f"steam:{aid}" if aid else (f"name:{ck}" if ck else f"ext:{ext}")
+        pfam = _platform_family(rec.get("platform") or "")
+        key = f"steam:{aid}" if aid else (f"name:{ck}:{pfam}" if ck else f"ext:{ext}")
         if not key or key.endswith(":"):
             continue
 
@@ -1206,12 +1232,18 @@ def run_platform_sync(
         aid = str(rec.get("steam_appid") or "").strip()
         ext = str(rec.get("external_id") or "").strip().lower()
         ck = _canon_key(rec.get("name") or "")
+        pfam = _platform_family(rec.get("platform") or "")
 
         target = (
             (by_appid.get(aid) if aid else None)
             or (by_ext.get(ext) if ext else None)
-            or (by_canon.get(ck) if ck else None)
+            or (by_canon_plat.get((ck, pfam)) if ck else None)
         )
+        if not target and ck:
+            cands = by_canon_all.get(ck) or []
+            # Only fall back to cross-platform name match when there is a single unambiguous DB entry
+            if len(cands) == 1:
+                target = cands[0]
 
         if target:
             patch: dict[str, Any] = {}
@@ -1263,8 +1295,10 @@ def run_platform_sync(
                     games_calibrated += 1
                     if aid:
                         by_appid[aid] = updated
+                    if ext:
+                        by_ext[ext] = updated
                     if ck:
-                        by_canon[ck] = updated
+                        by_canon_plat[(ck, _platform_family(updated.get("platform") or ""))] = updated
         elif not existing_only:
             nm = (rec.get("name") or "").strip()
             pt_sec = int(rec.get("playtime_seconds") or 0)
@@ -1301,8 +1335,11 @@ def run_platform_sync(
             games_imported += 1
             if aid:
                 by_appid[aid] = created
+            if ext:
+                by_ext[ext] = created
             if ck:
-                by_canon[ck] = created
+                by_canon_plat[(ck, _platform_family(created.get("platform") or ""))] = created
+                by_canon_all.setdefault(ck, []).append(created)
 
     steam_meta_enriched = 0
     if enrich_steam_meta:

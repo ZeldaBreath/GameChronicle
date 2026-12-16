@@ -24,6 +24,7 @@ const state = {
   taskSeenDone: new Set(),
   taskPollTimer: null,
   taskAutoHideTimer: null,
+  taskFadeTimer: null,
   taskDockHovered: false,
   reviewStyle: "deep",
   hubRevMode: "folder",
@@ -96,12 +97,16 @@ function cancelTaskDockAutoHide() {
     clearTimeout(state.taskAutoHideTimer);
     state.taskAutoHideTimer = null;
   }
+  if (state.taskFadeTimer) {
+    clearTimeout(state.taskFadeTimer);
+    state.taskFadeTimer = null;
+  }
   const dock = $("#taskDock");
   if (dock) dock.classList.remove("fading-out");
 }
 
 function scheduleTaskDockAutoHide() {
-  if (state.taskAutoHideTimer || state.taskDockHovered) return;
+  if (state.taskAutoHideTimer || state.taskFadeTimer || state.taskDockHovered) return;
   state.taskAutoHideTimer = setTimeout(() => {
     state.taskAutoHideTimer = null;
     if (state.taskDockHovered) return;
@@ -112,8 +117,12 @@ function scheduleTaskDockAutoHide() {
     const dock = $("#taskDock");
     if (!dock) return;
     dock.classList.add("fading-out");
-    setTimeout(async () => {
-      if (state.taskDockHovered) {
+    state.taskFadeTimer = setTimeout(async () => {
+      state.taskFadeTimer = null;
+      const cur = state.bgTasks || [];
+      const curActive = cur.some((t) => t.status === "queued" || t.status === "running");
+      const curErr = cur.some((t) => t.status === "error");
+      if (state.taskDockHovered || curActive || curErr) {
         dock.classList.remove("fading-out");
         return;
       }
@@ -769,6 +778,12 @@ window.stopActiveSession = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+function syncCachedGame(updated) {
+  if (!updated || !updated.id) return;
+  const idx = state.games.findIndex((x) => x.id === updated.id);
+  if (idx >= 0) state.games[idx] = { ...state.games[idx], ...updated };
+}
+
 /* --- Dashboard --- */
 async function loadDashboard() {
   try {
@@ -780,6 +795,10 @@ async function loadDashboard() {
     state.dashSessions = sessions;
 
     const totalSec = games.reduce((a, g) => a + (g.total_seconds || 0), 0);
+    const recSec = games.reduce((a, g) => a + (g.recorded_seconds || 0), 0);
+    const kpiTimeSub = totalSec > recSec + 600
+      ? `跨 ${games.length} 款游戏 · 含平台校准（本机实录 ${fmtHours(recSec)}h）`
+      : `跨 ${games.length} 款已登记游戏`;
     const totalShots = games.reduce((a, g) => a + (g.screenshot_count || 0), 0);
     const totalHL = games.reduce((a, g) => a + (g.highlight_count || 0), 0);
     const totalReviews = games.reduce((a, g) => a + (g.review_count || 0), 0);
@@ -789,7 +808,7 @@ async function loadDashboard() {
       <div class="kpi-card">
         <div class="kpi-val">${fmtHours(totalSec)}h</div>
         <div class="kpi-label">累计游戏时长</div>
-        <div class="kpi-sub">跨 ${games.length} 款已登记游戏</div>
+        <div class="kpi-sub">${kpiTimeSub}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-val">${games.length}</div>
@@ -967,6 +986,7 @@ function setDashMergeMode(active) {
 function renderDashboardSessions() {
   const sessions = state.dashSessions || [];
   if (state.dashGroupMode === "flat") {
+    if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
     renderSessionCards("#dashSessions", sessions.slice(0, 40), true);
     refreshAllFilmstrips($("#dashSessions"));
     return;
@@ -1630,7 +1650,13 @@ window.toggleLibMergeSelect = (gid) => {
   if (state.libMergeSelected.has(gid)) state.libMergeSelected.delete(gid);
   else state.libMergeSelected.add(gid);
   renderLibMergeBar();
-  renderGamesGrid();
+  const isSel = state.libMergeSelected.has(gid);
+  const card = $(`#gamesGrid .game-card[data-gid="${gid}"]`);
+  if (card) {
+    card.classList.toggle("merge-selected", isSel);
+    const chk = card.querySelector(".merge-chk");
+    if (chk) chk.checked = isSel;
+  }
 };
 
 function setLibMergeMode(active) {
@@ -1690,7 +1716,7 @@ function renderGamesGrid() {
       : `本机累计 ${fmtHours(g.total_seconds)}h`;
 
     return `
-      <div class="game-card ${isSel ? "merge-selected" : ""}" onclick="${cardClick}">
+      <div class="game-card ${isSel ? "merge-selected" : ""}" data-gid="${g.id}" onclick="${cardClick}">
         <div class="game-cover-wrap">
           ${cov}
           ${state.libMergeMode ? `
@@ -1766,6 +1792,7 @@ window.openGameDetail = async (gameId) => {
       api(`/api/reviews?game_id=${gameId}`),
       api(`/api/games/${gameId}/sources`),
     ]);
+    syncCachedGame(g);
 
     const defIv = state.settings.default_capture_interval || 20;
     const ivBadge = !g.auto_capture
@@ -3111,7 +3138,7 @@ function bindEvents() {
         card.addEventListener("click", async () => {
           $("#cpStatus").textContent = "正在下载并缓存高清封面到本机...";
           try {
-            await api(`/api/games/${gid}/cover/online`, {
+            const covRes = await api(`/api/games/${gid}/cover/online`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3120,6 +3147,7 @@ function bindEvents() {
                 steam_appid: card.dataset.appid || "",
               }),
             });
+            if (covRes && covRes.game) syncCachedGame(covRes.game);
             closeModal("coverPickerModal");
             toast("官方封面已下载并生效！");
             if (state.activeView === "game-detail" && state.activeGameId === gid) openGameDetail(gid);
@@ -3265,11 +3293,14 @@ function bindEvents() {
         : await api("/api/games", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 
       const covFile = $("#gmCoverFile").files[0];
+      let latestGame = saved;
       if (covFile) {
         const fd = new FormData();
         fd.append("file", covFile);
-        await api(`/api/games/${saved.id}/cover`, { method: "POST", body: fd });
+        const covRes = await api(`/api/games/${saved.id}/cover`, { method: "POST", body: fd });
+        if (covRes && covRes.game) latestGame = covRes.game;
       }
+      syncCachedGame(latestGame);
       closeModal("gameModal");
       toast(id ? "游戏设置已更新" : `已添加《${saved.name}》`);
       if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
@@ -3699,9 +3730,10 @@ function bindEvents() {
   $("#lbSetCover").addEventListener("click", async () => {
     if (!state.lightboxShot || !state.lightboxShot.game_id) return;
     try {
-      await api(`/api/games/${state.lightboxShot.game_id}/cover/from-shot/${state.lightboxShot.id}`, {
+      const covRes = await api(`/api/games/${state.lightboxShot.game_id}/cover/from-shot/${state.lightboxShot.id}`, {
         method: "POST",
       });
+      if (covRes && covRes.game) syncCachedGame(covRes.game);
       toast("已将此截图设为游戏封面！");
       if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
       else if (state.activeView === "games") loadGames();
