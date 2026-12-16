@@ -3740,9 +3740,12 @@ function bindEvents() {
         },
       ];
       const sw = st.switch || {};
-      const swBadge = sw.existing_games
-        ? `📸 截图 AI 识别 / 文件导入 · 库内已有 ${sw.existing_games} 款`
-        : "📸 截图 AI 识别 / 文件导入";
+      const nsAuth = Boolean(sw.oauth_configured);
+      const nsLoc = sw.locale || "zh-HK";
+      const swStatusBadge = nsAuth
+        ? `<span class="badge badge-green">✓ 已授权${sw.nickname ? ` · ${esc(sw.nickname)}` : " · 任天堂账号"}</span>`
+        : `<span class="badge badge-cyan">支持官方账号直连 / 截图 AI 识别</span>`;
+      const swCntBadge = sw.existing_games ? `<span class="badge">库内已有 ${sw.existing_games} 款</span>` : "";
       $("#psSourceList").innerHTML = rows.map((r) => `
         <label class="steam-row" style="align-items:flex-start;cursor:pointer">
           <input type="checkbox" class="ps-src-chk" value="${r.key}" ${r.checked ? "checked" : ""} style="margin-top:4px" />
@@ -3756,24 +3759,116 @@ function bindEvents() {
         </label>
       `).join("") + `
         <div class="steam-row sw-card-box" style="align-items:flex-start">
-          <span style="font-size:16px;line-height:1.2;margin-top:2px">🎮</span>
+          <input type="checkbox" class="ps-src-chk" id="psSrcNintendo" value="nintendo" ${nsAuth ? "checked" : ""} ${nsAuth ? "" : "disabled"} style="margin-top:4px" title="${nsAuth ? "勾选以从任天堂账号同步 Switch / NS2 全库分钟级时长" : "完成下方本机授权后自动启用"}" />
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <strong>Nintendo Switch / NS2（实机游玩记录导入）</strong>
-              <span class="badge badge-cyan">${esc(swBadge)}</span>
+              <strong>Nintendo Switch / NS2（任天堂官方账号直连 + 截图/文件导入）</strong>
+              ${swStatusBadge}
+              ${swCntBadge}
             </div>
             <div class="muted" style="margin-top:3px">
-              任天堂未开放公开时长 API：可直接上传 Switch 主页 / Switch App / 家长控制 / 年度回顾截图由 AI 自动识别时长，或导入 NX-Activity-Log JSON / CSV（也可通过上方 Exophase 联动）。
+              纯本机 OAuth 2.0 授权直连任天堂记录（最长 2 年有效，凭证仅存本机 SQLite、不经过任何第三方服务器），同步精确到分钟的 Switch / NS2（及关联 3DS / Wii U）全库时长与非本机游戏；也支持截图 AI 识别或文件导入。
             </div>
             <div class="row-inline" style="gap:8px;margin-top:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-accent" id="btnSwPickShots">📸 上传游玩记录截图 (AI 识别)</button>
-              <button type="button" class="btn btn-sm btn-outline" id="btnSwPickFile">📄 导入 JSON / CSV 文件</button>
+              <button type="button" class="btn btn-sm btn-accent" id="btnNsOauthStart">${nsAuth ? "↻ 重新打开任天堂授权页" : "🔗 ① 打开任天堂官方授权页"}</button>
+              <select id="nsOauthLocale" class="input input-sm" style="width:auto;min-width:118px" title="拉取游戏名称的语言偏好">
+                <option value="zh-HK" ${nsLoc === "zh-HK" ? "selected" : ""}>港服中文 (zh-HK)</option>
+                <option value="zh-TW" ${nsLoc === "zh-TW" ? "selected" : ""}>繁中 (zh-TW)</option>
+                <option value="ja-JP" ${nsLoc === "ja-JP" ? "selected" : ""}>日文 (ja-JP)</option>
+                <option value="en-US" ${nsLoc === "en-US" ? "selected" : ""}>英文 (en-US)</option>
+              </select>
+              ${nsAuth ? `<button type="button" class="btn btn-sm btn-ghost" id="btnNsOauthUnlink" title="清除本机保存的任天堂授权凭证">解除授权</button>` : ""}
+              <span class="muted" style="opacity:.45">|</span>
+              <button type="button" class="btn btn-sm btn-outline" id="btnSwPickShots">📸 截图 AI 识别</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btnSwPickFile">📄 导入 JSON / CSV</button>
+            </div>
+            <div id="nsOauthBox" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:${nsAuth ? "none" : "block"}">
+              <div class="muted" style="font-size:12px;margin-bottom:6px">
+                步骤：点上方「① 打开任天堂官方授权页」登录你的任天堂账号 → 看到 <strong>「选择此人 / Select this person」</strong> 按钮时<strong>右键 → 复制链接地址</strong> → 粘贴到下方点确认：
+              </div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                <input type="text" id="nsOauthCallbackInput" class="input input-sm" style="flex:1;min-width:240px" placeholder="粘贴 npf5c38e31cd085304b://auth#session_token_code=... 链接" />
+                <button type="button" class="btn btn-sm btn-accent" id="btnNsOauthComplete">✦ ② 完成本机授权</button>
+              </div>
             </div>
           </div>
         </div>
       `;
       if ($("#btnSwPickShots")) $("#btnSwPickShots").addEventListener("click", () => $("#swShotsInput").click());
       if ($("#btnSwPickFile")) $("#btnSwPickFile").addEventListener("click", () => $("#swFileInput").click());
+      if ($("#nsOauthLocale")) {
+        $("#nsOauthLocale").addEventListener("change", async (e) => {
+          try {
+            state.settings = await api("/api/settings", {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sync_nintendo_locale: e.target.value }),
+            });
+            state.platformCatalog = null;
+          } catch { }
+        });
+      }
+      if ($("#btnNsOauthStart")) {
+        $("#btnNsOauthStart").addEventListener("click", async () => {
+          try {
+            const res = await api("/api/sync/nintendo/auth-url", { method: "POST" });
+            state.nintendoOauthState = res.state || "";
+            if ($("#nsOauthBox")) $("#nsOauthBox").style.display = "block";
+            window.open(res.auth_url, "_blank", "noopener,noreferrer");
+            toast("已打开任天堂官方登录页：登录完右键「选择此人」复制链接地址粘贴回此处");
+            setTimeout(() => { if ($("#nsOauthCallbackInput")) $("#nsOauthCallbackInput").focus(); }, 150);
+          } catch (err) {
+            toast("生成授权链接失败：" + err.message, true);
+          }
+        });
+      }
+      if ($("#btnNsOauthComplete")) {
+        $("#btnNsOauthComplete").addEventListener("click", async () => {
+          const rawUrl = ($("#nsOauthCallbackInput")?.value || "").trim();
+          if (!rawUrl) return toast("请先粘贴从「选择此人」右键复制的 npf5c38e31cd085304b://auth#... 链接", true);
+          const btn = $("#btnNsOauthComplete");
+          const oldTxt = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "换取本机凭证中...";
+          try {
+            const res = await api("/api/sync/nintendo/exchange", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                callback_url: rawUrl,
+                state: state.nintendoOauthState || "",
+                locale: $("#nsOauthLocale")?.value || "zh-HK",
+              }),
+            });
+            state.platformCatalog = null;
+            toast(res.message || "任天堂账号本地授权成功！");
+            await openPlatformSyncModal();
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = oldTxt;
+          }
+        });
+      }
+      if ($("#btnNsOauthUnlink")) {
+        $("#btnNsOauthUnlink").addEventListener("click", async () => {
+          const ok = await showConfirm("确定清除本机保存的任天堂账号授权凭证吗？已同步入库的游戏不受影响。", {
+            title: "解除任天堂账号授权",
+            okText: "确认清除",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await api("/api/sync/nintendo/token", { method: "DELETE" });
+            state.platformCatalog = null;
+            toast("已清除本机任天堂授权凭证");
+            await openPlatformSyncModal();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        });
+      }
     } catch (e) {
       $("#psSourceList").innerHTML = `<div class="muted">检测失败：${esc(e.message)}</div>`;
     }

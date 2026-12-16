@@ -19,13 +19,16 @@ from __future__ import annotations
 
 import base64
 import csv
+import hashlib
 import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -305,6 +308,9 @@ def get_sync_sources_status() -> dict[str, Any]:
         },
         "switch": {
             "available": True,
+            "oauth_configured": bool(str(settings.get("sync_nintendo_session_token") or "").strip()),
+            "nickname": str(settings.get("sync_nintendo_nickname") or "").strip(),
+            "locale": str(settings.get("sync_nintendo_locale") or "zh-HK").strip() or "zh-HK",
             "existing_games": sw_cnt,
             "ai_ready": bool(str(settings.get("ai_api_key") or "").strip()),
         },
@@ -1137,6 +1143,8 @@ def run_platform_sync(
             sources.append("xbox")
         if settings.get("sync_exophase_username"):
             sources.append("exophase")
+        if settings.get("sync_nintendo_session_token"):
+            sources.append("nintendo")
 
     existing_games = db.list_games()
     by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
@@ -1181,6 +1189,12 @@ def run_platform_sync(
             elif src_key == "exophase":
                 recs, rep = _collect_exophase(
                     str(settings.get("sync_exophase_username") or ""),
+                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                )
+            elif src_key == "nintendo":
+                recs, rep = _collect_nintendo_switch(
+                    str(settings.get("sync_nintendo_session_token") or ""),
+                    locale=str(settings.get("sync_nintendo_locale") or "zh-HK"),
                     progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
                 )
             else:
@@ -1338,6 +1352,7 @@ def run_platform_sync(
                 {
                     "name": nm,
                     "platform": rec["platform"] or "Windows",
+                    "sub_platform": str(rec.get("sub_platform") or ""),
                     "genres": rec["genres"],
                     "release_year": rec["release_year"],
                     "status": status,
@@ -1429,6 +1444,8 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
             sources.append("xbox")
         if settings.get("sync_exophase_username"):
             sources.append("exophase")
+        if settings.get("sync_nintendo_session_token"):
+            sources.append("nintendo")
 
     existing_games = db.list_games()
     installed_steam_ids = _get_installed_steam_appids()
@@ -1462,6 +1479,11 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
                 recs, rep = _collect_xbox(str(settings.get("sync_xbox_api_key") or ""))
             elif src_key == "exophase":
                 recs, rep = _collect_exophase(str(settings.get("sync_exophase_username") or ""))
+            elif src_key == "nintendo":
+                recs, rep = _collect_nintendo_switch(
+                    str(settings.get("sync_nintendo_session_token") or ""),
+                    locale=str(settings.get("sync_nintendo_locale") or "zh-HK"),
+                )
             else:
                 continue
         except Exception as exc:
@@ -1536,8 +1558,8 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
             or (by_ext.get(ext) if ext else None)
             or (by_canon_plat.get((ck, pfam)) if ck else None)
         )
-        if not matched and ck:
-            cands = by_canon_all.get(ck) or []
+        if not matched and ck and pfam in ("pc", "windows"):
+            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
             if len(cands) == 1:
                 matched = cands[0]
 
@@ -1558,6 +1580,7 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
                 "key": key,
                 "name": rec["name"],
                 "platform": plat,
+                "sub_platform": str(rec.get("sub_platform") or ""),
                 "steam_appid": aid,
                 "external_id": rec.get("external_id") or "",
                 "playtime_seconds": int(rec.get("playtime_seconds") or 0),
@@ -1686,6 +1709,7 @@ def import_platform_catalog_items(
                 {
                     "name": nm,
                     "platform": plat,
+                    "sub_platform": str(rec.get("sub_platform") or ""),
                     "genres": genres,
                     "release_year": int(rel_yr) if rel_yr else None,
                     "status": status,
@@ -1726,6 +1750,323 @@ def import_platform_catalog_items(
         "game_ids": imported_ids,
         "summary_text": summary,
     }
+
+
+# --- Nintendo Account Pure-Local OAuth 2.0 + PKCE (`com.nintendo.znej`) ---
+
+_NINTENDO_CLIENT_ID = "5c38e31cd085304b"
+_NINTENDO_REDIRECT_URI = "npf5c38e31cd085304b://auth"
+_NINTENDO_SCOPE = "openid user user.mii user.email user.links[].id"
+_NINTENDO_UA = "com.nintendo.znej/2.7.0 (iOS/18.0)"
+_NINTENDO_PKCE_STORE: dict[str, tuple[str, float]] = {}  # state -> (code_verifier, created_ts)
+
+
+def start_nintendo_oauth() -> dict[str, Any]:
+    """Generate a fresh Nintendo official OAuth 2.0 + PKCE authorization link (runs 100% locally)."""
+    now_t = time.time()
+    # Prune expired PKCE states (> 30 min)
+    for k in [k for k, (_, ts) in _NINTENDO_PKCE_STORE.items() if k != "__latest__" and now_t - ts > 1800]:
+        _NINTENDO_PKCE_STORE.pop(k, None)
+
+    state = base64.urlsafe_b64encode(secrets.token_bytes(36)).decode("ascii").rstrip("=")
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+
+    _NINTENDO_PKCE_STORE[state] = (verifier, now_t)
+    _NINTENDO_PKCE_STORE["__latest__"] = (verifier, now_t)
+
+    params = {
+        "state": state,
+        "redirect_uri": _NINTENDO_REDIRECT_URI,
+        "client_id": _NINTENDO_CLIENT_ID,
+        "scope": _NINTENDO_SCOPE,
+        "response_type": "session_token_code",
+        "session_token_code_challenge": challenge,
+        "session_token_code_challenge_method": "S256",
+        "theme": "login_form",
+    }
+    auth_url = "https://accounts.nintendo.com/connect/1.0.0/authorize?" + urllib.parse.urlencode(params)
+    return {"ok": True, "auth_url": auth_url, "state": state}
+
+
+def _nintendo_exchange_tokens(client: httpx.Client, session_token: str) -> tuple[str, str]:
+    """Exchange a persistent Nintendo `session_token` for short-lived `(id_token, access_token)`."""
+    r = client.post(
+        "https://accounts.nintendo.com/connect/1.0.0/api/token",
+        json={
+            "client_id": _NINTENDO_CLIENT_ID,
+            "session_token": session_token.strip(),
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token",
+        },
+        headers={"User-Agent": _NINTENDO_UA, "Accept": "application/json"},
+        timeout=12.0,
+    )
+    if r.status_code != 200:
+        detail = ""
+        try:
+            j = r.json() or {}
+            detail = j.get("error_description") or j.get("error") or ""
+        except Exception:
+            detail = r.text[:160]
+        raise RuntimeError(f"任天堂凭证换取令牌失败 (HTTP {r.status_code})：{detail or '授权可能已失效，请重新授权'}")
+    data = r.json() or {}
+    id_tok = str(data.get("id_token") or "").strip()
+    acc_tok = str(data.get("access_token") or "").strip()
+    if not id_tok and not acc_tok:
+        raise RuntimeError("任天堂未返回有效访问令牌，请重新授权")
+    return id_tok, acc_tok
+
+
+def complete_nintendo_oauth(
+    callback_input: str,
+    state_hint: str = "",
+    locale: str = "zh-HK",
+) -> dict[str, Any]:
+    """Exchange the user-pasted `npf5c38e31cd085304b://auth#session_token_code=...` redirect link for a 2-year local `session_token`."""
+    raw = (callback_input or "").strip()
+    if not raw:
+        raise ValueError("请粘贴从任天堂「选择此人」按钮右键复制的完整链接（npf5c38e31cd085304b://auth#...）")
+
+    code = ""
+    st = (state_hint or "").strip()
+    direct_session_token = ""
+
+    if "session_token_code=" in raw:
+        parsed = urllib.parse.urlparse(raw)
+        qs = urllib.parse.parse_qs(parsed.fragment or parsed.query)
+        code = (qs.get("session_token_code") or [""])[0].strip()
+        if qs.get("state"):
+            st = (qs.get("state") or [st])[0].strip()
+        if not code:
+            m = re.search(r"session_token_code=([^&#\s]+)", raw)
+            if m:
+                code = urllib.parse.unquote(m.group(1)).strip()
+    elif raw.startswith("npf"):
+        raise ValueError("链接中未找到 session_token_code，请确认复制的是「选择此人」按钮的链接地址")
+    elif raw.count(".") == 2 and len(raw) > 120:
+        # User pasted a pre-existing session_token directly
+        direct_session_token = raw
+    else:
+        # Bare session_token_code
+        code = raw
+
+    with _build_client(timeout=14.0) as client:
+        if direct_session_token:
+            session_token = direct_session_token
+        else:
+            verifier = ""
+            if st and st in _NINTENDO_PKCE_STORE:
+                verifier = _NINTENDO_PKCE_STORE[st][0]
+            elif "__latest__" in _NINTENDO_PKCE_STORE:
+                verifier = _NINTENDO_PKCE_STORE["__latest__"][0]
+            if not verifier:
+                raise RuntimeError("本机授权会话已过期（可能重启过服务），请重新点击「① 打开任天堂官方授权页」并复制新链接")
+
+            r = client.post(
+                "https://accounts.nintendo.com/connect/1.0.0/api/session_token",
+                data={
+                    "client_id": _NINTENDO_CLIENT_ID,
+                    "session_token_code": code,
+                    "session_token_code_verifier": verifier,
+                },
+                headers={"User-Agent": _NINTENDO_UA, "Accept": "application/json"},
+                timeout=14.0,
+            )
+            if r.status_code != 200:
+                err_msg = ""
+                try:
+                    j = r.json() or {}
+                    err_msg = j.get("error_description") or j.get("error") or ""
+                except Exception:
+                    err_msg = r.text[:180]
+                raise RuntimeError(
+                    f"换取任天堂 session_token 失败 (HTTP {r.status_code})：{err_msg or '一次性授权码已过期或被使用，请重新打开授权页复制最新链接'}"
+                )
+            session_token = str((r.json() or {}).get("session_token") or "").strip()
+            if not session_token:
+                raise RuntimeError("任天堂未返回 session_token，请重试授权")
+            if st:
+                _NINTENDO_PKCE_STORE.pop(st, None)
+
+        # Immediately validate token & fetch Nintendo nickname (best-effort)
+        id_tok, acc_tok = _nintendo_exchange_tokens(client, session_token)
+        nickname = ""
+        if acc_tok:
+            try:
+                ru = client.get(
+                    "https://api.accounts.nintendo.com/2.0.0/users/me",
+                    headers={"Authorization": f"Bearer {acc_tok}", "User-Agent": _NINTENDO_UA, "Accept": "application/json"},
+                    timeout=8.0,
+                )
+                if ru.status_code == 200:
+                    uj = ru.json() or {}
+                    nickname = str(uj.get("nickname") or uj.get("screenName") or "").strip()
+            except Exception:
+                pass
+
+    loc = (locale or "zh-HK").strip() or "zh-HK"
+    db.update_settings(
+        {
+            "sync_nintendo_session_token": session_token,
+            "sync_nintendo_nickname": nickname,
+            "sync_nintendo_locale": loc,
+        }
+    )
+    who = f"（{nickname}）" if nickname else ""
+    return {
+        "ok": True,
+        "nickname": nickname,
+        "locale": loc,
+        "message": f"任天堂账号{who}本地授权成功！凭证仅存本机 SQLite（最长 2 年有效），现在可直接校准或浏览 Switch / NS2 全库",
+    }
+
+
+def _collect_nintendo_switch(
+    session_token: str,
+    locale: str = "zh-HK",
+    progress_cb: Callable[[str], None] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch exact minute-level Nintendo Switch / NS2 (and linked 3DS / Wii U) play histories using local OAuth token."""
+    tok = (session_token or "").strip()
+    if not tok:
+        return [], {"ok": False, "source": "Nintendo 账号", "message": "未授权任天堂账号"}
+
+    loc = (locale or "zh-HK").strip() or "zh-HK"
+    try:
+        with _build_client(timeout=14.0) as client:
+            if progress_cb:
+                progress_cb("正在换取任天堂临时访问令牌...")
+            id_tok, acc_tok = _nintendo_exchange_tokens(client, tok)
+
+            if progress_cb:
+                progress_cb("正在拉取任天堂 Switch / NS2 官方游玩记录...")
+
+            def _fetch_endpoint(url: str, bearer: str) -> httpx.Response:
+                return client.get(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {bearer}",
+                        "User-Agent": _NINTENDO_UA,
+                        "gentry-locale": loc,
+                        "Accept": "application/json",
+                    },
+                    timeout=14.0,
+                )
+
+            base_ep = "https://app-api.znej.nintendo.com/api/v2.0/users/me/play_histories"
+            bearer = id_tok or acc_tok
+            resp = _fetch_endpoint(base_ep, bearer)
+            if resp.status_code == 401 and acc_tok and bearer != acc_tok:
+                bearer = acc_tok
+                resp = _fetch_endpoint(base_ep, bearer)
+
+            if resp.status_code != 200:
+                err_txt = ""
+                try:
+                    ej = resp.json() or {}
+                    err_txt = ej.get("detail") or ej.get("title") or ej.get("error_description") or ""
+                except Exception:
+                    err_txt = resp.text[:160]
+                return [], {
+                    "ok": False,
+                    "source": "Nintendo 账号",
+                    "message": f"拉取游玩记录失败 (HTTP {resp.status_code})：{err_txt or '请检查代理或重新授权'}",
+                }
+
+            payload = resp.json() or {}
+            raw_entries: list[dict[str, Any]] = []
+            if isinstance(payload, list):
+                raw_entries.extend([x for x in payload if isinstance(x, dict)])
+            elif isinstance(payload, dict):
+                for list_key in ("playHistories", "archivedPlayHistories", "legacyPlayHistories", "recentPlayHistories", "items"):
+                    arr = payload.get(list_key)
+                    if isinstance(arr, list):
+                        raw_entries.extend([x for x in arr if isinstance(x, dict)])
+                # Handle optional pagination cursor if Nintendo returns multiple pages
+                next_tok = payload.get("nextPageToken") or payload.get("next_page_token")
+                page_guard = 0
+                while next_tok and page_guard < 10:
+                    page_guard += 1
+                    r_next = _fetch_endpoint(f"{base_ep}?pageToken={urllib.parse.quote(str(next_tok))}", bearer)
+                    if r_next.status_code != 200:
+                        break
+                    pj = r_next.json() or {}
+                    for list_key in ("playHistories", "archivedPlayHistories", "legacyPlayHistories", "items"):
+                        arr = pj.get(list_key)
+                        if isinstance(arr, list):
+                            raw_entries.extend([x for x in arr if isinstance(x, dict)])
+                    next_tok = pj.get("nextPageToken") or pj.get("next_page_token")
+
+            dedup_map: dict[str, dict[str, Any]] = {}
+            for row in raw_entries:
+                title = str(row.get("titleName") or row.get("name") or row.get("title") or "").strip()
+                if not title:
+                    continue
+                tid = str(row.get("titleId") or row.get("title_id") or "").strip()
+                dev = str(row.get("deviceType") or row.get("platform") or "HAC").strip().upper()
+                if dev in ("CTR", "3DS", "NINTENDO_3DS"):
+                    plat = "掌机实机"
+                    sub_plat = "3DS"
+                elif dev in ("WUP", "WIIU", "WII_U"):
+                    plat = "掌机实机"
+                    sub_plat = "Wii U"
+                else:
+                    plat = "Switch / NS2"
+                    sub_plat = ""
+
+                mins_raw = row.get("totalPlayedMinutes")
+                if mins_raw is None:
+                    mins_raw = row.get("playedMinutes") if row.get("playedMinutes") is not None else row.get("total_played_minutes")
+                try:
+                    pt_sec = max(0, int(round(float(mins_raw or 0) * 60)))
+                except Exception:
+                    pt_sec = 0
+
+                lp = _iso_utc_to_local(row.get("lastPlayedAt") or row.get("lastUpdatedAt") or row.get("last_played_at") or "")
+                cov = str(row.get("imageUrl") or row.get("iconUrl") or row.get("image_url") or "").strip()
+                ext_id = f"nintendo_{dev.lower()}_{tid}" if tid else ""
+                dkey = ext_id or f"{plat}:{sub_plat}:{_canon_key(title)}"
+                prev = dedup_map.get(dkey)
+                if prev:
+                    if pt_sec > prev["playtime_seconds"]:
+                        prev["playtime_seconds"] = pt_sec
+                    if lp > prev["last_played"]:
+                        prev["last_played"] = lp
+                    if not prev["cover_url"] and cov:
+                        prev["cover_url"] = cov
+                    continue
+
+                dedup_map[dkey] = {
+                    "name": title,
+                    "platform": plat,
+                    "sub_platform": sub_plat,
+                    "steam_appid": "",
+                    "external_id": ext_id,
+                    "playtime_seconds": pt_sec,
+                    "playtime_source": "Nintendo 账号",
+                    "source_rank": 10,
+                    "last_played": lp,
+                    "achievements_unlocked": 0,
+                    "achievements_total": 0,
+                    "rare_achievements": 0,
+                    "release_year": None,
+                    "genres": [],
+                    "cover_url": cov,
+                    "is_platinum": False,
+                }
+
+            records = list(dedup_map.values())
+            sw_n = sum(1 for r in records if r["platform"] == "Switch / NS2")
+            old_n = len(records) - sw_n
+            extra_txt = f"（含 {old_n} 款历史 3DS/Wii U）" if old_n else ""
+            return records, {
+                "ok": True,
+                "source": "Nintendo 账号",
+                "records": len(records),
+                "message": f"从任天堂账号同步 {len(records)} 款游玩记录（Switch/NS2 {sw_n} 款{extra_txt}）",
+            }
+    except Exception as exc:
+        return [], {"ok": False, "source": "Nintendo 账号", "message": f"任天堂同步异常：{exc}"}
 
 
 # --- Nintendo Switch / NS2 Playtime Import (AI Screenshot OCR + NX-Activity-Log JSON / CSV) ---

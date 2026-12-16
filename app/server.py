@@ -156,6 +156,12 @@ class SwitchImportApplyReq(BaseModel):
     import_missing: bool = True
 
 
+class NintendoExchangeReq(BaseModel):
+    callback_url: str
+    state: str = ""
+    locale: str = "zh-HK"
+
+
 class OnlineCoverReq(BaseModel):
     url: str
     as_manual: bool = True
@@ -486,6 +492,29 @@ def api_sync_switch_import(body: SwitchImportApplyReq, async_mode: bool = False)
         return platform_sync.apply_switch_playtime_records(body.items, import_missing=body.import_missing)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/sync/nintendo/auth-url")
+def api_sync_nintendo_auth_url() -> dict[str, Any]:
+    return platform_sync.start_nintendo_oauth()
+
+
+@app.post("/api/sync/nintendo/exchange")
+def api_sync_nintendo_exchange(body: NintendoExchangeReq) -> dict[str, Any]:
+    try:
+        return platform_sync.complete_nintendo_oauth(
+            callback_input=body.callback_url,
+            state_hint=body.state,
+            locale=body.locale,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/sync/nintendo/token")
+def api_sync_nintendo_unlink() -> dict[str, Any]:
+    db.update_settings({"sync_nintendo_session_token": "", "sync_nintendo_nickname": ""})
+    return {"ok": True}
 
 
 @app.post("/api/tracker/toggle")

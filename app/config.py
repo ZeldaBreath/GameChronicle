@@ -64,6 +64,9 @@ DEFAULT_SETTINGS = {
     "sync_psn_npsso": "",
     "sync_xbox_api_key": "",
     "sync_exophase_username": "",
+    "sync_nintendo_session_token": "",
+    "sync_nintendo_nickname": "",
+    "sync_nintendo_locale": "zh-HK",
     # Emulator & ROM Library Directories
     "emulator_scan_roots": [],
     # UI Theme & Custom Anime Wallpaper
