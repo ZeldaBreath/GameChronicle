@@ -9,11 +9,13 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -62,6 +64,186 @@ def _evenly_sample(items: list[Any], limit: int) -> list[Any]:
     step = (len(items) - 1) / float(limit - 1)
     idxs = sorted({int(round(i * step)) for i in range(limit)})
     return [items[i] for i in idxs]
+
+
+def _format_perf_lines(perf: dict[str, Any] | None) -> list[str]:
+    """Format zero-injection hardware & ETW FPS telemetry into grounded prompt facts."""
+    if not isinstance(perf, dict) or not perf:
+        return []
+    out: list[str] = []
+    if perf.get("gpu_name"):
+        out.append(f"- 显卡设备：{perf['gpu_name']}")
+    if perf.get("sessions_sampled"):
+        out.append(f"- 实测覆盖会话：{perf['sessions_sampled']} 次 PC 游玩会话")
+    if perf.get("fps_avg"):
+        fps_str = f"平均 {perf['fps_avg']} FPS"
+        if perf.get("fps_1low"):
+            fps_str += f"，1% Low {perf['fps_1low']} FPS"
+        if perf.get("fps_01low"):
+            fps_str += f"，0.1% Low {perf['fps_01low']} FPS"
+        if perf.get("stutter_count") is not None:
+            fps_str += f"，累计检测到明显卡顿 {perf['stutter_count']} 次"
+        out.append(f"- 帧率实测（Windows ETW 零注入采集）：{fps_str}")
+    gpu_parts: list[str] = []
+    if perf.get("gpu_util_avg") is not None:
+        gpu_parts.append(f"平均占用 {perf['gpu_util_avg']}%")
+    if perf.get("gpu_temp_max") is not None:
+        gpu_parts.append(f"峰值温度 {perf['gpu_temp_max']}℃")
+    if perf.get("gpu_power_avg_w") is not None:
+        gpu_parts.append(f"平均功耗 {perf['gpu_power_avg_w']}W")
+    if gpu_parts:
+        out.append(f"- 显卡负载与温控：{'，'.join(gpu_parts)}")
+    if perf.get("gpu_vram_max_mb") is not None:
+        tot_vram = perf.get("gpu_vram_total_mb") or 0
+        vram_str = f"{perf['gpu_vram_max_mb']} MB / {tot_vram} MB" if tot_vram else f"{perf['gpu_vram_max_mb']} MB"
+        out.append(f"- 显存占用峰值：{vram_str}")
+    sys_parts: list[str] = []
+    if perf.get("cpu_avg_pct") is not None:
+        sys_parts.append(f"系统 CPU 平均占用 {perf['cpu_avg_pct']}%")
+    if perf.get("ram_max_gb") is not None:
+        tot_ram = perf.get("ram_total_gb") or 0
+        sys_parts.append(
+            f"内存峰值 {perf['ram_max_gb']} / {tot_ram} GB" if tot_ram else f"内存峰值 {perf['ram_max_gb']} GB"
+        )
+    if sys_parts:
+        out.append(f"- 系统资源占用：{'，'.join(sys_parts)}")
+    return out
+
+
+def _run_map_reduce_visual_digest(
+    game_name: str,
+    shot_items: list[dict[str, Any]],
+    settings: dict[str, Any],
+    cache_key: str,
+    game_id: int | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
+    max_frames: int = 288,
+    batch_frames: int = 48,
+) -> dict[str, Any]:
+    """Map phase: scan up to 288 chronological frames in batches via fast Vision model and cache in SQLite."""
+    cached = db.get_visual_digest(cache_key)
+    if cached and cached.get("digest_text"):
+        if progress_cb:
+            progress_cb(
+                78,
+                f"命中深度看图缓存（已提取 {cached.get('shot_count', len(shot_items))} 帧视觉档案），直接进入写作...",
+            )
+        return {
+            "digest_text": str(cached["digest_text"]),
+            "frames_analyzed": int(cached.get("shot_count") or len(shot_items)),
+            "batches_count": len(cached.get("batches") or []),
+            "cached": True,
+            "tokens_in": 0,
+            "tokens_out": 0,
+        }
+
+    vision_cfg = _resolve_provider(settings, tier="vision")
+    sampled = _evenly_sample(shot_items, max_frames)
+    if not sampled:
+        return {
+            "digest_text": "",
+            "frames_analyzed": 0,
+            "batches_count": 0,
+            "cached": False,
+            "tokens_in": 0,
+            "tokens_out": 0,
+        }
+
+    num_batches = max(1, math.ceil(len(sampled) / float(batch_frames)))
+    per_batch = math.ceil(len(sampled) / float(num_batches))
+    chunks = [sampled[i : i + per_batch] for i in range(0, len(sampled), per_batch)]
+    num_batches = len(chunks)
+
+    batch_texts: list[str] = []
+    total_in = 0
+    total_out = 0
+    frames_read = 0
+    all_ok = True
+    last_err: Exception | None = None
+
+    for b_idx, chunk in enumerate(chunks, 1):
+        pct = 8 + int((b_idx - 1) * 70 / max(1, num_batches))
+        start_num = (b_idx - 1) * per_batch + 1
+        end_num = start_num + len(chunk) - 1
+        if progress_cb:
+            progress_cb(
+                pct,
+                f"深度分批看图 [{b_idx}/{num_batches}]：正在分析第 {start_num}~{end_num} 帧（共 {len(sampled)} 帧）...",
+            )
+
+        sheet_input = [
+            {"id": it["id"], "path": it["path"], "label": it.get("label") or ""}
+            for it in chunk
+        ]
+        sheets = capture.build_contact_sheets(sheet_input, cell_size=(640, 360), jpeg_quality=80)
+        if not sheets:
+            continue
+
+        span_a = (chunk[0].get("captured_at") or chunk[0].get("label") or "")[:16]
+        span_b = (chunk[-1].get("captured_at") or chunk[-1].get("label") or "")[:16]
+        captions = [f"「{it['caption']}」" for it in chunk if it.get("caption")]
+        cap_hint = f"\n玩家本阶段截图备注：{'；'.join(captions[:8])}" if captions else ""
+
+        p_parts: list[dict[str, Any]] = [
+            {
+                "type": "text",
+                "text": (
+                    f"你是游戏视觉档案整理员。下面是玩家游玩《{game_name}》按时间顺序的第 {b_idx}/{num_batches} 阶段画面"
+                    f"（时间段：{span_a} ~ {span_b}，共 {len(chunk)} 帧，已拼成 {len(sheets)} 组 2×2 拼图）。{cap_hint}\n"
+                    "请仔细观察所有格子里的真实画面细节，输出一份 220~380 字的高密度中文观察笔记（纯文本分点，不要 Markdown 标题），涵盖：\n"
+                    "1. 场景与美术：本阶段去了哪些具体地图/地貌/建筑、光影与美术风格变化；\n"
+                    "2. 玩法与系统：可见的战斗机制、Boss/敌人、装备/技能/UI数值/建造或探索交互；\n"
+                    "3. 剧情与高光：过场演出、NPC 对话、明显的情绪高潮、胜负结算或有趣/痛点瞬间。\n"
+                    "严禁脑补或编造截图中没有出现的具体细节，只记录画面真实呈现的内容。"
+                ),
+            }
+        ]
+        used_in_batch = 0
+        for s_idx, (jpg_bytes, used) in enumerate(sheets, 1):
+            p_parts.append({"type": "text", "text": f"第 {s_idx}/{len(sheets)} 组 2×2 拼图："})
+            p_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
+            used_in_batch += len(used)
+
+        try:
+            res = _call_llm(vision_cfg, p_parts, expect_json=False, temperature=0.35)
+            txt = (res.get("text") or "").strip()
+            total_in += int(res.get("tokens_in") or 0)
+            total_out += int(res.get("tokens_out") or 0)
+            if txt:
+                frames_read += used_in_batch
+                batch_texts.append(
+                    f"【第 {b_idx}/{num_batches} 阶段视觉档案（{span_a} ~ {span_b}，{used_in_batch} 帧）】\n{txt}"
+                )
+        except Exception as exc:
+            all_ok = False
+            last_err = exc
+
+    if not batch_texts and last_err is not None:
+        raise last_err
+
+    combined = "\n\n".join(batch_texts).strip()
+    if combined and all_ok:
+        db.set_visual_digest(
+            cache_key=cache_key,
+            game_id=game_id,
+            shot_count=frames_read or len(sampled),
+            digest_text=combined,
+            batches=batch_texts,
+            model_used=vision_cfg["model"],
+        )
+    if progress_cb:
+        progress_cb(
+            80,
+            f"已完成 {len(batch_texts)}/{num_batches} 批深度读图（共 {frames_read or len(sampled)} 帧），准备撰写评测...",
+        )
+    return {
+        "digest_text": combined,
+        "frames_analyzed": frames_read or len(sampled),
+        "batches_count": len(batch_texts),
+        "cached": False,
+        "tokens_in": total_in,
+        "tokens_out": total_out,
+    }
 
 
 def _extract_json(text: str) -> dict[str, Any] | None:
@@ -381,6 +563,9 @@ def summarize_session(session_id: int) -> dict[str, Any]:
             header += f"- 玩家本次随手备注：{sess['user_note']}\n"
         if game.get("notes"):
             header += f"- 玩家对该游戏的总体备忘：{game['notes']}\n"
+        sess_perf_lines = _format_perf_lines(sess.get("perf_stats"))
+        if sess_perf_lines:
+            header += "- 本次性能实测：" + "；".join(l.lstrip("- ") for l in sess_perf_lines) + "\n"
 
         header += (
             "\n请仔细观看按时间先后排列的所有画面（2×2 拼图每格左上角标注了 `#截图ID 时间`），"
@@ -521,8 +706,10 @@ def generate_game_review(
     style: str = "deep",
     custom_prompt: str = "",
     include_images: bool = True,
+    deep_scan: bool = True,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Generate a full game review essay ("小作文") from all historical sessions & highlights."""
+    """Generate a full game review essay ("小作文") using Map-Reduce visual digest + real perf telemetry."""
     game = db.get_game(game_id)
     if not game:
         raise ValueError("Game not found")
@@ -532,9 +719,59 @@ def generate_game_review(
     style_key = style if style in REVIEW_STYLES else "deep"
     style_meta = REVIEW_STYLES[style_key]
 
+    if progress_cb:
+        progress_cb(4, f"正在整理《{game['name']}》历程日志、截图与性能实测数据...")
+
     sessions = list(reversed(db.list_sessions(game_id=game_id, limit=200)))  # chronological
     all_shots = db.list_screenshots(game_id=game_id)
+    perf_summary = db.get_game_perf_summary(game_id)
     total_hours = round((game.get("total_seconds") or 0) / 3600.0, 1)
+
+    chrono = sorted(all_shots, key=lambda x: x.get("captured_at") or "")
+    use_deep_scan = bool(include_images and deep_scan and len(chrono) > 24)
+    digest_text = ""
+    digest_cached = False
+    frames_analyzed = 0
+    map_tokens_in = 0
+    map_tokens_out = 0
+
+    if use_deep_scan:
+        shot_items: list[dict[str, Any]] = []
+        for sh in chrono:
+            p = db.resolve_screenshot_path(sh)
+            if p.exists():
+                shot_items.append(
+                    {
+                        "id": sh["id"],
+                        "path": p,
+                        "label": f"{(sh.get('captured_at') or '')[5:16]}",
+                        "captured_at": sh.get("captured_at") or "",
+                        "caption": sh.get("caption") or "",
+                    }
+                )
+        if len(shot_items) > 24:
+            cache_key = (
+                f"game:{game_id}:n{len(shot_items)}:"
+                f"first{shot_items[0]['id']}:last{shot_items[-1]['id']}:"
+                f"{(shot_items[-1]['captured_at'] or '')[:16]}"
+            )
+            digest_res = _run_map_reduce_visual_digest(
+                game_name=game["name"],
+                shot_items=shot_items,
+                settings=settings,
+                cache_key=cache_key,
+                game_id=game_id,
+                progress_cb=progress_cb,
+                max_frames=288,
+                batch_frames=48,
+            )
+            digest_text = digest_res["digest_text"]
+            digest_cached = digest_res["cached"]
+            frames_analyzed = digest_res["frames_analyzed"]
+            map_tokens_in = digest_res["tokens_in"]
+            map_tokens_out = digest_res["tokens_out"]
+        else:
+            use_deep_scan = False
 
     lines = [
         f"请为玩家撰写《{game['name']}》的专属游戏评测小作文。",
@@ -545,7 +782,7 @@ def generate_game_review(
         f"- 标签：{', '.join(game.get('genres') or []) or '未分类'}",
         f"- 发行年份：{game.get('release_year') or '未知'}",
         f"- 当前状态：{STATUS_LABELS.get(game.get('status', 'playing'), game.get('status', ''))}",
-        f"- 累计游玩：{total_hours} 小时 / 共 {game.get('session_count', 0)} 次游玩会话",
+        f"- 累计游玩：{total_hours} 小时 / 共 {game.get('session_count', 0)} 次游玩会话 / 共 {len(chrono)} 帧截图与录像帧",
     ]
     if game.get("rating") is not None:
         lines.append(f"- 玩家主观打分：{game['rating']} / 10")
@@ -555,6 +792,18 @@ def generate_game_review(
         )
     if game.get("notes"):
         lines.append(f"- 玩家整体感受/备忘：{game['notes']}")
+
+    perf_lines = _format_perf_lines(perf_summary)
+    lines.append("")
+    if perf_lines:
+        lines.append("【本机硬件与性能实测数据（零注入遥测）】")
+        lines.extend(perf_lines)
+        lines.append(
+            "→ 请将上述真实硬件与帧率/显存/温控表现自然融入评测中"
+            "（若为深度长评建议设立独立小节如「性能表现与优化体验」），严禁捏造未采集到的具体数值。"
+        )
+    else:
+        lines.append("【性能数据说明】本游戏尚未采集到本地实时帧率/硬件性能遥测，请勿在评测中编造具体 FPS 或硬件跑分数字。")
 
     lines.append("")
     lines.append("【历次游玩历程时间线】")
@@ -568,7 +817,14 @@ def generate_game_review(
             if s.get("user_note"):
                 lines.append(f"   玩家笔记：{s['user_note']}")
     else:
-        lines.append("（暂无详细分段日志，请结合游戏档案、截图与玩家备忘完成评测。）")
+        lines.append("（暂无详细分段日志，请结合游戏档案、视觉档案与截图完成评测。）")
+
+    if digest_text:
+        lines.append("")
+        lines.append(
+            f"【全历程多批次深度看图视觉档案（已按时间线分批扫描 {frames_analyzed} 帧真实游戏画面）】"
+        )
+        lines.append(digest_text)
 
     lines.append("")
     lines.append(f"【写作风格要求：{style_meta['label']}】")
@@ -587,12 +843,47 @@ def generate_game_review(
 
     prompt_parts: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(lines)}]
 
-    # Attach visual evidence: up to 12 full-res highlights, OR if many screenshots exist, pack up to 48 frames in 2x2 grids!
+    # Attach direct visual evidence to the writer model:
+    # - When Map-Reduce digest already ran: attach up to 16 representative anchor frames (4 x 2x2 sheets)
+    #   for direct aesthetic & mood grounding without wasting writer vision tokens.
+    # - Otherwise: pack up to 48 frames in 2x2 sheets (or up to 12 full-res frames when <= 12 shots).
     chosen_shot_ids: list[int] = []
-    if include_images and all_shots:
-        chrono = sorted(all_shots, key=lambda x: x.get("captured_at") or "")
+    if include_images and chrono:
         pack_2x2 = bool(settings.get("ai_pack_2x2_grid", True))
-        if pack_2x2 and len(chrono) > 12:
+        if use_deep_scan and digest_text:
+            hl = [s for s in chrono if s.get("is_highlight") or s.get("is_ai_picked")]
+            anchors: list[dict[str, Any]] = []
+            seen_ids: set[int] = set()
+            for sh in _evenly_sample(hl, 8):
+                anchors.append(sh)
+                seen_ids.add(sh["id"])
+            rem_pool = [s for s in chrono if s["id"] not in seen_ids]
+            for sh in _evenly_sample(rem_pool, max(0, 16 - len(anchors))):
+                anchors.append(sh)
+                seen_ids.add(sh["id"])
+            anchors.sort(key=lambda x: x.get("captured_at") or "")
+            items = [
+                {
+                    "id": sh["id"],
+                    "path": db.resolve_screenshot_path(sh),
+                    "label": f"{(sh.get('captured_at') or '')[5:16]}",
+                }
+                for sh in anchors
+            ]
+            sheets = capture.build_contact_sheets(items, cell_size=(640, 360), jpeg_quality=82)
+            if sheets:
+                prompt_parts.append(
+                    {
+                        "type": "text",
+                        "text": f"【附：精选代表画面锚点（共 {len(anchors)} 帧 / {len(sheets)} 组 2×2 拼图，配合上方 {frames_analyzed} 帧深度视觉档案把握画面质感）】",
+                    }
+                )
+                for jpg_bytes, used in sheets:
+                    prompt_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
+                    chosen_shot_ids.extend(u["id"] for u in used)
+        elif pack_2x2 and len(chrono) > 12:
+            if progress_cb:
+                progress_cb(30, f"正在打包最多 48 帧游戏画面（2×2 拼图）...")
             sampled = _evenly_sample(chrono, 48)
             items = [
                 {
@@ -610,7 +901,10 @@ def generate_game_review(
                 for jpg_bytes, used in sheets:
                     prompt_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
                     chosen_shot_ids.extend(u["id"] for u in used)
+            frames_analyzed = len(chosen_shot_ids)
         else:
+            if progress_cb:
+                progress_cb(30, f"正在准备 {min(len(chrono), 12)} 张高清代表截图...")
             ranked = sorted(
                 chrono,
                 key=lambda x: (
@@ -631,6 +925,13 @@ def generate_game_review(
                         prompt_parts.append({"type": "text", "text": f"截图 {sh['captured_at'][:16]}{cap}"})
                         prompt_parts.append({"type": "image", "bytes": jpg, "mime": "image/jpeg"})
                         chosen_shot_ids.append(sh["id"])
+            frames_analyzed = len(chosen_shot_ids)
+
+    if progress_cb:
+        progress_cb(
+            85 if use_deep_scan else 55,
+            f"正在调用写作模型（{cfg['model']}）撰写《{game['name']}》{style_meta['label']}...",
+        )
 
     res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8)
     parsed = _extract_json(res["text"])
@@ -647,6 +948,9 @@ def generate_game_review(
         content = res["text"].strip()
         rating_sug = game.get("rating")
 
+    if progress_cb:
+        progress_cb(96, "正在保存评测成稿...")
+
     review = db.create_review(
         game_id=game_id,
         style=style_key,
@@ -659,8 +963,12 @@ def generate_game_review(
     return {
         "ok": True,
         "review": review,
-        "tokens_in": res["tokens_in"],
-        "tokens_out": res["tokens_out"],
+        "deep_scan_used": use_deep_scan,
+        "digest_cached": digest_cached,
+        "frames_analyzed": frames_analyzed,
+        "perf_included": bool(perf_summary),
+        "tokens_in": res["tokens_in"] + map_tokens_in,
+        "tokens_out": res["tokens_out"] + map_tokens_out,
     }
 
 
@@ -671,8 +979,10 @@ def generate_review_from_folder(
     style: str = "deep",
     custom_prompt: str = "",
     include_videos: bool = True,
+    deep_scan: bool = True,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Generate a game review essay directly from any local screenshot/video folder — no pre-import required!"""
+    """Generate a game review essay directly from any local screenshot/video folder — with Map-Reduce deep scan!"""
     from app import folder_import, video_import
 
     root = Path(str(folder_path).strip().strip('"'))
@@ -683,6 +993,9 @@ def generate_review_from_folder(
     cfg = _resolve_provider(settings, tier="writer")
     style_key = style if style in REVIEW_STYLES else "deep"
     style_meta = REVIEW_STYLES[style_key]
+
+    if progress_cb:
+        progress_cb(3, f"正在扫描目录「{root.name}」内的截图与录像...")
 
     images, videos = folder_import._iter_media(root, recursive=True, include_videos=include_videos)
     if not images and not videos:
@@ -706,34 +1019,42 @@ def generate_review_from_folder(
                 }
             )
 
-    # Gather chronological image items (up to 64 frames packed into 16 2x2 sheets)
     dated_imgs = [(folder_import._extract_timestamp(p)[0], p) for p in images]
     dated_imgs.sort(key=lambda x: x[0])
 
-    # Optionally sample keyframes from videos in this folder into temp files if images are few
+    # Optionally sample keyframes from videos in this folder into temp files
     temp_dir_obj = None
     vid_frames_info: list[tuple[Any, Path]] = []
     if include_videos and videos:
         import tempfile
+        from datetime import timedelta
 
         temp_dir_obj = tempfile.TemporaryDirectory(prefix="gc_rev_vid_")
         td = Path(temp_dir_obj.name)
-        sampled_vids = _evenly_sample(sorted(videos), 12)
-        per_vid_cap = max(2, 24 // max(1, len(sampled_vids)))
+        sampled_vids = _evenly_sample(sorted(videos), 16)
+        per_vid_cap = max(2, 32 // max(1, len(sampled_vids)))
+        if progress_cb:
+            progress_cb(6, f"正在从 {len(sampled_vids)} 段录像中抽取代表关键帧...")
         for vi, vp in enumerate(sampled_vids):
             try:
                 vmeta = video_import.probe_video(vp)
                 dur = float(vmeta["duration_seconds"] or 0.0)
                 step = max(2, int(dur / per_vid_cap)) if dur > 0 else 5
-                vframes = video_import.extract_video_frames(vp, dur, interval_seconds=step, max_width=960, max_frames=per_vid_cap)
+                vframes = video_import.extract_video_frames(
+                    vp, dur, interval_seconds=step, max_width=960, max_frames=per_vid_cap
+                )
                 for fi, (off, im) in enumerate(vframes):
                     out_f = td / f"v{vi}_{fi}.jpg"
                     im.save(out_f, format="JPEG", quality=82)
-                    from datetime import timedelta
-
                     vid_frames_info.append((vmeta["started_at"] + timedelta(seconds=off), out_f))
             except Exception:
                 continue
+
+    map_tokens_in = 0
+    map_tokens_out = 0
+    digest_cached = False
+    use_deep_scan = False
+    frames_analyzed = 0
 
     try:
         all_dated = sorted(dated_imgs + vid_frames_info, key=lambda x: x[0])
@@ -742,7 +1063,43 @@ def generate_review_from_folder(
 
         span_start = all_dated[0][0].strftime("%Y-%m-%d")
         span_end = all_dated[-1][0].strftime("%Y-%m-%d")
-        sampled = _evenly_sample(all_dated, 64)
+        perf_summary = db.get_game_perf_summary(target_game["id"]) if target_game else {}
+        perf_lines = _format_perf_lines(perf_summary)
+
+        use_deep_scan = bool(deep_scan and len(all_dated) > 24)
+        digest_text = ""
+        if use_deep_scan:
+            folder_hash = hashlib.sha1(str(root.resolve()).lower().encode("utf-8")).hexdigest()[:12]
+            cache_key = f"folder:{folder_hash}:i{len(images)}:v{len(videos)}:{span_start}:{span_end}"
+            shot_items = [
+                {
+                    "id": idx + 1,
+                    "path": fp,
+                    "label": dt.strftime("%m-%d %H:%M"),
+                    "captured_at": dt.strftime("%Y-%m-%d %H:%M"),
+                    "caption": "",
+                }
+                for idx, (dt, fp) in enumerate(all_dated)
+            ]
+            digest_res = _run_map_reduce_visual_digest(
+                game_name=resolved_name,
+                shot_items=shot_items,
+                settings=settings,
+                cache_key=cache_key,
+                game_id=target_game["id"] if target_game else None,
+                progress_cb=progress_cb,
+                max_frames=288,
+                batch_frames=48,
+            )
+            digest_text = digest_res["digest_text"]
+            digest_cached = digest_res["cached"]
+            frames_analyzed = digest_res["frames_analyzed"]
+            map_tokens_in = digest_res["tokens_in"]
+            map_tokens_out = digest_res["tokens_out"]
+
+        sampled = _evenly_sample(all_dated, 16 if (use_deep_scan and digest_text) else 64)
+        if not use_deep_scan:
+            frames_analyzed = len(sampled)
 
         lines = [
             f"请根据玩家本地历史目录中的真实游戏画面，为《{resolved_name}》撰写一篇专属游戏评测小作文。",
@@ -750,15 +1107,33 @@ def generate_review_from_folder(
             "【目录素材概览】",
             f"- 游戏名称：{resolved_name}",
             f"- 素材来源目录：{root}",
-            f"- 画面跨度：{span_start} 至 {span_end}（目录内共发现 {len(images)} 张截图、{len(videos)} 段录像，本次按时间顺序抽取 {len(sampled)} 帧代表画面供你全面观察）",
-            "",
-            f"【写作风格要求：{style_meta['label']}】",
-            style_meta["instruction"],
+            f"- 画面跨度：{span_start} 至 {span_end}（目录内共发现 {len(images)} 张截图、{len(videos)} 段录像，本次已深度读取 {frames_analyzed} 帧真实画面）",
         ]
+        if perf_lines:
+            lines.append("")
+            lines.append("【关联本机硬件与性能实测数据】")
+            lines.extend(perf_lines)
+        else:
+            lines.append("- 性能实测：无（评测中请勿编造具体帧数或硬件跑分数字）")
+
+        if digest_text:
+            lines.append("")
+            lines.append(
+                f"【全历程多批次深度看图视觉档案（已按时间线分批扫描 {frames_analyzed} 帧画面）】"
+            )
+            lines.append(digest_text)
+
+        lines.extend(
+            [
+                "",
+                f"【写作风格要求：{style_meta['label']}】",
+                style_meta["instruction"],
+            ]
+        )
         if custom_prompt.strip():
             lines.append(f"【玩家补充感受与要求】：{custom_prompt.strip()}")
         lines.append(
-            "\n请仔细观看下面按时间先后排列的画面，结合你对这款游戏及截图中展现的具体场景、角色、系统、高光时刻的理解，返回严格 JSON：\n"
+            "\n请仔细结合上方视觉档案与附带画面，基于你对这款游戏及截图中展现的具体场景、角色、系统、高光时刻的理解，返回严格 JSON：\n"
             "{\n"
             '  "title": "评测文章主标题（简洁有感染力）",\n'
             '  "rating_suggested": 8.5,\n'
@@ -773,10 +1148,20 @@ def generate_review_from_folder(
         ]
         sheets = capture.build_contact_sheets(sheet_items, cell_size=(640, 360), jpeg_quality=82)
         if sheets:
-            prompt_parts.append({"type": "text", "text": f"【按时间先后排列的游戏历程画面（2×2 拼图共 {len(sheets)} 组 / {len(sampled)} 帧）】"})
+            prompt_parts.append(
+                {
+                    "type": "text",
+                    "text": f"【附：按时间先后排列的代表性画面（2×2 拼图共 {len(sheets)} 组 / {len(sampled)} 帧）】",
+                }
+            )
             for jpg_bytes, _used in sheets:
                 prompt_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
 
+        if progress_cb:
+            progress_cb(
+                85 if use_deep_scan else 55,
+                f"正在调用写作模型（{cfg['model']}）撰写《{resolved_name}》{style_meta['label']}...",
+            )
         res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8)
     finally:
         if temp_dir_obj is not None:
@@ -795,6 +1180,9 @@ def generate_review_from_folder(
         content = res["text"].strip()
         rating_sug = None
 
+    if progress_cb:
+        progress_cb(96, "正在保存评测成稿...")
+
     review = db.create_review(
         game_id=target_game["id"],
         style=style_key,
@@ -807,9 +1195,12 @@ def generate_review_from_folder(
     return {
         "ok": True,
         "review": review,
+        "deep_scan_used": use_deep_scan,
+        "digest_cached": digest_cached,
         "frames_sent": len(sampled),
-        "tokens_in": res["tokens_in"],
-        "tokens_out": res["tokens_out"],
+        "frames_analyzed": frames_analyzed,
+        "tokens_in": res["tokens_in"] + map_tokens_in,
+        "tokens_out": res["tokens_out"] + map_tokens_out,
     }
 
 

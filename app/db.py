@@ -162,6 +162,16 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS game_visual_digests (
+                cache_key TEXT PRIMARY KEY,
+                game_id INTEGER,
+                shot_count INTEGER NOT NULL DEFAULT 0,
+                digest_text TEXT NOT NULL DEFAULT '',
+                batches_json TEXT NOT NULL DEFAULT '[]',
+                model_used TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sessions_game_start ON sessions(game_id, started_at);
             CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started_at);
             CREATE INDEX IF NOT EXISTS idx_screenshots_session ON screenshots(session_id, captured_at);
@@ -179,6 +189,7 @@ def init_db() -> None:
             ("screenshot_sources", "include_videos", "INTEGER NOT NULL DEFAULT 1"),
             ("screenshot_sources", "time_mode", "TEXT NOT NULL DEFAULT 'auto'"),
             ("sessions", "video_path", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "perf_json", "TEXT NOT NULL DEFAULT '{}'"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -615,6 +626,12 @@ def _hydrate_session(row: sqlite3.Row) -> dict[str, Any]:
         else:
             break
     d["ai_events"] = val if isinstance(val, list) else []
+    p_raw = d.get("perf_json")
+    try:
+        p_val = json.loads(p_raw) if isinstance(p_raw, str) and p_raw.strip() else (p_raw if isinstance(p_raw, dict) else {})
+    except Exception:
+        p_val = {}
+    d["perf_stats"] = p_val if isinstance(p_val, dict) else {}
     return d
 
 
@@ -675,6 +692,10 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
             ev = []
         fields.append("ai_events = ?")
         values.append(json.dumps(ev, ensure_ascii=False))
+    if "perf_stats" in patch:
+        ps = patch["perf_stats"] if isinstance(patch["perf_stats"], dict) else {}
+        fields.append("perf_json = ?")
+        values.append(json.dumps(ps, ensure_ascii=False))
     if not fields:
         return get_session(session_id)
     values.append(session_id)
@@ -1113,15 +1134,35 @@ def list_screenshot_sources() -> list[dict[str, Any]]:
             ORDER BY src.is_builtin DESC, src.id ASC
             """
         ).fetchall()
-        # Refresh builtin count live
+        # Refresh builtin count & per-source image/video breakdown live
         builtin_cnt = conn.execute("SELECT COUNT(*) FROM screenshots WHERE source_id IS NULL").fetchone()[0]
+        img_rows = conn.execute(
+            "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL AND capture_type = 'folder' GROUP BY source_id"
+        ).fetchall()
+        vid_rows = conn.execute(
+            "SELECT source_id, COUNT(*) AS cnt FROM sessions WHERE source_id IS NOT NULL AND video_path != '' GROUP BY source_id"
+        ).fetchall()
+        shot_rows = conn.execute(
+            "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL GROUP BY source_id"
+        ).fetchall()
+    img_map = {r["source_id"]: int(r["cnt"]) for r in img_rows}
+    vid_map = {r["source_id"]: int(r["cnt"]) for r in vid_rows}
+    tot_map = {r["source_id"]: int(r["cnt"]) for r in shot_rows}
     out = []
     active_sc = str(get_active_screenshots_dir())
     for r in rows:
         d = _hydrate_source(r)
         if d["is_builtin"]:
             d["file_count"] = int(builtin_cnt)
+            d["image_count"] = int(builtin_cnt)
+            d["video_count"] = 0
             d["folder_path"] = active_sc
+        else:
+            sid = d["id"]
+            d["image_count"] = img_map.get(sid, 0)
+            d["video_count"] = vid_map.get(sid, 0)
+            if sid in tot_map:
+                d["file_count"] = tot_map[sid]
         out.append(d)
     return out
 
@@ -1293,4 +1334,125 @@ def delete_recap_ai_cache(
     with get_db() as conn:
         cur = conn.execute("DELETE FROM recap_ai_cache WHERE cache_key = ?", (ckey,))
         return cur.rowcount > 0
+
+
+# --- Game Performance Aggregation & Visual Digest Cache ---
+
+def get_game_perf_summary(game_id: int) -> dict[str, Any]:
+    """Aggregate real zero-injection performance telemetry across all recorded sessions of a game."""
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT perf_json FROM sessions WHERE game_id = ? AND perf_json != '' AND perf_json != '{}'",
+            (game_id,),
+        ).fetchall()
+    if not rows:
+        return {}
+    gpu_name = ""
+    fps_avgs, fps_1lows, fps_01lows, stutters_sum = [], [], [], 0
+    gpu_utils, gpu_temps, gpu_vrams, gpu_vram_total = [], [], [], 0
+    gpu_powers, cpu_avgs, ram_maxs, ram_total = [], [], [], 0.0
+    sessions_with_perf = 0
+    for r in rows:
+        try:
+            p = json.loads(r["perf_json"])
+        except Exception:
+            continue
+        if not isinstance(p, dict) or (not p.get("sample_count") and not p.get("fps_avg")):
+            continue
+        sessions_with_perf += 1
+        if p.get("gpu_name") and not gpu_name:
+            gpu_name = str(p["gpu_name"])
+        if p.get("fps_avg"):
+            fps_avgs.append(float(p["fps_avg"]))
+        if p.get("fps_1low"):
+            fps_1lows.append(float(p["fps_1low"]))
+        if p.get("fps_01low"):
+            fps_01lows.append(float(p["fps_01low"]))
+        stutters_sum += int(p.get("stutter_count") or 0)
+        if p.get("gpu_util_avg") is not None:
+            gpu_utils.append(float(p["gpu_util_avg"]))
+        if p.get("gpu_temp_max") is not None:
+            gpu_temps.append(float(p["gpu_temp_max"]))
+        if p.get("gpu_vram_max_mb") is not None:
+            gpu_vrams.append(int(p["gpu_vram_max_mb"]))
+        if p.get("gpu_vram_total_mb"):
+            gpu_vram_total = max(gpu_vram_total, int(p["gpu_vram_total_mb"]))
+        if p.get("gpu_power_avg_w") is not None:
+            gpu_powers.append(float(p["gpu_power_avg_w"]))
+        if p.get("cpu_avg_pct") is not None:
+            cpu_avgs.append(float(p["cpu_avg_pct"]))
+        if p.get("ram_max_gb") is not None:
+            ram_maxs.append(float(p["ram_max_gb"]))
+        if p.get("ram_total_gb"):
+            ram_total = max(ram_total, float(p["ram_total_gb"]))
+
+    if not sessions_with_perf:
+        return {}
+    out: dict[str, Any] = {
+        "sessions_sampled": sessions_with_perf,
+        "gpu_name": gpu_name,
+    }
+    if fps_avgs:
+        out["fps_avg"] = round(sum(fps_avgs) / len(fps_avgs), 1)
+    if fps_1lows:
+        out["fps_1low"] = round(sum(fps_1lows) / len(fps_1lows), 1)
+    if fps_01lows:
+        out["fps_01low"] = round(sum(fps_01lows) / len(fps_01lows), 1)
+    if fps_avgs:
+        out["stutter_count"] = stutters_sum
+    if gpu_utils:
+        out["gpu_util_avg"] = round(sum(gpu_utils) / len(gpu_utils), 1)
+    if gpu_temps:
+        out["gpu_temp_max"] = int(round(max(gpu_temps)))
+    if gpu_vrams:
+        out["gpu_vram_max_mb"] = max(gpu_vrams)
+        out["gpu_vram_total_mb"] = gpu_vram_total
+    if gpu_powers:
+        out["gpu_power_avg_w"] = round(sum(gpu_powers) / len(gpu_powers), 1)
+    if cpu_avgs:
+        out["cpu_avg_pct"] = round(sum(cpu_avgs) / len(cpu_avgs), 1)
+    if ram_maxs:
+        out["ram_max_gb"] = round(max(ram_maxs), 1)
+        out["ram_total_gb"] = ram_total
+    return out
+
+
+def get_visual_digest(cache_key: str) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM game_visual_digests WHERE cache_key = ?", (cache_key,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["batches"] = json.loads(d.pop("batches_json") or "[]")
+    except Exception:
+        d["batches"] = []
+    return d
+
+
+def set_visual_digest(
+    cache_key: str,
+    game_id: int | None,
+    shot_count: int,
+    digest_text: str,
+    batches: list[str],
+    model_used: str = "",
+) -> dict[str, Any]:
+    ts = now_iso()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO game_visual_digests (
+                cache_key, game_id, shot_count, digest_text, batches_json, model_used, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                shot_count = excluded.shot_count,
+                digest_text = excluded.digest_text,
+                batches_json = excluded.batches_json,
+                model_used = excluded.model_used,
+                updated_at = excluded.updated_at
+            """,
+            (cache_key, game_id, int(shot_count), digest_text, json.dumps(batches, ensure_ascii=False), model_used, ts),
+        )
+    return get_visual_digest(cache_key)  # type: ignore
 

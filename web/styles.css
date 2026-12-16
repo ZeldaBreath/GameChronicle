@@ -1895,3 +1895,65 @@ select.input option { background: #0c1912; color: var(--text); }
   line-height: 1;
 }
 .task-dismiss:hover { color: #fff; }
+
+/* Zero-Injection Performance Telemetry Pills & Settings Capability Card */
+.perf-pill-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.perf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: rgba(10, 24, 18, 0.9);
+  border: 1px solid rgba(118, 224, 102, 0.2);
+  color: #cfe7d7;
+}
+.perf-pill.fps {
+  border-color: rgba(124, 242, 78, 0.42);
+  color: var(--accent);
+  background: rgba(124, 242, 78, 0.1);
+}
+.perf-pill.warn {
+  border-color: rgba(242, 202, 78, 0.42);
+  color: #f2ca4e;
+  background: rgba(242, 202, 78, 0.1);
+}
+.perf-cap-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(6, 14, 10, 0.85);
+  border: 1px solid rgba(118, 224, 102, 0.16);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.perf-cap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.perf-cap-cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  color: #bfe8cb;
+  overflow-x: auto;
+}

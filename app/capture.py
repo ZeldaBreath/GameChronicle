@@ -10,6 +10,8 @@ import ctypes.wintypes
 import io
 import os
 import secrets
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -209,13 +211,16 @@ def capture_window_image(
     hwnd: int,
     crop: dict[str, Any] | None = None,
     is_foreground: bool = True,
+    allow_printwindow: bool = True,
 ) -> Image.Image | None:
     """Capture the given window safely.
 
     - Foreground windows: MSS clamped to virtual screen (fast & works with DirectX/Vulkan fullscreen),
-      falling back to PrintWindow if black.
+      falling back to PrintWindow only when `allow_printwindow=True`.
     - Background / unfocused windows (e.g. OBS covered by Chrome/QQ): try PrintWindow(PW_RENDERFULLCONTENT)
-      FIRST so we capture the actual target window instead of whatever window sits on top of it!
+      FIRST so we capture the actual target window instead of whatever window sits on top of it.
+    - Anti-cheat safe mode passes `allow_printwindow=False` for protected competitive games so zero
+      Win32 window messages are ever sent to the game window.
     """
     ensure_dpi_awareness()
     rect = get_window_rect(hwnd)
@@ -226,7 +231,7 @@ def capture_window_image(
     if w < 120 or h < 120:
         return None
 
-    if not is_foreground:
+    if not is_foreground and allow_printwindow:
         pw_img = _capture_via_printwindow(hwnd, w, h)
         if pw_img and not is_mostly_black(pw_img):
             return apply_crop(pw_img, crop)
@@ -247,7 +252,7 @@ def capture_window_image(
         raw = sct.grab(region)
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
-    if is_mostly_black(img):
+    if is_mostly_black(img) and allow_printwindow:
         alt = _capture_via_printwindow(hwnd, w, h)
         if alt and not is_mostly_black(alt):
             img = alt
@@ -265,7 +270,62 @@ def capture_primary_screen() -> Image.Image | None:
         return None
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.wintypes.DWORD),
+        ("cntUsage", ctypes.wintypes.DWORD),
+        ("th32ProcessID", ctypes.wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.wintypes.DWORD),
+        ("cntThreads", ctypes.wintypes.DWORD),
+        ("th32ParentProcessID", ctypes.wintypes.DWORD),
+        ("pcPriClassBase", ctypes.wintypes.LONG),
+        ("dwFlags", ctypes.wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+_PID_MAP_LOCK = threading.Lock()
+_PID_MAP_CACHE: dict[int, str] = {}
+_PID_MAP_TS: float = 0.0
+
+
+def _snapshot_pid_names() -> dict[int, str]:
+    """Enumerate PID -> exe_name via Toolhelp32 snapshot (ZERO OpenProcess handles on game processes)."""
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return {}
+    mapping: dict[int, str] = {}
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        if k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+            while True:
+                mapping[int(entry.th32ProcessID)] = str(entry.szExeFile)
+                if not k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+                    break
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return mapping
+
+
 def _get_exe_name(pid: int) -> str:
+    global _PID_MAP_CACHE, _PID_MAP_TS
+    if not pid:
+        return ""
+    now = time.monotonic()
+    with _PID_MAP_LOCK:
+        if now - _PID_MAP_TS > 1.8 or pid not in _PID_MAP_CACHE:
+            snap = _snapshot_pid_names()
+            if snap:
+                _PID_MAP_CACHE = snap
+                _PID_MAP_TS = now
+        if pid in _PID_MAP_CACHE:
+            return _PID_MAP_CACHE[pid]
     try:
         return psutil.Process(pid).name()
     except Exception:

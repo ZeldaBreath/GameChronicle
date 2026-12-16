@@ -440,6 +440,59 @@ function fmtHours(sec) {
   return (Number(sec || 0) / 3600).toFixed(1);
 }
 
+function formatSourceCountBadge(src) {
+  if (!src) return "0 图";
+  const imgC = Number(src.image_count || 0);
+  const vidC = Number(src.video_count || 0);
+  const totF = Number(src.file_count || 0);
+  if (vidC > 0) {
+    if (imgC > 0) return `${imgC} 图 · ${vidC} 录像 (${totF} 帧)`;
+    return `${vidC} 录像 (${totF} 帧)`;
+  }
+  return `${totF} 图`;
+}
+
+function renderPerfPillsHtml(perf, label = "") {
+  if (!perf || typeof perf !== "object") return "";
+  const pills = [];
+  if (perf.gpu_name) pills.push(`<span class="perf-pill">${esc(perf.gpu_name.replace(/^NVIDIA\s+GeForce\s+/i, ""))}</span>`);
+  if (perf.fps_avg) {
+    const low1 = perf.fps_1low ? ` · 1% Low ${perf.fps_1low}` : "";
+    pills.push(`<span class="perf-pill fps">⚡ ${perf.fps_avg} FPS${low1}</span>`);
+  }
+  if (perf.stutter_count > 0) {
+    pills.push(`<span class="perf-pill warn">卡顿 ${perf.stutter_count} 次</span>`);
+  }
+  if (perf.gpu_util_avg != null) {
+    const temp = perf.gpu_temp_max != null ? ` · ${perf.gpu_temp_max}℃` : "";
+    const pwr = perf.gpu_power_avg_w != null ? ` · ${perf.gpu_power_avg_w}W` : "";
+    pills.push(`<span class="perf-pill">GPU ${perf.gpu_util_avg}%${temp}${pwr}</span>`);
+  }
+  if (perf.gpu_vram_max_mb != null) {
+    const gb = (perf.gpu_vram_max_mb / 1024).toFixed(1);
+    const tot = perf.gpu_vram_total_mb ? `/${Math.round(perf.gpu_vram_total_mb / 1024)}G` : "G";
+    pills.push(`<span class="perf-pill">显存 ${gb}${tot}</span>`);
+  }
+  if (perf.cpu_avg_pct != null) {
+    pills.push(`<span class="perf-pill">CPU ${perf.cpu_avg_pct}%</span>`);
+  }
+  if (perf.ram_max_gb != null) {
+    pills.push(`<span class="perf-pill">内存 ${perf.ram_max_gb}G</span>`);
+  }
+  if (!pills.length) return "";
+  const prefix = label ? `<span class="muted" style="font-size:11px;margin-right:2px">${esc(label)}</span>` : "";
+  return `<div class="perf-pill-bar">${prefix}${pills.join("")}</div>`;
+}
+
+window.copyTextInline = async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("命令已复制到剪贴板！");
+  } catch {
+    toast("复制失败，请手动选中复制", true);
+  }
+};
+
 function coverUrl(path) {
   if (!path) return "";
   if (path.startsWith("http")) return path;
@@ -566,7 +619,12 @@ function renderStatus(st) {
     $("#sbStateText").textContent = `记录中：${g.name}`;
     $("#sbMeta").textContent = `每 ${st.effective_interval}s 截屏 · 已拍 ${st.session_captures} 张 (高光 ${st.session_highlights})`;
     $("#liveTitle").textContent = `正在记录《${g.name}》 · ${fmtDuration(st.elapsed_seconds)}`;
-    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· ${hk}`;
+    const pf = st.perf_stats || {};
+    const pfBits = [];
+    if (pf.fps_avg) pfBits.push(`${pf.fps_avg} FPS`);
+    if (pf.gpu_util_avg != null) pfBits.push(`GPU ${pf.gpu_util_avg}%${pf.gpu_temp_max != null ? ` ${pf.gpu_temp_max}℃` : ""}`);
+    const pfTxt = pfBits.length ? ` · 性能 ${pfBits.join(" / ")}` : "";
+    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· ${hk}${pfTxt}`;
     $("#liveRight").innerHTML = `
       <button class="btn btn-accent" onclick="triggerHighlight()">📷 抓拍高光</button>
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
@@ -1230,6 +1288,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
             <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删除</button>
           </div>
         </div>
+        ${renderPerfPillsHtml(s.perf_stats, "📊 性能实测")}
         ${s.ai_summary ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
         ${eventsHtml}
         ${s.user_note ? `<div class="session-note-line"><span>✎</span><span>${esc(s.user_note)}</span></div>` : ""}
@@ -1495,6 +1554,7 @@ window.openGameDetail = async (gameId) => {
           ${g.achievements_total ? ` · 成就 ${g.achievements_unlocked}/${g.achievements_total}` : ""}
         </div>
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
+        ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
         ${foldersHtml}
         ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:#cde4d5">📌 ${esc(g.notes)}</div>` : ""}
       </div>
@@ -1567,7 +1627,7 @@ async function loadAllReviews() {
     const srcSel = $("#hubRevSourceSelect");
     if (srcSel) {
       srcSel.innerHTML = `<option value="">-- 从已登记目录快捷填充 --</option>` +
-        sources.map((s) => `<option value="${esc(s.folder_path)}" data-label="${esc(s.game_name || s.label)}">${esc(s.label)} (${s.file_count}张)</option>`).join("");
+        sources.map((s) => `<option value="${esc(s.folder_path)}" data-label="${esc(s.game_name || s.label)}">${esc(s.label)} (${esc(formatSourceCountBadge(s))})</option>`).join("");
       syncSearchSelect("hubRevSourceSelect");
     }
     const gSel = $("#hubRevGameSelect");
@@ -1989,7 +2049,7 @@ function renderSources() {
       <div class="source-info">
         <div class="source-name">
           ${esc(src.label)}
-          <span class="badge ${src.is_builtin ? "badge-green" : "badge-cyan"}" style="margin-left:4px">${src.file_count} 张</span>
+          <span class="badge ${src.is_builtin ? "badge-green" : "badge-cyan"}" style="margin-left:4px">${esc(formatSourceCountBadge(src))}</span>
           ${src.game_name ? `<span class="badge" style="margin-left:4px">→ ${esc(src.game_name)}</span>` : (!src.is_builtin ? `<span class="badge" style="margin-left:4px">自动识别游戏</span>` : "")}
         </div>
         <div class="source-path" title="${esc(src.folder_path)}">${esc(src.folder_path)}</div>
@@ -2299,6 +2359,42 @@ function renderExportedPosters(list) {
 }
 
 /* --- Settings --- */
+async function loadPerfCapabilities() {
+  const box = $("#perfCapPanel");
+  if (!box) return;
+  try {
+    const c = await api("/api/perf/capabilities");
+    const nvBadge = c.nvml_available
+      ? `<span class="badge badge-green">已就绪</span>`
+      : `<span class="badge">仅 CPU/内存</span>`;
+    const pmBadge = c.fps_ready
+      ? `<span class="badge badge-green">FPS/1% Low 已就绪</span>`
+      : (c.presentmon_available
+        ? `<span class="badge badge-gold">已检测到 PresentMon，待开启 ETW 权限</span>`
+        : `<span class="badge">未检测到 PresentMon</span>`);
+    const cmdHtml = (!c.etw_permitted && c.presentmon_available) ? `
+      <div class="muted" style="margin-top:2px">如需在不以管理员运行的情况下开启真 FPS / 1% Low 采集，请用管理员 PowerShell 运行一次并注销重登：</div>
+      <div class="perf-cap-cmd">
+        <span style="flex:1">${esc(c.enable_etw_hint)}</span>
+        <button type="button" class="btn btn-sm btn-outline" data-cmd="${esc(c.enable_etw_hint)}" onclick="copyTextInline(this.dataset.cmd)">复制命令</button>
+      </div>
+    ` : "";
+    box.innerHTML = `
+      <div class="perf-cap-row">
+        <span><strong>显卡驱动遥测 (NVML)：</strong>${esc(c.gpu_name)}</span>
+        ${nvBadge}
+      </div>
+      <div class="perf-cap-row">
+        <span><strong>ETW 帧率引擎 (PresentMon)：</strong>${c.presentmon_available ? esc(c.presentmon_path) : "未检测到官方 PresentMon_x64.exe"}</span>
+        ${pmBadge}
+      </div>
+      ${cmdHtml}
+    `;
+  } catch (e) {
+    box.innerHTML = `<span class="muted">能力检测失败：${esc(e.message)}</span>`;
+  }
+}
+
 function fillSettingsForm() {
   const s = state.settings;
   $("#setNickname").value = s.user_nickname || "玩家";
@@ -2314,6 +2410,11 @@ function fillSettingsForm() {
   $("#setAutoCap").checked = Boolean(s.auto_capture_enabled);
   $("#setAutoSum").checked = Boolean(s.auto_summarize_on_exit);
   $("#setLosslessHL").checked = Boolean(s.keep_highlight_lossless);
+  $("#setAntiCheatSafe").checked = s.anti_cheat_safe_mode !== false;
+  $("#setPerfMonitor").checked = s.perf_monitor_enabled !== false;
+  $("#setPerfFps").checked = s.perf_fps_enabled !== false;
+  $("#setPerfInterval").value = s.perf_sample_interval ?? 10;
+  loadPerfCapabilities();
 
   $("#setAiProvider").value = s.ai_provider_type || "gemini";
   $("#setVisionModel").value = s.ai_vision_model || "gemini-4-hydrogen";
@@ -2345,6 +2446,10 @@ function collectSettingsPatch() {
     auto_capture_enabled: $("#setAutoCap").checked,
     auto_summarize_on_exit: $("#setAutoSum").checked,
     keep_highlight_lossless: $("#setLosslessHL").checked,
+    anti_cheat_safe_mode: $("#setAntiCheatSafe").checked,
+    perf_monitor_enabled: $("#setPerfMonitor").checked,
+    perf_fps_enabled: $("#setPerfFps").checked,
+    perf_sample_interval: Math.max(5, Math.min(120, Number($("#setPerfInterval").value || 10))),
     ai_provider_type: $("#setAiProvider").value,
     ai_vision_model: $("#setVisionModel").value.trim(),
     ai_vision_thinking_level: $("#setVisionThinking").value,
@@ -2928,6 +3033,7 @@ function bindEvents() {
             style: state.hubRevStyle,
             custom_prompt: $("#hubRevCustomPrompt").value.trim(),
             include_videos: $("#hubRevIncludeVideos").checked,
+            deep_scan: $("#hubRevDeepScan").checked,
           }),
         });
       } else {
@@ -2940,6 +3046,7 @@ function bindEvents() {
             style: state.hubRevStyle,
             custom_prompt: $("#hubRevCustomPrompt").value.trim(),
             include_images: $("#hubRevGameImages").checked,
+            deep_scan: $("#hubRevDeepScan").checked,
           }),
         });
       }
@@ -2958,6 +3065,12 @@ function bindEvents() {
     state.reviewStyle = c.dataset.style;
   }));
 
+  $("#revIncludeImages").addEventListener("change", () => {
+    const on = $("#revIncludeImages").checked;
+    $("#revDeepScan").disabled = !on;
+    if (!on) $("#revDeepScan").checked = false;
+  });
+
   $("#btnGenReview").addEventListener("click", async () => {
     const btn = $("#btnGenReview");
     const old = btn.textContent;
@@ -2971,6 +3084,7 @@ function bindEvents() {
           style: state.reviewStyle,
           custom_prompt: $("#revCustomPrompt").value.trim(),
           include_images: $("#revIncludeImages").checked,
+          deep_scan: $("#revIncludeImages").checked && $("#revDeepScan").checked,
         }),
       });
       if (res && res.async && res.task) {

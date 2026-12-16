@@ -178,7 +178,7 @@
         <div class="subview" id="subview-reviews">
           <div class="panel review-composer">
             <h3>生成《<span id="revGameName"></span>》专属评测小作文</h3>
-            <p class="muted">AI 将自动串联这款游戏的全部历史游玩日志、时长曲线、你的笔记与高光截图，一键成稿。</p>
+            <p class="muted">AI 将自动串联这款游戏的全部历史游玩日志、时长曲线、本机性能实测（若有）、你的笔记与全历程游戏画面，一键成稿。</p>
             <div class="style-grid" id="reviewStyleGrid">
               <button class="style-card active" data-style="deep">
                 <div class="style-title">深度长评</div>
@@ -201,11 +201,17 @@
               <textarea id="revCustomPrompt" class="input" rows="2"
                 placeholder="可选补充要求，例如：重点夸一下配乐和二周目演出，顺便吐槽第 4 章迷宫太绕..."></textarea>
             </div>
-            <div class="form-row row-inline">
-              <label class="checkbox-label">
-                <input type="checkbox" id="revIncludeImages" checked />
-                附带最多 12 张精选高光截图供写作模型参考画面细节
-              </label>
+            <div class="form-row row-inline" style="align-items:flex-start;gap:12px;flex-wrap:wrap">
+              <div class="toggle-stack" style="margin-top:0;gap:6px">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="revIncludeImages" checked />
+                  结合游戏截图画面写评测（无标星时自动按时间均匀抽帧，不再局限于高光）
+                </label>
+                <label class="checkbox-label" style="color:var(--text-muted)">
+                  <input type="checkbox" id="revDeepScan" checked />
+                  启用深度分批读图（超过 24 帧时多批次扫描最多 288 帧并缓存视觉档案，长评细节更扎实）
+                </label>
+              </div>
               <div class="spacer"></div>
               <button class="btn btn-accent" id="btnGenReview">✦ 开始生成评测小作文</button>
             </div>
@@ -348,8 +354,11 @@
           <div class="form-row">
             <textarea id="hubRevCustomPrompt" class="input" rows="2" placeholder="可选补充感受，例如：我觉得前期探索超惊艳但后期迷宫有点重复，重点聊聊美术和 Boss 战..."></textarea>
           </div>
-          <div class="row-inline">
-            <span class="muted">将自动按时间顺序抽取最多 64 帧打包成 2×2 拼图喂给旗舰写作模型</span>
+          <div class="row-inline" style="flex-wrap:wrap;gap:10px">
+            <label class="checkbox-label">
+              <input type="checkbox" id="hubRevDeepScan" checked />
+              启用深度分批读图（超过 24 帧时分批扫描最多 288 帧并缓存视觉档案，多文风重写秒出）
+            </label>
             <div class="spacer"></div>
             <button type="button" class="btn btn-accent" id="btnHubGenReview">✦ 开始生成评测小作文</button>
           </div>
@@ -447,6 +456,23 @@
               <label class="checkbox-label"><input type="checkbox" id="setAutoCap" /> 开启自动定时截屏</label>
               <label class="checkbox-label"><input type="checkbox" id="setAutoSum" /> 游戏退出后自动调用 AI 生成本次历程日志</label>
               <label class="checkbox-label"><input type="checkbox" id="setLosslessHL" /> 手动高光抓拍保存为无损原分辨率 PNG</label>
+              <label class="checkbox-label"><input type="checkbox" id="setAntiCheatSafe" /> 反作弊安全保护模式（对 Vanguard / ACE / EAC / BattlEye 等竞技游戏禁用 PrintWindow，严格只做被动桌面抓图）</label>
+            </div>
+
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+              <h3 style="margin-bottom:8px">📊 零注入间歇性性能遥测（用于评测性能章节）</h3>
+              <div class="toggle-stack" style="margin-top:6px">
+                <label class="checkbox-label"><input type="checkbox" id="setPerfMonitor" /> 游玩 PC 游戏时间歇采集显卡负载 / 显存 / 温度 / 功耗 / CPU / 内存（纯驱动接口，无注入零掉帧，主机/OBS 自动跳过）</label>
+                <label class="checkbox-label"><input type="checkbox" id="setPerfFps" /> 启用 PresentMon ETW 帧率采样（每 45 秒静默采集 5 秒平均 FPS / 1% Low / 卡顿次数）</label>
+              </div>
+              <div class="row-inline" style="gap:10px;margin-top:10px">
+                <label class="field-label" style="margin:0">硬件采样间隔（秒）</label>
+                <input type="number" id="setPerfInterval" class="input input-sm" style="width:90px" min="5" max="120" />
+                <span class="field-hint" style="margin:0">推荐 10 秒，CPU 占用 &lt; 0.1%</span>
+              </div>
+              <div id="perfCapPanel" class="perf-cap-box" style="margin-top:10px">
+                <span class="muted">正在检测本机显卡与 ETW 帧率采集能力...</span>
+              </div>
             </div>
           </div>
 

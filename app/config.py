@@ -30,6 +30,10 @@ DEFAULT_SETTINGS = {
     "min_session_seconds": 60,               # ignore accidental <60s launches
     "idle_pause_seconds": 300,               # pause auto-capture if game not foreground for 5 min
     "highlight_hotkey": "Ctrl+Alt+S",        # Win32 RegisterHotKey
+    "anti_cheat_safe_mode": True,            # never send PrintWindow to kernel anti-cheat games (pure passive desktop grab)
+    "perf_monitor_enabled": True,            # zero-injection intermittent GPU/VRAM/Temp/CPU + ETW FPS telemetry
+    "perf_fps_enabled": True,                # use official signed PresentMon ETW for intermittent FPS/1% Low when permitted
+    "perf_sample_interval": 10,              # hardware telemetry interval (seconds)
     "steam_screenshots_dir": "",             # auto-detected if empty
     # Custom storage paths (empty = use default F:\GameChronicle\data\...)
     "custom_screenshots_dir": "",
@@ -170,6 +174,53 @@ def recommended_capture_interval(
     if is_esports_game(name=name, process_names=process_names, genres=genres):
         return ESPORTS_DEFAULT_INTERVAL
     return None
+
+
+ANTICHEAT_GAME_KEYWORDS = (
+    *ESPORTS_NAME_KEYWORDS,
+    "elden ring",
+    "艾尔登法环",
+    "dead by daylight",
+    "黎明杀机",
+    "escape from tarkov",
+    "逃离塔科夫",
+    "battlefield",
+    "战地",
+    "ea sports fc",
+    "fifa",
+    "genshin",
+    "原神",
+    "honkai",
+    "崩坏",
+    "wuthering waves",
+    "鸣潮",
+    "lost ark",
+    "destiny 2",
+    "命运2",
+    "helldivers",
+    "绝地潜兵",
+    "rust",
+    "dayz",
+    "the finals",
+)
+
+
+def is_anticheat_protected_game(
+    name: str = "",
+    process_names: list[str] | None = None,
+    genres: list[str] | None = None,
+) -> bool:
+    """Identify games commonly protected by kernel anti-cheats (Vanguard/ACE/EAC/BattlEye/VAC)."""
+    if is_esports_game(name=name, process_names=process_names, genres=genres):
+        return True
+    nl = (name or "").strip().lower()
+    if any(kw in nl for kw in ANTICHEAT_GAME_KEYWORDS):
+        return True
+    for p in (process_names or []):
+        pl = str(p).strip().lower()
+        if any(tag in pl for tag in ("eac", "battleye", "vanguard", "anticheat", "ace", "protected")):
+            return True
+    return False
 
 PLATFORM_PRESETS = [
     "Steam",

@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 import psutil
+import win32process
 
-from app import capture, config, db
+from app import capture, config, db, perf_monitor
 from app.config import SCREENSHOTS_DIR
 
 WM_HOTKEY = 0x0312
@@ -110,6 +111,8 @@ class GameTracker:
         self._last_capture_at: str = ""
         self._last_event: str = "等待游戏启动..."
         self._last_matched_hwnd: int = 0
+        self._last_matched_pid: int = 0
+        self._perf_collector: perf_monitor.SessionPerfCollector | None = None
 
     def start(self) -> None:
         with self._lock:
@@ -243,6 +246,7 @@ class GameTracker:
                 "last_capture_at": self._last_capture_at,
                 "last_event": self._last_event,
                 "hotkey_registered": self._hotkey_registered,
+                "perf_stats": self._perf_collector.summary() if self._perf_collector else {},
             }
 
     def force_start_session(self, game_id: int, hwnd: int | None = None) -> dict[str, Any]:
@@ -256,6 +260,12 @@ class GameTracker:
             self._start_session_locked(game, manual=True)
             if hwnd:
                 self._last_matched_hwnd = int(hwnd)
+                try:
+                    _, pid_val = win32process.GetWindowThreadProcessId(int(hwnd))
+                    if pid_val:
+                        self._last_matched_pid = int(pid_val)
+                except Exception:
+                    pass
         return self.get_status()
 
     def force_stop_session(self, trigger_ai: bool = True) -> dict[str, Any]:
@@ -295,6 +305,19 @@ class GameTracker:
         self._session_dedup_skipped = 0
         self._last_event = f"正在记录《{game['name']}》"
 
+        # Start zero-injection intermittent performance telemetry for native PC games (skip console/OBS platforms)
+        if self._perf_collector:
+            self._perf_collector.stop()
+            self._perf_collector = None
+        plat = str(game.get("platform") or "Windows")
+        if settings.get("perf_monitor_enabled", True) and plat not in perf_monitor.CONSOLE_PLATFORMS:
+            self._perf_collector = perf_monitor.SessionPerfCollector(
+                get_target_pid=lambda: self._last_matched_pid,
+                sample_interval=int(settings.get("perf_sample_interval", 10) or 10),
+                enable_etw_fps=bool(settings.get("perf_fps_enabled", True)),
+            )
+            self._perf_collector.start()
+
     def _finalize_active_session_locked(self, trigger_ai: bool = True) -> None:
         sid = self._active_session_id
         game = self._active_game
@@ -307,6 +330,12 @@ class GameTracker:
         was_manual = self._manual_session
         highlights = self._session_highlights
 
+        perf_summary: dict[str, Any] = {}
+        if self._perf_collector:
+            self._perf_collector.stop()
+            perf_summary = self._perf_collector.summary()
+            self._perf_collector = None
+
         # Reset runtime pointers first
         self._active_game = None
         self._active_session_id = None
@@ -314,6 +343,7 @@ class GameTracker:
         self._unfocused_since_mono = None
         self._manual_session = False
         self._last_matched_hwnd = 0
+        self._last_matched_pid = 0
 
         if not was_manual and duration < min_sec and highlights == 0:
             # Drop brief accidental launches (safely handles custom storage dir without ever touching external files)
@@ -331,13 +361,13 @@ class GameTracker:
             self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
             return
 
-        db.update_session(
-            sid,
-            {
-                "ended_at": db.now_iso(),
-                "duration_seconds": duration,
-            },
-        )
+        patch: dict[str, Any] = {
+            "ended_at": db.now_iso(),
+            "duration_seconds": duration,
+        }
+        if perf_summary:
+            patch["perf_stats"] = perf_summary
+        db.update_session(sid, patch)
         self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟)"
 
         if trigger_ai and settings.get("auto_summarize_on_exit", True) and settings.get("ai_api_key"):
@@ -373,12 +403,20 @@ class GameTracker:
 
             img = None
             crop = target_game.get("capture_crop")
+            allow_pw = not (
+                settings.get("anti_cheat_safe_mode", True)
+                and config.is_anticheat_protected_game(
+                    name=target_game.get("name", ""),
+                    process_names=target_game.get("process_names"),
+                    genres=target_game.get("genres"),
+                )
+            )
             if hwnd:
-                img = capture.capture_window_image(hwnd, crop=crop)
+                img = capture.capture_window_image(hwnd, crop=crop, allow_printwindow=allow_pw)
             if img is None:
                 fg = capture.get_foreground_window_info()
                 if fg and fg.get("hwnd"):
-                    img = capture.capture_window_image(fg["hwnd"], crop=crop)
+                    img = capture.capture_window_image(fg["hwnd"], crop=crop, allow_printwindow=allow_pw)
             if img is None:
                 img = capture.capture_primary_screen()
             if img is None:
@@ -496,10 +534,23 @@ class GameTracker:
                             self._finalize_active_session_locked(trigger_ai=True)
                         return
 
-                # Periodically flush duration to SQLite (every 15s)
+                if hwnd:
+                    try:
+                        _, pid_val = win32process.GetWindowThreadProcessId(hwnd)
+                        if pid_val:
+                            self._last_matched_pid = int(pid_val)
+                    except Exception:
+                        pass
+
+                # Periodically flush duration & live performance telemetry to SQLite (every 15s)
                 if now_m - self._last_flush_mono >= 15.0:
                     dur = max(1, int(now_m - self._session_start_mono))
-                    db.update_session(self._active_session_id, {"duration_seconds": dur})
+                    fl_patch: dict[str, Any] = {"duration_seconds": dur}
+                    if self._perf_collector:
+                        ps = self._perf_collector.summary()
+                        if ps:
+                            fl_patch["perf_stats"] = ps
+                    db.update_session(self._active_session_id, fl_patch)
                     self._last_flush_mono = now_m
 
                 # Track unfocused idle state
@@ -536,10 +587,19 @@ class GameTracker:
 
                 if should_capture:
                     self._last_capture_mono = now_m
+                    # Anti-cheat safe mode: never call PrintWindow on protected competitive games!
+                    ac_safe = bool(settings.get("anti_cheat_safe_mode", True))
+                    is_protected = config.is_anticheat_protected_game(
+                        name=fresh.get("name", ""),
+                        process_names=fresh.get("process_names"),
+                        genres=fresh.get("genres"),
+                    )
+                    allow_pw = not (ac_safe and is_protected)
                     img = capture.capture_window_image(
                         hwnd,
                         crop=fresh.get("capture_crop"),
                         is_foreground=is_fg,
+                        allow_printwindow=allow_pw,
                     )
                     if img is not None:
                         dh = capture.compute_dhash(img)

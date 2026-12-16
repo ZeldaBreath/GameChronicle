@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_service, capture, db, folder_import, library_scanner, poster, recap, steam_import, video_import
+from app import ai_service, capture, db, folder_import, library_scanner, perf_monitor, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EXPORTS_DIR,
@@ -128,6 +128,7 @@ class ReviewGenerateReq(BaseModel):
     style: str = "deep"
     custom_prompt: str = ""
     include_images: bool = True
+    deep_scan: bool = True
 
 
 class FolderReviewReq(BaseModel):
@@ -138,6 +139,7 @@ class FolderReviewReq(BaseModel):
     style: str = "deep"
     custom_prompt: str = ""
     include_videos: bool = True
+    deep_scan: bool = True
 
 
 class RecapQuoteReq(BaseModel):
@@ -237,6 +239,11 @@ def api_status() -> dict[str, Any]:
     return tracker.get_status()
 
 
+@app.get("/api/perf/capabilities")
+def api_perf_capabilities() -> dict[str, Any]:
+    return perf_monitor.get_perf_capabilities()
+
+
 @app.post("/api/tracker/toggle")
 def api_tracker_toggle() -> dict[str, Any]:
     return tracker.toggle_pause()
@@ -333,6 +340,7 @@ def api_get_game(game_id: int) -> dict[str, Any]:
     g = db.get_game(game_id)
     if not g:
         raise HTTPException(status_code=404, detail="未找到该游戏")
+    g["perf_summary"] = db.get_game_perf_summary(game_id)
     return g
 
 
@@ -1049,22 +1057,25 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
             raise HTTPException(status_code=404, detail="未找到该游戏")
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
-            rep.update(detail="正在汇总历史日志与高光截图，调用写作模型成稿...")
             res = ai_service.generate_game_review(
                 game_id=game_id,
                 style=body.style,
                 custom_prompt=body.custom_prompt,
                 include_images=body.include_images,
+                deep_scan=body.deep_scan,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
             )
             r_title = ((res.get("review") or {}).get("title") or "")[:28]
-            return {"review": res.get("review"), "summary_text": f"《{g['name']}》评测已完成：{r_title}"}
+            frames_n = int(res.get("frames_analyzed") or 0)
+            extra = f"（分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}）" if frames_n else ""
+            return {"review": res.get("review"), "summary_text": f"《{g['name']}》评测已完成{extra}：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",
             title=f"AI 撰写《{g['name']}》评测",
             fn=_job,
-            detail="正在组织素材并撰写...",
-            indeterminate=True,
+            detail="正在准备分批读图与评测素材...",
+            indeterminate=False,
             refresh_hint="reviews",
         )
         return {"ok": True, "async": True, "task": task}
@@ -1074,6 +1085,7 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
             style=body.style,
             custom_prompt=body.custom_prompt,
             include_images=body.include_images,
+            deep_scan=body.deep_scan,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1093,7 +1105,6 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
         title_name = (body.game_name or Path(folder).name or "目录").strip()
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
-            rep.update(detail="正在挑选目录截图并调用多模态写作模型...")
             res = ai_service.generate_review_from_folder(
                 folder_path=folder,
                 game_name=body.game_name,
@@ -1101,16 +1112,20 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
                 style=body.style,
                 custom_prompt=body.custom_prompt,
                 include_videos=body.include_videos,
+                deep_scan=body.deep_scan,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
             )
             r_title = ((res.get("review") or {}).get("title") or "")[:28]
-            return {"review": res.get("review"), "summary_text": f"评测已生成：{r_title}"}
+            frames_n = int(res.get("frames_analyzed") or 0)
+            extra = f"（分析 {frames_n} 帧{'·命中缓存' if res.get('digest_cached') else ''}）" if frames_n else ""
+            return {"review": res.get("review"), "summary_text": f"评测已生成{extra}：{r_title}"}
 
         task = task_manager.submit(
             kind="ai_review",
             title=f"AI 基于目录写《{title_name}》评测",
             fn=_job,
             detail="正在读取目录截图与录像...",
-            indeterminate=True,
+            indeterminate=False,
             refresh_hint="reviews",
         )
         return {"ok": True, "async": True, "task": task}
@@ -1122,6 +1137,7 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
             style=body.style,
             custom_prompt=body.custom_prompt,
             include_videos=body.include_videos,
+            deep_scan=body.deep_scan,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
