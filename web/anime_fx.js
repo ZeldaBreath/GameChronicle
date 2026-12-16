@@ -60,6 +60,13 @@
     confettiRaf: null,
     confettiPieces: [],
     gachaBusy: false,
+    guildData: null,
+    guildTab: "profile",
+    guildTitleCat: "ALL",
+    guildTitleOnlyUnlocked: true,
+    guildTitleQuery: "",
+    guildAchCat: "ALL",
+    guildAiLoading: false,
   };
 
   function _s() {
@@ -705,6 +712,10 @@
 
       window.playAnimeSfx("gacha_ssr");
       _fireConfetti(count > 1 ? 85 : 55);
+      if (window.gcRecordEvent) {
+        window.gcRecordEvent("gacha_pulls", count);
+        window.gcRecordEvent("gacha_ssr", 1);
+      }
 
       stage.innerHTML = `<div class="gacha-results-grid${picks.length === 1 ? " is-single" : ""}">${picks.map((g, idx) => {
         const isSsr = idx === 0 || Number(g.rating || 0) >= 8.5 || Number(g.total_seconds || 0) > 36000;
@@ -749,8 +760,54 @@
   };
 
   /* =====================================================================
-     6. 🪪 RPG ADVENTURER GUILD CARD (Level, 6-Axis Radar, Titles, PNG Export)
+     6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 42 ACHIEVEMENTS
      ===================================================================== */
+  function _enqueueUnlockedBanners(list) {
+    if (!Array.isArray(list) || !list.length) return;
+    list.forEach((a, idx) => {
+      setTimeout(() => {
+        window.triggerAchievementUnlock(
+          `${a.name} (+${a.exp || 100} EXP)`,
+          a.desc || "",
+          a.icon || "🏆",
+          `SOFTWARE ACHIEVEMENT · ${a.rarity || "SR"}`
+        );
+      }, idx * 1400);
+    });
+  }
+
+  window.gcCheckAchievements = async () => {
+    try {
+      const data = await window.api("/api/guild/state");
+      if (data && data.ok) {
+        fxRuntime.guildData = data;
+        _enqueueUnlockedBanners(data.newly_unlocked);
+        const modal = document.getElementById("guildCardModal");
+        if (modal && modal.classList.contains("open")) _renderGuildCardModal();
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  };
+
+  window.gcRecordEvent = async (eventKey, inc = 1) => {
+    try {
+      const data = await window.api("/api/guild/event", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ event_key: eventKey, inc }),
+      });
+      if (data && data.ok) {
+        fxRuntime.guildData = data;
+        _enqueueUnlockedBanners(data.newly_unlocked);
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  };
+
   function _computeGuildProfile() {
     const vis = _visGames();
     let totalSec = 0, completed = 0, perfect = 0, achU = 0, achT = 0, rare = 0, reviews = 0, retroCnt = 0;
@@ -777,14 +834,14 @@
     }
 
     const totalHrs = totalSec / 3600;
-    // RPG XP formula: 10 XP/hr + 120 XP/completed + 300 XP/perfect + 2 XP/ach + 150 XP/review
-    const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150);
+    const gd = fxRuntime.guildData;
+    const swAchExp = gd ? Number(gd.achievements_exp || 0) : 0;
+    const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150 + swAchExp);
     const level = Math.max(1, Math.floor(Math.sqrt(xp / 18)) + 1);
     const curLvXp = 18 * Math.pow(level - 1, 2);
     const nextLvXp = 18 * Math.pow(level, 2);
     const lvPct = Math.max(4, Math.min(100, Math.round(((xp - curLvXp) / Math.max(1, nextLvXp - curLvXp)) * 100)));
 
-    // 6-Axis Radar (18..100)
     const gScore = (keys, divisorHrs) => {
       const sumH = keys.reduce((a, k) => a + (genreSec[k] || 0), 0) / 3600;
       return Math.round(Math.min(100, 18 + Math.sqrt(Math.max(0, sumH) / divisorHrs) * 82));
@@ -798,30 +855,24 @@
       { label: "成就猎人", val: Math.round(Math.min(100, 18 + Math.sqrt((achU + perfect * 80) / 2500) * 82)) },
     ];
 
-    // Unlockable Titles (each strictly derived from live library stats, with unlock condition tooltip)
-    const titles = [];
-    if (platSet.size >= 6) titles.push({ label: "🌌 全世代全平台制霸者", tip: `解锁条件：制霸 ≥ 6 个平台（当前 ${platSet.size} 个）` });
-    if (totalHrs >= 3000) titles.push({ label: "👑 三千小时次元旅人", tip: `解锁条件：全平台累计 ≥ 3000 小时（当前 ${totalHrs.toFixed(1)}h）` });
-    else if (totalHrs >= 1000) titles.push({ label: "⚔ 千时异界冒险家", tip: `解锁条件：全平台累计 ≥ 1000 小时（当前 ${totalHrs.toFixed(1)}h）` });
-    if (retroCnt >= 100) titles.push({ label: "👾 复古主机考古学家", tip: `解锁条件：收录 ≥ 100 款复古模拟器/掌机游戏（当前 ${retroCnt} 款）` });
-    if (achU >= 1000) titles.push({ label: "🏆 千座奖杯成就猎人", tip: `解锁条件：解锁 ≥ 1000 项成就/奖杯（当前 ${achU.toLocaleString()} 项）` });
-    if (vis.length >= 1000) titles.push({ label: "📚 千游大收藏家", tip: `解锁条件：游戏库收录 ≥ 1000 款（当前 ${vis.length.toLocaleString()} 款）` });
-    const zeldaH = vis.filter((g) => /zelda|ゼルダ|塞尔达/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
-    if (zeldaH >= 10) titles.push({ label: "🗡 海拉鲁常驻居民", tip: `解锁条件：《塞尔达传说》系列累计 ≥ 10 小时（当前 ${zeldaH.toFixed(1)}h）` });
-    const mhH = vis.filter((g) => /monster hunter|怪物猎人/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
-    if (mhH >= 10) titles.push({ label: "🐉 苍蓝星老猎人", tip: `解锁条件：《怪物猎人》系列累计 ≥ 10 小时（当前 ${mhH.toFixed(1)}h）` });
-    const soulsH = vis.filter((g) => /elden ring|dark souls|sekiro|bloodborne|demon'?s souls|黑魂|黑暗之魂|只狼|艾尔登/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
-    if (soulsH >= 30) titles.push({ label: "🔥 传火褪色者", tip: `解锁条件：魂系/法环作品累计 ≥ 30 小时（当前 ${soulsH.toFixed(1)}h）` });
-    const mikuH = vis.filter((g) => /初音|project diva|miku/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
-    if (mikuH >= 20) titles.push({ label: "🎤 歌姬殿堂音游人", tip: `解锁条件：《初音未来》系列累计 ≥ 20 小时（当前 ${mikuH.toFixed(1)}h）` });
-    const witcherH = vis.filter((g) => /witcher|巫师/i.test(g.name || "")).reduce((a, g) => a + Number(g.total_seconds || 0), 0) / 3600;
-    if (witcherH >= 30) titles.push({ label: "🐺 凯尔莫罕猎魔人", tip: `解锁条件：《巫师》系列累计 ≥ 30 小时（当前 ${witcherH.toFixed(1)}h）` });
-    if (reviews >= 1) titles.push({ label: "✍ 深度游戏鉴赏家", tip: `解锁条件：撰写 ≥ 1 篇深度评测文（当前 ${reviews} 篇）` });
-    if (!titles.length) titles.push({ label: "🌱 初出茅庐的游戏旅人", tip: "初始新手称号" });
+    // Pick quick showcase titles from backend 200-title evaluation + AI + custom
+    const quickTitles = [];
+    if (gd) {
+      for (const t of (gd.custom_titles || []).slice(0, 4)) quickTitles.push(t);
+      for (const t of (gd.ai_titles || []).slice(0, 6)) quickTitles.push(t);
+      const rareRank = { UR: 0, SSR: 1, SR: 2, R: 3 };
+      const topBuiltins = (gd.builtin_titles || [])
+        .filter((t) => t.unlocked)
+        .sort((a, b) => (rareRank[a.rarity] ?? 9) - (rareRank[b.rarity] ?? 9))
+        .slice(0, 10);
+      for (const t of topBuiltins) quickTitles.push(t);
+    }
+    if (!quickTitles.length) {
+      quickTitles.push({ label: "🌱 初出茅庐的游戏旅人", tip: "初始冒险称号", rarity: "R", source: "builtin" });
+    }
 
-    const savedTitle = _s().guild_title || "";
-    const titleLabels = titles.map((t) => t.label);
-    const activeTitle = titleLabels.includes(savedTitle) ? savedTitle : titleLabels[0];
+    const savedTitle = _s().guild_title || (gd && gd.active_title) || "";
+    const activeTitle = savedTitle || quickTitles[0].label;
     const nickname = _s().user_nickname || "玩家";
 
     return {
@@ -839,7 +890,7 @@
       rare,
       reviews,
       axes,
-      titles,
+      quickTitles,
       activeTitle,
     };
   }
@@ -886,61 +937,296 @@
     const body = document.getElementById("guildCardBody");
     if (!body) return;
     const p = _computeGuildProfile();
+    const gd = fxRuntime.guildData;
     const av = _s().user_avatar ? `<img src="/media/covers/${encodeURIComponent(_s().user_avatar)}" alt="" />` : _esc(p.nickname.slice(0, 1).toUpperCase());
+    const tab = fxRuntime.guildTab || "profile";
+    const builtUnl = gd ? gd.builtin_unlocked : 0;
+    const builtTot = gd ? gd.builtin_total : 200;
+    const aiCnt = gd ? (gd.ai_titles || []).length : 0;
+    const swUnl = gd ? gd.achievements_unlocked : 0;
+    const swTot = gd ? gd.achievements_total : 42;
 
-    body.innerHTML = `
-      <div class="guild-card-shell">
-        <div class="guild-top-row">
-          <div class="guild-avatar">${av}</div>
-          <div class="guild-id-block">
-            <div class="guild-name-row">
-              <span class="guild-player-name">${_esc(p.nickname)}</span>
-              <span class="guild-lv-pill">LV.${p.level}</span>
-            </div>
-            <div class="guild-active-title">${_esc(p.activeTitle)}</div>
-            <div class="guild-xp-wrap">
-              <div class="guild-xp-bar"><div class="guild-xp-fill" style="width:${p.lvPct}%"></div></div>
-              <div class="guild-xp-meta">
-                <span>冒险经验 EXP ${p.xp.toLocaleString()}</span>
-                <span>距离 LV.${p.level + 1} 还需 ${(Math.max(0, p.nextLvXp - p.xp)).toLocaleString()} EXP</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="guild-main-grid">
-          <div class="guild-radar-box">
-            <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:4px">⚔ 六维游戏人格雷达</div>
-            ${_renderRadarSvg(p.axes)}
-          </div>
-          <div class="guild-stats-cols">
-            <div class="guild-mini-kpis">
-              <div class="guild-mini-kpi"><strong>${p.totalHrs.toFixed(1)}h</strong><span>全平台总时长</span></div>
-              <div class="guild-mini-kpi"><strong>${p.totalGames.toLocaleString()}</strong><span>收录游戏数</span></div>
-              <div class="guild-mini-kpi"><strong>${p.platCount}</strong><span>制霸平台数</span></div>
-              <div class="guild-mini-kpi"><strong>${p.achU.toLocaleString()}</strong><span>已解锁成就</span></div>
-              <div class="guild-mini-kpi"><strong>${p.completed}</strong><span>已通关 / 白金</span></div>
-              <div class="guild-mini-kpi"><strong>${p.reviews}</strong><span>深度评测文</span></div>
-            </div>
-            <div>
-              <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:7px">🏅 已解锁称号徽章（点击切换佩戴）</div>
-              <div class="guild-titles-wrap">
-                ${p.titles.map((t) => `<button type="button" class="guild-title-chip${t.label === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t.label)}')" title="${_esc(t.tip)}">${_esc(t.label)}</button>`).join("")}
-              </div>
-            </div>
-          </div>
-        </div>
+    const tabsHtml = `
+      <div class="guild-tabs-bar">
+        <button type="button" class="guild-tab-btn${tab === "profile" ? " active" : ""}" onclick="setGuildTab('profile')">🪪 冒险档案</button>
+        <button type="button" class="guild-tab-btn${tab === "titles" ? " active" : ""}" onclick="setGuildTab('titles')">🏅 称号图鉴 <span class="gt-cnt">${builtUnl}/${builtTot}${aiCnt ? ` +${aiCnt}AI` : ""}</span></button>
+        <button type="button" class="guild-tab-btn${tab === "achievements" ? " active" : ""}" onclick="setGuildTab('achievements')">🏆 软件成就馆 <span class="gt-cnt">${swUnl}/${swTot}</span></button>
       </div>
     `;
+
+    let innerHtml = "";
+    if (tab === "profile") {
+      innerHtml = `
+        <div class="guild-card-shell">
+          <div class="guild-top-row">
+            <div class="guild-avatar">${av}</div>
+            <div class="guild-id-block">
+              <div class="guild-name-row">
+                <span class="guild-player-name">${_esc(p.nickname)}</span>
+                <span class="guild-lv-pill">LV.${p.level}</span>
+              </div>
+              <div class="guild-active-title">${_esc(p.activeTitle)}</div>
+              <div class="guild-xp-wrap">
+                <div class="guild-xp-bar"><div class="guild-xp-fill" style="width:${p.lvPct}%"></div></div>
+                <div class="guild-xp-meta">
+                  <span>冒险经验 EXP ${p.xp.toLocaleString()}${gd ? `（含软件成就 +${Number(gd.achievements_exp || 0).toLocaleString()}）` : ""}</span>
+                  <span>距离 LV.${p.level + 1} 还需 ${(Math.max(0, p.nextLvXp - p.xp)).toLocaleString()} EXP</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="guild-main-grid">
+            <div class="guild-radar-box">
+              <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:4px">⚔ 六维游戏人格雷达</div>
+              ${_renderRadarSvg(p.axes)}
+            </div>
+            <div class="guild-stats-cols">
+              <div class="guild-mini-kpis">
+                <div class="guild-mini-kpi"><strong>${p.totalHrs.toFixed(1)}h</strong><span>全平台总时长</span></div>
+                <div class="guild-mini-kpi"><strong>${p.totalGames.toLocaleString()}</strong><span>收录游戏数</span></div>
+                <div class="guild-mini-kpi"><strong>${p.platCount}</strong><span>制霸平台数</span></div>
+                <div class="guild-mini-kpi"><strong>${p.achU.toLocaleString()}</strong><span>平台奖杯成就</span></div>
+                <div class="guild-mini-kpi kpi-clickable" onclick="setGuildTab('achievements')" title="点击进入软件成就陈列馆"><strong>🏆 ${swUnl}/${swTot}</strong><span>软件专属成就</span></div>
+                <div class="guild-mini-kpi kpi-clickable" onclick="setGuildTab('titles')" title="点击浏览 200 个内置称号与 AI 生成"><strong>🏅 ${builtUnl}/${builtTot}</strong><span>已解锁称号</span></div>
+              </div>
+              <div>
+                <div class="row-inline" style="justify-content:space-between;margin-bottom:7px">
+                  <span class="muted" style="font-size:11.5px;font-weight:700">🏅 精选佩戴称号（悬停看条件）</span>
+                  <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="setGuildTab('titles')">查看全部 200+ / AI 生成 →</button>
+                </div>
+                <div class="guild-titles-wrap">
+                  ${p.quickTitles.map((t) => `<button type="button" class="guild-title-chip rar-${(t.rarity || "R").toLowerCase()}${t.label === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t.label)}')" title="${_esc(t.tip || "")}">${_esc(t.label)}</button>`).join("")}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (tab === "titles") {
+      if (!gd) {
+        innerHtml = `<div class="empty-state">正在加载 200 个内置称号图鉴...</div>`;
+      } else {
+        const aiList = gd.ai_titles || [];
+        const customList = gd.custom_titles || [];
+        const allBuilt = gd.builtin_titles || [];
+        const cats = ["ALL", "AI_CUSTOM", "时长里程碑", "平台制霸", "复古考古", "系列本命", "类型专精", "收藏与成就", "互动彩蛋"];
+        const catNames = { ALL: `全部 (${builtTot + aiList.length + customList.length})`, AI_CUSTOM: `✨ AI & 自定义 (${aiList.length + customList.length})` };
+        const q = (fxRuntime.guildTitleQuery || "").trim().toLowerCase();
+        const curCat = fxRuntime.guildTitleCat || "ALL";
+        const onlyUnl = Boolean(fxRuntime.guildTitleOnlyUnlocked);
+
+        let items = [];
+        if (curCat === "ALL" || curCat === "AI_CUSTOM") {
+          for (const t of customList) items.push({ ...t, unlocked: true, category: "自定义", source: "custom" });
+          for (const t of aiList) items.push({ ...t, unlocked: true, category: "AI 专属", source: "ai" });
+        }
+        if (curCat !== "AI_CUSTOM") {
+          for (const t of allBuilt) {
+            if (curCat !== "ALL" && t.category !== curCat) continue;
+            if (onlyUnl && !t.unlocked) continue;
+            items.push(t);
+          }
+        }
+        if (q) {
+          items = items.filter((t) => (t.label || "").toLowerCase().includes(q) || (t.tip || "").toLowerCase().includes(q) || (t.category || "").toLowerCase().includes(q));
+        }
+
+        innerHtml = `
+          <div class="guild-ai-box">
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap;width:100%">
+              <input type="text" id="guildAiStyleInput" class="input input-sm" style="flex:1;min-width:180px" placeholder="可选风格提示（如：中二动漫风 / 毒舌梗王 / 史诗奇幻，留空自由发挥）..." />
+              <button type="button" class="btn btn-sm btn-accent" id="btnGenAiTitles" onclick="generateAiGuildTitles()" ${fxRuntime.guildAiLoading ? "disabled" : ""}>
+                ${fxRuntime.guildAiLoading ? "✨ AI 构思中..." : "✨ AI 生成专属称号（与200内置零重复）"}
+              </button>
+            </div>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap;width:100%;margin-top:8px">
+              <input type="text" id="guildCustomTitleInput" class="input input-sm" style="flex:1;min-width:180px" placeholder="或直接手写你的自定义称号（支持带 Emoji，如：🌸 摸鱼大魔王）..." />
+              <button type="button" class="btn btn-sm btn-outline" onclick="addCustomGuildTitle()">＋ 添加并佩戴</button>
+            </div>
+          </div>
+
+          <div class="guild-filter-bar">
+            <div class="guild-cat-pills">
+              ${cats.map((c) => `<button type="button" class="guild-cat-pill${curCat === c ? " active" : ""}" onclick="setGuildTitleCat('${c}')">${_esc(catNames[c] || c)}</button>`).join("")}
+            </div>
+            <div class="row-inline" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <input type="text" id="guildTitleSearch" class="input input-sm" style="width:220px" value="${_esc(fxRuntime.guildTitleQuery || "")}" placeholder="搜索称号名或解锁条件..." oninput="setGuildTitleQuery(this.value)" />
+              <label class="checkbox-label" style="font-size:12px">
+                <input type="checkbox" ${onlyUnl ? "checked" : ""} onchange="toggleGuildTitleUnlockedOnly(this.checked)" /> 仅看已解锁 (${builtUnl}/${builtTot})
+              </label>
+              <span class="muted" style="font-size:11.5px;margin-left:auto">当前展示 ${items.length} 个 · 点击已解锁称号即可佩戴</span>
+            </div>
+          </div>
+
+          <div class="guild-codex-grid">
+            ${items.length ? items.map((t) => {
+              const isAct = t.label === p.activeTitle;
+              const isAiOrCustom = t.source === "ai" || t.source === "custom";
+              const rarCls = `rar-${(t.rarity || "R").toLowerCase()}`;
+              return `
+                <div class="guild-codex-item ${rarCls}${t.unlocked ? " unlocked" : " locked"}${isAct ? " active" : ""}"
+                     onclick="${t.unlocked ? `selectGuildTitle('${_esc(t.label)}')` : ""}"
+                     title="${_esc(t.tip || "")}">
+                  <div class="gcx-top">
+                    <span class="gcx-rar ${rarCls}">${t.source === "ai" ? "AI " : ""}${_esc(t.rarity || "R")}</span>
+                    <span class="gcx-cat">${_esc(t.category || "")}</span>
+                    ${isAiOrCustom ? `<button type="button" class="gcx-del" onclick="event.stopPropagation();deleteGuildTitleItem('${_esc(t.label)}')" title="删除此称号">×</button>` : (t.unlocked ? (isAct ? `<span class="gcx-eq">佩戴中</span>` : "") : `<span class="gcx-lock">🔒</span>`)}
+                  </div>
+                  <div class="gcx-label">${_esc(t.label)}</div>
+                  <div class="gcx-tip">${_esc(t.tip || "")}${!t.unlocked && t.target > 1 ? `（进度 ${t.current}/${t.target}）` : ""}</div>
+                </div>
+              `;
+            }).join("") : `<div class="empty-state">没有匹配的称号，换个关键词或取消「仅看已解锁」试试</div>`}
+          </div>
+        `;
+      }
+    } else {
+      // Achievements Tab
+      if (!gd) {
+        innerHtml = `<div class="empty-state">正在加载软件成就陈列馆...</div>`;
+      } else {
+        const achs = gd.achievements || [];
+        const acats = ["ALL", "时光行者", "全平台制霸", "收藏与通关", "影像与创作", "二次元互动"];
+        const curACat = fxRuntime.guildAchCat || "ALL";
+        const filtered = achs
+          .filter((a) => curACat === "ALL" || a.category === curACat)
+          .sort((a, b) => (a.unlocked === b.unlocked ? 0 : (a.unlocked ? -1 : 1)));
+        const pctAll = Math.round((swUnl / Math.max(1, swTot)) * 100);
+        innerHtml = `
+          <div class="guild-ach-summary">
+            <div class="row-inline" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+              <strong>🏆 GameChronicle 软件专属成就系统：已解锁 ${swUnl} / ${swTot}（${pctAll}%）</strong>
+              <span class="muted" style="font-size:12px">已获冒险经验 +${Number(gd.achievements_exp || 0).toLocaleString()} EXP · 每次新达成会自动弹出金色横幅 + 礼花</span>
+            </div>
+            <div class="guild-xp-bar"><div class="guild-xp-fill" style="width:${pctAll}%"></div></div>
+            <div class="guild-cat-pills" style="margin-top:10px">
+              ${acats.map((c) => `<button type="button" class="guild-cat-pill${curACat === c ? " active" : ""}" onclick="setGuildAchCat('${c}')">${c === "ALL" ? `全部 (${swTot})` : _esc(c)}</button>`).join("")}
+            </div>
+          </div>
+
+          <div class="guild-ach-grid">
+            ${filtered.map((a) => {
+              const rarCls = `rar-${(a.rarity || "R").toLowerCase()}`;
+              return `
+                <div class="guild-ach-card ${rarCls}${a.unlocked ? " unlocked" : " locked"}">
+                  <div class="gac-ico">${_esc(a.icon || "🏆")}</div>
+                  <div class="gac-body">
+                    <div class="gac-head">
+                      <strong>${_esc(a.name)}</strong>
+                      <span class="gcx-rar ${rarCls}">${_esc(a.rarity)} · +${a.exp} EXP</span>
+                    </div>
+                    <div class="gac-desc">${_esc(a.desc)}</div>
+                    <div class="gac-foot">
+                      <div class="gac-bar"><div class="gac-fill" style="width:${a.progress_pct}%"></div></div>
+                      <span class="muted">${a.unlocked ? `✓ ${a.unlocked_at.slice(0, 10) || "已解锁"}` : `${a.current} / ${a.target}`}</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        `;
+      }
+    }
+
+    body.innerHTML = tabsHtml + innerHtml;
   }
 
-  window.openGuildCardModal = () => {
+  window.setGuildTab = (tab) => {
+    fxRuntime.guildTab = tab || "profile";
+    _renderGuildCardModal();
+  };
+  window.setGuildTitleCat = (cat) => {
+    fxRuntime.guildTitleCat = cat || "ALL";
+    _renderGuildCardModal();
+  };
+  window.setGuildTitleQuery = (val) => {
+    fxRuntime.guildTitleQuery = val || "";
+    _renderGuildCardModal();
+    const inp = document.getElementById("guildTitleSearch");
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  };
+  window.toggleGuildTitleUnlockedOnly = (checked) => {
+    fxRuntime.guildTitleOnlyUnlocked = Boolean(checked);
+    _renderGuildCardModal();
+  };
+  window.setGuildAchCat = (cat) => {
+    fxRuntime.guildAchCat = cat || "ALL";
+    _renderGuildCardModal();
+  };
+
+  window.generateAiGuildTitles = async () => {
+    if (fxRuntime.guildAiLoading) return;
+    const styleEl = document.getElementById("guildAiStyleInput");
+    const styleHint = styleEl ? styleEl.value.trim() : "";
+    fxRuntime.guildAiLoading = true;
+    _renderGuildCardModal();
+    try {
+      const res = await window.api("/api/guild/ai-titles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ style_hint: styleHint }),
+      });
+      if (res && res.guild) {
+        fxRuntime.guildData = res.guild;
+        _enqueueUnlockedBanners(res.guild.newly_unlocked);
+      }
+      fxRuntime.guildTitleCat = "AI_CUSTOM";
+      const cnt = (res && res.added && res.added.length) || 0;
+      const dupTxt = res && res.skipped_duplicates ? `（已自动过滤 ${res.skipped_duplicates} 个与内置/已有重复项）` : "";
+      if (typeof window.toast === "function") window.toast(`✨ AI 为你原创了 ${cnt} 个专属称号！${dupTxt}`);
+      window.playAnimeSfx("gacha_ssr");
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast("AI 生成称号失败：" + e.message, true);
+    } finally {
+      fxRuntime.guildAiLoading = false;
+      _renderGuildCardModal();
+    }
+  };
+
+  window.addCustomGuildTitle = async () => {
+    const inp = document.getElementById("guildCustomTitleInput");
+    const val = inp ? inp.value.trim() : "";
+    if (!val) return;
+    try {
+      const res = await window.api("/api/guild/custom-title", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: val }),
+      });
+      if (res && res.guild) fxRuntime.guildData = res.guild;
+      if (window.state && window.state.settings) window.state.settings.guild_title = val;
+      if (typeof window.toast === "function") window.toast(`已添加并佩戴自定义称号：${val}`);
+      _renderGuildCardModal();
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message, true);
+    }
+  };
+
+  window.deleteGuildTitleItem = async (label) => {
+    try {
+      const res = await window.api(`/api/guild/custom-title?label=${encodeURIComponent(label)}`, { method: "DELETE" });
+      if (res && res.guild) {
+        fxRuntime.guildData = res.guild;
+        if (window.state && window.state.settings) window.state.settings.guild_title = res.guild.active_title || "";
+      }
+      _renderGuildCardModal();
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message, true);
+    }
+  };
+
+  window.openGuildCardModal = async (initialTab = "profile") => {
+    fxRuntime.guildTab = initialTab || "profile";
     _renderGuildCardModal();
     if (typeof window.openModal === "function") window.openModal("guildCardModal");
+    await window.gcCheckAchievements();
   };
 
   window.selectGuildTitle = async (title) => {
     await _patchSettings({ guild_title: title });
+    if (fxRuntime.guildData) fxRuntime.guildData.active_title = title;
     _renderGuildCardModal();
     if (typeof window.toast === "function") window.toast(`已佩戴称号：${title}`);
   };
@@ -1077,6 +1363,7 @@
     a.download = `GameChronicle_GuildCard_${p.nickname}.png`;
     a.click();
     if (typeof window.toast === "function") window.toast("高清冒险者公会卡 PNG 已导出！");
+    if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
   };
 
   /* =====================================================================
@@ -1265,6 +1552,7 @@
     await _patchSettings({ hall_of_fame_ids: slots });
     if (typeof window.closeModal === "function") window.closeModal("hofPickModal");
     window.renderDashShowcase();
+    if (window.gcCheckAchievements) window.gcCheckAchievements();
   };
 
   window.autoFillHof = async () => {
@@ -1280,6 +1568,7 @@
     await _patchSettings({ hall_of_fame_ids: ranked });
     window.renderDashShowcase();
     if (typeof window.toast === "function") window.toast("已按游玩时长与评分智能填入 9 款代表作，可随时点击更换！");
+    if (window.gcCheckAchievements) window.gcCheckAchievements();
   };
 
   window.exportHofPng = async () => {
@@ -1370,6 +1659,7 @@
     a.download = `GameChronicle_3x3_${p.nickname}.png`;
     a.click();
     if (typeof window.toast === "function") window.toast("人生必玩 3×3 九宫格分享图已导出！");
+    if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
   };
 
   /* =====================================================================
@@ -1494,6 +1784,7 @@
     textEl.textContent = line;
     bubble.style.display = "block";
     window.playAnimeSfx("mascot");
+    if (window.gcRecordEvent) window.gcRecordEvent("mascot_pokes", 1);
   };
 
   window.onMascotClick = () => {
@@ -1717,6 +2008,7 @@
           window.renderDashShowcase();
           window.gcDecorateGameCards();
         }
+        if (window.gcCheckAchievements) window.gcCheckAchievements();
       }
     }, 150);
     setTimeout(() => clearInterval(waitBoot), 8000);

@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
+from app import ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, guild_system, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -355,6 +355,19 @@ class AiMergeExcludeReq(BaseModel):
     game_ids: list[int] = Field(default_factory=list)
     category: str = "remake"
     reason: str = "用户标记保留独立"
+
+
+class GuildEventReq(BaseModel):
+    event_key: str
+    inc: int = 1
+
+
+class GuildAiTitlesReq(BaseModel):
+    style_hint: str = ""
+
+
+class GuildCustomTitleReq(BaseModel):
+    label: str
 
 
 # --- Bootstrap & Tracker ---
@@ -2260,6 +2273,40 @@ def api_clear_mascot_image() -> dict[str, Any]:
             except Exception:
                 pass
     return {"ok": True}
+
+
+# --- Guild System: 200 Built-in Titles, AI Exclusive Titles & 42 Software Achievements ---
+
+@app.get("/api/guild/state")
+def api_guild_state() -> dict[str, Any]:
+    return guild_system.evaluate_guild_state()
+
+
+@app.post("/api/guild/event")
+def api_guild_event(body: GuildEventReq) -> dict[str, Any]:
+    return guild_system.record_interaction_event(body.event_key, inc=body.inc)
+
+
+@app.post("/api/guild/ai-titles")
+def api_guild_ai_titles(body: GuildAiTitlesReq | None = None) -> dict[str, Any]:
+    try:
+        req = body or GuildAiTitlesReq()
+        return guild_system.generate_ai_guild_titles(style_hint=req.style_hint)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/guild/custom-title")
+def api_guild_add_custom_title(body: GuildCustomTitleReq) -> dict[str, Any]:
+    try:
+        return guild_system.add_custom_guild_title(body.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/guild/custom-title")
+def api_guild_delete_title(label: str = Query(...)) -> dict[str, Any]:
+    return guild_system.delete_guild_title(label)
 
 
 # --- Static Media & Frontend ---

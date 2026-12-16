@@ -104,6 +104,11 @@ DEFAULT_SETTINGS = {
     "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
     "hall_of_fame_ids": [],         # Up to 9 game IDs for 3x3 Hall of Fame grid
     "guild_title": "",              # User-selected Adventurer Guild Card badge title
+    "guild_ai_titles": [],          # AI-generated exclusive titles (strictly deduped vs 200 built-ins)
+    "guild_custom_titles": [],      # User custom manual titles
+    "gc_unlocked_achievements": {}, # {achievement_id: unlocked_iso}
+    "gc_ach_initialized": False,    # Prevents initial popup flood on historical achievements
+    "gc_interaction_stats": {},     # {gacha_pulls, gacha_ssr, exports, mascot_pokes, theme_switches, ai_title_gens}
 }
 
 GENRE_PRESETS = [

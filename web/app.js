@@ -6406,6 +6406,7 @@ function bindEvents() {
         } else if (payload.status === "completed") {
           window.triggerAchievementUnlock(`恭喜通关 · 《${saved.name}》`, "又一段难忘的冒险画上圆满句号！", "🏆", "GAME COMPLETED");
         }
+        if (window.gcCheckAchievements) window.gcCheckAchievements();
       }
       if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
       else loadGames();
@@ -7620,6 +7621,7 @@ function bindEvents() {
       applyThemeConfig(state.settings);
       closeModal("themeModal");
       toast("主题与外观设置已保存！");
+      if (window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
     } catch (err) { toast(err.message, true); }
   });
 }
