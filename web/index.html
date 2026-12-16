@@ -6,10 +6,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GameChronicle · 游戏历程记录与 AI 评测</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/anime_fx.css" />
 </head>
 
 <body>
   <div id="themeBgLayer" class="theme-bg-layer" aria-hidden="true"></div>
+  <canvas id="gcParticleCanvas" class="gc-particle-canvas" aria-hidden="true"></canvas>
+  <canvas id="gcConfettiCanvas" class="gc-confetti-canvas" aria-hidden="true"></canvas>
+  <div id="gcAchBannerHost" class="gc-ach-banner-host" aria-live="polite"></div>
   <div class="app-shell">
     <!-- Left Sidebar -->
     <aside class="sidebar">
@@ -43,6 +47,11 @@
         <span>🎨 主题皮肤</span>
         <span class="muted" id="sbThemeName" style="font-size:11.5px">翡翠暗夜</span>
       </button>
+
+      <div class="sidebar-fun-row">
+        <button type="button" class="sidebar-fun-btn" onclick="openGachaModal()" title="吃灰救星：随机抽出一款今日命运游戏">🎰 命运扭蛋</button>
+        <button type="button" class="sidebar-fun-btn" onclick="openGuildCardModal()" title="查看你的 RPG 玩家等级、六维雷达图与称号名片">🪪 公会卡</button>
+      </div>
 
       <div class="sidebar-tracker" id="sidebarTracker">
         <div class="tracker-dot-row">
@@ -154,6 +163,25 @@
           <div class="heatmap-wrap" id="heatmapWrap"></div>
         </div>
 
+        <!-- COLLECTOR SHOWCASE: 3x3 HALL OF FAME + CROSS-ERA TIMELINE + QUICK FUN TOOLS -->
+        <div class="panel dash-showcase-panel" id="dashShowcasePanel">
+          <div class="panel-head" style="margin-bottom:12px">
+            <div class="row-inline" style="gap:10px;flex-wrap:wrap">
+              <h3 id="dashShowcaseTitle">🖼 人生必玩 3×3 生涯九宫格</h3>
+              <div class="seg-toggle" id="dashShowcaseTabToggle">
+                <button type="button" class="seg-btn active" data-sctab="hof">🖼 3×3 神作殿堂</button>
+                <button type="button" class="seg-btn" data-sctab="era">🕰 跨世代编年史</button>
+              </div>
+            </div>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" onclick="openGachaModal()">🎰 命运扭蛋机</button>
+              <button type="button" class="btn btn-sm btn-outline" onclick="openGuildCardModal()">🪪 冒险者公会卡</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleShowcaseFold" onclick="toggleDashShowcaseFold()" title="折叠或展开此区域">收起 ▴</button>
+            </div>
+          </div>
+          <div id="dashShowcaseBody"></div>
+        </div>
+
         <div class="panel">
           <div class="panel-head">
             <div>
@@ -204,6 +232,7 @@
             <option value="">全部平台</option>
           </select>
           <div class="spacer"></div>
+          <button class="btn btn-outline" id="btnOpenGachaLib" onclick="openGachaModal()" title="从吃灰 / 计划玩库中随机抽出一款今日命运之作">🎰 命运扭蛋</button>
           <button class="btn btn-outline" id="btnOpenAiMerge" title="AI 全库扫描 PC / 主机 / 掌机 / 模拟器，自动合并纯移植与高清复刻版，严格拦截完全重制版">✨ AI 多平台合并</button>
           <button class="btn btn-ghost" id="btnOpenMergeGames">手动合并</button>
           <button class="btn btn-outline" id="btnOpenEmuScan">🕹 扫描模拟器库</button>
@@ -751,6 +780,118 @@
               <span id="aiTestResult" class="muted"></span>
               <div class="spacer"></div>
               <button class="btn btn-accent" id="btnSaveSettings">💾 保存全部设置</button>
+            </div>
+          </div>
+
+          <div class="panel span-2" id="settingsFxPanel">
+            <div class="panel-head" style="margin-bottom:12px">
+              <div>
+                <h3>✨ 二次元视觉动效、音效与看板娘设置</h3>
+                <span class="muted">所有特效均即时生效且随时可关；切到后台或检测到游戏运行时粒子动画自动完全休眠（0% 占帧）</span>
+              </div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-outline" onclick="openThemeModal()">🎨 主题皮肤 & 大厅壁纸</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="previewAchievementBanner()">🧪 预览成就特效</button>
+              </div>
+            </div>
+
+            <div class="fx-preset-row" id="fxPresetRow">
+              <button type="button" class="fx-preset-btn" data-fxpreset="off" onclick="applyFxPreset('off')">
+                <strong>⚡ 极速零特效</strong>
+                <span>关闭全部粒子/3D/星芒/音效与看板娘，极致省电</span>
+              </button>
+              <button type="button" class="fx-preset-btn" data-fxpreset="light" onclick="applyFxPreset('light')">
+                <strong>✨ 轻盈动感（推荐）</strong>
+                <span>适中主题粒子 + 3D 闪卡 + 点击星芒 + 看板娘</span>
+              </button>
+              <button type="button" class="fx-preset-btn" data-fxpreset="full" onclick="applyFxPreset('full')">
+                <strong>🌸 满血二次元</strong>
+                <span>丰富粒子 + 3D SSR 闪卡 + 成就礼花 + 治愈音效 + 看板娘</span>
+              </button>
+            </div>
+
+            <div class="fx-toggles-grid">
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxParticles" />
+                <div>
+                  <strong>🌸 主题联动粒子背景</strong>
+                  <span class="muted">樱花瓣 / 星尘流星 / 蜜桃泡泡 / 霓虹微粒 / 萤火虫</span>
+                </div>
+              </label>
+              <div class="fx-toggle-item fx-select-item">
+                <div>
+                  <strong>粒子密度</strong>
+                  <span class="muted">越低越省 GPU</span>
+                </div>
+                <select id="setFxParticleDensity" class="input input-sm" style="width:110px">
+                  <option value="low">轻柔（低）</option>
+                  <option value="medium">均衡（中）</option>
+                  <option value="high">绚丽（高）</option>
+                </select>
+              </div>
+
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxCardHolo" />
+                <div>
+                  <strong>🃏 3D 卡片倾角 & SSR 全息闪卡</strong>
+                  <span class="muted">悬停柔和 3D 视差；白金/满分游戏自带彩虹流光边框</span>
+                </div>
+              </label>
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxClickSparkle" />
+                <div>
+                  <strong>✨ 点击星芒涟漪</strong>
+                  <span class="muted">点击交互时绽放主题配色小星芒粒子</span>
+                </div>
+              </label>
+
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxConfetti" />
+                <div>
+                  <strong>🏆 成就解锁横幅 & 礼花彩带</strong>
+                  <span class="muted">标记通关/白金、写完评测、扭蛋出货时弹出主机式横幅</span>
+                </div>
+              </label>
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxCountup" />
+                <div>
+                  <strong>🔢 数字滚动递增 & 轻弹入场</strong>
+                  <span class="muted">总览时长/成就数丝滑递增，页面切换更生动</span>
+                </div>
+              </label>
+
+              <label class="fx-toggle-item">
+                <input type="checkbox" id="setFxSound" />
+                <div>
+                  <strong>🔊 治愈系 UI 轻音效（默认关）</strong>
+                  <span class="muted">纯浏览器合成，点击与成就解锁时播放清脆轻音</span>
+                </div>
+              </label>
+              <div class="fx-toggle-item fx-select-item">
+                <div>
+                  <strong>音效风格</strong>
+                  <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px;margin-top:2px" onclick="playAnimeSfx('ach', true)">🔊 试听</button>
+                </div>
+                <select id="setFxSoundPack" class="input input-sm" style="width:130px">
+                  <option value="switch">Switch 清脆咔哒</option>
+                  <option value="anime">日系治愈星铃</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="interval-box" style="margin-top:12px">
+              <div class="row-inline" style="gap:12px;flex-wrap:wrap;justify-content:space-between">
+                <label class="checkbox-label" style="font-weight:700">
+                  <input type="checkbox" id="setFxMascot" /> 🐾 启用角落二次元看板娘小助手（支持自定义立绘，可一键折叠）
+                </label>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <input type="text" id="setFxMascotName" class="input input-sm" style="width:110px" placeholder="看板娘昵称" />
+                  <input type="file" id="fxMascotFile" accept="image/png,image/webp,image/gif,image/jpeg" style="display:none" />
+                  <button type="button" class="btn btn-sm btn-outline" id="btnUploadMascotImg">🖼 上传自定义立绘 (PNG/GIF/WebP)</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnClearMascotImg">恢复默认「星璃」</button>
+                  <span class="muted" id="fxMascotImgStatus" style="font-size:12px">当前使用内置 Q 版「星璃」</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1724,10 +1865,106 @@
     <div class="task-dock-body" id="taskDockBody"></div>
   </aside>
 
+  <!-- MODAL: GACHA / WHAT TO PLAY TONIGHT -->
+  <div class="modal-backdrop" id="gachaModal">
+    <div class="modal modal-lg gacha-modal">
+      <div class="modal-head">
+        <h3>🎰 今日命运扭蛋机 · 吃灰救星</h3>
+        <button class="icon-btn" data-close="gachaModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="gacha-controls">
+          <select id="gachaPoolMode" class="input input-sm" style="width:170px">
+            <option value="backlog">🎯 吃灰 / 计划玩（0h 或计划玩）</option>
+            <option value="unfinished">🕹 全部未通关游戏</option>
+            <option value="retro">👾 复古模拟器怀旧池</option>
+            <option value="all">🌌 全库随机（含已玩）</option>
+          </select>
+          <select id="gachaPoolPlatform" class="input input-sm" style="width:150px">
+            <option value="">全部平台</option>
+          </select>
+          <span class="muted" id="gachaPoolCount" style="font-size:12px">卡池计算中...</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-outline" id="btnGachaPull1" onclick="triggerGachaPull(1)">✨ 单抽一次</button>
+          <button type="button" class="btn btn-accent" id="btnGachaPull3" onclick="triggerGachaPull(3)">🌟 命运三连抽</button>
+        </div>
+
+        <div class="gacha-stage" id="gachaStage">
+          <div class="gacha-idle-orb" onclick="triggerGachaPull(1)" title="点击扭蛋机开始抽卡！">
+            <div class="gacha-orb-ring"></div>
+            <div class="gacha-orb-core">🎰</div>
+            <div class="gacha-orb-tip">点击拉杆或上方按钮，让命运决定今天玩哪一款！</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:12px">抽中后可直接开始记录或跳转详情页</span>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close="gachaModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RPG ADVENTURER GUILD CARD -->
+  <div class="modal-backdrop" id="guildCardModal">
+    <div class="modal modal-lg guild-modal">
+      <div class="modal-head">
+        <h3>🪪 玩家冒险者公会卡 · RPG 能力档案</h3>
+        <button class="icon-btn" data-close="guildCardModal">✕</button>
+      </div>
+      <div class="modal-body" id="guildCardBody"></div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:12px">所有等级、六维雷达与称号均由你的真实全平台游玩数据生成</span>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-outline" onclick="exportGuildCardPng()">📸 导出高清名片 PNG</button>
+        <button type="button" class="btn btn-ghost" data-close="guildCardModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: 3x3 HALL OF FAME GAME PICKER -->
+  <div class="modal-backdrop" id="hofPickModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="hofPickTitle">🖼 选择人生必玩神作</h3>
+        <button class="icon-btn" data-close="hofPickModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-inline" style="gap:8px;margin-bottom:10px">
+          <input type="text" id="hofPickSearch" class="input input-sm" placeholder="搜索全库游戏名或平台..." style="flex:1" />
+          <button type="button" class="btn btn-sm btn-ghost" id="btnHofClearSlot" onclick="pickHofGame(null)">清空此格</button>
+        </div>
+        <div class="hof-pick-list" id="hofPickList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- COLLAPSIBLE ANIME MASCOT COMPANION DOCK -->
+  <aside id="gcMascotDock" class="gc-mascot-dock" style="display:none" aria-label="二次元看板娘小助手">
+    <div class="gc-mascot-bubble" id="gcMascotBubble" style="display:none">
+      <div class="gc-mascot-bubble-head">
+        <strong id="gcMascotTitle">星璃</strong>
+        <button type="button" class="gc-mascot-mini-x" onclick="hideMascotBubble()" title="收起对话">✕</button>
+      </div>
+      <div class="gc-mascot-bubble-text" id="gcMascotText"></div>
+      <div class="gc-mascot-bubble-actions">
+        <button type="button" onclick="openGachaModal()">🎰 扭蛋</button>
+        <button type="button" onclick="openGuildCardModal()">🪪 公会卡</button>
+        <button type="button" onclick="pokeMascot()">💬 换一句</button>
+        <button type="button" onclick="toggleMascotCollapse()" title="收成迷你小圆标">缩起</button>
+      </div>
+    </div>
+    <button type="button" class="gc-mascot-avatar-btn" id="gcMascotAvatarBtn" onclick="onMascotClick()" title="点击和看板娘互动（右键可缩起）">
+      <div class="gc-mascot-figure" id="gcMascotFigure"></div>
+      <span class="gc-mascot-badge" id="gcMascotMoodDot" title="当前心情">✦</span>
+    </button>
+  </aside>
+
   <!-- Toast container -->
   <div id="toastStack" class="toast-stack"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/anime_fx.js"></script>
 </body>
 
 </html>

@@ -89,6 +89,21 @@ DEFAULT_SETTINGS = {
     "ui_theme_bg_image": "",
     "ui_theme_bg_opacity": 0.28,
     "ui_theme_bg_blur": 4,
+    # Anime FX, Micro-Interactions, Mascot & Collector Showcase (all toggleable)
+    "fx_preset": "light",           # "off" | "light" | "full"
+    "fx_particles": True,           # Theme-reactive ambient canvas particles
+    "fx_particle_density": "medium",  # "low" | "medium" | "high"
+    "fx_card_holo": True,           # 3D tilt + SSR/SR holographic shimmer cards
+    "fx_click_sparkle": True,       # Anime click sparkle / petal burst
+    "fx_confetti": True,            # Achievement unlock banner + confetti burst
+    "fx_countup": True,             # Smooth KPI count-up & entrance animations
+    "fx_sound": False,              # Gentle WebAudio UI sound pack (off by default)
+    "fx_sound_pack": "switch",      # "switch" | "anime"
+    "fx_mascot": True,              # Collapsible anime chibi companion widget
+    "fx_mascot_name": "星璃",
+    "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
+    "hall_of_fame_ids": [],         # Up to 9 game IDs for 3x3 Hall of Fame grid
+    "guild_title": "",              # User-selected Adventurer Guild Card badge title
 }
 
 GENRE_PRESETS = [

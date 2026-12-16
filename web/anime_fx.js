@@ -1,0 +1,1657 @@
+/* =====================================================================
+   GameChronicle · Anime FX, Sound Synth, Gacha, RPG Guild Card,
+   3x3 Hall of Fame, Cross-Era Museum & Mascot Companion Engine
+   ===================================================================== */
+(function () {
+  "use strict";
+
+  const FX_PRESETS = {
+    off: {
+      fx_preset: "off",
+      fx_particles: false,
+      fx_particle_density: "low",
+      fx_card_holo: false,
+      fx_click_sparkle: false,
+      fx_confetti: false,
+      fx_countup: false,
+      fx_sound: false,
+      fx_mascot: false,
+    },
+    light: {
+      fx_preset: "light",
+      fx_particles: true,
+      fx_particle_density: "medium",
+      fx_card_holo: true,
+      fx_click_sparkle: true,
+      fx_confetti: true,
+      fx_countup: true,
+      fx_sound: false,
+      fx_mascot: true,
+    },
+    full: {
+      fx_preset: "full",
+      fx_particles: true,
+      fx_particle_density: "high",
+      fx_card_holo: true,
+      fx_click_sparkle: true,
+      fx_confetti: true,
+      fx_countup: true,
+      fx_sound: true,
+      fx_mascot: true,
+    },
+  };
+
+  const fxRuntime = {
+    showcaseTab: "hof",
+    showcaseFolded: (() => {
+      try { return localStorage.getItem("gc_showcase_folded") === "1"; } catch { return false; }
+    })(),
+    hofPickSlot: 0,
+    mascotCollapsed: (() => {
+      try { return localStorage.getItem("gc_mascot_collapsed") === "1"; } catch { return false; }
+    })(),
+    mascotLineIdx: 0,
+    mascotAutoTimer: null,
+    kpiAnimatedOnce: false,
+    audioCtx: null,
+    particleRaf: null,
+    particles: [],
+    particleLastTs: 0,
+    confettiRaf: null,
+    confettiPieces: [],
+    gachaBusy: false,
+  };
+
+  function _s() {
+    return (window.state && window.state.settings) || {};
+  }
+
+  function _fxFlag(key, fallback = true) {
+    const s = _s();
+    return s[key] === undefined ? fallback : Boolean(s[key]);
+  }
+
+  function _visGames() {
+    const games = (window.state && window.state.games) || [];
+    const hideDemos = typeof window.shouldHideDemoGames === "function" ? window.shouldHideDemoGames() : true;
+    return games.filter((g) => !hideDemos || typeof window.isDemoOrTrialGame !== "function" || !window.isDemoOrTrialGame(g.name));
+  }
+
+  function _esc(v) {
+    return typeof window.esc === "function"
+      ? window.esc(v)
+      : String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function _fmtH(sec) {
+    return (Math.max(0, Number(sec || 0)) / 3600).toFixed(1);
+  }
+
+  async function _patchSettings(patch) {
+    try {
+      const updated = await window.api("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (window.state) window.state.settings = updated;
+      window.applyAnimeFxConfig(updated);
+      return updated;
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast("保存特效设置失败：" + e.message, true);
+      return null;
+    }
+  }
+
+  /* =====================================================================
+     1. WEB AUDIO SYNTH SOUND PACK (Switch Crisp / Anime Bell)
+     ===================================================================== */
+  function _getAudioCtx() {
+    if (!fxRuntime.audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) fxRuntime.audioCtx = new Ctx();
+    }
+    if (fxRuntime.audioCtx && fxRuntime.audioCtx.state === "suspended") {
+      fxRuntime.audioCtx.resume().catch(() => {});
+    }
+    return fxRuntime.audioCtx;
+  }
+
+  function _tone(ctx, freq, startOffset, dur, type = "sine", vol = 0.055, endFreq = null) {
+    const now = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(vol, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  window.playAnimeSfx = (kind = "click", force = false) => {
+    if (!force && !_fxFlag("fx_sound", false)) return;
+    try {
+      const ctx = _getAudioCtx();
+      if (!ctx) return;
+      const pack = (_s().fx_sound_pack || "switch");
+      if (kind === "click") {
+        if (pack === "anime") {
+          _tone(ctx, 1046, 0, 0.07, "sine", 0.035, 1318);
+        } else {
+          _tone(ctx, 620, 0, 0.045, "triangle", 0.045, 920);
+        }
+      } else if (kind === "nav") {
+        if (pack === "anime") {
+          _tone(ctx, 880, 0, 0.08, "sine", 0.035);
+          _tone(ctx, 1175, 0.04, 0.09, "sine", 0.03);
+        } else {
+          _tone(ctx, 520, 0, 0.04, "triangle", 0.04);
+          _tone(ctx, 780, 0.035, 0.05, "triangle", 0.035);
+        }
+      } else if (kind === "gacha_tick") {
+        _tone(ctx, 740, 0, 0.05, "triangle", 0.04, 1120);
+      } else if (kind === "gacha_ssr" || kind === "ach") {
+        const notes = pack === "anime" ? [523.25, 659.25, 783.99, 1046.5, 1318.5] : [587.33, 880, 1174.66];
+        notes.forEach((f, idx) => _tone(ctx, f, idx * 0.075, 0.24, pack === "anime" ? "sine" : "triangle", 0.055));
+      } else if (kind === "mascot") {
+        _tone(ctx, 784, 0, 0.07, "sine", 0.04, 1046);
+        _tone(ctx, 1174, 0.06, 0.1, "sine", 0.035);
+      }
+    } catch { }
+  };
+
+  /* =====================================================================
+     2. THEME-REACTIVE AMBIENT PARTICLE ENGINE (Auto-pauses when hidden/gaming)
+     ===================================================================== */
+  function _shouldParticlesRun() {
+    if (!_fxFlag("fx_particles", true)) return false;
+    if (document.hidden) return false;
+    if (window.state && window.state.status && window.state.status.tracking) return false;
+    return true;
+  }
+
+  function _particleCountForDensity() {
+    const d = _s().fx_particle_density || "medium";
+    if (d === "low") return 18;
+    if (d === "high") return 58;
+    return 34;
+  }
+
+  function _currentParticleStyle() {
+    const th = document.documentElement.dataset.theme || "emerald-dark";
+    const mode = document.documentElement.dataset.themeMode || "dark";
+    if (th === "sakura-dark") return "sakura";
+    if (th === "peach-cream") return "peach";
+    if (th === "blue-archive") return "starlight";
+    if (th === "cyber-neon") return "cyber";
+    if (th === "moonlight-violet") return "moon";
+    return mode === "light" ? "starlight" : "firefly";
+  }
+
+  function _spawnParticle(w, h, style, randomY = true) {
+    const base = {
+      x: Math.random() * w,
+      y: randomY ? Math.random() * h : -20,
+      size: 2.5 + Math.random() * 5.5,
+      alpha: 0.25 + Math.random() * 0.55,
+      phase: Math.random() * Math.PI * 2,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.025,
+      vx: (Math.random() - 0.5) * 0.45,
+      vy: 0.35 + Math.random() * 0.85,
+      isMeteor: false,
+    };
+    if (style === "sakura") {
+      base.size = 5 + Math.random() * 6;
+      base.vx = -0.35 - Math.random() * 0.65;
+      base.vy = 0.55 + Math.random() * 0.85;
+      base.color = Math.random() > 0.35 ? "#ff9ec8" : "#ffd1e6";
+    } else if (style === "peach") {
+      base.size = 4.5 + Math.random() * 6.5;
+      base.vx = (Math.random() - 0.5) * 0.4;
+      base.vy = -0.25 - Math.random() * 0.55;
+      if (!randomY) base.y = h + 16;
+      base.color = Math.random() > 0.4 ? "#ff8fab" : "#ffb58a";
+      base.alpha = 0.24 + Math.random() * 0.38;
+    } else if (style === "starlight") {
+      const meteor = Math.random() < 0.08;
+      base.isMeteor = meteor;
+      base.size = meteor ? 2.2 : (2.2 + Math.random() * 3.8);
+      base.vx = meteor ? -5.5 - Math.random() * 3.5 : (Math.random() - 0.5) * 0.25;
+      base.vy = meteor ? 2.8 + Math.random() * 1.8 : -0.18 - Math.random() * 0.35;
+      if (!randomY && !meteor) base.y = h + 10;
+      base.color = Math.random() > 0.4 ? "#38bdf8" : "#60a5fa";
+      base.alpha = meteor ? 0.72 : (0.22 + Math.random() * 0.42);
+    } else if (style === "cyber") {
+      base.size = 2 + Math.random() * 3.2;
+      base.vx = 0;
+      base.vy = -0.7 - Math.random() * 1.4;
+      if (!randomY) base.y = h + 12;
+      base.color = Math.random() > 0.5 ? "#ff4fd8" : "#38f2ff";
+    } else if (style === "moon") {
+      base.size = 2 + Math.random() * 3.6;
+      base.vx = (Math.random() - 0.5) * 0.3;
+      base.vy = -0.15 - Math.random() * 0.35;
+      if (!randomY) base.y = h + 10;
+      base.color = Math.random() > 0.45 ? "#c4b5fd" : "#fde68a";
+    } else {
+      base.size = 2 + Math.random() * 3.6;
+      base.vx = (Math.random() - 0.5) * 0.35;
+      base.vy = -0.2 - Math.random() * 0.45;
+      if (!randomY) base.y = h + 10;
+      base.color = Math.random() > 0.35 ? "#6df78f" : "#5be9ff";
+    }
+    return base;
+  }
+
+  function _resizeParticleCanvas(cv) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
+      cv.width = Math.floor(w * dpr);
+      cv.height = Math.floor(h * dpr);
+      const ctx = cv.getContext("2d");
+      if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    return { w, h };
+  }
+
+  function _stopParticles() {
+    if (fxRuntime.particleRaf) {
+      cancelAnimationFrame(fxRuntime.particleRaf);
+      fxRuntime.particleRaf = null;
+    }
+    const cv = document.getElementById("gcParticleCanvas");
+    if (cv) {
+      const ctx = cv.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+  }
+
+  function _syncParticles(rebuild = false) {
+    const cv = document.getElementById("gcParticleCanvas");
+    if (!cv) return;
+    if (!_shouldParticlesRun()) {
+      _stopParticles();
+      return;
+    }
+    const { w, h } = _resizeParticleCanvas(cv);
+    const style = _currentParticleStyle();
+    const targetCnt = _particleCountForDensity();
+    if (rebuild || fxRuntime.particles.length !== targetCnt || fxRuntime.particleStyle !== style) {
+      fxRuntime.particleStyle = style;
+      fxRuntime.particles = Array.from({ length: targetCnt }, () => _spawnParticle(w, h, style, true));
+    }
+    if (fxRuntime.particleRaf) return;
+
+    const ctx = cv.getContext("2d");
+    const step = (ts) => {
+      if (!_shouldParticlesRun()) {
+        _stopParticles();
+        return;
+      }
+      const dt = fxRuntime.particleLastTs ? Math.min(2.2, (ts - fxRuntime.particleLastTs) / 16.67) : 1;
+      fxRuntime.particleLastTs = ts;
+      const dim = _resizeParticleCanvas(cv);
+      ctx.clearRect(0, 0, dim.w, dim.h);
+
+      const curStyle = fxRuntime.particleStyle;
+      for (let i = 0; i < fxRuntime.particles.length; i++) {
+        const p = fxRuntime.particles[i];
+        p.phase += 0.025 * dt;
+        p.rot += p.vrot * dt;
+        p.x += (p.vx + (curStyle === "sakura" || curStyle === "firefly" || curStyle === "moon" ? Math.sin(p.phase) * 0.28 : 0)) * dt;
+        p.y += p.vy * dt;
+
+        const out = p.x < -60 || p.x > dim.w + 60 || p.y < -60 || p.y > dim.h + 60;
+        if (out) {
+          fxRuntime.particles[i] = _spawnParticle(dim.w, dim.h, curStyle, false);
+          if (curStyle === "starlight" && fxRuntime.particles[i].isMeteor) {
+            fxRuntime.particles[i].x = dim.w * (0.4 + Math.random() * 0.65);
+            fxRuntime.particles[i].y = Math.random() * dim.h * 0.35;
+          }
+          continue;
+        }
+
+        const twinkle = 0.65 + 0.35 * Math.sin(p.phase * 1.4);
+        ctx.save();
+        ctx.globalAlpha = p.alpha * twinkle;
+        ctx.fillStyle = p.color;
+        if (curStyle === "sakura") {
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (curStyle === "starlight" && p.isMeteor) {
+          const grad = ctx.createLinearGradient(p.x, p.y, p.x - p.vx * 9, p.y - p.vy * 9);
+          grad.addColorStop(0, p.color);
+          grad.addColorStop(1, "transparent");
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y);
+          ctx.lineTo(p.x - p.vx * 9, p.y - p.vy * 9);
+          ctx.stroke();
+        } else if (curStyle === "cyber") {
+          ctx.fillRect(p.x, p.y, p.size * 0.7, p.size * 3.4);
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      fxRuntime.particleRaf = requestAnimationFrame(step);
+    };
+    fxRuntime.particleLastTs = 0;
+    fxRuntime.particleRaf = requestAnimationFrame(step);
+  }
+
+  /* =====================================================================
+     3. CONFETTI CANNON + ACHIEVEMENT UNLOCK BANNER
+     ===================================================================== */
+  function _fireConfetti(count = 75) {
+    if (!_fxFlag("fx_confetti", true)) return;
+    const cv = document.getElementById("gcConfettiCanvas");
+    if (!cv) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    cv.width = Math.floor(window.innerWidth * dpr);
+    cv.height = Math.floor(window.innerHeight * dpr);
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const colors = ["#fbbf24", "#38bdf8", "#f472b6", "#4ade80", "#a78bfa", "#fb7185"];
+    const cx = window.innerWidth * 0.5;
+    const cy = Math.min(200, window.innerHeight * 0.25);
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 3 + Math.random() * 8.5;
+      fxRuntime.confettiPieces.push({
+        x: cx + (Math.random() - 0.5) * 140,
+        y: cy + (Math.random() - 0.5) * 30,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 3.5,
+        w: 5 + Math.random() * 6,
+        h: 3 + Math.random() * 4,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.24,
+        color: colors[i % colors.length],
+        life: 1,
+      });
+    }
+    if (fxRuntime.confettiRaf) return;
+    const tick = () => {
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      const next = [];
+      for (const p of fxRuntime.confettiPieces) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.18;
+        p.vx *= 0.985;
+        p.rot += p.vrot;
+        p.life -= 0.013;
+        if (p.life > 0 && p.y < window.innerHeight + 40) {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+          ctx.restore();
+          next.push(p);
+        }
+      }
+      fxRuntime.confettiPieces = next;
+      if (next.length) {
+        fxRuntime.confettiRaf = requestAnimationFrame(tick);
+      } else {
+        fxRuntime.confettiRaf = null;
+        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      }
+    };
+    fxRuntime.confettiRaf = requestAnimationFrame(tick);
+  }
+
+  window.triggerAchievementUnlock = (title, subtitle = "", icon = "🏆", kicker = "ACHIEVEMENT UNLOCKED") => {
+    if (!_fxFlag("fx_confetti", true)) return;
+    const host = document.getElementById("gcAchBannerHost");
+    if (!host) return;
+    window.playAnimeSfx("ach");
+    _fireConfetti(72);
+
+    const el = document.createElement("div");
+    el.className = "gc-ach-banner";
+    el.innerHTML = `
+      <div class="gc-ach-ico">${_esc(icon)}</div>
+      <div class="gc-ach-body">
+        <div class="gc-ach-kicker">${_esc(kicker)}</div>
+        <div class="gc-ach-title">${_esc(title)}</div>
+        ${subtitle ? `<div class="gc-ach-sub">${_esc(subtitle)}</div>` : ""}
+      </div>
+    `;
+    host.appendChild(el);
+    setTimeout(() => {
+      el.classList.add("leaving");
+      setTimeout(() => el.remove(), 360);
+    }, 3800);
+  };
+
+  window.previewAchievementBanner = () => {
+    const prev = _fxFlag("fx_confetti", true);
+    if (!prev) {
+      if (typeof window.toast === "function") window.toast("请先勾选「成就解锁横幅 & 礼花彩带」后再预览");
+      return;
+    }
+    window.triggerAchievementUnlock("全世代游戏旅人", "恭喜激活二次元成就横幅与礼花特效 ✨", "🏆", "GAMECHRONICLE MILESTONE");
+  };
+
+  /* =====================================================================
+     4. CLICK SPARKLE BURST & 3D CARD HOLO TILT & KPI COUNT-UP
+     ===================================================================== */
+  function _bindClickSparkle() {
+    document.addEventListener("click", (ev) => {
+      // Optional subtle click SFX on buttons / nav
+      const btn = ev.target && ev.target.closest ? ev.target.closest("button, .nav-item, .seg-btn, .pill") : null;
+      if (btn && _fxFlag("fx_sound", false)) {
+        if (btn.classList.contains("nav-item")) window.playAnimeSfx("nav");
+        else if (!btn.classList.contains("gc-mascot-avatar-btn")) window.playAnimeSfx("click");
+      }
+      if (!_fxFlag("fx_click_sparkle", true)) return;
+      if (ev.clientX <= 0 && ev.clientY <= 0) return;
+
+      const style = getComputedStyle(document.documentElement);
+      const c1 = style.getPropertyValue("--accent").trim() || "#38bdf8";
+      const c2 = style.getPropertyValue("--cyan").trim() || "#7dd3fc";
+      const c3 = style.getPropertyValue("--gold").trim() || "#fbbf24";
+      const palette = [c1, c2, c3];
+      const shapes = ["✦", "✧", "★", "·"];
+      for (let i = 0; i < 6; i++) {
+        const dot = document.createElement("span");
+        dot.className = "gc-sparkle-dot";
+        const ang = (Math.PI * 2 * i) / 6 + (Math.random() - 0.5) * 0.5;
+        const dist = 16 + Math.random() * 24;
+        dot.style.left = `${ev.clientX}px`;
+        dot.style.top = `${ev.clientY}px`;
+        dot.style.color = palette[i % palette.length];
+        dot.style.fontSize = `${9 + Math.floor(Math.random() * 5)}px`;
+        dot.style.setProperty("--tx", `${(Math.cos(ang) * dist).toFixed(1)}px`);
+        dot.style.setProperty("--ty", `${(Math.sin(ang) * dist - 6).toFixed(1)}px`);
+        dot.style.setProperty("--rot", `${Math.floor((Math.random() - 0.5) * 180)}deg`);
+        dot.textContent = shapes[i % shapes.length];
+        document.body.appendChild(dot);
+        setTimeout(() => dot.remove(), 580);
+      }
+    }, { passive: true });
+  }
+
+  function _bind3dCardTilt() {
+    let activeCard = null;
+    document.addEventListener("pointermove", (ev) => {
+      if (!_fxFlag("fx_card_holo", true)) {
+        if (activeCard) { activeCard.style.transform = ""; activeCard = null; }
+        return;
+      }
+      const card = ev.target && ev.target.closest ? ev.target.closest(".game-card, .hof-slot.filled, .gacha-card") : null;
+      if (activeCard && activeCard !== card) {
+        activeCard.style.transform = "";
+        activeCard = null;
+      }
+      if (!card) return;
+      activeCard = card;
+      const r = card.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const px = (ev.clientX - r.left) / r.width;
+      const py = (ev.clientY - r.top) / r.height;
+      const rx = ((0.5 - py) * 7.5).toFixed(2);
+      const ry = ((px - 0.5) * 7.5).toFixed(2);
+      card.style.setProperty("--mx", `${(px * 100).toFixed(1)}%`);
+      card.style.setProperty("--my", `${(py * 100).toFixed(1)}%`);
+      card.style.transform = `perspective(720px) rotateX(${rx}deg) rotateY(${ry}deg) translateY(-2px)`;
+    }, { passive: true });
+
+    document.addEventListener("pointerleave", () => {
+      if (activeCard) { activeCard.style.transform = ""; activeCard = null; }
+    }, { passive: true });
+  }
+
+  window.gcDecorateGameCards = () => {
+    const grid = document.getElementById("gamesGrid");
+    if (!grid || !window.state || !window.state.games) return;
+    const byId = new Map(window.state.games.map((g) => [Number(g.id), g]));
+    grid.querySelectorAll(".game-card").forEach((el) => {
+      const gid = Number(el.dataset.gid || 0);
+      const g = byId.get(gid);
+      if (!g) return;
+      el.classList.remove("card-ssr", "card-sr");
+      if (g.status === "perfect" || Number(g.rating || 0) >= 9.5) {
+        el.classList.add("card-ssr");
+      } else if (g.status === "completed") {
+        el.classList.add("card-sr");
+      }
+    });
+  };
+
+  window.gcAnimateKpis = () => {
+    if (!_fxFlag("fx_countup", true) || fxRuntime.kpiAnimatedOnce) return;
+    const nodes = document.querySelectorAll("#dashKpis .kpi-val");
+    if (!nodes.length) return;
+    fxRuntime.kpiAnimatedOnce = true;
+    nodes.forEach((el) => {
+      const raw = (el.textContent || "").trim();
+      const match = raw.match(/^([^0-9]*)([0-9][0-9,]*(?:\.[0-9]+)?)(.*)$/);
+      if (!match) return;
+      const prefix = match[1];
+      const numStr = match[2];
+      const suffix = match[3];
+      const target = parseFloat(numStr.replace(/,/g, ""));
+      if (!Number.isFinite(target) || target <= 0) return;
+      const decimals = (numStr.split(".")[1] || "").length;
+      const hasComma = numStr.includes(",");
+      const dur = 520;
+      const t0 = performance.now();
+      const frame = (now) => {
+        const p = Math.min(1, (now - t0) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        const cur = target * eased;
+        const formatted = decimals > 0
+          ? cur.toFixed(decimals)
+          : (hasComma ? Math.round(cur).toLocaleString() : String(Math.round(cur)));
+        el.textContent = `${prefix}${formatted}${suffix}`;
+        if (p < 1) requestAnimationFrame(frame);
+        else el.textContent = raw;
+      };
+      requestAnimationFrame(frame);
+    });
+  };
+
+  /* =====================================================================
+     5. 🎰 GACHA MACHINE ("今日命运扭蛋机 / 吃灰救星")
+     ===================================================================== */
+  const GACHA_QUOTES_SSR = [
+    "✨ 金光降临！命运的指针已经指向它了，今晚就开启这段难忘冒险吧！",
+    "🌟 传说级出货！它在游戏库里等了你这么久，绝对是今晚最对味的选择！",
+    "💫 彩虹扭蛋裂开啦！泡杯热饮，戴上耳机，今晚完全沉浸在这个世界里！",
+  ];
+  const GACHA_QUOTES_SR = [
+    "🎲 命运共振！非常适合今晚轻松推进一两章的宝藏作品。",
+    "🕹 手柄已就绪！不如趁现在打开它试玩 30 分钟，说不定一玩就停不下来～",
+    "⚡ 吃灰拯救计划启动！今晚给它一次惊艳你的机会吧！",
+  ];
+
+  function _getGachaCandidates() {
+    const vis = _visGames();
+    const mode = (document.getElementById("gachaPoolMode") || {}).value || "backlog";
+    const plat = (document.getElementById("gachaPoolPlatform") || {}).value || "";
+    return vis.filter((g) => {
+      if (plat) {
+        const plats = g.all_platforms && g.all_platforms.length ? g.all_platforms : [g.platform];
+        if (!plats.includes(plat)) return false;
+      }
+      if (mode === "backlog") return g.status === "wishlist" || Number(g.total_seconds || 0) < 600;
+      if (mode === "unfinished") return g.status !== "completed" && g.status !== "perfect" && g.status !== "dropped";
+      if (mode === "retro") return g.platform === "模拟器" || g.platform === "掌机实机" || Boolean(g.sub_platform);
+      return true;
+    });
+  }
+
+  function _updateGachaPoolCount() {
+    const el = document.getElementById("gachaPoolCount");
+    if (!el) return;
+    const pool = _getGachaCandidates();
+    el.textContent = `当前卡池：${pool.length} 款候选游戏`;
+  }
+
+  window.openGachaModal = () => {
+    const sel = document.getElementById("gachaPoolPlatform");
+    if (sel && sel.options.length <= 1) {
+      const plats = (window.state && window.state.presets && window.state.presets.platforms) || [];
+      sel.innerHTML = `<option value="">全部平台</option>` + plats.map((p) => `<option value="${_esc(p)}">${_esc(p)}</option>`).join("");
+    }
+    if (typeof window.openModal === "function") window.openModal("gachaModal");
+    _updateGachaPoolCount();
+  };
+
+  window.triggerGachaPull = (count = 1) => {
+    if (fxRuntime.gachaBusy) return;
+    const pool = _getGachaCandidates();
+    const stage = document.getElementById("gachaStage");
+    if (!stage) return;
+    if (!pool.length) {
+      if (typeof window.toast === "function") window.toast("当前筛选卡池为空，换个平台或范围试试吧！", true);
+      return;
+    }
+
+    fxRuntime.gachaBusy = true;
+    window.playAnimeSfx("gacha_tick");
+    stage.innerHTML = `
+      <div class="gacha-summon-anim">
+        <div class="gacha-capsule" id="gachaLiveCap"></div>
+        <div class="muted" id="gachaSummonTxt" style="font-weight:700">扭蛋旋转蓄力中... 蓝光跃动 ✨</div>
+      </div>
+    `;
+
+    setTimeout(() => {
+      const cap = document.getElementById("gachaLiveCap");
+      const txt = document.getElementById("gachaSummonTxt");
+      if (cap) cap.classList.add("stage-sr");
+      if (txt) txt.textContent = "紫光升腾！命运星轨正在锁定...";
+      window.playAnimeSfx("gacha_tick");
+    }, 340);
+
+    setTimeout(() => {
+      const cap = document.getElementById("gachaLiveCap");
+      const txt = document.getElementById("gachaSummonTxt");
+      if (cap) cap.classList.add("stage-ssr");
+      if (txt) txt.textContent = "🌟 彩光迸发！！命运之作降临！！";
+    }, 680);
+
+    setTimeout(() => {
+      fxRuntime.gachaBusy = false;
+      // Fisher-Yates pick unique items
+      const copy = [...pool];
+      const picks = [];
+      const n = Math.min(count, copy.length);
+      for (let i = 0; i < n; i++) {
+        const j = i + Math.floor(Math.random() * (copy.length - i));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+        picks.push(copy[i]);
+      }
+
+      window.playAnimeSfx("gacha_ssr");
+      _fireConfetti(count > 1 ? 85 : 55);
+
+      stage.innerHTML = `<div class="gacha-results-grid">${picks.map((g, idx) => {
+        const isSsr = idx === 0 || Number(g.rating || 0) >= 8.5 || Number(g.total_seconds || 0) > 36000;
+        const rarity = isSsr ? "SSR" : (idx === 1 ? "SR" : "R");
+        const rCls = rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : "");
+        const tagCls = rarity === "SSR" ? "" : (rarity === "SR" ? "sr" : "r");
+        const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
+        const covHtml = cov ? `<img src="${cov}" alt="" />` : `<span>${_esc((g.name || "?").slice(0, 2))}</span>`;
+        const platHtml = typeof window.renderPlatformBadgeHtml === "function"
+          ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
+          : `<span class="badge">${_esc(g.platform)}</span>`;
+        const quotes = isSsr ? GACHA_QUOTES_SSR : GACHA_QUOTES_SR;
+        const quote = quotes[(g.id + idx) % quotes.length];
+        return `
+          <div class="gacha-card ${rCls}" style="animation-delay:${idx * 0.11}s">
+            <div class="gacha-card-cov">
+              ${covHtml}
+              <span class="gacha-rarity-tag ${tagCls}">${rarity} ${isSsr ? "★ 命运之选" : "✦ 推荐"}</span>
+            </div>
+            <div class="gacha-card-body">
+              <div class="gacha-card-name" title="${_esc(g.name)}">${_esc(g.name)}</div>
+              <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+                ${platHtml}
+                <span class="muted" style="font-size:11.5px">⏱ ${_fmtH(g.total_seconds)}h${g.release_year ? ` · ${g.release_year}` : ""}</span>
+              </div>
+              <div class="gacha-card-quote">${quote}</div>
+              <div class="gacha-card-acts">
+                <button type="button" class="btn btn-sm btn-accent" style="flex:1" onclick="closeModal('gachaModal');startManualTrack(${g.id})">▶ 立刻开玩</button>
+                <button type="button" class="btn btn-sm btn-outline" onclick="closeModal('gachaModal');openGameDetail(${g.id})">详情</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join("")}</div>`;
+    }, 1020);
+  };
+
+  /* =====================================================================
+     6. 🪪 RPG ADVENTURER GUILD CARD (Level, 6-Axis Radar, Titles, PNG Export)
+     ===================================================================== */
+  function _computeGuildProfile() {
+    const vis = _visGames();
+    let totalSec = 0, completed = 0, perfect = 0, achU = 0, achT = 0, rare = 0, reviews = 0, retroCnt = 0;
+    const platSet = new Set();
+    const genreSec = {};
+
+    for (const g of vis) {
+      const sec = Number(g.total_seconds || 0);
+      totalSec += sec;
+      if (g.status === "completed") completed += 1;
+      if (g.status === "perfect") { completed += 1; perfect += 1; }
+      achU += Number(g.achievements_unlocked || 0);
+      achT += Number(g.achievements_total || 0);
+      rare += Number(g.rare_achievements || 0);
+      reviews += Number(g.review_count || 0);
+      if (g.platform === "模拟器" || g.platform === "掌机实机" || g.sub_platform) retroCnt += 1;
+      const bd = typeof window._getGameBreakdown === "function" ? window._getGameBreakdown(g) : [{ platform: g.platform, seconds: sec }];
+      for (const b of bd) {
+        if (b.platform && (b.seconds > 0 || vis.length < 30)) platSet.add(b.platform);
+      }
+      for (const gn of (g.genres || [])) {
+        genreSec[gn] = (genreSec[gn] || 0) + Math.max(sec, 600);
+      }
+    }
+
+    const totalHrs = totalSec / 3600;
+    // RPG XP formula: 10 XP/hr + 120 XP/completed + 300 XP/perfect + 2 XP/ach + 150 XP/review
+    const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150);
+    const level = Math.max(1, Math.floor(Math.sqrt(xp / 18)) + 1);
+    const curLvXp = 18 * Math.pow(level - 1, 2);
+    const nextLvXp = 18 * Math.pow(level, 2);
+    const lvPct = Math.max(4, Math.min(100, Math.round(((xp - curLvXp) / Math.max(1, nextLvXp - curLvXp)) * 100)));
+
+    // 6-Axis Radar (18..100)
+    const gScore = (keys, divisorHrs) => {
+      const sumH = keys.reduce((a, k) => a + (genreSec[k] || 0), 0) / 3600;
+      return Math.round(Math.min(100, 18 + Math.sqrt(Math.max(0, sumH) / divisorHrs) * 82));
+    };
+    const axes = [
+      { label: "动作魂", val: gScore(["动作冒险", "格斗竞技", "刷宝射击"], 1800) },
+      { label: "角色扮演", val: gScore(["角色扮演", "策略战棋"], 1200) },
+      { label: "探索世界", val: gScore(["开放世界", "独立解谜", "模拟经营"], 900) },
+      { label: "复古考古", val: Math.round(Math.min(100, 18 + Math.sqrt(retroCnt / 220) * 82)) },
+      { label: "全平台制霸", val: Math.round(Math.min(100, 18 + (Math.min(platSet.size, 9) / 9) * 82)) },
+      { label: "成就猎人", val: Math.round(Math.min(100, 18 + Math.sqrt((achU + perfect * 80) / 2500) * 82)) },
+    ];
+
+    // Unlockable Titles
+    const titles = [];
+    if (platSet.size >= 6) titles.push("🌌 全世代全平台制霸者");
+    if (totalHrs >= 3000) titles.push("👑 三千小时次元旅人");
+    else if (totalHrs >= 1000) titles.push("⚔ 千时异界冒险家");
+    if (retroCnt >= 100) titles.push("👾 复古主机考古学家");
+    if (achU >= 1000) titles.push("🏆 千座奖杯成就猎人");
+    if (vis.length >= 1000) titles.push("📚 千游大收藏家");
+    const hasZelda = vis.some((g) => /zelda|ゼルダ|塞尔达/i.test(g.name || "") && Number(g.total_seconds || 0) >= 36000);
+    if (hasZelda) titles.push("🗡 海拉鲁常驻居民");
+    const hasMh = vis.some((g) => /monster hunter|怪物猎人/i.test(g.name || "") && Number(g.total_seconds || 0) >= 36000);
+    if (hasMh) titles.push("🐉 苍蓝星老猎人");
+    if (reviews >= 1) titles.push("✍ 深度游戏鉴赏家");
+    if (!titles.length) titles.push("🌱 初出茅庐的游戏旅人");
+
+    const savedTitle = _s().guild_title || "";
+    const activeTitle = titles.includes(savedTitle) ? savedTitle : titles[0];
+    const nickname = _s().user_nickname || "玩家";
+
+    return {
+      nickname,
+      level,
+      xp,
+      nextLvXp,
+      lvPct,
+      totalHrs,
+      totalGames: vis.length,
+      platCount: platSet.size,
+      completed,
+      perfect,
+      achU,
+      rare,
+      reviews,
+      axes,
+      titles,
+      activeTitle,
+    };
+  }
+
+  function _renderRadarSvg(axes) {
+    const cx = 120, cy = 112, R = 74;
+    const n = axes.length;
+    const pt = (idx, frac) => {
+      const ang = -Math.PI / 2 + (Math.PI * 2 * idx) / n;
+      return [cx + Math.cos(ang) * R * frac, cy + Math.sin(ang) * R * frac];
+    };
+    const rings = [0.33, 0.66, 1].map((f) => {
+      const pts = axes.map((_, i) => pt(i, f).map((x) => x.toFixed(1)).join(",")).join(" ");
+      return `<polygon points="${pts}" fill="none" stroke="var(--border-strong)" stroke-opacity="0.45" stroke-width="1"/>`;
+    }).join("");
+    const spokes = axes.map((_, i) => {
+      const [x, y] = pt(i, 1);
+      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1"/>`;
+    }).join("");
+    const dataPts = axes.map((a, i) => pt(i, Math.max(0.12, a.val / 100)).map((x) => x.toFixed(1)).join(",")).join(" ");
+    const dots = axes.map((a, i) => {
+      const [x, y] = pt(i, Math.max(0.12, a.val / 100));
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.6" fill="var(--accent)"/>`;
+    }).join("");
+    const labels = axes.map((a, i) => {
+      const [x, y] = pt(i, 1.24);
+      const anchor = Math.abs(x - cx) < 10 ? "middle" : (x < cx ? "end" : "start");
+      return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" fill="var(--text)" font-size="11" font-weight="700">${_esc(a.label)} ${a.val}</text>`;
+    }).join("");
+    return `
+      <svg class="guild-radar-svg" viewBox="0 0 240 224">
+        ${rings}
+        ${spokes}
+        <polygon points="${dataPts}" fill="var(--accent)" fill-opacity="0.24" stroke="var(--accent)" stroke-width="2.2"/>
+        ${dots}
+        ${labels}
+      </svg>
+    `;
+  }
+
+  function _renderGuildCardModal() {
+    const body = document.getElementById("guildCardBody");
+    if (!body) return;
+    const p = _computeGuildProfile();
+    const av = _s().user_avatar ? `<img src="/media/covers/${encodeURIComponent(_s().user_avatar)}" alt="" />` : _esc(p.nickname.slice(0, 1).toUpperCase());
+
+    body.innerHTML = `
+      <div class="guild-card-shell">
+        <div class="guild-top-row">
+          <div class="guild-avatar">${av}</div>
+          <div class="guild-id-block">
+            <div class="guild-name-row">
+              <span class="guild-player-name">${_esc(p.nickname)}</span>
+              <span class="guild-lv-pill">LV.${p.level}</span>
+            </div>
+            <div class="guild-active-title">${_esc(p.activeTitle)}</div>
+            <div class="guild-xp-wrap">
+              <div class="guild-xp-bar"><div class="guild-xp-fill" style="width:${p.lvPct}%"></div></div>
+              <div class="guild-xp-meta">
+                <span>冒险经验 EXP ${p.xp.toLocaleString()}</span>
+                <span>距离 LV.${p.level + 1} 还需 ${(Math.max(0, p.nextLvXp - p.xp)).toLocaleString()} EXP</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="guild-main-grid">
+          <div class="guild-radar-box">
+            <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:4px">⚔ 六维游戏人格雷达</div>
+            ${_renderRadarSvg(p.axes)}
+          </div>
+          <div class="guild-stats-cols">
+            <div class="guild-mini-kpis">
+              <div class="guild-mini-kpi"><strong>${p.totalHrs.toFixed(1)}h</strong><span>全平台总时长</span></div>
+              <div class="guild-mini-kpi"><strong>${p.totalGames.toLocaleString()}</strong><span>收录游戏数</span></div>
+              <div class="guild-mini-kpi"><strong>${p.platCount}</strong><span>制霸平台数</span></div>
+              <div class="guild-mini-kpi"><strong>${p.achU.toLocaleString()}</strong><span>已解锁成就</span></div>
+              <div class="guild-mini-kpi"><strong>${p.completed}</strong><span>已通关 / 白金</span></div>
+              <div class="guild-mini-kpi"><strong>${p.reviews}</strong><span>深度评测文</span></div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:11.5px;font-weight:700;margin-bottom:7px">🏅 已解锁称号徽章（点击切换佩戴）</div>
+              <div class="guild-titles-wrap">
+                ${p.titles.map((t) => `<button type="button" class="guild-title-chip${t === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t)}')">${_esc(t)}</button>`).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.openGuildCardModal = () => {
+    _renderGuildCardModal();
+    if (typeof window.openModal === "function") window.openModal("guildCardModal");
+  };
+
+  window.selectGuildTitle = async (title) => {
+    await _patchSettings({ guild_title: title });
+    _renderGuildCardModal();
+    if (typeof window.toast === "function") window.toast(`已佩戴称号：${title}`);
+  };
+
+  window.exportGuildCardPng = () => {
+    const p = _computeGuildProfile();
+    const w = 1080, h = 640;
+    const cv = document.createElement("canvas");
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext("2d");
+    const isLight = document.documentElement.dataset.themeMode === "light";
+    const cs = getComputedStyle(document.documentElement);
+    const accent = cs.getPropertyValue("--accent").trim() || "#0099ff";
+    const cyan = cs.getPropertyValue("--cyan").trim() || "#38bdf8";
+    const textCol = isLight ? "#102036" : "#f1f5f9";
+    const mutedCol = isLight ? "#4b627d" : "#94a3b8";
+
+    const bg = ctx.createLinearGradient(0, 0, w, h);
+    if (isLight) {
+      bg.addColorStop(0, "#eef6ff");
+      bg.addColorStop(1, "#ffffff");
+    } else {
+      bg.addColorStop(0, "#0b1220");
+      bg.addColorStop(1, "#162138");
+    }
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Decorative glow
+    const rad = ctx.createRadialGradient(160, 120, 20, 160, 120, 340);
+    rad.addColorStop(0, accent + "33");
+    rad.addColorStop(1, "transparent");
+    ctx.fillStyle = rad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Border frame
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(24, 24, w - 48, h - 48);
+
+    // Header text
+    ctx.fillStyle = textCol;
+    ctx.font = "900 38px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(p.nickname, 64, 102);
+
+    ctx.fillStyle = accent;
+    ctx.font = "800 22px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(`LV.${p.level}  ·  ${p.activeTitle}`, 64, 144);
+
+    // XP Bar
+    ctx.fillStyle = isLight ? "rgba(15,35,65,0.12)" : "rgba(255,255,255,0.12)";
+    ctx.fillRect(64, 164, 520, 12);
+    const xg = ctx.createLinearGradient(64, 0, 584, 0);
+    xg.addColorStop(0, accent);
+    xg.addColorStop(1, cyan);
+    ctx.fillStyle = xg;
+    ctx.fillRect(64, 164, Math.max(16, (520 * p.lvPct) / 100), 12);
+
+    // Stats grid on left
+    const boxes = [
+      ["全平台总时长", `${p.totalHrs.toFixed(1)}h`],
+      ["收录游戏", `${p.totalGames.toLocaleString()} 款`],
+      ["制霸平台", `${p.platCount} 个`],
+      ["解锁成就", `${p.achU.toLocaleString()} 项`],
+      ["通关 / 白金", `${p.completed} 款`],
+      ["AI 评测文", `${p.reviews} 篇`],
+    ];
+    boxes.forEach(([lbl, val], idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const bx = 64 + col * 265;
+      const by = 218 + row * 108;
+      ctx.fillStyle = isLight ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.05)";
+      ctx.fillRect(bx, by, 245, 90);
+      ctx.strokeStyle = isLight ? "rgba(15,35,65,0.12)" : "rgba(255,255,255,0.1)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, by, 245, 90);
+      ctx.fillStyle = mutedCol;
+      ctx.font = "600 16px 'Microsoft YaHei', sans-serif";
+      ctx.fillText(lbl, bx + 18, by + 32);
+      ctx.fillStyle = textCol;
+      ctx.font = "900 28px 'Microsoft YaHei', sans-serif";
+      ctx.fillText(val, bx + 18, by + 70);
+    });
+
+    // Radar chart on right
+    const rcx = 815, rcy = 340, R = 148, n = p.axes.length;
+    const rpt = (i, frac) => {
+      const a = -Math.PI / 2 + (Math.PI * 2 * i) / n;
+      return [rcx + Math.cos(a) * R * frac, rcy + Math.sin(a) * R * frac];
+    };
+    [0.33, 0.66, 1].forEach((f) => {
+      ctx.beginPath();
+      p.axes.forEach((_, i) => {
+        const [x, y] = rpt(i, f);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = isLight ? "rgba(15,35,65,0.18)" : "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+    ctx.beginPath();
+    p.axes.forEach((ax, i) => {
+      const [x, y] = rpt(i, Math.max(0.15, ax.val / 100));
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = accent + "44";
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = textCol;
+    ctx.font = "700 17px 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "center";
+    p.axes.forEach((ax, i) => {
+      const [x, y] = rpt(i, 1.24);
+      ctx.fillText(`${ax.label} ${ax.val}`, x, y + 5);
+    });
+    ctx.textAlign = "left";
+
+    // Watermark footer
+    ctx.fillStyle = mutedCol;
+    ctx.font = "600 15px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(`GameChronicle · 冒险者公会卡 · ${new Date().toISOString().slice(0, 10)}`, 64, h - 46);
+
+    const a = document.createElement("a");
+    a.href = cv.toDataURL("image/png");
+    a.download = `GameChronicle_GuildCard_${p.nickname}.png`;
+    a.click();
+    if (typeof window.toast === "function") window.toast("高清冒险者公会卡 PNG 已导出！");
+  };
+
+  /* =====================================================================
+     7. 🖼 3x3 HALL OF FAME + 🕰 CROSS-ERA GAME MUSEUM (Dashboard Showcase)
+     ===================================================================== */
+  function _inferEraDecade(g) {
+    const yr = Number(g.release_year || 0);
+    if (yr >= 1975 && yr <= 2035) return Math.floor(yr / 10) * 10;
+    const sub = String(g.sub_platform || "").toUpperCase();
+    if (sub === "FC" || sub === "NES") return 1980;
+    if (["SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "街机 ARCADE"].includes(sub)) return 1990;
+    if (["PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII"].includes(sub)) return 2000;
+    if (["3DS", "WII U", "PSV", "PS3"].includes(sub)) return 2010;
+    if (g.platform === "Switch / NS2") return 2020;
+    return 0;
+  }
+
+  function _getHofSlots() {
+    const raw = Array.isArray(_s().hall_of_fame_ids) ? _s().hall_of_fame_ids : [];
+    const out = [];
+    for (let i = 0; i < 9; i++) {
+      const id = raw[i] ? Number(raw[i]) : null;
+      out.push(id && Number.isFinite(id) ? id : null);
+    }
+    return out;
+  }
+
+  window.toggleDashShowcaseFold = () => {
+    fxRuntime.showcaseFolded = !fxRuntime.showcaseFolded;
+    try { localStorage.setItem("gc_showcase_folded", fxRuntime.showcaseFolded ? "1" : "0"); } catch { }
+    window.renderDashShowcase();
+  };
+
+  window.renderDashShowcase = () => {
+    const body = document.getElementById("dashShowcaseBody");
+    const titleEl = document.getElementById("dashShowcaseTitle");
+    const foldBtn = document.getElementById("btnToggleShowcaseFold");
+    if (!body) return;
+
+    if (foldBtn) foldBtn.textContent = fxRuntime.showcaseFolded ? "展开 ▾" : "收起 ▴";
+    if (fxRuntime.showcaseFolded) {
+      body.style.display = "none";
+      return;
+    }
+    body.style.display = "block";
+
+    const vis = _visGames();
+    const byId = new Map(vis.map((g) => [Number(g.id), g]));
+
+    if (fxRuntime.showcaseTab === "hof") {
+      if (titleEl) titleEl.textContent = "🖼 人生必玩 3×3 生涯九宫格";
+      const slots = _getHofSlots();
+      const filledCount = slots.filter((id) => id && byId.has(id)).length;
+      body.innerHTML = `
+        <div class="hof-toolbar">
+          <span class="muted" style="font-size:12px">已陈列 <strong>${filledCount} / 9</strong> 款生涯神作 · 点击任意格位挑选或更换，可一键导出分享图</span>
+          <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" onclick="autoFillHof()">✨ 智能推荐填充</button>
+            <button type="button" class="btn btn-sm btn-accent" onclick="exportHofPng()" ${filledCount === 0 ? "disabled" : ""}>📸 导出 3×3 分享图</button>
+          </div>
+        </div>
+        <div class="hof-grid">
+          ${slots.map((gid, idx) => {
+            const g = gid ? byId.get(gid) : null;
+            if (!g) {
+              return `
+                <div class="hof-slot" onclick="openHofPicker(${idx})" title="点击选择第 ${idx + 1} 格神作">
+                  <span class="hof-slot-idx">${idx + 1}</span>
+                  <div class="hof-slot-empty"><span>＋</span><span>挑选神作</span></div>
+                </div>
+              `;
+            }
+            const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
+            const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
+            return `
+              <div class="hof-slot filled" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情">
+                <span class="hof-slot-idx">${idx + 1}</span>
+                <button type="button" class="hof-slot-edit" onclick="event.stopPropagation();openHofPicker(${idx})">更换</button>
+                ${covHtml}
+                <div class="hof-slot-overlay">
+                  <span class="hof-slot-title">${_esc(g.name)}</span>
+                  <span class="hof-slot-hrs">${_fmtH(g.total_seconds)}h</span>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    } else {
+      if (titleEl) titleEl.textContent = "🕰 跨世代个人游戏编年史博物馆";
+      const ERA_META = [
+        { dec: 1980, name: "1980s", sub: "红白机与黄金启蒙时代" },
+        { dec: 1990, name: "1990s", sub: "SFC / PS1 / N64 / 街机爆发" },
+        { dec: 2000, name: "2000s", sub: "PS2 / GBA / Wii / 3D 浪潮" },
+        { dec: 2010, name: "2010s", sub: "高清开放世界与 3DS/Switch" },
+        { dec: 2020, name: "2020s", sub: "次世代主机与 Switch 2 纪元" },
+      ];
+      const buckets = new Map(ERA_META.map((e) => [e.dec, []]));
+      for (const g of vis) {
+        const d = _inferEraDecade(g);
+        if (buckets.has(d)) buckets.get(d).push(g);
+      }
+      const cards = ERA_META.map((e) => {
+        const list = (buckets.get(e.dec) || []).sort((a, b) => (Number(b.total_seconds || 0) - Number(a.total_seconds || 0)) || (Number(b.screenshot_count || 0) - Number(a.screenshot_count || 0)));
+        const sumSec = list.reduce((acc, x) => acc + Number(x.total_seconds || 0), 0);
+        const top4 = list.slice(0, 4);
+        return `
+          <div class="era-card">
+            <div class="era-card-head">
+              <span class="era-decade">${e.name}</span>
+              <span class="era-subtitle">${e.sub}</span>
+            </div>
+            <div class="era-stats">
+              <span>收录 <strong>${list.length}</strong> 款</span>
+              <span>累计 <strong>${_fmtH(sumSec)}h</strong></span>
+            </div>
+            ${top4.length ? `
+              <div class="era-games-grid">
+                ${top4.map((g) => {
+                  const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 240) : "";
+                  return `
+                    <div class="era-mini-game" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} (${_fmtH(g.total_seconds)}h)">
+                      <div class="era-mini-cov">${cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${_esc(g.name.slice(0, 2))}</span>`}</div>
+                      <div class="era-mini-name">${_esc(g.name)}</div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            ` : `<div class="muted" style="font-size:12px;padding:12px 0">暂未收录该年代作品</div>`}
+          </div>
+        `;
+      }).join("");
+      body.innerHTML = `<div class="era-timeline-scroll">${cards}</div>`;
+    }
+  };
+
+  window.openHofPicker = (slotIdx) => {
+    fxRuntime.hofPickSlot = slotIdx;
+    const t = document.getElementById("hofPickTitle");
+    if (t) t.textContent = `🖼 选择第 ${slotIdx + 1} 格人生必玩神作`;
+    const q = document.getElementById("hofPickSearch");
+    if (q) q.value = "";
+    _renderHofPickList();
+    if (typeof window.openModal === "function") window.openModal("hofPickModal");
+    if (q) setTimeout(() => q.focus(), 60);
+  };
+
+  function _renderHofPickList() {
+    const listEl = document.getElementById("hofPickList");
+    if (!listEl) return;
+    const q = ((document.getElementById("hofPickSearch") || {}).value || "").trim().toLowerCase();
+    const vis = _visGames();
+    const filtered = vis
+      .filter((g) => !q || (g.name || "").toLowerCase().includes(q) || (g.platform || "").toLowerCase().includes(q) || (g.sub_platform || "").toLowerCase().includes(q))
+      .sort((a, b) => (Number(b.total_seconds || 0) - Number(a.total_seconds || 0)) || (Number(b.rating || 0) - Number(a.rating || 0)))
+      .slice(0, 50);
+
+    listEl.innerHTML = filtered.length
+      ? filtered.map((g) => {
+          const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 240) : "";
+          return `
+            <div class="hof-pick-row" onclick="pickHofGame(${g.id})">
+              <div class="hof-pick-cov">${cov ? `<img src="${cov}" loading="lazy" alt="" />` : `<span>${_esc(g.name.slice(0, 2))}</span>`}</div>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(g.name)}</div>
+                <div class="muted" style="font-size:11.5px">${_esc(g.platform)}${g.sub_platform ? ` · ${_esc(g.sub_platform)}` : ""} · ⏱ ${_fmtH(g.total_seconds)}h</div>
+              </div>
+            </div>
+          `;
+        }).join("")
+      : `<div class="empty-state">没有找到匹配的游戏</div>`;
+  }
+
+  window.pickHofGame = async (gameId) => {
+    const slots = _getHofSlots();
+    if (gameId) {
+      // Avoid duplicates by clearing old slot if already placed elsewhere
+      const prevIdx = slots.indexOf(Number(gameId));
+      if (prevIdx >= 0 && prevIdx !== fxRuntime.hofPickSlot) slots[prevIdx] = null;
+      slots[fxRuntime.hofPickSlot] = Number(gameId);
+    } else {
+      slots[fxRuntime.hofPickSlot] = null;
+    }
+    await _patchSettings({ hall_of_fame_ids: slots });
+    if (typeof window.closeModal === "function") window.closeModal("hofPickModal");
+    window.renderDashShowcase();
+  };
+
+  window.autoFillHof = async () => {
+    const vis = _visGames();
+    const ranked = [...vis]
+      .sort((a, b) => {
+        const sa = Number(a.rating || 0) * 12000 + Number(a.total_seconds || 0) + (a.status === "perfect" ? 50000 : a.status === "completed" ? 20000 : 0);
+        const sb = Number(b.rating || 0) * 12000 + Number(b.total_seconds || 0) + (b.status === "perfect" ? 50000 : b.status === "completed" ? 20000 : 0);
+        return sb - sa;
+      })
+      .slice(0, 9)
+      .map((g) => Number(g.id));
+    await _patchSettings({ hall_of_fame_ids: ranked });
+    window.renderDashShowcase();
+    if (typeof window.toast === "function") window.toast("已按游玩时长与评分智能填入 9 款代表作，可随时点击更换！");
+  };
+
+  window.exportHofPng = async () => {
+    const vis = _visGames();
+    const byId = new Map(vis.map((g) => [Number(g.id), g]));
+    const slots = _getHofSlots();
+    const W = 1200, H = 960;
+    const cv = document.createElement("canvas");
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext("2d");
+    const isLight = document.documentElement.dataset.themeMode === "light";
+    const cs = getComputedStyle(document.documentElement);
+    const accent = cs.getPropertyValue("--accent").trim() || "#0099ff";
+    const textCol = isLight ? "#102036" : "#f8fafc";
+    const mutedCol = isLight ? "#4b627d" : "#94a3b8";
+
+    ctx.fillStyle = isLight ? "#f0f7ff" : "#0b111e";
+    ctx.fillRect(0, 0, W, H);
+    const p = _computeGuildProfile();
+    ctx.fillStyle = textCol;
+    ctx.font = "900 34px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(`${p.nickname} 的人生必玩 3×3 游戏殿堂`, 44, 68);
+    ctx.fillStyle = accent;
+    ctx.font = "700 18px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(`LV.${p.level} · ${p.activeTitle} · 累计 ${p.totalHrs.toFixed(1)} 小时`, 44, 102);
+
+    const loadImg = (url) => new Promise((resolve) => {
+      if (!url) return resolve(null);
+      const im = new Image();
+      im.crossOrigin = "anonymous";
+      im.onload = () => resolve(im);
+      im.onerror = () => resolve(null);
+      im.src = url;
+    });
+
+    const cellW = 356, cellH = 236, gap = 22, startX = 44, startY = 132;
+    for (let i = 0; i < 9; i++) {
+      const col = i % 3, row = Math.floor(i / 3);
+      const x = startX + col * (cellW + gap);
+      const y = startY + row * (cellH + gap);
+      const g = slots[i] ? byId.get(slots[i]) : null;
+      ctx.fillStyle = isLight ? "#ffffff" : "#151f33";
+      ctx.fillRect(x, y, cellW, cellH);
+      if (g) {
+        const url = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
+        const im = await loadImg(url);
+        if (im) {
+          const sr = im.width / im.height;
+          const dr = cellW / cellH;
+          let sx = 0, sy = 0, sw = im.width, sh = im.height;
+          if (sr > dr) { sw = im.height * dr; sx = (im.width - sw) / 2; }
+          else { sh = im.width / dr; sy = (im.height - sh) / 2; }
+          ctx.drawImage(im, sx, sy, sw, sh, x, y, cellW, cellH);
+        } else {
+          ctx.fillStyle = accent + "28";
+          ctx.fillRect(x, y, cellW, cellH);
+          ctx.fillStyle = textCol;
+          ctx.font = "900 44px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(g.name.slice(0, 2), x + 22, y + 128);
+        }
+        const grad = ctx.createLinearGradient(0, y + cellH - 86, 0, y + cellH);
+        grad.addColorStop(0, "transparent");
+        grad.addColorStop(1, "rgba(5,10,18,0.9)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y + cellH - 86, cellW, 86);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "800 18px 'Microsoft YaHei', sans-serif";
+        const nm = g.name.length > 18 ? g.name.slice(0, 17) + "…" : g.name;
+        ctx.fillText(nm, x + 14, y + cellH - 18);
+        ctx.fillStyle = "#fde047";
+        ctx.font = "700 15px 'Microsoft YaHei', sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillText(`${_fmtH(g.total_seconds)}h`, x + cellW - 14, y + cellH - 18);
+        ctx.textAlign = "left";
+      }
+      ctx.strokeStyle = accent + "88";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x, y, cellW, cellH);
+    }
+
+    ctx.fillStyle = mutedCol;
+    ctx.font = "600 15px 'Microsoft YaHei', sans-serif";
+    ctx.fillText(`Generated by GameChronicle · ${new Date().toISOString().slice(0, 10)}`, 44, H - 24);
+
+    const a = document.createElement("a");
+    a.href = cv.toDataURL("image/png");
+    a.download = `GameChronicle_3x3_${p.nickname}.png`;
+    a.click();
+    if (typeof window.toast === "function") window.toast("人生必玩 3×3 九宫格分享图已导出！");
+  };
+
+  /* =====================================================================
+     8. 🐾 COLLAPSIBLE ANIME MASCOT COMPANION ("星璃" + Custom立绘)
+     ===================================================================== */
+  function _buildDefaultChibiSvg(mood = "idle") {
+    const mouth = mood === "cheer"
+      ? `<path d="M44 61 Q50 69 56 61 Z" fill="#ff7aa2" stroke="#4a2c38" stroke-width="1.6"/>`
+      : mood === "sleepy"
+        ? `<circle cx="50" cy="63" r="2.6" fill="#ff8fab"/>`
+        : `<path d="M44 61 Q50 66 56 61" fill="none" stroke="#4a2c38" stroke-width="2" stroke-linecap="round"/>`;
+    const eyes = mood === "sleepy"
+      ? `<path d="M34 52 Q39 56 44 52" fill="none" stroke="#2d223c" stroke-width="2.4" stroke-linecap="round"/>
+         <path d="M56 52 Q61 56 66 52" fill="none" stroke="#2d223c" stroke-width="2.4" stroke-linecap="round"/>`
+      : `<g class="gc-chibi-eye"><ellipse cx="39" cy="52" rx="4.6" ry="5.6" fill="#2b2140"/><circle cx="37.5" cy="49.8" r="1.8" fill="#fff"/><circle cx="40.6" cy="54" r="0.9" fill="#7dd3fc"/></g>
+         <g class="gc-chibi-eye"><ellipse cx="61" cy="52" rx="4.6" ry="5.6" fill="#2b2140"/><circle cx="59.5" cy="49.8" r="1.8" fill="#fff"/><circle cx="62.6" cy="54" r="0.9" fill="#7dd3fc"/></g>`;
+    return `
+      <svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true">
+        <defs>
+          <linearGradient id="gcHairG" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="var(--accent)"/>
+            <stop offset="100%" stop-color="var(--cyan)"/>
+          </linearGradient>
+        </defs>
+        <!-- Back Hair -->
+        <path d="M18 52 C14 26 32 14 50 14 C68 14 86 26 82 52 C84 74 75 88 64 90 L36 90 C25 88 16 74 18 52 Z" fill="url(#gcHairG)" opacity="0.92"/>
+        <!-- Headphones -->
+        <path d="M22 48 C22 22 78 22 78 48" fill="none" stroke="#1e293b" stroke-width="4.5" stroke-linecap="round"/>
+        <rect x="14" y="42" width="10" height="19" rx="5" fill="#1e293b" stroke="var(--accent)" stroke-width="1.5"/>
+        <rect x="76" y="42" width="10" height="19" rx="5" fill="#1e293b" stroke="var(--accent)" stroke-width="1.5"/>
+        <!-- Face -->
+        <ellipse cx="50" cy="54" rx="25" ry="23" fill="#fff1e8"/>
+        <!-- Blush -->
+        <ellipse cx="32" cy="58" rx="4.5" ry="2.4" fill="#ff9ebb" opacity="0.65"/>
+        <ellipse cx="68" cy="58" rx="4.5" ry="2.4" fill="#ff9ebb" opacity="0.65"/>
+        <!-- Front Bangs -->
+        <path d="M23 45 C26 24 74 24 77 45 C70 36 62 34 55 43 C51 35 45 35 40 43 C34 36 28 38 23 45 Z" fill="url(#gcHairG)"/>
+        <!-- Star Hairpin -->
+        <polygon points="69,30 71,35 76,35 72,38 73.5,43 69,40 64.5,43 66,38 62,35 67,35" fill="#fde047" stroke="#d97706" stroke-width="0.7"/>
+        ${eyes}
+        ${mouth}
+        <!-- Collar & Mini Gamepad -->
+        <path d="M35 76 Q50 85 65 76 L72 95 L28 95 Z" fill="#1e293b"/>
+        <path d="M44 77 L50 86 L56 77" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
+      </svg>
+    `;
+  }
+
+  function _getMascotLines() {
+    const vis = _visGames();
+    const st = (window.state && window.state.status) || {};
+    const hr = new Date().getHours();
+    const lines = [];
+
+    if (st.tracking && st.game_name) {
+      lines.push(`正在为《${st.game_name}》全力打 Call 中！遇到名场面记得按 Ctrl+Alt+S 抓拍高光哦 ✨`);
+      lines.push(`《${st.game_name}》冒险进行中～粒子背景已自动为你静音休眠，绝不抢一丁点帧率！`);
+    }
+    if (hr >= 0 && hr < 5) {
+      lines.push(`已经凌晨 ${hr} 点多啦！打完这一关记得早点休息保护眼睛哦 🌙`);
+    } else if (hr >= 22) {
+      lines.push("夜深人静正是推剧情的好时光～要不要顺手给今天玩的游戏写篇 AI 评测？");
+    }
+    const topGames = [...vis].filter((g) => Number(g.total_seconds || 0) >= 7200).sort((a, b) => Number(b.total_seconds || 0) - Number(a.total_seconds || 0));
+    if (topGames.length) {
+      const g0 = topGames[0];
+      lines.push(`你的头号本命《${g0.name}》已经玩了 ${_fmtH(g0.total_seconds)} 小时啦，什么时候再回去重温一下？`);
+      if (topGames.length > 2) {
+        const pick = topGames[Math.min(topGames.length - 1, 1 + (fxRuntime.mascotLineIdx % Math.min(5, topGames.length - 1)))];
+        lines.push(`《${pick.name}》累计 ${_fmtH(pick.total_seconds)} 小时，要不要放进「3×3 生涯九宫格」陈列起来呀？`);
+      }
+    }
+    const backlogCnt = vis.filter((g) => g.status === "wishlist" || Number(g.total_seconds || 0) === 0).length;
+    if (backlogCnt > 10) {
+      lines.push(`库里还有 ${backlogCnt} 款宝藏游戏在等你翻牌～点下面「🎰 扭蛋」让我帮你选今晚玩什么吧！`);
+    }
+    lines.push("点击「🪪 公会卡」就能查看你的 RPG 冒险等级和六维能力雷达图，还能一键导出名片哦！");
+    lines.push("不喜欢某个动效？在「设置与 AI」最下方可以逐项开关，随时切「极速零特效」模式～");
+    return lines;
+  }
+
+  window.renderMascot = () => {
+    const dock = document.getElementById("gcMascotDock");
+    const fig = document.getElementById("gcMascotFigure");
+    const title = document.getElementById("gcMascotTitle");
+    const badge = document.getElementById("gcMascotMoodDot");
+    if (!dock || !fig) return;
+
+    if (!_fxFlag("fx_mascot", true)) {
+      dock.style.display = "none";
+      return;
+    }
+    dock.style.display = "flex";
+    dock.classList.toggle("collapsed", fxRuntime.mascotCollapsed);
+    if (fxRuntime.mascotCollapsed) {
+      const b = document.getElementById("gcMascotBubble");
+      if (b) b.style.display = "none";
+    }
+
+    const name = (_s().fx_mascot_name || "星璃").trim() || "星璃";
+    if (title) title.textContent = name;
+    const st = (window.state && window.state.status) || {};
+    const hr = new Date().getHours();
+    const mood = st.tracking ? "cheer" : (hr >= 1 && hr < 6 ? "sleepy" : "idle");
+    if (badge) badge.textContent = mood === "cheer" ? "♪" : (mood === "sleepy" ? "z" : "✦");
+
+    const customImg = (_s().fx_mascot_image || "").trim();
+    if (customImg) {
+      fig.innerHTML = `<img src="/media/covers/${encodeURIComponent(customImg)}" alt="${_esc(name)}" />`;
+    } else {
+      fig.innerHTML = _buildDefaultChibiSvg(mood);
+    }
+  };
+
+  window.pokeMascot = () => {
+    const bubble = document.getElementById("gcMascotBubble");
+    const textEl = document.getElementById("gcMascotText");
+    if (!bubble || !textEl) return;
+    const lines = _getMascotLines();
+    const line = lines[fxRuntime.mascotLineIdx % lines.length];
+    fxRuntime.mascotLineIdx += 1;
+    textEl.textContent = line;
+    bubble.style.display = "block";
+    window.playAnimeSfx("mascot");
+  };
+
+  window.onMascotClick = () => {
+    if (fxRuntime.mascotCollapsed) {
+      fxRuntime.mascotCollapsed = false;
+      try { localStorage.setItem("gc_mascot_collapsed", "0"); } catch { }
+      window.renderMascot();
+    }
+    window.pokeMascot();
+  };
+
+  window.hideMascotBubble = () => {
+    const b = document.getElementById("gcMascotBubble");
+    if (b) b.style.display = "none";
+  };
+
+  window.toggleMascotCollapse = () => {
+    fxRuntime.mascotCollapsed = !fxRuntime.mascotCollapsed;
+    try { localStorage.setItem("gc_mascot_collapsed", fxRuntime.mascotCollapsed ? "1" : "0"); } catch { }
+    window.renderMascot();
+  };
+
+  /* =====================================================================
+     9. UNIFIED FX CONFIG SYNC & SETTINGS UI
+     ===================================================================== */
+  window.applyAnimeFxConfig = (settingsObj) => {
+    const s = settingsObj || _s();
+    document.documentElement.classList.toggle("gc-fx-holo", s.fx_card_holo !== false);
+    document.documentElement.classList.toggle("gc-fx-anim", s.fx_countup !== false);
+    _syncParticles(true);
+    window.renderMascot();
+    window.fillFxSettingsForm(s);
+  };
+
+  window.fillFxSettingsForm = (settingsObj) => {
+    const s = settingsObj || _s();
+    const setChk = (id, key, def) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = s[key] === undefined ? def : Boolean(s[key]);
+    };
+    setChk("setFxParticles", "fx_particles", true);
+    setChk("setFxCardHolo", "fx_card_holo", true);
+    setChk("setFxClickSparkle", "fx_click_sparkle", true);
+    setChk("setFxConfetti", "fx_confetti", true);
+    setChk("setFxCountup", "fx_countup", true);
+    setChk("setFxSound", "fx_sound", false);
+    setChk("setFxMascot", "fx_mascot", true);
+
+    const den = document.getElementById("setFxParticleDensity");
+    if (den) den.value = s.fx_particle_density || "medium";
+    const sp = document.getElementById("setFxSoundPack");
+    if (sp) sp.value = s.fx_sound_pack || "switch";
+    const mn = document.getElementById("setFxMascotName");
+    if (mn) mn.value = s.fx_mascot_name || "星璃";
+    const ms = document.getElementById("fxMascotImgStatus");
+    if (ms) ms.textContent = s.fx_mascot_image ? `已加载自定义立绘（${s.fx_mascot_image}）` : `当前使用内置 Q 版「${s.fx_mascot_name || "星璃"}」`;
+
+    const preset = s.fx_preset || "light";
+    document.querySelectorAll("#fxPresetRow .fx-preset-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.fxpreset === preset);
+    });
+  };
+
+  window.applyFxPreset = async (presetKey) => {
+    const cfg = FX_PRESETS[presetKey];
+    if (!cfg) return;
+    await _patchSettings(cfg);
+    if (presetKey === "full") window.playAnimeSfx("ach");
+    if (typeof window.toast === "function") {
+      const names = { off: "⚡ 已切换为「极速零特效」模式", light: "✨ 已切换为「轻盈动感」模式", full: "🌸 已切换为「满血二次元」模式" };
+      window.toast(names[presetKey] || "特效预设已更新");
+    }
+  };
+
+  function _bindFxEvents() {
+    // Showcase tabs
+    document.querySelectorAll("#dashShowcaseTabToggle .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#dashShowcaseTabToggle .seg-btn").forEach((x) => x.classList.remove("active"));
+        btn.classList.add("active");
+        fxRuntime.showcaseTab = btn.dataset.sctab || "hof";
+        if (fxRuntime.showcaseFolded) {
+          fxRuntime.showcaseFolded = false;
+          try { localStorage.setItem("gc_showcase_folded", "0"); } catch { }
+        }
+        window.renderDashShowcase();
+      });
+    });
+
+    // HoF Picker search
+    const hofSearch = document.getElementById("hofPickSearch");
+    if (hofSearch) hofSearch.addEventListener("input", _renderHofPickList);
+
+    // Gacha pool selectors
+    ["gachaPoolMode", "gachaPoolPlatform"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", _updateGachaPoolCount);
+    });
+
+    // Mascot right-click quick collapse
+    const mBtn = document.getElementById("gcMascotAvatarBtn");
+    if (mBtn) {
+      mBtn.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        window.toggleMascotCollapse();
+      });
+    }
+
+    // Settings FX live-save controls
+    const liveToggleMap = [
+      ["setFxParticles", "fx_particles"],
+      ["setFxCardHolo", "fx_card_holo"],
+      ["setFxClickSparkle", "fx_click_sparkle"],
+      ["setFxConfetti", "fx_confetti"],
+      ["setFxCountup", "fx_countup"],
+      ["setFxSound", "fx_sound"],
+      ["setFxMascot", "fx_mascot"],
+    ];
+    liveToggleMap.forEach(([id, key]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("change", () => {
+        _patchSettings({ [key]: el.checked, fx_preset: "custom" });
+      });
+    });
+
+    const den = document.getElementById("setFxParticleDensity");
+    if (den) den.addEventListener("change", () => _patchSettings({ fx_particle_density: den.value }));
+    const sp = document.getElementById("setFxSoundPack");
+    if (sp) sp.addEventListener("change", () => { _patchSettings({ fx_sound_pack: sp.value }); window.playAnimeSfx("nav", true); });
+    const mn = document.getElementById("setFxMascotName");
+    if (mn) mn.addEventListener("change", () => _patchSettings({ fx_mascot_name: mn.value.trim() || "星璃" }));
+
+    // Custom Mascot Image Upload / Clear
+    const upBtn = document.getElementById("btnUploadMascotImg");
+    const fileEl = document.getElementById("fxMascotFile");
+    if (upBtn && fileEl) {
+      upBtn.addEventListener("click", () => fileEl.click());
+      fileEl.addEventListener("change", async () => {
+        const f = fileEl.files && fileEl.files[0];
+        if (!f) return;
+        const fd = new FormData();
+        fd.append("file", f);
+        try {
+          const r = await fetch("/api/settings/mascot-image", { method: "POST", body: fd });
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.detail || "上传失败");
+          if (window.state && window.state.settings) window.state.settings.fx_mascot_image = data.filename;
+          window.applyAnimeFxConfig();
+          if (typeof window.toast === "function") window.toast("自定义看板娘立绘已生效！");
+        } catch (e) {
+          if (typeof window.toast === "function") window.toast("上传立绘失败：" + e.message, true);
+        } finally {
+          fileEl.value = "";
+        }
+      });
+    }
+    const clrBtn = document.getElementById("btnClearMascotImg");
+    if (clrBtn) {
+      clrBtn.addEventListener("click", async () => {
+        try {
+          await window.api("/api/settings/mascot-image", { method: "DELETE" });
+          if (window.state && window.state.settings) window.state.settings.fx_mascot_image = "";
+          window.applyAnimeFxConfig();
+          if (typeof window.toast === "function") window.toast("已恢复内置 Q 版看板娘「星璃」");
+        } catch (e) {
+          if (typeof window.toast === "function") window.toast(e.message, true);
+        }
+      });
+    }
+
+    // Pause particles cleanly when tab hidden or resized
+    document.addEventListener("visibilitychange", () => _syncParticles(false));
+    window.addEventListener("resize", () => {
+      const cv = document.getElementById("gcParticleCanvas");
+      if (cv && _shouldParticlesRun()) _resizeParticleCanvas(cv);
+    });
+
+    // React to theme attribute changes (when user previews/switches themes in Theme Studio!)
+    const mo = new MutationObserver(() => _syncParticles(true));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode"] });
+  }
+
+  // Expose live tracking pause sync hook called from renderStatus()
+  window.gcOnTrackerStatusUpdate = () => {
+    _syncParticles(false);
+    window.renderMascot();
+  };
+
+  /* =====================================================================
+     BOOTSTRAP
+     ===================================================================== */
+  function _initAnimeFx() {
+    _bindClickSparkle();
+    _bind3dCardTilt();
+    _bindFxEvents();
+    // Apply once settings arrive (poll lightly if bootstrap hasn't resolved yet)
+    const waitBoot = setInterval(() => {
+      if (window.state && window.state.settings && Object.keys(window.state.settings).length) {
+        clearInterval(waitBoot);
+        window.applyAnimeFxConfig(window.state.settings);
+        if (window.state.games && window.state.games.length) {
+          window.renderDashShowcase();
+          window.gcDecorateGameCards();
+        }
+      }
+    }, 150);
+    setTimeout(() => clearInterval(waitBoot), 8000);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", _initAnimeFx);
+  } else {
+    _initAnimeFx();
+  }
+})();

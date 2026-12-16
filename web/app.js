@@ -97,6 +97,7 @@ const state = {
   },
   pickedHwnd: 0,
 };
+window.state = state;
 
 const THEME_PRESETS = [
   {
@@ -481,6 +482,9 @@ function renderTaskDock() {
 function handleTaskCompletion(task) {
   if (task.status === "done") {
     toast(`✓ ${task.title}${task.detail ? `（${task.detail}）` : ""}`);
+    if ((task.kind === "review" || task.refresh_hint === "reviews") && window.triggerAchievementUnlock) {
+      window.triggerAchievementUnlock("深度评测完成！", task.title || "你的游戏历程已沉淀为一篇评测文章", "✍", "REVIEW COMPLETED");
+    }
   } else if (task.status === "cancelled") {
     toast(`已撤销任务：${task.title}`);
   } else if (task.status === "error") {
@@ -1004,6 +1008,7 @@ function setLiveRightHtml(sig, html) {
 /* --- Live Tracker Status --- */
 function renderStatus(st) {
   state.status = st;
+  if (window.gcOnTrackerStatusUpdate) window.gcOnTrackerStatusUpdate();
   const dot = $("#sbDot");
   const lDot = $("#liveDot");
   const lBar = $("#liveBar");
@@ -1566,6 +1571,8 @@ async function loadDashboard() {
     state.dashSessions = sessions;
 
     renderDashboardOverview();
+    if (window.gcAnimateKpis) window.gcAnimateKpis();
+    if (window.renderDashShowcase) window.renderDashShowcase();
     renderHeatmap(Number($("#heatmapYear").value || new Date().getFullYear()));
     renderDashboardSessions();
   } catch (e) {
@@ -3276,6 +3283,7 @@ function renderGamesGrid() {
   };
 
   grid.innerHTML = pageSlice.map(renderOneGameCard).join("");
+  if (window.gcDecorateGameCards) window.gcDecorateGameCards();
   renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
     filterPlatform: fPlat,
     filterSubPlatform: fSub,
@@ -4920,6 +4928,7 @@ async function loadPerfCapabilities() {
 
 function fillSettingsForm() {
   const s = state.settings;
+  if (window.fillFxSettingsForm) window.fillFxSettingsForm(s);
   $("#setNickname").value = s.user_nickname || "玩家";
   $("#setCustomShotsDir").value = s.custom_screenshots_dir || "";
   $("#setCustomExportsDir").value = s.custom_exports_dir || "";
@@ -6364,6 +6373,8 @@ function bindEvents() {
     }
 
     try {
+      const prevGame = id ? (state.games || []).find((x) => Number(x.id) === Number(id)) : null;
+      const prevStatus = prevGame ? prevGame.status : "";
       const saved = id
         ? await api(`/api/games/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
         : await api("/api/games", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -6379,6 +6390,13 @@ function bindEvents() {
       syncCachedGame(latestGame);
       closeModal("gameModal");
       toast(id ? "游戏设置已更新" : `已添加《${saved.name}》`);
+      if (window.triggerAchievementUnlock && payload.status !== prevStatus) {
+        if (payload.status === "perfect") {
+          window.triggerAchievementUnlock(`白金达成 · 《${saved.name}》`, "完美制霸！该游戏已晋升为 SSR 全息闪卡 ✨", "👑", "PLATINUM UNLOCKED");
+        } else if (payload.status === "completed") {
+          window.triggerAchievementUnlock(`恭喜通关 · 《${saved.name}》`, "又一段难忘的冒险画上圆满句号！", "🏆", "GAME COMPLETED");
+        }
+      }
       if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
       else loadGames();
     } catch (e) { toast(e.message, true); }
@@ -7439,6 +7457,7 @@ function bindEvents() {
     if (mBody) mBody.scrollTop = 0;
   }
 
+  window.openThemeModal = openThemeModal;
   $("#btnOpenThemeModal").addEventListener("click", openThemeModal);
   if ($("#btnCloseThemeX")) $("#btnCloseThemeX").addEventListener("click", closeThemeModalRevert);
   if ($("#btnCancelTheme")) $("#btnCancelTheme").addEventListener("click", closeThemeModalRevert);
@@ -7579,6 +7598,7 @@ async function init() {
     state.settings = boot.settings || {};
     state.presets = boot.presets || state.presets;
     applyThemeConfig(state.settings);
+    if (window.applyAnimeFxConfig) window.applyAnimeFxConfig(state.settings);
     if ($("#sbAutoSumToggle")) {
       $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
       $("#sbAutoSumToggle").addEventListener("change", async (e) => {

@@ -2216,6 +2216,52 @@ def api_clear_theme_bg() -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/settings/mascot-image")
+async def api_upload_mascot_image(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Upload a custom transparent PNG/GIF/WebP anime character image for the mascot companion."""
+    raw = await file.read()
+    if not raw or len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="看板娘立绘文件无效或超过 10MB 限制")
+    old_img = str(db.get_all_settings().get("fx_mascot_image") or "").strip()
+    orig_ext = Path(file.filename or "").suffix.lower()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            is_anim = bool(getattr(im, "is_animated", False)) and getattr(im, "n_frames", 1) > 1
+            if is_anim and orig_ext in (".gif", ".webp"):
+                fname = f"mascot_{secrets.token_hex(4)}{orig_ext}"
+                (COVERS_DIR / fname).write_bytes(raw)
+            else:
+                im = im.convert("RGBA")
+                im.thumbnail((512, 512), Image.Resampling.LANCZOS)
+                fname = f"mascot_{secrets.token_hex(4)}.webp"
+                im.save(COVERS_DIR / fname, format="WEBP", quality=92, method=4)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"立绘图片解析失败: {exc}")
+    db.update_settings({"fx_mascot_image": fname})
+    if old_img and old_img != fname and old_img.startswith("mascot_"):
+        old_p = COVERS_DIR / old_img
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+    return {"ok": True, "filename": fname, "url": f"/media/covers/{fname}"}
+
+
+@app.delete("/api/settings/mascot-image")
+def api_clear_mascot_image() -> dict[str, Any]:
+    old_img = str(db.get_all_settings().get("fx_mascot_image") or "").strip()
+    db.update_settings({"fx_mascot_image": ""})
+    if old_img and old_img.startswith("mascot_"):
+        old_p = COVERS_DIR / old_img
+        if old_p.exists():
+            try:
+                old_p.unlink()
+            except Exception:
+                pass
+    return {"ok": True}
+
+
 # --- Static Media & Frontend ---
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
@@ -2244,10 +2290,16 @@ def serve_index() -> HTMLResponse:
     html = idx.read_text(encoding="utf-8")
     css_f = WEB_DIR / "styles.css"
     js_f = WEB_DIR / "app.js"
+    fx_css_f = WEB_DIR / "anime_fx.css"
+    fx_js_f = WEB_DIR / "anime_fx.js"
     css_v = int(css_f.stat().st_mtime) if css_f.exists() else 1
     js_v = int(js_f.stat().st_mtime) if js_f.exists() else 1
+    fx_css_v = int(fx_css_f.stat().st_mtime) if fx_css_f.exists() else 1
+    fx_js_v = int(fx_js_f.stat().st_mtime) if fx_js_f.exists() else 1
     html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
     html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+    html = html.replace('href="/static/anime_fx.css"', f'href="/static/anime_fx.css?v={fx_css_v}"')
+    html = html.replace('src="/static/anime_fx.js"', f'src="/static/anime_fx.js?v={fx_js_v}"')
     return HTMLResponse(
         content=html,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
