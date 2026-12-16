@@ -33,7 +33,7 @@ from typing import Any, Callable
 import httpx
 
 from app import db, steam_import
-from app.config import DATA_DIR
+from app.config import DATA_DIR, is_non_game_or_launcher
 
 STEAM_META_CACHE_FILE = DATA_DIR / "steam_meta_cache.json"
 GOG_GALAXY_DB_PATH = Path(r"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db")
@@ -1269,6 +1269,8 @@ def run_platform_sync(
             nm = (rec.get("name") or "").strip()
             pt_sec = int(rec.get("playtime_seconds") or 0)
             if not nm or nm.startswith("Steam App ") or pt_sec < min_sec_import:
+                continue
+            if is_non_game_or_launcher(name=nm, steam_appid=aid):
                 continue
             status = "perfect" if (rec.get("is_platinum") or (rec["achievements_total"] >= 3 and rec["achievements_unlocked"] >= rec["achievements_total"])) else "playing"
             created = db.create_game(

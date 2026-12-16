@@ -22,7 +22,7 @@ import httpx
 from PIL import Image
 
 from app import db, steam_import, video_import
-from app.config import DATA_DIR
+from app.config import DATA_DIR, clean_emulator_game_name, is_non_game_or_launcher
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 VIDEO_EXTS = video_import.VIDEO_EXTS
@@ -135,6 +135,7 @@ def _canon_game_key(name: str) -> str:
 
 def _clean_inferred_game_name(raw: str) -> str:
     s = (raw or "").strip(" -_.")
+    s = clean_emulator_game_name(s)
     s = _CLEAN_SUFFIX_RE.sub("", s).strip(" -_.")
     # Replace Windows-sanitized colon "_ " back to ": " (e.g. "A Plague Tale_ Requiem" -> "A Plague Tale: Requiem")
     s = re.sub(r"([A-Za-z0-9])_\s+", r"\1: ", s)
@@ -143,7 +144,13 @@ def _clean_inferred_game_name(raw: str) -> str:
 
 def _is_non_game_capture(stem: str) -> bool:
     sl = (stem or "").lower()
-    return any(kw in sl for kw in _NON_GAME_CAPTURE_KEYWORDS)
+    if any(kw in sl for kw in _NON_GAME_CAPTURE_KEYWORDS):
+        return True
+    # Also filter launcher / OBS / Steam / Xbox client captures by filename prefix
+    m = _NAME_PREFIX_RE.match(stem or "")
+    if m and is_non_game_or_launcher(name=_clean_inferred_game_name(m.group(1))):
+        return True
+    return False
 
 
 def _extract_filename_timestamp(stem: str) -> datetime | None:
@@ -856,10 +863,12 @@ def _scan_screenshot_source_locked(
     default_platform = src.get("platform") or "Windows"
     steam_path = steam_import.find_steam_path() if default_platform == "Steam" else None
 
-    def _resolve_gid(fp: Path) -> int:
+    def _resolve_gid(fp: Path) -> int | None:
         if bound_game_id is not None:
             return bound_game_id
         gname, appid = _infer_game_name_and_appid(fp, root, src["label"], existing_by_appid)
+        if is_non_game_or_launcher(name=gname, steam_appid=appid):
+            return None
         if appid and appid in games_by_appid:
             return games_by_appid[appid]["id"]
         key = gname.strip().lower()
@@ -897,6 +906,8 @@ def _scan_screenshot_source_locked(
 
     for idx_i, fp in enumerate(images, start=1):
         gid = _resolve_gid(fp)
+        if gid is None:
+            continue
 
         ts, ts_kind = _extract_timestamp(fp, time_mode=time_mode)
         w, h, fsize = 0, 0, 0
@@ -929,6 +940,8 @@ def _scan_screenshot_source_locked(
     for idx_v, vp in enumerate(videos, start=1):
         try:
             gid = _resolve_gid(vp)
+            if gid is None:
+                continue
             vmeta = video_import.probe_video(vp, time_mode=time_mode)
             v_start: datetime = vmeta["started_at"]
             v_dur = float(vmeta["duration_seconds"] or 0.0)

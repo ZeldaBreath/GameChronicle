@@ -1,4 +1,5 @@
 """Configuration & paths for GameChronicle (all stored under F:\\GameChronicle)."""
+import re
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -228,6 +229,129 @@ def is_anticheat_protected_game(
         pl = str(p).strip().lower()
         if any(tag in pl for tag in ("eac", "battleye", "vanguard", "anticheat", "ace", "protected")):
             return True
+    return False
+
+
+# Non-game launchers, storefronts, capture apps & system utilities that should never be auto-added as games
+NON_GAME_STEAM_APPIDS = {
+    "228980",   # Steamworks Common Redistributables
+    "250820",   # SteamVR
+    "431960",   # Wallpaper Engine
+    "993090",   # Lossless Scaling
+    "223850",   # 3DMark
+    "400040",   # ShareX
+    "1070560",  # Steam Linux Runtime
+    "1391110",
+    "1493710",  # Proton Experimental
+    "1628350",
+    "1826330",
+    "2348590",
+    "2805730",
+}
+
+_NON_GAME_EXACT = {
+    "steam",
+    "steam 大屏幕模式",
+    "steam big picture",
+    "steam big picture mode",
+    "steamvr",
+    "xbox",
+    "xbox app",
+    "game bar",
+    "pc xbox / game bar 捕获",
+    "epic games",
+    "epic games launcher",
+    "gog galaxy",
+    "ubisoft connect",
+    "uplay",
+    "ea app",
+    "origin",
+    "battle.net",
+    "riot client",
+    "wegame",
+    "hoyoplay",
+    "hoyoverse play",
+    "米哈游启动器",
+    "rockstar games launcher",
+    "playnite",
+    "wallpaper engine",
+    "lossless scaling",
+    "3dmark",
+    "obs",
+    "obs studio",
+    "nvidia app",
+    "geforce experience",
+    "discord",
+}
+
+_NON_GAME_SUBSTRINGS = (
+    "启动器",
+    "大屏幕模式",
+    "wallpaper engine",
+    "lossless scaling",
+    "3dmark",
+    "steamvr",
+    "steam linux runtime",
+    "dedicated server",
+    "redistributable",
+    "riot client",
+    "epic games launcher",
+    "gog galaxy",
+    "ubisoft connect",
+    "rockstar games launcher",
+    "pc xbox / game bar",
+    "配置文件_ 未命名",
+    "游戏加加",
+)
+
+_NON_GAME_REGEXES = (
+    re.compile(r"\blauncher\b", re.IGNORECASE),
+    re.compile(r"^obs(?:\s+\d|\s+studio|\b)", re.IGNORECASE),
+    re.compile(r"\bproton\s+(?:\d|experimental|hotfix)", re.IGNORECASE),
+    re.compile(r"\b(?:original\s+)?soundtrack\b", re.IGNORECASE),
+    re.compile(r"\b(?:anti-?cheat|vanguard)\b", re.IGNORECASE),
+)
+
+_EMULATOR_PREFIX_RE = re.compile(
+    r"^(?:yuzu|suyu|ryujinx|citron|eden|dolphin|pcsx2|rpcs3|cemu|retroarch|mgba|sameboy|melonds|duckstation|ppsspp|xenia)"
+    r"(?:\s+early\s+access)?(?:\s+v?\d[\w.\-]*)?\s*(?:_|\||-|–|—)\s*",
+    re.IGNORECASE,
+)
+_EMULATOR_SUFFIX_RE = re.compile(
+    r"(?:\s*\((?:64-bit|32-bit|x64|vulkan|opengl|dx11|dx12)\)|\s*(?:_|\|)\s*(?:v?\d+\.\d+[\w.]*|nvidia|amd|intel|vulkan|opengl|64-bit))+\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_emulator_game_name(raw_name: str) -> str:
+    """Strip emulator wrapper prefixes/suffixes (e.g. 'yuzu Early Access 3614 _ STAR OCEAN ... _ NVIDIA' -> 'STAR OCEAN ...')."""
+    s = (raw_name or "").strip()
+    if not s:
+        return ""
+    if _EMULATOR_PREFIX_RE.match(s):
+        s = _EMULATOR_PREFIX_RE.sub("", s).strip()
+        s = _EMULATOR_SUFFIX_RE.sub("", s).strip(" _-|")
+    return s
+
+
+def is_non_game_or_launcher(
+    name: str = "",
+    process_names: list[str] | None = None,
+    steam_appid: str = "",
+) -> bool:
+    """Return True if an entry is a game launcher, storefront, capture tool, or system utility rather than an actual game."""
+    aid = str(steam_appid or "").strip()
+    if aid and aid in NON_GAME_STEAM_APPIDS:
+        return True
+    nl = (name or "").strip().lower()
+    if not nl:
+        return False
+    if nl in _NON_GAME_EXACT:
+        return True
+    if any(sub in nl for sub in _NON_GAME_SUBSTRINGS):
+        return True
+    if any(rx.search(nl) for rx in _NON_GAME_REGEXES):
+        return True
     return False
 
 PLATFORM_PRESETS = [

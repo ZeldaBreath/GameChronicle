@@ -23,7 +23,7 @@ from typing import Any
 from PIL import Image
 
 from app import steam_import
-from app.config import COVERS_DIR
+from app.config import COVERS_DIR, is_non_game_or_launcher
 
 KNOWN_GAME_PUBLISHERS = (
     "blizzard",
@@ -531,6 +531,12 @@ def scan_all_pc_libraries(
             found = []
         added = 0
         for item in found:
+            if is_non_game_or_launcher(
+                name=item.get("name", ""),
+                process_names=item.get("process_names"),
+                steam_appid=item.get("steam_appid", ""),
+            ):
+                continue
             nl = item["name"].lower()
             if nl in seen_lower_names:
                 continue

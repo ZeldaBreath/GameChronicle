@@ -8,16 +8,9 @@ import winreg
 from pathlib import Path
 from typing import Any
 
-from app.config import COVERS_DIR
+from app.config import COVERS_DIR, NON_GAME_STEAM_APPIDS, is_non_game_or_launcher
 
-IGNORED_APPIDS = {
-    "228980",   # Steamworks Common Redistributables
-    "1070560",  # Steam Linux Runtime
-    "1391110",
-    "1628350",
-    "1493710",  # Proton Experimental
-    "250820",   # SteamVR
-}
+IGNORED_APPIDS = set(NON_GAME_STEAM_APPIDS)
 
 IGNORED_EXE_SUBSTRINGS = (
     "unins",
@@ -249,6 +242,8 @@ def scan_installed_steam_games(existing_appids: set[str] | None = None) -> dict[
             name = kv.get("name", "").strip()
             installdir = kv.get("installdir", "").strip()
             if not appid or not name or appid in IGNORED_APPIDS or appid in seen_ids:
+                continue
+            if is_non_game_or_launcher(name=name, steam_appid=appid):
                 continue
             if any(skip in name.lower() for skip in ("proton ", "steam linux runtime", "soundtrack", "dedicated server", "sdk")):
                 continue
