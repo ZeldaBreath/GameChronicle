@@ -1044,6 +1044,9 @@ def batch_fetch_missing_covers(
             if not best:
                 failed += 1
                 continue
+            # Check cancellation once more before saving downloaded cover
+            if progress_cb:
+                progress_cb(pct, f"[{idx}/{total}] 正在保存封面：《{g['name'][:24]}》")
             if best.get("local_path"):
                 _save_cover_from_local_file(g["id"], Path(best["local_path"]), as_manual=False)
                 local_hits += 1

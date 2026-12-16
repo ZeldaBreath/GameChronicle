@@ -341,8 +341,9 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
             detail="正在连接已选平台并读取时长/成就/元数据...",
             indeterminate=False,
             refresh_hint="games",
+            dedup_key="platform_sync",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     return platform_sync.run_platform_sync(
         sources=body.sources or None,
         existing_only=body.existing_only,
@@ -523,8 +524,9 @@ def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = T
             detail="正在解析独立模拟器与天马 G 游玩/存档记录...",
             indeterminate=False,
             refresh_hint="games",
+            dedup_key="emulator_scan",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     return emulator_scanner.scan_emulator_libraries(roots=roots)
 
 
@@ -698,11 +700,12 @@ def api_batch_fetch_covers(overwrite_online: bool = False, async_mode: bool = Tr
             kind="cover_fetch",
             title="一键联网补全缺失游戏封面",
             fn=_job,
-            detail="正在从 Steam / Bangumi / GOG 检索官方封面...",
+            detail="正在检索官方盒绘与封面...",
             indeterminate=False,
             refresh_hint="games",
+            dedup_key="cover_fetch",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     return cover_fetcher.batch_fetch_missing_covers(overwrite_online=overwrite_online)
 
 
@@ -908,6 +911,14 @@ def api_list_tasks() -> dict[str, Any]:
     return {"ok": True, "active_count": active, "tasks": tasks}
 
 
+@app.post("/api/tasks/{task_id}/cancel")
+def api_cancel_task(task_id: str) -> dict[str, Any]:
+    task = task_manager.cancel(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="未找到该后台任务")
+    return {"ok": True, "task": task}
+
+
 @app.delete("/api/tasks/{task_id}")
 def api_dismiss_task(task_id: str) -> dict[str, Any]:
     return {"ok": task_manager.dismiss(task_id)}
@@ -1012,14 +1023,16 @@ def api_auto_import_sources(body: DiscoverImportReq, async_mode: bool = False) -
         names = "、".join((it.label or Path(it.folder_path).name) for it in body.items[:2])
         if len(body.items) > 2:
             names += f" 等 {len(body.items)} 个目录"
+        dkey = "auto_import:" + ",".join(sorted(str(it.folder_path).strip().lower() for it in body.items))
         task = task_manager.submit(
             kind="auto_import",
             title=f"导入并扫描 {names}",
             fn=_run_batch,
             detail="正在后台启动平台截图扫描...",
             refresh_hint="all",
+            dedup_key=dkey,
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     return _run_batch(None)
 
 
@@ -1057,8 +1070,9 @@ def api_create_source(body: SourceCreateReq, async_mode: bool = False) -> dict[s
             fn=_job,
             detail="正在后台索引截图与录像...",
             refresh_hint="all",
+            dedup_key=f"scan_source:{src['id']}",
         )
-        return {"ok": True, "async": True, "source": src, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "source": src, "task": task}
 
     scan_res = None
     if body.auto_scan:
@@ -1088,8 +1102,9 @@ def api_update_source(source_id: int, body: SourceUpdateReq, rescan: bool = Fals
                 fn=_job,
                 detail="正在后台重新归类目录...",
                 refresh_hint="all",
+                dedup_key=f"scan_source:{source_id}",
             )
-            return {"ok": True, "async": True, "source": updated, "task": task}
+            return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "source": updated, "task": task}
         try:
             scan_res = folder_import.scan_screenshot_source(source_id)
             return scan_res["source"]
@@ -1120,8 +1135,9 @@ def api_scan_source(source_id: int, gap_minutes: int = 90, async_mode: bool = Fa
             fn=_job,
             detail="正在后台索引目录变化...",
             refresh_hint="all",
+            dedup_key=f"scan_source:{source_id}",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return folder_import.scan_screenshot_source(source_id, gap_minutes=gap_minutes)
     except Exception as exc:
@@ -1193,14 +1209,16 @@ def api_parse_game_videos(game_id: int, body: ParseVideosReq, async_mode: bool =
         }
 
     if async_mode:
+        dkey = f"parse_videos:{game_id}:" + ",".join(sorted(str(p).lower() for p in paths))
         task = task_manager.submit(
             kind="parse_videos",
             title=f"解析《{g['name']}》{len(paths)} 段录像",
             fn=_run_videos,
             detail="正在后台抽帧解析...",
             refresh_hint="sessions",
+            dedup_key=dkey,
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return _run_videos(None)
     except ValueError as exc:
@@ -1369,8 +1387,9 @@ def api_summarize_session(session_id: int, async_mode: bool = False) -> dict[str
             detail="排队中...",
             indeterminate=True,
             refresh_hint="sessions",
+            dedup_key=f"ai_summarize:{session_id}",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return ai_service.summarize_session(session_id)
     except Exception as exc:
@@ -1459,8 +1478,9 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool 
             detail="正在检索网上专业评测、整理截图与历程素材...",
             indeterminate=False,
             refresh_hint="reviews",
+            dedup_key=f"ai_review:game:{game_id}:{body.style}",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return ai_service.generate_game_review(
             game_id=game_id,
@@ -1516,8 +1536,9 @@ def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = Fa
             detail="正在读取目录截图、检索专业评测与口碑...",
             indeterminate=False,
             refresh_hint="reviews",
+            dedup_key=f"ai_review:folder:{folder.lower()}:{body.style}",
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return ai_service.generate_review_from_folder(
             folder_path=folder,
@@ -1613,6 +1634,7 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
         return res
 
     if async_mode:
+        dkey = f"recap_ai:{stats['period_type']}:{stats['start_date']}:{stats['end_date']}"
         task = task_manager.submit(
             kind="recap_ai",
             title=f"AI 生成「{stats.get('label', '阶段回顾')}」总结",
@@ -1620,8 +1642,9 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
             detail="正在调用 AI 提炼回顾金句与总结...",
             indeterminate=True,
             refresh_hint="recap",
+            dedup_key=dkey,
         )
-        return {"ok": True, "async": True, "task": task}
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return _run_quote(None)
     except Exception as exc:

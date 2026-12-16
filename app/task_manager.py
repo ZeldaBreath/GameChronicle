@@ -1,13 +1,15 @@
 """Lightweight thread-safe background task manager for long-running GameChronicle operations.
 
-Powers non-blocking folder scans, video extraction, AI session summaries, AI reviews,
-and HD poster rendering with live progress updates polled by the collapsible floating task dock.
+Features:
+- Automatic deduplication (`dedup_key`) so repeated clicks never spawn duplicate concurrent jobs.
+- Cooperative cancellation (`cancel(task_id)` + `TaskCancelledError`) for both queued and running jobs.
+- Live progress streaming polled by the collapsible floating task dock.
 """
 from __future__ import annotations
 
 import secrets
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable
 
@@ -16,12 +18,29 @@ def _now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-class TaskReporter:
-    """Passed to background job callables so they can stream live progress & status text."""
+class TaskCancelledError(BaseException):
+    """Raised inside a background worker when the user cancels the task.
 
-    def __init__(self, manager: "TaskManager", task_id: str) -> None:
+    Inherits from BaseException (mirroring asyncio.CancelledError) so broad
+    `except Exception:` fault-tolerance loops unwind immediately while `finally:`
+    and `with` context managers still release locks/files cleanly.
+    """
+
+
+class TaskReporter:
+    """Passed to background job callables so they can stream progress and honor cancellation."""
+
+    def __init__(self, manager: "TaskManager", task_id: str, cancel_event: threading.Event) -> None:
         self._mgr = manager
         self._id = task_id
+        self._cancel_event = cancel_event
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def check_cancelled(self) -> None:
+        if self._cancel_event.is_set():
+            raise TaskCancelledError("任务已被用户撤销")
 
     def update(
         self,
@@ -29,6 +48,7 @@ class TaskReporter:
         detail: str | None = None,
         title: str | None = None,
     ) -> None:
+        self.check_cancelled()
         self._mgr._update(self._id, progress=progress, detail=detail, title=title)
 
 
@@ -36,6 +56,8 @@ class TaskManager:
     def __init__(self, max_workers: int = 2, max_history: int = 16) -> None:
         self._lock = threading.RLock()
         self._tasks: dict[str, dict[str, Any]] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._futures: dict[str, Future[Any]] = {}
         self._order: list[str] = []
         self._max_history = max_history
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="gc-bg-task")
@@ -48,42 +70,84 @@ class TaskManager:
         detail: str = "准备中...",
         indeterminate: bool = False,
         refresh_hint: str = "all",
+        dedup_key: str | None = None,
     ) -> dict[str, Any]:
-        tid = secrets.token_hex(6)
-        now = _now_iso()
-        task: dict[str, Any] = {
-            "id": tid,
-            "kind": kind,
-            "title": title,
-            "status": "queued",  # queued | running | done | error
-            "progress": 0,
-            "indeterminate": bool(indeterminate),
-            "detail": detail,
-            "refresh_hint": refresh_hint,
-            "result": None,
-            "error": "",
-            "created_at": now,
-            "updated_at": now,
-            "finished_at": "",
-        }
+        dkey = (dedup_key if dedup_key is not None else f"{kind}:{title}").strip()
         with self._lock:
+            # Deduplicate against any active (non-cancelling) task sharing the same semantic key
+            if dkey:
+                for existing_id in self._order:
+                    et = self._tasks.get(existing_id)
+                    if (
+                        et
+                        and et["status"] in ("queued", "running")
+                        and not et.get("cancel_requested")
+                        and et.get("dedup_key") == dkey
+                    ):
+                        snap = dict(et)
+                        snap["deduplicated"] = True
+                        return snap
+
+            tid = secrets.token_hex(6)
+            now = _now_iso()
+            cancel_ev = threading.Event()
+            task: dict[str, Any] = {
+                "id": tid,
+                "kind": kind,
+                "dedup_key": dkey,
+                "title": title,
+                "status": "queued",  # queued | running | done | error | cancelled
+                "progress": 0,
+                "indeterminate": bool(indeterminate),
+                "detail": detail,
+                "refresh_hint": refresh_hint,
+                "cancel_requested": False,
+                "deduplicated": False,
+                "result": None,
+                "error": "",
+                "created_at": now,
+                "updated_at": now,
+                "finished_at": "",
+            }
             self._tasks[tid] = task
+            self._cancel_events[tid] = cancel_ev
             self._order.insert(0, tid)
             self._trim_locked()
             snapshot = dict(task)
 
-        def _runner() -> None:
-            reporter = TaskReporter(self, tid)
+        def _mark_cancelled() -> None:
             with self._lock:
                 t = self._tasks.get(tid)
-                if t:
-                    t["status"] = "running"
-                    t["updated_at"] = _now_iso()
+                if t and t["status"] not in ("done", "error"):
+                    t["status"] = "cancelled"
+                    t["cancel_requested"] = True
+                    t["indeterminate"] = False
+                    t["detail"] = "已撤销"
+                    t["finished_at"] = _now_iso()
+                    t["updated_at"] = t["finished_at"]
+
+        def _runner() -> None:
+            reporter = TaskReporter(self, tid, cancel_ev)
             try:
-                res = fn(reporter)
+                if cancel_ev.is_set():
+                    _mark_cancelled()
+                    return
                 with self._lock:
                     t = self._tasks.get(tid)
-                    if t:
+                    if not t or t["status"] == "cancelled" or cancel_ev.is_set():
+                        _mark_cancelled()
+                        return
+                    t["status"] = "running"
+                    t["updated_at"] = _now_iso()
+
+                res = fn(reporter)
+                if cancel_ev.is_set():
+                    _mark_cancelled()
+                    return
+
+                with self._lock:
+                    t = self._tasks.get(tid)
+                    if t and t["status"] != "cancelled":
                         t["status"] = "done"
                         t["progress"] = 100
                         t["indeterminate"] = False
@@ -92,19 +156,62 @@ class TaskManager:
                         t["updated_at"] = t["finished_at"]
                         if isinstance(res, dict) and res.get("summary_text"):
                             t["detail"] = str(res["summary_text"])
+            except TaskCancelledError:
+                _mark_cancelled()
             except Exception as exc:
+                if cancel_ev.is_set():
+                    _mark_cancelled()
+                else:
+                    with self._lock:
+                        t = self._tasks.get(tid)
+                        if t:
+                            t["status"] = "error"
+                            t["indeterminate"] = False
+                            t["error"] = str(exc) or exc.__class__.__name__
+                            t["detail"] = f"失败：{t['error']}"
+                            t["finished_at"] = _now_iso()
+                            t["updated_at"] = t["finished_at"]
+            finally:
                 with self._lock:
-                    t = self._tasks.get(tid)
-                    if t:
-                        t["status"] = "error"
-                        t["indeterminate"] = False
-                        t["error"] = str(exc) or exc.__class__.__name__
-                        t["detail"] = f"失败：{t['error']}"
-                        t["finished_at"] = _now_iso()
-                        t["updated_at"] = t["finished_at"]
+                    self._cancel_events.pop(tid, None)
+                    self._futures.pop(tid, None)
 
-        self._pool.submit(_runner)
+        fut = self._pool.submit(_runner)
+        with self._lock:
+            if tid in self._tasks:
+                self._futures[tid] = fut
         return snapshot
+
+    def cancel(self, task_id: str) -> dict[str, Any] | None:
+        """Cancel a queued task immediately or request cooperative stop for a running task."""
+        with self._lock:
+            t = self._tasks.get(task_id)
+            if not t:
+                return None
+            if t["status"] in ("done", "error", "cancelled"):
+                return dict(t)
+
+            ev = self._cancel_events.get(task_id)
+            if ev is not None:
+                ev.set()
+            t["cancel_requested"] = True
+            now = _now_iso()
+
+            fut = self._futures.get(task_id)
+            if t["status"] == "queued":
+                if fut is not None:
+                    fut.cancel()
+                t["status"] = "cancelled"
+                t["indeterminate"] = False
+                t["detail"] = "已撤销"
+                t["finished_at"] = now
+                t["updated_at"] = now
+                self._cancel_events.pop(task_id, None)
+                self._futures.pop(task_id, None)
+            else:
+                t["detail"] = "正在撤销当前步骤..."
+                t["updated_at"] = now
+            return dict(t)
 
     def _update(
         self,
@@ -115,7 +222,7 @@ class TaskManager:
     ) -> None:
         with self._lock:
             t = self._tasks.get(task_id)
-            if not t:
+            if not t or t.get("cancel_requested") or t["status"] == "cancelled":
                 return
             if progress is not None:
                 t["progress"] = max(0, min(100, int(progress)))
@@ -127,15 +234,16 @@ class TaskManager:
             t["updated_at"] = _now_iso()
 
     def _trim_locked(self) -> None:
-        # Keep all active tasks + up to _max_history finished tasks
         finished_ids = [
             tid for tid in self._order
-            if self._tasks.get(tid, {}).get("status") in ("done", "error")
+            if self._tasks.get(tid, {}).get("status") in ("done", "error", "cancelled")
         ]
         if len(finished_ids) > self._max_history:
             drop = set(finished_ids[self._max_history:])
             for tid in drop:
                 self._tasks.pop(tid, None)
+                self._cancel_events.pop(tid, None)
+                self._futures.pop(tid, None)
             self._order = [tid for tid in self._order if tid not in drop]
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
@@ -153,6 +261,8 @@ class TaskManager:
             if not t or t["status"] in ("queued", "running"):
                 return False
             self._tasks.pop(task_id, None)
+            self._cancel_events.pop(task_id, None)
+            self._futures.pop(task_id, None)
             self._order = [x for x in self._order if x != task_id]
             return True
 
@@ -168,6 +278,8 @@ class TaskManager:
                     keep.append(tid)
                 else:
                     self._tasks.pop(tid, None)
+                    self._cancel_events.pop(tid, None)
+                    self._futures.pop(tid, None)
                     removed += 1
             self._order = keep
             return removed

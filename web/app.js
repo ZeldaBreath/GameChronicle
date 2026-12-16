@@ -328,6 +328,7 @@ function renderTaskDock() {
   const active = tasks.filter((t) => t.status === "queued" || t.status === "running");
   const doneCnt = tasks.filter((t) => t.status === "done").length;
   const errCnt = tasks.filter((t) => t.status === "error").length;
+  const cancelCnt = tasks.filter((t) => t.status === "cancelled").length;
 
   dock.classList.add("visible");
   dock.classList.toggle("has-active", active.length > 0);
@@ -335,7 +336,7 @@ function renderTaskDock() {
 
   if (active.length > 0 || errCnt > 0) {
     cancelTaskDockAutoHide();
-  } else if (doneCnt > 0) {
+  } else if (doneCnt > 0 || cancelCnt > 0) {
     scheduleTaskDockAutoHide();
   }
 
@@ -358,31 +359,41 @@ function renderTaskDock() {
       : `后台任务 · ${active.length} 个进行中${pctStr}`;
   } else if (errCnt > 0) {
     titleTxt = `后台任务 · ${doneCnt} 完成 / ${errCnt} 失败`;
+  } else if (doneCnt === 0 && cancelCnt > 0) {
+    titleTxt = `后台任务 · ${cancelCnt} 个已撤销`;
   } else {
     titleTxt = `后台任务 · ${doneCnt} 个已完成`;
   }
   $("#taskDockTitle").textContent = titleTxt;
   const clearBtn = $("#btnClearTasks");
-  if (clearBtn) clearBtn.style.display = (doneCnt + errCnt) > 0 ? "" : "none";
+  if (clearBtn) clearBtn.style.display = (doneCnt + errCnt + cancelCnt) > 0 ? "" : "none";
 
   $("#taskDockBody").innerHTML = tasks.map((t) => {
     const isRun = t.status === "queued" || t.status === "running";
+    const isCancelling = isRun && Boolean(t.cancel_requested);
+    const isCancelled = t.status === "cancelled";
     const icon = isRun
       ? `<span class="task-spinner"></span>`
-      : (t.status === "done" ? `<span class="task-icon-done">✓</span>` : `<span class="task-icon-err">!</span>`);
+      : (t.status === "done"
+        ? `<span class="task-icon-done">✓</span>`
+        : (isCancelled ? `<span class="task-icon-cancel">⊘</span>` : `<span class="task-icon-err">!</span>`));
     const pctTxt = isRun
-      ? (t.indeterminate ? "处理中..." : `${t.progress}%`)
-      : (t.status === "done" ? "100%" : "失败");
+      ? (isCancelling ? "撤销中" : (t.indeterminate ? "处理中..." : `${t.progress}%`))
+      : (t.status === "done" ? "100%" : (isCancelled ? "已撤销" : "失败"));
     const barHtml = isRun
       ? `<div class="task-bar-track"><div class="task-bar-fill ${t.indeterminate ? "indet" : ""}" style="width:${t.indeterminate ? 38 : Math.max(4, t.progress)}%"></div></div>`
       : "";
+    const actionBtn = isRun
+      ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${t.id}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
+      : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>`;
+    const flashCls = state.taskFlashId === t.id ? " dedup-flash" : "";
     return `
-      <div class="task-item ${t.status}">
+      <div class="task-item ${t.status}${isCancelling ? " cancelling" : ""}${flashCls}">
         <div class="task-item-top">
           ${icon}
           <span class="task-item-name" title="${esc(t.title)}">${esc(t.title)}</span>
           <span class="task-item-pct">${pctTxt}</span>
-          ${!isRun ? `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>` : ""}
+          ${actionBtn}
         </div>
         <div class="task-item-detail" title="${esc(t.detail || "")}">${esc(t.detail || "")}</div>
         ${barHtml}
@@ -394,6 +405,8 @@ function renderTaskDock() {
 function handleTaskCompletion(task) {
   if (task.status === "done") {
     toast(`✓ ${task.title}${task.detail ? `（${task.detail}）` : ""}`);
+  } else if (task.status === "cancelled") {
+    toast(`已撤销任务：${task.title}`);
   } else if (task.status === "error") {
     toast(`${task.title} 失败：${task.error || task.detail}`, true);
   }
@@ -414,11 +427,11 @@ async function pollBgTasks(initial = false) {
     if (initial) {
       // Mark already-finished tasks as seen so reload doesn't re-toast old tasks
       for (const t of tasks) {
-        if (t.status === "done" || t.status === "error") state.taskSeenDone.add(t.id);
+        if (t.status === "done" || t.status === "error" || t.status === "cancelled") state.taskSeenDone.add(t.id);
       }
     } else {
       for (const t of tasks) {
-        if ((t.status === "done" || t.status === "error") && !state.taskSeenDone.has(t.id)) {
+        if ((t.status === "done" || t.status === "error" || t.status === "cancelled") && !state.taskSeenDone.has(t.id)) {
           state.taskSeenDone.add(t.id);
           handleTaskCompletion(t);
         }
@@ -437,14 +450,49 @@ async function pollBgTasks(initial = false) {
 }
 
 function attachSubmittedTask(task, expandDock = true) {
-  if (!task) return;
-  if (expandDock) state.taskDockCollapsed = false;
+  if (!task) return false;
+  if (expandDock || task.deduplicated) state.taskDockCollapsed = false;
   state.bgTasks = [task, ...(state.bgTasks || []).filter((x) => x.id !== task.id)];
+  if (task.deduplicated) {
+    state.taskFlashId = task.id;
+    setTimeout(() => {
+      if (state.taskFlashId === task.id) {
+        state.taskFlashId = null;
+        renderTaskDock();
+      }
+    }, 1100);
+  }
   renderTaskDock();
   if (!state.taskPollTimer) {
     state.taskPollTimer = setInterval(() => pollBgTasks(false), 1200);
   }
+  if (task.deduplicated) {
+    toast(`「${task.title}」已在后台运行中，已自动去重`);
+    return false;
+  }
+  return true;
 }
+
+window.cancelBgTask = async (tid) => {
+  try {
+    // Immediate optimistic UI update so user sees instant feedback
+    state.bgTasks = (state.bgTasks || []).map((t) =>
+      t.id === tid ? { ...t, cancel_requested: true, detail: "正在撤销当前步骤..." } : t
+    );
+    renderTaskDock();
+    const res = await api(`/api/tasks/${tid}/cancel`, { method: "POST" });
+    if (res && res.task) {
+      state.bgTasks = (state.bgTasks || []).map((t) => (t.id === tid ? res.task : t));
+      if (res.task.status === "cancelled") {
+        state.taskSeenDone.add(tid);
+        toast(`已撤销任务：${res.task.title}`);
+      }
+      renderTaskDock();
+    }
+  } catch (e) {
+    toast("撤销失败：" + e.message, true);
+  }
+};
 
 window.dismissBgTask = async (tid) => {
   try {
@@ -1754,8 +1802,7 @@ window.summarizeSession = async (sid, btn) => {
   try {
     const res = await api(`/api/sessions/${sid}/summarize?async_mode=true`, { method: "POST" });
     if (res.async && res.task) {
-      attachSubmittedTask(res.task, false);
-      toast("已加入后台队列进行 AI 看图总结，可在右下角浮窗查看进度");
+      if (attachSubmittedTask(res.task, false)) toast("已加入后台队列进行 AI 看图总结，可在右下角浮窗查看进度");
     } else {
       toast(`AI 总结完成！共分析 ${res.frames_sent} 帧`);
       if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
@@ -2806,8 +2853,7 @@ window.rescanSource = async (id, btn) => {
   try {
     const res = await api(`/api/sources/${id}/scan?async_mode=true`, { method: "POST" });
     if (res.async && res.task) {
-      attachSubmittedTask(res.task, true);
-      toast("已转入后台重新扫描目录，可继续浏览其它页面");
+      if (attachSubmittedTask(res.task, true)) toast("已转入后台重新扫描目录，可继续浏览其它页面");
     } else {
       toast(`重新扫描完成：索引 ${res.indexed_files} 张截图，聚类 ${res.sessions_created} 次游玩`);
       await loadRecap();
@@ -3293,8 +3339,7 @@ function bindEvents() {
       });
       closeModal("discoverSourcesModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("已转入后台扫描与解析，右下角浮窗可随时查看进度或折叠");
+        if (attachSubmittedTask(res.task, true)) toast("已转入后台扫描与解析，右下角浮窗可随时查看进度或折叠");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -3367,8 +3412,7 @@ function bindEvents() {
       });
       closeModal("rebindSourceModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("已保存改绑并在后台重新归类，右下角可看进度");
+        if (attachSubmittedTask(res.task, true)) toast("已保存改绑并在后台重新归类，右下角可看进度");
       } else {
         toast("目录归属游戏已更新并重新归类完成！");
         loadRecap();
@@ -3544,8 +3588,7 @@ function bindEvents() {
       });
       closeModal("platformSyncModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("已开始后台多平台校准，可在右下角查看进度");
+        if (attachSubmittedTask(res.task, true)) toast("已开始后台多平台校准，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -3554,8 +3597,7 @@ function bindEvents() {
     try {
       const res = await api("/api/covers/batch-fetch?async_mode=true", { method: "POST" });
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("已开始后台联网补全缺失封面，可在右下角查看进度");
+        if (attachSubmittedTask(res.task, true)) toast("已开始后台联网补全缺失封面，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
   });
@@ -3854,8 +3896,7 @@ function bindEvents() {
       });
       closeModal("sourceModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("目录已添加，正在后台扫描与聚类，右下角浮窗可查看进度");
+        if (attachSubmittedTask(res.task, true)) toast("目录已添加，正在后台扫描与聚类，右下角浮窗可查看进度");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -3957,8 +3998,7 @@ function bindEvents() {
       }
       closeModal("videoModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("录像抽帧已转入后台运行，右下角浮窗可查看实时进度");
+        if (attachSubmittedTask(res.task, true)) toast("录像抽帧已转入后台运行，右下角浮窗可查看实时进度");
       }
     } catch (e) { toast("解析失败：" + e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -4076,8 +4116,7 @@ function bindEvents() {
         });
       }
       if (res && res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("AI 评测撰写已转入后台，完成后将自动刷新文集");
+        if (attachSubmittedTask(res.task, true)) toast("AI 评测撰写已转入后台，完成后将自动刷新文集");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -4114,8 +4153,7 @@ function bindEvents() {
         }),
       });
       if (res && res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("AI 评测撰写已转入后台，完成后自动显示");
+        if (attachSubmittedTask(res.task, true)) toast("AI 评测撰写已转入后台，完成后自动显示");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -4290,8 +4328,7 @@ function bindEvents() {
         }),
       });
       if (res && res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("AI 阶段总结与金句已转入后台生成，完成后自动缓存并更新");
+        if (attachSubmittedTask(res.task, true)) toast("AI 阶段总结与金句已转入后台生成，完成后自动缓存并更新");
       }
     } catch (e) {
       toast(e.message, true);
@@ -4559,8 +4596,7 @@ function bindEvents() {
       });
       closeModal("emuScanModal");
       if (res.async && res.task) {
-        attachSubmittedTask(res.task, true);
-        toast("已开始后台扫描模拟器游戏库与图鉴，可在右下角查看进度");
+        if (attachSubmittedTask(res.task, true)) toast("已开始后台扫描模拟器游戏库与图鉴，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
   });

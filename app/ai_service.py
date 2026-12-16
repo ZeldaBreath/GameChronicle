@@ -762,8 +762,14 @@ def summarize_session(session_id: int) -> dict[str, Any]:
             "tokens_in": res["tokens_in"],
             "tokens_out": res["tokens_out"],
         }
-    except Exception as exc:
-        db.update_session(session_id, {"ai_status": "error", "ai_error": str(exc)[:500]})
+    except BaseException as exc:
+        from app.task_manager import TaskCancelledError
+
+        if isinstance(exc, TaskCancelledError):
+            db.update_session(session_id, {"ai_status": "idle", "ai_error": ""})
+            raise
+        if isinstance(exc, Exception):
+            db.update_session(session_id, {"ai_status": "error", "ai_error": str(exc)[:500]})
         raise
 
 
