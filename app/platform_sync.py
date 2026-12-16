@@ -1174,11 +1174,16 @@ def run_platform_sync(
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
     by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
     by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    by_edition_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
     for g in existing_games:
         ck_g = _canon_key(g["name"])
         if ck_g:
             by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
             by_canon_all.setdefault(ck_g, []).append(g)
+            for ed in (g.get("editions") or []):
+                ed_pf = _platform_family(ed.get("platform") or "")
+                if ed_pf:
+                    by_edition_plat[(ck_g, ed_pf)] = (g, ed)
 
     all_records: list[dict[str, Any]] = []
     source_reports: list[dict[str, Any]] = []
@@ -1310,6 +1315,30 @@ def run_platform_sync(
         ck = _canon_key(rec.get("name") or "")
         pfam = _platform_family(rec.get("platform") or "")
 
+        # First check if a merged multi-platform game already owns an explicit edition on this exact platform
+        ed_hit = by_edition_plat.get((ck, pfam)) if ck else None
+        if ed_hit:
+            ed_game, ed_row = ed_hit
+            new_pt = int(rec.get("playtime_seconds") or 0)
+            old_ed_pt = int(ed_row.get("playtime_seconds") or 0)
+            ed_patch: dict[str, Any] = {}
+            if new_pt > 0 and (new_pt > old_ed_pt or (rec["source_rank"] >= 9 and new_pt != old_ed_pt)):
+                ed_patch["playtime_seconds"] = new_pt
+                ed_patch["source_label"] = rec.get("playtime_source") or ed_row.get("source_label") or ""
+                playtime_updated += 1
+            if rec.get("last_played") and rec["last_played"] > str(ed_row.get("last_played") or ""):
+                ed_patch["last_played"] = rec["last_played"]
+            if new_pt > 0 and ed_row.get("status") == "wishlist":
+                ed_patch["status"] = "playing"
+            if rec.get("is_platinum") and ed_row.get("status") != "perfect":
+                ed_patch["status"] = "perfect"
+            if ed_patch:
+                db.update_game_edition(int(ed_row["id"]), ed_patch)
+                games_calibrated += 1
+            # Do not also overwrite another platform's standalone row unless it's the exact same game row
+            if _platform_family(ed_game.get("platform") or "") != pfam:
+                continue
+
         target = (
             (by_appid.get(aid) if aid else None)
             or (by_ext.get(ext) if ext else None)
@@ -1322,11 +1351,17 @@ def run_platform_sync(
                 target = cands[0]
 
         if target:
+            # Guard: if target was matched by ext/appid, verify platform family never crosses incompatible consoles
+            t_pfam = _platform_family(target.get("platform") or "")
+            if t_pfam != pfam and not ({t_pfam, pfam} <= {"pc", "windows", "steam"}):
+                target = None
+
+        if target:
             patch: dict[str, Any] = {}
             new_pt = int(rec.get("playtime_seconds") or 0)
             old_pt = int(target.get("platform_playtime_seconds") or 0)
-            # Respect user's manual override if they pinned playtime_source == '手动校准'
-            if new_pt > 0 and target.get("playtime_source") != "手动校准":
+            # Respect user's manual override if they pinned playtime_source == '手动校准' or multi-platform sum
+            if new_pt > 0 and target.get("playtime_source") not in ("手动校准", "多平台合计"):
                 if new_pt != old_pt and (new_pt > old_pt or rec["source_rank"] >= 9):
                     patch["platform_playtime_seconds"] = new_pt
                     patch["playtime_source"] = rec["playtime_source"]
@@ -1500,11 +1535,16 @@ def preview_platform_catalog(sources: list[str] | None = None) -> dict[str, Any]
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
     by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
     by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    by_edition_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
     for g in existing_games:
         ck_g = _canon_key(g["name"])
         if ck_g:
             by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
             by_canon_all.setdefault(ck_g, []).append(g)
+            for ed in (g.get("editions") or []):
+                ed_pf = _platform_family(ed.get("platform") or "")
+                if ed_pf:
+                    by_edition_plat[(ck_g, ed_pf)] = (g, ed)
 
     all_records: list[dict[str, Any]] = []
     source_reports: list[dict[str, Any]] = []

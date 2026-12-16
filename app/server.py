@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
+from app import ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -337,6 +337,26 @@ class ParseVideosReq(BaseModel):
     auto_summarize: bool = False
 
 
+class AiMergeAnalyzeReq(BaseModel):
+    include_cross_language: bool = True
+    include_emulators: bool = True
+
+
+class AiMergeApplyItem(BaseModel):
+    target_id: int
+    source_ids: list[int] = Field(default_factory=list)
+
+
+class AiMergeApplyReq(BaseModel):
+    groups: list[AiMergeApplyItem] = Field(default_factory=list)
+
+
+class AiMergeExcludeReq(BaseModel):
+    game_ids: list[int] = Field(default_factory=list)
+    category: str = "remake"
+    reason: str = "用户标记保留独立"
+
+
 # --- Bootstrap & Tracker ---
 
 @app.get("/api/bootstrap")
@@ -651,6 +671,81 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
         return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- AI Multi-Platform & Port/Remaster vs Remake Merge Analysis ---
+
+@app.get("/api/games/ai-merge/cached")
+def api_ai_merge_cached() -> dict[str, Any]:
+    cached = ai_merge.load_cached_analysis()
+    excl = db.get_all_settings().get("ai_merge_exclusions", [])
+    return {
+        "ok": True,
+        "has_cache": cached is not None,
+        "data": cached,
+        "exclusions_count": len(excl) if isinstance(excl, list) else 0,
+    }
+
+
+@app.post("/api/games/ai-merge/analyze")
+def api_ai_merge_analyze(body: AiMergeAnalyzeReq | None = None, async_mode: bool = True) -> dict[str, Any]:
+    req = body or AiMergeAnalyzeReq()
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return ai_merge.run_ai_merge_analysis(
+                include_cross_language=req.include_cross_language,
+                include_emulators=req.include_emulators,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_check=rep.is_cancelled,
+            )
+
+        task = task_manager.submit(
+            kind="ai_merge_analyze",
+            title="AI 智能多平台合并分析（移植/复刻 vs 重制版）",
+            fn=_job,
+            detail="正在扫描全平台游戏库（含 PC / 主机 / 掌机 / 模拟器）...",
+            indeterminate=False,
+            refresh_hint="ai_merge",
+            dedup_key="ai_merge_analyze",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    try:
+        return ai_merge.run_ai_merge_analysis(
+            include_cross_language=req.include_cross_language,
+            include_emulators=req.include_emulators,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/games/ai-merge/apply")
+def api_ai_merge_apply(body: AiMergeApplyReq, async_mode: bool = True) -> dict[str, Any]:
+    groups = [g.model_dump() for g in body.groups if g.target_id and g.source_ids]
+    if not groups:
+        raise HTTPException(status_code=400, detail="请至少勾选一组要合并的多平台游戏")
+    if async_mode and len(groups) > 3:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return ai_merge.apply_merge_groups(
+                groups,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+
+        task = task_manager.submit(
+            kind="ai_merge_apply",
+            title=f"执行多平台游戏合并（{len(groups)} 组）",
+            fn=_job,
+            detail="正在合并各平台独立版本并保留各自时长...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="ai_merge_apply",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    return ai_merge.apply_merge_groups(groups)
+
+
+@app.post("/api/games/ai-merge/exclude")
+def api_ai_merge_exclude(body: AiMergeExcludeReq) -> dict[str, Any]:
+    return ai_merge.add_manual_exclusion(body.game_ids, category=body.category, reason=body.reason)
 
 
 # --- Game Editions ("一游多版" with independent per-edition progress) ---

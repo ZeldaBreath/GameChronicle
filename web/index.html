@@ -156,7 +156,8 @@
             <option value="">全部平台</option>
           </select>
           <div class="spacer"></div>
-          <button class="btn btn-ghost" id="btnOpenMergeGames">合并重复游戏</button>
+          <button class="btn btn-outline" id="btnOpenAiMerge" title="AI 全库扫描 PC / 主机 / 掌机 / 模拟器，自动合并纯移植与高清复刻版，严格拦截完全重制版">✨ AI 多平台合并</button>
+          <button class="btn btn-ghost" id="btnOpenMergeGames">手动合并</button>
           <button class="btn btn-outline" id="btnOpenEmuScan">🕹 扫描模拟器库</button>
           <button class="btn btn-outline" id="btnOpenEmuCatalog">📚 天马 ROM 图鉴</button>
           <button class="btn btn-outline" id="btnOpenPlatformCatalog">☁ 平台云端库</button>
@@ -1027,6 +1028,67 @@
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="mergeModal">取消</button>
         <button class="btn btn-accent" id="btnDoMergeGames" disabled>确认合并</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AI MULTI-PLATFORM & PORT/REMASTER VS REMAKE ANALYZER -->
+  <div class="modal-backdrop" id="aiMergeModal">
+    <div class="modal" style="max-width:860px">
+      <div class="modal-head">
+        <h3>✨ AI 智能多平台合并分析</h3>
+        <button class="icon-btn" data-close="aiMergeModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="ai-merge-intro">
+          <div class="ai-merge-rules">
+            <span class="badge badge-green">✅ 建议合并</span>
+            <span>同作跨平台 / 纯移植版 (Port) / 高清复刻版 (HD Remaster)，合并后各平台保留独立时长与图标，选「全部平台」时自动汇总总时长。</span>
+          </div>
+          <div class="ai-merge-rules" style="margin-top:4px">
+            <span class="badge badge-danger">🚫 保留独立</span>
+            <span>完全重制版 (Remake，如生化危机2重制、FF7 Remake、P3 Reload、织梦岛 Switch 等)、续作与试玩版 Demo 绝不与原版合并，并写入防误合并规则。</span>
+          </div>
+        </div>
+
+        <div class="ai-merge-toolbar">
+          <label class="checkbox-label">
+            <input type="checkbox" id="aiMergeIncEmu" checked />
+            <span>包含模拟器与掌机实机</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="aiMergeIncXlang" checked />
+            <span>AI 中日英跨语言配对</span>
+          </label>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-sm btn-accent" id="btnRunAiMergeAnalyze">✨ 开始 AI 全库分析</button>
+        </div>
+
+        <div class="muted" id="aiMergeStatusLine" style="margin:6px 0 10px"></div>
+
+        <div class="ai-merge-tabs">
+          <button type="button" class="ai-merge-tab active" data-tab="merge" id="aiMergeTabBtnMerge">
+            ✅ AI 建议合并 (<span id="aiMergeCntMerge">0</span>)
+          </button>
+          <button type="button" class="ai-merge-tab" data-tab="blocked" id="aiMergeTabBtnBlocked">
+            🚫 重制版 / 独立作品拦截 (<span id="aiMergeCntBlocked">0</span>)
+          </button>
+          <div class="spacer"></div>
+          <label class="checkbox-label" id="aiMergeSelectAllWrap" style="display:none;font-size:12px">
+            <input type="checkbox" id="aiMergeChkAll" checked />
+            <span>全选建议组</span>
+          </label>
+        </div>
+
+        <div class="ai-merge-list" id="aiMergeListBox">
+          <div class="empty-state">点击上方「✨ 开始 AI 全库分析」，AI 将扫描你的全平台游戏库（含 PC、主机、掌机实机与模拟器），智能区分纯粹的移植/复刻版与完全重制版。</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="muted" id="aiMergeFootSummary"></span>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close="aiMergeModal">关闭</button>
+        <button type="button" class="btn btn-accent" id="btnApplyAiMerges" disabled>🔗 合并已选多平台组</button>
       </div>
     </div>
   </div>

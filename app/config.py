@@ -74,6 +74,8 @@ DEFAULT_SETTINGS = {
     "sync_nintendo_locale": "zh-HK",
     # Emulator & ROM Library Directories
     "emulator_scan_roots": [],
+    # AI Multi-Platform Merge Exclusions (pairs judged as Remake/Different so live auto-grouping keeps them separate)
+    "ai_merge_exclusions": [],
     # UI Theme & Custom Anime Wallpaper
     "ui_theme": "emerald-dark",
     "ui_theme_custom": {

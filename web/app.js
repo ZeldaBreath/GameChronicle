@@ -47,6 +47,16 @@ const state = {
   steamScanItems: [],
   libFilterPlatform: "",
   libFilterSubPlatform: "",
+  libMergePlatforms: (() => {
+    try {
+      const saved = localStorage.getItem("gc_lib_merge_platforms");
+      return saved === null ? true : saved === "1";
+    } catch { return true; }
+  })(),
+  aiMergeData: null,
+  aiMergeTab: "merge",
+  aiMergeSelectedIds: new Set(),
+  aiMergeTargetMap: {},
   gamesPage: 1,
   gamesPageSize: (() => {
     try {
@@ -472,6 +482,15 @@ function handleTaskCompletion(task) {
     toast(`${task.title} 失败：${task.error || task.detail}`, true);
   }
   // Auto-refresh active view smoothly
+  if (task.kind === "ai_merge_analyze" && task.status === "done") {
+    api("/api/settings").then((s) => { if (s) state.settings = s; }).catch(() => { });
+    loadAiMergeCached(true).then(() => {
+      const m = $("#aiMergeModal");
+      if (m && !m.classList.contains("open")) openModal("aiMergeModal");
+    });
+  } else if (task.kind === "ai_merge_apply" && task.status === "done") {
+    loadAiMergeCached(false).catch(() => { });
+  }
   if (state.activeView === "dashboard") loadDashboard();
   else if (state.activeView === "games") loadGames();
   else if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
@@ -1444,6 +1463,10 @@ function renderDashboardSessions() {
       ? `toggleDashMergeSelect(${grp.game_id})`
       : `toggleGameGroup(${grp.game_id})`;
 
+    const ggGame = state.games.find((x) => x.id === grp.game_id);
+    const ggPlatHtml = ggGame
+      ? renderPlatformStripHtml(_getGameBreakdown(ggGame), { compact: true })
+      : (grp.game_platform ? renderPlatformBadgeHtml({ platform: grp.game_platform, sub_platform: "" }, { compact: true }) : "");
     return `
       <div class="game-group-card ${isExp ? "expanded" : ""} ${isSel ? "merge-selected" : ""}" data-gid="${grp.game_id}">
         <div class="gg-header" onclick="${headerClick}">
@@ -1457,7 +1480,7 @@ function renderDashboardSessions() {
             <div class="gg-info">
               <div class="gg-title-row">
                 <a href="javascript:void(0)" class="gg-title" onclick="event.stopPropagation();${state.dashMergeMode ? `toggleDashMergeSelect(${grp.game_id})` : `openGameDetail(${grp.game_id})`}">${esc(grp.game_name)}</a>
-                ${grp.game_platform ? `<span class="badge">${esc(grp.game_platform)}</span>` : ""}
+                ${ggPlatHtml}
               </div>
               <div class="gg-stats">
                 <span class="gg-stat-hi">${grp.sessions.length} 次历程</span>
@@ -1971,6 +1994,302 @@ window.deleteSession = async (sid) => {
   } catch (e) { toast(e.message, true); }
 };
 
+/* --- Platform Colored SVG Icons & Multi-Platform Playtime Model --- */
+const PLATFORM_META = {
+  "Steam": {
+    short: "Steam",
+    color: "#66c0f4",
+    svg: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="10.4" cy="6.1" r="2.1"/><circle cx="5.2" cy="10.3" r="1.55"/><path d="M5.9 9.5 9.2 7.1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M1.4 8.7 4.4 10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
+  },
+  "PlayStation": {
+    short: "PS",
+    color: "#3b82f6",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 10.6 6.2H5.4Z"/><circle cx="12.2" cy="10.5" r="1.9"/><path d="M2.3 8.8 5.3 11.8M5.3 8.8 2.3 11.8"/><rect x="6.5" y="9.1" width="2.8" height="2.8" rx="0.4"/></svg>`,
+  },
+  "Switch / NS2": {
+    short: "NS",
+    color: "#ef4444",
+    svg: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.8 2.2H4.7A2.5 2.5 0 0 0 2.2 4.7v6.6a2.5 2.5 0 0 0 2.5 2.5h2.1V2.2Zm-2.1 4.4a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2Z"/><path d="M9.2 2.2v11.6h2.1a2.5 2.5 0 0 0 2.5-2.5V4.7a2.5 2.5 0 0 0-2.5-2.5H9.2Zm2.1 7.6a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2Z"/></svg>`,
+  },
+  "Xbox / XGP": {
+    short: "Xbox",
+    color: "#22c55e",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.4"/><path d="M4.2 4.1c2.4 1.5 5.2 4.4 7.3 7.8M11.8 4.1C9.4 5.6 6.6 8.5 4.5 11.9"/></svg>`,
+  },
+  "Xbox 主机": {
+    short: "Xbox",
+    color: "#22c55e",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.4"/><path d="M4.2 4.1c2.4 1.5 5.2 4.4 7.3 7.8M11.8 4.1C9.4 5.6 6.6 8.5 4.5 11.9"/></svg>`,
+  },
+  "Epic Games": {
+    short: "Epic",
+    color: "#cbd5e1",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.2h10v8.4L8 14 3 10.6Z"/><path d="M6 5.5h4M6 8h3.2M6 10.4h4M6 5.5v4.9"/></svg>`,
+  },
+  "GOG": {
+    short: "GOG",
+    color: "#a855f7",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="3"/><circle cx="5.7" cy="8" r="1.7"/><circle cx="10.3" cy="8" r="1.7"/></svg>`,
+  },
+  "Ubisoft": {
+    short: "Ubi",
+    color: "#38bdf8",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M12.8 7.5A5.2 5.2 0 1 0 8 13.2a3.3 3.3 0 1 0-2.5-5.4 1.8 1.8 0 1 0 2.7 2.2"/></svg>`,
+  },
+  "EA App": {
+    short: "EA",
+    color: "#fb923c",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 11 4.2 5h3.5M3.2 8h3.2M2.2 11h4M8.5 11l2.7-6 2.6 6M9.5 9.2h3.3"/></svg>`,
+  },
+  "Battle.net": {
+    short: "战网",
+    color: "#60a5fa",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><ellipse cx="8" cy="8" rx="6.4" ry="2.6" transform="rotate(30 8 8)"/><ellipse cx="8" cy="8" rx="6.4" ry="2.6" transform="rotate(-30 8 8)"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg>`,
+  },
+  "WeGame": {
+    short: "WeGame",
+    color: "#facc15",
+    svg: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.4 13 8 4.2 13.6V9.8L7.6 8 4.2 6.2Z"/></svg>`,
+  },
+  "模拟器": {
+    short: "模拟器",
+    color: "#f59e0b",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><rect x="1.6" y="4.2" width="12.8" height="7.6" rx="3.4"/><path d="M5.4 6.4v3.2M3.8 8h3.2" stroke-linecap="round"/><circle cx="10.4" cy="7.3" r="0.8" fill="currentColor" stroke="none"/><circle cx="12" cy="8.7" r="0.8" fill="currentColor" stroke="none"/></svg>`,
+  },
+  "掌机实机": {
+    short: "掌机",
+    color: "#ec4899",
+    svg: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="2.6"/><rect x="4.8" y="5.3" width="6.4" height="5.4" rx="0.8"/><circle cx="3.2" cy="8" r="0.7" fill="currentColor" stroke="none"/><circle cx="12.8" cy="7.2" r="0.65" fill="currentColor" stroke="none"/><circle cx="12.8" cy="9" r="0.65" fill="currentColor" stroke="none"/></svg>`,
+  },
+  "Windows": {
+    short: "PC",
+    color: "#38bdf8",
+    svg: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3.4 7.4 2.6v4.9H2V3.4Zm6.3-.9L14 1.7v5.8H8.3V2.5ZM2 8.5h5.4v4.9L2 12.6V8.5Zm6.3 0H14v5.8l-5.7-.8V8.5Z"/></svg>`,
+  },
+};
+
+function getPlatformMeta(platform, subPlatform = "") {
+  const p = String(platform || "Windows").trim() || "Windows";
+  const sub = String(subPlatform || "").trim();
+  const base = PLATFORM_META[p] || {
+    short: p.slice(0, 6),
+    color: "#94a3b8",
+    svg: PLATFORM_META["Windows"].svg,
+  };
+  return {
+    platform: p,
+    sub_platform: sub,
+    short: sub ? sub.replace(/^街机\s*/i, "街机") : base.short,
+    fullLabel: sub ? `${p} · ${sub}` : p,
+    color: base.color,
+    svg: base.svg,
+  };
+}
+
+function renderPlatformBadgeHtml(entry, opts = {}) {
+  const meta = getPlatformMeta(entry.platform, entry.sub_platform || "");
+  const sec = Number(entry.seconds || 0);
+  const showHours = Boolean(opts.showHours) && sec > 0;
+  const showName = opts.showName !== undefined ? Boolean(opts.showName) : true;
+  const active = Boolean(opts.active);
+  const dim = Boolean(opts.dim);
+  const compact = Boolean(opts.compact);
+  const clickable = Boolean(opts.onclick);
+  const hrsTxt = `${fmtHours(sec)}h`;
+  const srcHint = entry.source ? ` · ${entry.source}` : "";
+  const tip = opts.title || `${meta.fullLabel}${sec > 0 ? ` · ${hrsTxt}` : ""}${srcHint}`;
+  const cls = [
+    "plat-ico-pill",
+    compact ? "compact" : "",
+    active ? "active" : "",
+    dim ? "dim" : "",
+    clickable ? "clickable" : "",
+  ].filter(Boolean).join(" ");
+  const clickAttr = clickable ? ` onclick="event.stopPropagation();${opts.onclick}"` : "";
+  return `<span class="${cls}" style="--plat-c:${meta.color}" title="${esc(tip)}"${clickAttr}>${meta.svg}${showName ? `<span class="plat-ico-lbl">${esc(opts.useFullLabel ? meta.fullLabel : meta.short)}</span>` : ""}${showHours ? `<span class="plat-ico-hrs">${hrsTxt}</span>` : ""}</span>`;
+}
+
+function renderPlatformStripHtml(breakdown, opts = {}) {
+  const list = Array.isArray(breakdown) && breakdown.length
+    ? breakdown
+    : [{ platform: "Windows", sub_platform: "", seconds: 0, source: "" }];
+  const activePlat = String(opts.activePlatform || "");
+  const activeSub = String(opts.activeSub || "");
+  const isMulti = list.length > 1;
+  const compact = Boolean(opts.compact);
+  return `<span class="plat-icon-strip${isMulti ? " is-multi" : ""}">${list.map((b) => {
+    const isMatch = activePlat
+      ? (b.platform === activePlat && (!activeSub || (b.sub_platform || "") === activeSub))
+      : false;
+    const isDim = Boolean(activePlat) && !isMatch;
+    const showHrs = !compact && isMulti && list.length <= 3 && Number(b.seconds || 0) > 0;
+    const showName = !isMulti || list.length <= 2 || Boolean(b.sub_platform) || (!showHrs && list.length <= 3);
+    return renderPlatformBadgeHtml(b, {
+      compact,
+      active: isMatch,
+      dim: isDim,
+      showHours: showHrs,
+      showName,
+      useFullLabel: !isMulti && !compact,
+    });
+  }).join("")}</span>`;
+}
+
+function _canonTitleForGroup(name) {
+  let s = String(name || "").trim().toLowerCase();
+  s = s.replace(/[™®©]/g, "");
+  s = s.replace(/\s*(ps4\s*[&和/+]\s*ps5|ps4\s*版|ps5\s*版|for\s+ps[45]|nintendo\s+switch\s+ver\.?|switch\s*版)\s*$/i, "");
+  s = s.replace(/[\s_\-:：·'’".,!?()\[\]【】（）/\\《》]+/g, "");
+  return s;
+}
+
+const _AUTO_GROUP_SKIP_KEYS = new Set(["", "其他", "其它", "未命名游戏", "other", "unknown"]);
+const _REMAKE_TITLE_RE = /(?:重制版?|remake|reimagined|reload(?:ed)?|kiwami|\b极\b)/i;
+
+function _isRetroRow(g) {
+  const p = String(g.platform || "");
+  return p === "模拟器" || p === "掌机实机" || Boolean(g.sub_platform);
+}
+
+function _buildAiExclusionSet() {
+  const set = new Set();
+  const list = state.settings && Array.isArray(state.settings.ai_merge_exclusions)
+    ? state.settings.ai_merge_exclusions
+    : [];
+  for (const item of list) {
+    if (!item) continue;
+    const a = Number(item.a || (Array.isArray(item) ? item[0] : 0));
+    const b = Number(item.b || (Array.isArray(item) ? item[1] : 0));
+    if (a > 0 && b > 0 && a !== b) {
+      set.add(`${Math.min(a, b)}:${Math.max(a, b)}`);
+    }
+  }
+  return set;
+}
+
+function _areGamesExcluded(idA, idB, exclSet) {
+  if (!exclSet || !exclSet.size || idA === idB) return false;
+  return exclSet.has(`${Math.min(idA, idB)}:${Math.max(idA, idB)}`);
+}
+
+function _canSafeAutoGroupPair(a, b, exclSet) {
+  if (!a || !b || a.id === b.id) return false;
+  if (_areGamesExcluded(a.id, b.id, exclSet)) return false;
+  // Never blindly auto-group retro emulator/handheld rows by raw title alone (AI handles Port/Remaster vs Remake!)
+  if (_isRetroRow(a) || _isRetroRow(b)) return false;
+  // Never blindly mix a Remake title with a non-Remake title
+  if (_REMAKE_TITLE_RE.test(a.name || "") !== _REMAKE_TITLE_RE.test(b.name || "")) return false;
+  // Guard against same-named generational remakes (e.g. Dead Space 2008 vs 2023, Resident Evil 2 1998 vs 2019)
+  const ya = Number(a.release_year || 0);
+  const yb = Number(b.release_year || 0);
+  if (ya >= 1980 && yb >= 1980 && Math.abs(ya - yb) >= 10) return false;
+  return true;
+}
+
+function _getGameBreakdown(g) {
+  if (Array.isArray(g.platform_breakdown) && g.platform_breakdown.length) {
+    return g.platform_breakdown.map((b) => ({
+      platform: String(b.platform || g.platform || "Windows"),
+      sub_platform: String(b.sub_platform || ""),
+      seconds: Math.max(0, Number(b.seconds || 0)),
+      source: String(b.source || ""),
+      game_id: g.id,
+    }));
+  }
+  return [{
+    platform: String(g.platform || "Windows"),
+    sub_platform: String(g.sub_platform || ""),
+    seconds: Math.max(0, Number(g.total_seconds || 0)),
+    source: String(g.playtime_source || ""),
+    game_id: g.id,
+  }];
+}
+
+function _mergeBreakdowns(gamesList, preferPlatform = "", preferSub = "") {
+  const bySlot = new Map();
+  for (const g of gamesList) {
+    for (const b of _getGameBreakdown(g)) {
+      const slot = `${b.platform}::${b.sub_platform || ""}`;
+      const cur = bySlot.get(slot);
+      if (!cur) {
+        bySlot.set(slot, {
+          platform: b.platform,
+          sub_platform: b.sub_platform || "",
+          seconds: b.seconds,
+          source: b.source,
+          game_id: g.id,
+          native_match: g.platform === b.platform && (g.sub_platform || "") === (b.sub_platform || ""),
+        });
+      } else {
+        // Same platform appearing in two rows (e.g. official Nintendo 账号 71.9h + NS screenshot folder 36.9h) -> take max, NEVER double-count!
+        const isBetterSec = b.seconds > cur.seconds;
+        const isNative = g.platform === b.platform && (g.sub_platform || "") === (b.sub_platform || "");
+        if (isBetterSec) {
+          cur.seconds = b.seconds;
+          if (b.source) cur.source = b.source;
+          cur.game_id = g.id;
+          cur.native_match = isNative;
+        } else if (!cur.native_match && isNative) {
+          cur.game_id = g.id;
+          cur.native_match = true;
+          if (!cur.source && b.source) cur.source = b.source;
+        } else if (!cur.source && b.source) {
+          cur.source = b.source;
+        }
+      }
+    }
+  }
+  const arr = Array.from(bySlot.values());
+  arr.sort((a, b) => {
+    if (preferPlatform) {
+      const am = a.platform === preferPlatform && (!preferSub || a.sub_platform === preferSub) ? 0 : 1;
+      const bm = b.platform === preferPlatform && (!preferSub || b.sub_platform === preferSub) ? 0 : 1;
+      if (am !== bm) return am - bm;
+    }
+    if (b.seconds !== a.seconds) return b.seconds - a.seconds;
+    return a.platform.localeCompare(b.platform);
+  });
+  const totalSeconds = arr.reduce((acc, x) => acc + x.seconds, 0);
+  return { breakdown: arr, totalSeconds };
+}
+
+function _findCrossPlatformSiblings(game, allGames, exclSet) {
+  if (!game || _isRetroRow(game)) return [];
+  const ck = _canonTitleForGroup(game.name);
+  if (ck.length < 2 || _AUTO_GROUP_SKIP_KEYS.has(ck)) return [];
+  return (allGames || []).filter((other) => {
+    if (other.id === game.id) return false;
+    if (_canonTitleForGroup(other.name) !== ck) return false;
+    return _canSafeAutoGroupPair(game, other, exclSet);
+  });
+}
+
+function _pickPrimaryInGroup(members, activePlat = "") {
+  if (members.length === 1) return members[0];
+  return [...members].sort((a, b) => {
+    if (activePlat) {
+      const an = a.platform === activePlat ? 1 : 0;
+      const bn = b.platform === activePlat ? 1 : 0;
+      if (bn !== an) return bn - an;
+    }
+    const aHasRec = (a.session_count || 0) + (a.screenshot_count || 0) > 0 ? 1 : 0;
+    const bHasRec = (b.session_count || 0) + (b.screenshot_count || 0) > 0 ? 1 : 0;
+    if (bHasRec !== aHasRec) return bHasRec - aHasRec;
+    const aCov = resolveGameCoverUrl(a, null, 360) ? 1 : 0;
+    const bCov = resolveGameCoverUrl(b, null, 360) ? 1 : 0;
+    if (bCov !== aCov) return bCov - aCov;
+    if ((b.total_seconds || 0) !== (a.total_seconds || 0)) return (b.total_seconds || 0) - (a.total_seconds || 0);
+    return a.id - b.id;
+  })[0];
+}
+
+window.toggleLibMergePlatforms = (checked) => {
+  state.libMergePlatforms = Boolean(checked);
+  try { localStorage.setItem("gc_lib_merge_platforms", state.libMergePlatforms ? "1" : "0"); } catch { }
+  state.gamesPage = 1;
+  renderGamesGrid();
+};
+
 /* --- Games Library --- */
 function renderLibMergeBar() {
   const bar = $("#libMergeBar");
@@ -1979,7 +2298,7 @@ function renderLibMergeBar() {
   bar.classList.toggle("open", state.libMergeMode);
   if (btn) {
     btn.className = state.libMergeMode ? "btn btn-accent" : "btn btn-ghost";
-    btn.textContent = state.libMergeMode ? "退出合并选择" : "合并重复游戏";
+    btn.textContent = state.libMergeMode ? "退出合并选择" : "手动合并";
   }
   if (!state.libMergeMode) return;
   const ids = Array.from(state.libMergeSelected);
@@ -2094,7 +2413,7 @@ window.jumpGamesPageFromInput = (inputId, totalPages) => {
   window.setGamesPage(target, true);
 };
 
-function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, endIdx) {
+function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, endIdx, meta = {}) {
   const topEl = $("#gamesPagerTop");
   const botEl = $("#gamesPagerBottom");
   if (!topEl || !botEl) return;
@@ -2137,11 +2456,29 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
     `;
   };
 
+  const fPlat = meta.filterPlatform || "";
+  const fSub = meta.filterSubPlatform || "";
+  const mergedGroupsCnt = Number(meta.mergedGroupsCount || 0);
+  let platModeControlHtml = "";
+  if (fPlat) {
+    const pm = getPlatformMeta(fPlat, fSub);
+    platModeControlHtml = `<span class="pager-plat-mode-pill" style="--plat-c:${pm.color}" title="当前筛选单一平台，所有游戏卡片仅统计该平台的独立时长">${pm.svg} 仅计 ${esc(pm.fullLabel)} 独立时长</span>`;
+  } else if (!state.libMergeMode) {
+    platModeControlHtml = `
+      <label class="pager-merge-toggle" title="开启：同名多平台游戏合为一张卡片并汇总全平台总时长；关闭：各平台分别显示独立卡片与独立时长">
+        <input type="checkbox" ${state.libMergePlatforms ? "checked" : ""} onchange="toggleLibMergePlatforms(this.checked)" />
+        <span>合并同名多平台</span>
+        ${state.libMergePlatforms && mergedGroupsCnt > 0 ? `<span class="pager-merge-cnt">${mergedGroupsCnt} 组</span>` : ""}
+      </label>
+    `;
+  }
+
   // Top compact bar
   topEl.style.display = "flex";
   topEl.innerHTML = `
     <div class="pager-info">
       共 <strong>${totalItems.toLocaleString()}</strong> 款游戏 · 当前显示 ${rangeTxt}${totalPages > 1 ? `（第 ${curPage} / ${totalPages} 页）` : ""}
+      ${platModeControlHtml}
     </div>
     <div class="pager-controls">
       ${selectHtml("top")}
@@ -2182,8 +2519,9 @@ function renderGamesGrid() {
   const fPlat = $("#gameFilterPlatform").value;
   const fSub = fPlat === "模拟器" ? (state.libFilterSubPlatform || "") : "";
   const defIv = state.settings.default_capture_interval || 20;
+  const exclSet = _buildAiExclusionSet();
 
-  const list = state.games.filter((g) => {
+  const filteredRaw = state.games.filter((g) => {
     if (fStatus && g.status !== fStatus) return false;
     if (fPlat) {
       const plats = g.all_platforms && g.all_platforms.length ? g.all_platforms : [g.platform];
@@ -2202,32 +2540,159 @@ function renderGamesGrid() {
     return true;
   });
 
+  // Pre-build cross-platform canonical map across ALL games so single-platform views still show all owned platform icons
+  const allByCanon = new Map();
+  for (const g of state.games) {
+    if (_isRetroRow(g)) continue;
+    const ck = _canonTitleForGroup(g.name);
+    if (ck.length >= 2 && !_AUTO_GROUP_SKIP_KEYS.has(ck)) {
+      if (!allByCanon.has(ck)) allByCanon.set(ck, []);
+      allByCanon.get(ck).push(g);
+    }
+  }
+
+  // Build display entries:
+  // - All Platforms + libMergePlatforms ON (and not manual merge mode): unify same-title multi-platform cards & sum distinct platforms
+  // - Specific Platform fPlat (and not manual merge mode): deduplicate same-title rows matching fPlat & display STRICTLY fPlat's independent playtime
+  // - Manual merge mode or libMergePlatforms OFF under All Platforms: show individual DB rows
+  let mergedGroupsCount = 0;
+  const displayList = [];
+
+  if (!state.libMergeMode && (fPlat || state.libMergePlatforms)) {
+    const groupedBuckets = new Map();
+    const standalone = [];
+
+    for (const g of filteredRaw) {
+      if (_isRetroRow(g)) {
+        standalone.push([g]);
+        continue;
+      }
+      const ck = _canonTitleForGroup(g.name);
+      if (ck.length < 2 || _AUTO_GROUP_SKIP_KEYS.has(ck)) {
+        standalone.push([g]);
+        continue;
+      }
+      const existing = groupedBuckets.get(ck);
+      if (!existing) {
+        groupedBuckets.set(ck, [[g]]);
+      } else {
+        // Place into first compatible subgroup (respecting AI Remake exclusions & year-gap guard)
+        let placed = false;
+        for (const subGrp of existing) {
+          if (subGrp.every((m) => _canSafeAutoGroupPair(m, g, exclSet))) {
+            subGrp.push(g);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) existing.push([g]);
+      }
+    }
+
+    const allGroups = [...standalone];
+    for (const subLists of groupedBuckets.values()) {
+      for (const grp of subLists) {
+        if (!fPlat && grp.length > 1) {
+          // Only visually combine under All Platforms if spanning >1 distinct platform (or same-name duplicates with distinct platform slots)
+          const distinctPlats = new Set(grp.map((x) => `${x.platform}:${x.sub_platform || ""}`));
+          if (distinctPlats.size > 1) {
+            mergedGroupsCount += 1;
+            allGroups.push(grp);
+          } else {
+            for (const x of grp) allGroups.push([x]);
+          }
+        } else {
+          allGroups.push(grp);
+        }
+      }
+    }
+
+    for (const grp of allGroups) {
+      const primary = _pickPrimaryInGroup(grp, fPlat);
+      // Include cross-platform siblings from state.games for full icon strip awareness
+      const ck = _isRetroRow(primary) ? "" : _canonTitleForGroup(primary.name);
+      const siblingPool = ck && allByCanon.has(ck)
+        ? allByCanon.get(ck).filter((x) => x.id === primary.id || grp.some((m) => m.id === x.id) || _canSafeAutoGroupPair(primary, x, exclSet))
+        : grp;
+      const fullMerged = _mergeBreakdowns(siblingPool, fPlat, fSub);
+      const groupMerged = _mergeBreakdowns(grp, fPlat, fSub);
+
+      let displaySeconds = groupMerged.totalSeconds;
+      if (fPlat) {
+        const matchedEntries = fullMerged.breakdown.filter(
+          (b) => b.platform === fPlat && (!fSub || (b.sub_platform || "") === fSub)
+        );
+        displaySeconds = matchedEntries.reduce((acc, b) => acc + b.seconds, 0);
+      }
+
+      const bestCoverGame = grp.find((x) => resolveGameCoverUrl(x, null, 360))
+        || siblingPool.find((x) => resolveGameCoverUrl(x, null, 360))
+        || primary;
+      const maxLp = grp.reduce((acc, x) => ((x.last_played_at || x.updated_at || "") > acc ? (x.last_played_at || x.updated_at || "") : acc), "");
+
+      displayList.push({
+        primary,
+        members: grp,
+        coverGame: bestCoverGame,
+        displaySeconds,
+        fullBreakdown: fullMerged.breakdown,
+        fullTotalSeconds: fullMerged.totalSeconds,
+        groupBreakdown: groupMerged.breakdown,
+        displaySessions: grp.reduce((acc, x) => acc + Number(x.session_count || 0), 0),
+        displayScreenshots: grp.reduce((acc, x) => acc + Number(x.screenshot_count || 0), 0),
+        sortKey: maxLp,
+        isGroupedMulti: grp.length > 1,
+      });
+    }
+    displayList.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || ""));
+  } else {
+    for (const g of filteredRaw) {
+      const bd = _getGameBreakdown(g);
+      displayList.push({
+        primary: g,
+        members: [g],
+        coverGame: g,
+        displaySeconds: Number(g.total_seconds || 0),
+        fullBreakdown: bd,
+        fullTotalSeconds: bd.reduce((acc, x) => acc + x.seconds, 0),
+        groupBreakdown: bd,
+        displaySessions: Number(g.session_count || 0),
+        displayScreenshots: Number(g.screenshot_count || 0),
+        sortKey: g.last_played_at || g.updated_at || "",
+        isGroupedMulti: false,
+      });
+    }
+  }
+
   const grid = $("#gamesGrid");
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
-  if (!list.length) {
-    renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0);
+  if (!displayList.length) {
+    renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0, { filterPlatform: fPlat, filterSubPlatform: fSub });
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。</div>`;
     return;
   }
 
   const pageSize = Number(state.gamesPageSize || 0);
-  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(list.length / pageSize)) : 1;
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(displayList.length / pageSize)) : 1;
   if (state.gamesPage > totalPages) state.gamesPage = totalPages;
   if (state.gamesPage < 1) state.gamesPage = 1;
   const startIdx = pageSize > 0 ? (state.gamesPage - 1) * pageSize : 0;
-  const endIdx = pageSize > 0 ? Math.min(list.length, startIdx + pageSize) : list.length;
-  const pageSlice = list.slice(startIdx, endIdx);
+  const endIdx = pageSize > 0 ? Math.min(displayList.length, startIdx + pageSize) : displayList.length;
+  const pageSlice = displayList.slice(startIdx, endIdx);
 
-  const renderOneGameCard = (g) => {
-    const covSrc = resolveGameCoverUrl(g, null, 360);
+  const renderOneGameCard = (item) => {
+    const g = item.primary;
+    const covSrc = resolveGameCoverUrl(item.coverGame, null, 360);
     const cov = covSrc
       ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
     const stLabel = state.presets.status_labels[g.status] || g.status;
-    const isCloudNonLocal = !g.auto_capture
-      && !(g.process_names && g.process_names.length)
-      && !(g.editions && g.editions.length)
-      && (Boolean(g.playtime_source) || (g.notes || "").includes("云端") || ["PlayStation", "Switch / NS2"].includes(g.platform));
+    const isCloudNonLocal = item.members.every((m) =>
+      !m.auto_capture
+      && !(m.process_names && m.process_names.length)
+      && !(m.editions && m.editions.length)
+      && (Boolean(m.playtime_source) || (m.notes || "").includes("云端") || ["PlayStation", "Switch / NS2"].includes(m.platform))
+    );
     const ivText = isCloudNonLocal
       ? "☁ 非本机"
       : (!g.auto_capture
@@ -2238,10 +2703,42 @@ function renderGamesGrid() {
       : (!g.auto_capture ? "" : (g.capture_interval ? "badge-cyan" : "badge-green"));
     const isSel = state.libMergeMode && state.libMergeSelected.has(g.id);
     const cardClick = state.libMergeMode ? `toggleLibMergeSelect(${g.id})` : `openGameDetail(${g.id})`;
-    const hasCal = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
-    const timeTitle = hasCal
-      ? `官方校准 ${fmtHours(g.platform_playtime_seconds)}h（${g.playtime_source || "平台"}）· 本机实录 ${fmtHours(g.recorded_seconds)}h`
-      : `本机累计 ${fmtHours(g.total_seconds)}h`;
+
+    const hasCal = item.members.some((m) => m.use_platform_playtime && Number(m.platform_playtime_seconds || 0) > Number(m.recorded_seconds || 0));
+    const bdSummary = item.fullBreakdown
+      .map((b) => `${getPlatformMeta(b.platform, b.sub_platform).fullLabel} ${fmtHours(b.seconds)}h${b.source ? `(${b.source})` : ""}`)
+      .join(" · ");
+    let timeTitle = "";
+    if (fPlat) {
+      const pm = getPlatformMeta(fPlat, fSub);
+      timeTitle = item.fullBreakdown.length > 1
+        ? `${pm.fullLabel} 独立时长 ${fmtHours(item.displaySeconds)}h（全平台合计 ${fmtHours(item.fullTotalSeconds)}h：${bdSummary}）`
+        : `${pm.fullLabel} 时长 ${fmtHours(item.displaySeconds)}h${g.playtime_source ? `（${g.playtime_source}）` : ""}`;
+    } else if (item.fullBreakdown.length > 1) {
+      timeTitle = `全平台合计 ${fmtHours(item.displaySeconds)}h：${bdSummary}`;
+    } else if (hasCal) {
+      timeTitle = `官方校准 ${fmtHours(g.platform_playtime_seconds)}h（${g.playtime_source || "平台"}）· 本机实录 ${fmtHours(g.recorded_seconds)}h`;
+    } else {
+      timeTitle = `本机累计 ${fmtHours(item.displaySeconds)}h`;
+    }
+
+    const platStripHtml = renderPlatformStripHtml(
+      fPlat ? item.fullBreakdown : item.groupBreakdown,
+      { activePlatform: fPlat, activeSub: fSub }
+    );
+    const bestAch = item.members.reduce(
+      (best, m) => (Number(m.achievements_total || 0) > Number(best.t || 0)
+        ? { u: Number(m.achievements_unlocked || 0), t: Number(m.achievements_total || 0) }
+        : best),
+      { u: 0, t: 0 }
+    );
+    const bestYear = g.release_year || (item.members.find((m) => m.release_year) || {}).release_year || "";
+    const extraMeta = [
+      g.edition_count > 1 ? `<span style="color:var(--accent);font-weight:700">🗂 ${g.edition_count}版</span>` : "",
+      bestYear ? `${bestYear}` : "",
+      bestAch.t ? `🏆${bestAch.u}/${bestAch.t}` : "",
+      g.rating ? `★${g.rating}` : "",
+    ].filter(Boolean).join(" · ");
 
     return `
       <div class="game-card ${isSel ? "merge-selected" : ""}" data-gid="${g.id}" onclick="${cardClick}">
@@ -2257,13 +2754,14 @@ function renderGamesGrid() {
         <div class="game-card-body">
           <div class="game-card-title" title="${esc(g.name)}">${esc(g.name)}</div>
           <div class="game-card-meta">
-            <span title="${esc(timeTitle)}">⏱ ${fmtHours(g.total_seconds)}h${hasCal ? `<sup style="color:var(--accent);font-size:9px;margin-left:1px">✓</sup>` : ""}</span>
-            <span>🎲 ${g.session_count} 次</span>
-            <span>📷 ${g.screenshot_count} 帧</span>
+            <span title="${esc(timeTitle)}">⏱ ${fmtHours(item.displaySeconds)}h${hasCal ? `<sup style="color:var(--accent);font-size:9px;margin-left:1px">✓</sup>` : ""}</span>
+            <span>🎲 ${item.displaySessions} 次</span>
+            <span>📷 ${item.displayScreenshots} 帧</span>
           </div>
-          <div class="muted">
-            ${esc(g.sub_platform ? `${g.platform} · ${g.sub_platform}` : g.platform)}${g.edition_count > 1 ? ` · <span style="color:var(--accent);font-weight:700">🗂 ${g.edition_count}版本</span>` : ""}${g.release_year ? ` · ${g.release_year}` : ""}${g.achievements_total ? ` · 🏆${g.achievements_unlocked}/${g.achievements_total}` : ""}${g.rating ? ` · ★${g.rating}` : ""}
+          <div class="game-card-plats">
+            ${platStripHtml}
           </div>
+          ${extraMeta ? `<div class="muted game-card-extra">${extraMeta}</div>` : ""}
         </div>
         <div class="game-card-foot" onclick="event.stopPropagation()">
           <button class="btn btn-sm btn-outline" style="flex:1" onclick="startManualTrack(${g.id})">▶ 记录</button>
@@ -2274,7 +2772,11 @@ function renderGamesGrid() {
   };
 
   grid.innerHTML = pageSlice.map(renderOneGameCard).join("");
-  renderGamesPagers(list.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx);
+  renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
+    filterPlatform: fPlat,
+    filterSubPlatform: fSub,
+    mergedGroupsCount,
+  });
 }
 
 window.startManualTrack = async (gameId, editionId = null, hwnd = null) => {
@@ -2300,7 +2802,10 @@ function renderGameEditionsPanel(g) {
   }
   const stEntries = Object.entries(state.presets.status_labels || {});
   listEl.innerHTML = eds.map((ed) => {
-    const platTag = ed.sub_platform ? `${ed.platform} · ${ed.sub_platform}` : ed.platform;
+    const platBadgeHtml = renderPlatformBadgeHtml(
+      { platform: ed.platform, sub_platform: ed.sub_platform || "", seconds: ed.playtime_seconds || 0 },
+      { showName: true, useFullLabel: true }
+    );
     const hrsVal = (Number(ed.playtime_seconds || 0) / 3600).toFixed(1);
     const saveBadge = ed.save_path
       ? `<span class="badge badge-cyan" title="${esc(ed.save_path)}${ed.save_updated_at ? ` (${ed.save_updated_at})` : ""}">💾 有存档</span>`
@@ -2311,7 +2816,7 @@ function renderGameEditionsPanel(g) {
       <div class="edition-row" data-eid="${ed.id}">
         <div class="ed-info">
           <div class="ed-title-line">
-            <span class="badge badge-green">${esc(platTag)}</span>
+            ${platBadgeHtml}
             <span>${esc(ed.edition_label || "原版")}</span>
             ${saveBadge}
           </div>
@@ -2377,6 +2882,298 @@ window.deleteEdition = async (eid) => {
   } catch (e) { toast(e.message, true); }
 };
 
+window.mergeSiblingPlatformGames = async (targetId, siblingIds) => {
+  const srcIds = (siblingIds || []).map(Number).filter((id) => id > 0 && id !== Number(targetId));
+  if (!srcIds.length) return;
+  const ok = await showConfirm(
+    `将把其它 ${srcIds.length} 个平台的同名档案合并进当前条目，每个平台都会保留独立的子版本进度与独立时长；全平台视图自动汇总总时长，筛选单平台时仍只显示该平台独立时长。`,
+    { title: "合并为多平台统一档案", okText: "确认合并（保留独立时长）", danger: false }
+  );
+  if (!ok) return;
+  try {
+    const res = await api("/api/games/merge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_game_ids: srcIds, target_game_id: Number(targetId), as_edition: true }),
+    });
+    toast(`已合并为多平台统一档案《${res.game.name}》（共 ${res.game.edition_count} 个平台版本）`);
+    state.games = await api("/api/games");
+    openGameDetail(res.game.id);
+  } catch (e) { toast(e.message, true); }
+};
+
+window.markSiblingNotSameGame = async (gameId, siblingIds) => {
+  const allIds = [Number(gameId), ...(siblingIds || []).map(Number)].filter((x) => x > 0);
+  if (allIds.length < 2) return;
+  const ok = await showConfirm(
+    "标记后，这些条目将被视为独立作品（如原版与完全重制版），在游戏库的「合并同名多平台」视图中不再自动归为同一张卡片。",
+    { title: "标记为独立作品", okText: "确认保持独立", danger: false }
+  );
+  if (!ok) return;
+  try {
+    await api("/api/games/ai-merge/exclude", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_ids: allIds, category: "remake", reason: "用户手动标记为独立作品/重制版" }),
+    });
+    state.settings = await api("/api/settings");
+    toast("已写入防误合并规则，这些条目将始终保持独立！");
+    openGameDetail(Number(gameId));
+  } catch (e) { toast(e.message, true); }
+};
+
+/* --- AI Multi-Platform & Port/Remaster vs Remake Modal Controller --- */
+async function loadAiMergeCached(selectAllByDefault = true) {
+  try {
+    const res = await api("/api/games/ai-merge/cached");
+    state.aiMergeData = res && res.has_cache ? res.data : null;
+    if (state.aiMergeData && Array.isArray(state.aiMergeData.merge_suggestions)) {
+      if (selectAllByDefault) {
+        state.aiMergeSelectedIds = new Set(state.aiMergeData.merge_suggestions.map((g) => g.id));
+      } else {
+        const valid = new Set(state.aiMergeData.merge_suggestions.map((g) => g.id));
+        state.aiMergeSelectedIds = new Set([...state.aiMergeSelectedIds].filter((id) => valid.has(id)));
+      }
+      for (const grp of state.aiMergeData.merge_suggestions) {
+        if (!state.aiMergeTargetMap[grp.id] || !grp.game_ids.includes(Number(state.aiMergeTargetMap[grp.id]))) {
+          state.aiMergeTargetMap[grp.id] = Number(grp.target_id || grp.game_ids[0]);
+        }
+      }
+    }
+    renderAiMergeModal();
+    return state.aiMergeData;
+  } catch (e) {
+    toast("读取 AI 分析缓存失败：" + e.message, true);
+    return null;
+  }
+}
+
+async function openAiMergeModal() {
+  openModal("aiMergeModal");
+  await loadAiMergeCached(true);
+}
+
+function renderAiMergeModal() {
+  const data = state.aiMergeData;
+  const statusEl = $("#aiMergeStatusLine");
+  const listEl = $("#aiMergeListBox");
+  const cntMergeEl = $("#aiMergeCntMerge");
+  const cntBlockedEl = $("#aiMergeCntBlocked");
+  const selAllWrap = $("#aiMergeSelectAllWrap");
+  const chkAll = $("#aiMergeChkAll");
+  const applyBtn = $("#btnApplyAiMerges");
+  const footEl = $("#aiMergeFootSummary");
+  if (!listEl) return;
+
+  $$(".ai-merge-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.aiMergeTab));
+
+  if (!data) {
+    if (cntMergeEl) cntMergeEl.textContent = "0";
+    if (cntBlockedEl) cntBlockedEl.textContent = "0";
+    if (selAllWrap) selAllWrap.style.display = "none";
+    if (applyBtn) applyBtn.disabled = true;
+    if (footEl) footEl.textContent = "尚未运行 AI 分析";
+    if (statusEl) {
+      const exclCnt = (state.settings && Array.isArray(state.settings.ai_merge_exclusions)) ? state.settings.ai_merge_exclusions.length : 0;
+      statusEl.textContent = exclCnt > 0 ? `当前已生效 ${exclCnt} 条重制版/独立作品防误合并规则` : "";
+    }
+    listEl.innerHTML = `<div class="empty-state">点击上方「✨ 开始 AI 全库分析」，AI 将扫描你的全平台游戏库（含 PC、主机、掌机实机与模拟器），智能区分纯粹的移植/复刻版与完全重制版。</div>`;
+    return;
+  }
+
+  const merges = data.merge_suggestions || [];
+  const blocked = data.blocked_groups || [];
+  if (cntMergeEl) cntMergeEl.textContent = String(merges.length);
+  if (cntBlockedEl) cntBlockedEl.textContent = String(blocked.length);
+
+  if (statusEl) {
+    statusEl.innerHTML = `上次分析：<strong>${esc((data.analyzed_at || "").slice(0, 16))}</strong> · 模型 <code>${esc(data.model || "")}</code> · 扫描 <strong>${data.total_games_scanned || 0}</strong> 款游戏（发现 ${data.candidate_clusters || 0} 组候选${data.cross_lang_found ? `，含 ${data.cross_lang_found} 组跨语言配对` : ""}）`;
+  }
+
+  const selCount = merges.filter((m) => state.aiMergeSelectedIds.has(m.id)).length;
+  if (selAllWrap) selAllWrap.style.display = (state.aiMergeTab === "merge" && merges.length > 0) ? "inline-flex" : "none";
+  if (chkAll) {
+    chkAll.checked = merges.length > 0 && selCount === merges.length;
+    chkAll.indeterminate = selCount > 0 && selCount < merges.length;
+  }
+  if (applyBtn) {
+    applyBtn.disabled = selCount === 0;
+    applyBtn.textContent = selCount > 0 ? `🔗 合并已选 ${selCount} 组多平台档案` : "🔗 合并已选多平台组";
+  }
+  if (footEl) {
+    footEl.textContent = state.aiMergeTab === "merge"
+      ? `已勾选 ${selCount} / ${merges.length} 组 · 合并时自动以「一游多版」保留各平台独立时长`
+      : `共拦截 ${blocked.length} 组重制版 / 独立作品，已自动写入防误合并规则`;
+  }
+
+  if (state.aiMergeTab === "merge") {
+    if (!merges.length) {
+      listEl.innerHTML = `<div class="empty-state">当前没有待处理的 AI 合并建议（已合并或全库已整洁）！点击右上角「✨ 开始 AI 全库分析」可重新扫描。</div>`;
+      return;
+    }
+    listEl.innerHTML = merges.map((grp) => {
+      const checked = state.aiMergeSelectedIds.has(grp.id);
+      const targetId = Number(state.aiMergeTargetMap[grp.id] || grp.target_id || (grp.game_ids || [])[0]);
+      const relCls = grp.relation === "port_remaster" ? "badge-cyan" : "badge-green";
+      const sumHrs = (grp.games || []).reduce((acc, x) => acc + Number(x.hours || 0), 0);
+      const memberRows = (grp.games || []).map((gm) => {
+        const isTarget = Number(gm.id) === targetId;
+        const pBadge = renderPlatformBadgeHtml(
+          { platform: gm.platform, sub_platform: gm.sub_platform || "", seconds: gm.total_seconds || 0 },
+          { showName: true, useFullLabel: true, compact: true }
+        );
+        return `
+          <label class="aim-member-row ${isTarget ? "is-target" : ""}">
+            <input type="radio" name="aim_tgt_${esc(grp.id)}" value="${gm.id}" ${isTarget ? "checked" : ""}
+              onchange="setAiMergeGroupTarget('${esc(grp.id)}', ${gm.id})" />
+            ${pBadge}
+            <span class="aim-member-name" title="${esc(gm.name)}">${esc(gm.name)}</span>
+            <span class="muted aim-member-meta">⏱ ${Number(gm.hours || 0).toFixed(1)}h${gm.session_count ? ` · ${gm.session_count}次` : ""}${gm.release_year ? ` · ${gm.release_year}` : ""}</span>
+            ${isTarget ? `<span class="badge badge-green" style="font-size:10px">保留主条目</span>` : ""}
+          </label>
+        `;
+      }).join("");
+
+      return `
+        <div class="aim-card ${checked ? "selected" : ""}">
+          <div class="aim-card-head">
+            <label class="aim-chk-label">
+              <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleAiMergeGroupSelect('${esc(grp.id)}', this.checked)" />
+              <strong>${esc(grp.suggested_name || (grp.games[0] && grp.games[0].name) || "")}</strong>
+            </label>
+            <span class="badge ${relCls}">${esc(grp.relation_label || "同作多平台")}</span>
+            ${grp.includes_retro ? `<span class="badge badge-gold">🕹 含模拟器/掌机</span>` : ""}
+            <span class="muted">汇总约 ${sumHrs.toFixed(1)}h</span>
+            <div class="spacer"></div>
+            <button type="button" class="btn btn-sm btn-ghost" onclick='excludeAiMergeGroup(${JSON.stringify(grp.game_ids)}, "${esc(grp.id)}")' title="若你认为这组不应合并（如重制版），点击记入防误合并规则">设为独立</button>
+          </div>
+          <div class="aim-reason">💡 AI 判定：${esc(grp.reason || "")}</div>
+          <div class="aim-members">${memberRows}</div>
+        </div>
+      `;
+    }).join("");
+  } else {
+    if (!blocked.length) {
+      listEl.innerHTML = `<div class="empty-state">本次分析中未检测到需要拦截的重制版或同名独立作品。</div>`;
+      return;
+    }
+    listEl.innerHTML = blocked.map((blk) => {
+      const catCls = blk.category === "remake" ? "badge-danger" : "badge-gold";
+      const memberChips = (blk.games || []).map((gm) => {
+        const pBadge = renderPlatformBadgeHtml(
+          { platform: gm.platform, sub_platform: gm.sub_platform || "", seconds: gm.total_seconds || 0 },
+          { showName: true, useFullLabel: true, compact: true }
+        );
+        return `<div class="aim-blocked-item">${pBadge} <span>${esc(gm.name)}</span> <span class="muted">(${Number(gm.hours || 0).toFixed(1)}h${gm.release_year ? ` · ${gm.release_year}` : ""})</span></div>`;
+      }).join("");
+      return `
+        <div class="aim-card aim-card-blocked">
+          <div class="aim-card-head">
+            <span class="badge ${catCls}">🚫 ${esc(blk.category_label || "不可合并")}</span>
+            <span class="muted">${(blk.games || []).length} 款保持独立</span>
+          </div>
+          <div class="aim-reason">🛡 AI 拦截理由：${esc(blk.reason || "")}</div>
+          <div class="aim-blocked-list">${memberChips}</div>
+        </div>
+      `;
+    }).join("");
+  }
+}
+
+window.toggleAiMergeGroupSelect = (grpId, checked) => {
+  if (checked) state.aiMergeSelectedIds.add(grpId);
+  else state.aiMergeSelectedIds.delete(grpId);
+  renderAiMergeModal();
+};
+
+window.setAiMergeGroupTarget = (grpId, targetId) => {
+  state.aiMergeTargetMap[grpId] = Number(targetId);
+  renderAiMergeModal();
+};
+
+window.excludeAiMergeGroup = async (gameIds, grpId) => {
+  try {
+    await api("/api/games/ai-merge/exclude", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ game_ids: gameIds, category: "remake", reason: "用户手动判定为独立作品/重制版" }),
+    });
+    if (state.aiMergeData && Array.isArray(state.aiMergeData.merge_suggestions)) {
+      const moved = state.aiMergeData.merge_suggestions.find((x) => x.id === grpId);
+      state.aiMergeData.merge_suggestions = state.aiMergeData.merge_suggestions.filter((x) => x.id !== grpId);
+      state.aiMergeSelectedIds.delete(grpId);
+      if (moved) {
+        state.aiMergeData.blocked_groups = state.aiMergeData.blocked_groups || [];
+        state.aiMergeData.blocked_groups.unshift({
+          id: `b_usr_${Date.now()}`,
+          game_ids: moved.game_ids,
+          category: "remake",
+          category_label: "用户标记保留独立",
+          reason: "已手动标记为独立作品/重制版，不再自动合并。",
+          games: moved.games,
+        });
+      }
+    }
+    state.settings = await api("/api/settings");
+    renderAiMergeModal();
+    renderGamesGrid();
+    toast("已移入独立作品拦截列表");
+  } catch (e) { toast(e.message, true); }
+};
+
+async function runAiMergeAnalysis() {
+  const incEmu = $("#aiMergeIncEmu") ? $("#aiMergeIncEmu").checked : true;
+  const incXlang = $("#aiMergeIncXlang") ? $("#aiMergeIncXlang").checked : true;
+  try {
+    const res = await api("/api/games/ai-merge/analyze?async_mode=true", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ include_emulators: incEmu, include_cross_language: incXlang }),
+    });
+    if (res && res.async && res.task) {
+      const started = attachSubmittedTask(res.task, true);
+      if (started) toast("AI 多平台合并分析已在右下角后台运行，可随时查看进度或撤销！");
+    }
+  } catch (e) {
+    toast("启动 AI 分析失败：" + e.message, true);
+  }
+}
+
+async function applySelectedAiMerges() {
+  const data = state.aiMergeData;
+  if (!data || !Array.isArray(data.merge_suggestions)) return;
+  const chosen = data.merge_suggestions.filter((m) => state.aiMergeSelectedIds.has(m.id));
+  if (!chosen.length) return toast("请至少勾选 1 组要合并的多平台游戏", true);
+  const ok = await showConfirm(
+    `将合并已勾选的 ${chosen.length} 组多平台游戏（每组均自动启用「一游多版」，保留各平台独立时长与独立版本进度）。确认继续吗？`,
+    { title: "执行 AI 多平台合并", okText: `确认合并 ${chosen.length} 组`, danger: false }
+  );
+  if (!ok) return;
+
+  const payload = chosen.map((grp) => {
+    const targetId = Number(state.aiMergeTargetMap[grp.id] || grp.target_id || grp.game_ids[0]);
+    const sourceIds = grp.game_ids.map(Number).filter((id) => id !== targetId);
+    return { target_id: targetId, source_ids: sourceIds };
+  }).filter((g) => g.target_id && g.source_ids.length);
+
+  try {
+    const res = await api("/api/games/ai-merge/apply?async_mode=true", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ groups: payload }),
+    });
+    if (res && res.async && res.task) {
+      attachSubmittedTask(res.task, true);
+      closeModal("aiMergeModal");
+      toast(`已在后台开始合并 ${payload.length} 组多平台游戏...`);
+    } else {
+      toast(`合并完成！已归并 ${res.merged_groups} 组（共 ${res.merged_rows} 条跨平台记录）`);
+      await loadGames();
+      await loadAiMergeCached(false);
+    }
+  } catch (e) { toast("执行合并失败：" + e.message, true); }
+}
+
 /* --- Game Detail View --- */
 window.openGameDetail = async (gameId) => {
   state.activeGameId = gameId;
@@ -2398,19 +3195,69 @@ window.openGameDetail = async (gameId) => {
     $("#btnDetailImportSteam").style.display = g.steam_appid ? "" : "none";
     $("#revGameName").textContent = g.name;
 
-    const covSrc = resolveGameCoverUrl(g, null, 640);
+    const exclSet = _buildAiExclusionSet();
+    const siblings = _findCrossPlatformSiblings(g, state.games, exclSet);
+    const allRelated = [g, ...siblings];
+    const multiMerged = _mergeBreakdowns(allRelated, g.platform, g.sub_platform || "");
+
+    const covOwner = resolveGameCoverUrl(g, null, 640)
+      ? g
+      : (siblings.find((s) => resolveGameCoverUrl(s, null, 640)) || g);
+    const covSrc = resolveGameCoverUrl(covOwner, null, 640);
     const covHtml = covSrc
       ? `<img src="${covSrc}" decoding="async" alt="${esc(g.name)}" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
 
     const hasCalTime = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
+    const ownPlatEntry = (g.platform_breakdown || []).find(
+      (b) => b.platform === g.platform && (b.sub_platform || "") === (g.sub_platform || "")
+    );
     const timeDetailHtml = hasCalTime
       ? `<strong>${fmtHours(g.total_seconds)} 小时</strong> <span class="badge badge-green" style="font-size:10px;padding:1px 6px" title="官方校准 ${fmtHours(g.platform_playtime_seconds)}h · 本机实录 ${fmtHours(g.recorded_seconds)}h">${esc(g.playtime_source || "平台")}校准 · 本机 ${fmtHours(g.recorded_seconds)}h</span>`
-      : `<strong>${fmtHours(g.total_seconds)} 小时</strong>`;
+      : ((g.platform_breakdown || []).length > 1 && ownPlatEntry
+        ? `<strong>${fmtHours(g.total_seconds)} 小时</strong> <span class="badge badge-cyan" style="font-size:10px;padding:1px 6px">当前主平台 ${esc(g.platform)} ${fmtHours(ownPlatEntry.seconds)}h</span>`
+        : `<strong>${fmtHours(g.total_seconds)} 小时</strong>`);
+
+    let multiPlatBarHtml = "";
+    if (multiMerged.breakdown.length > 1 || siblings.length > 0) {
+      const pillsHtml = multiMerged.breakdown.map((b) => {
+        const isCurrent = b.game_id === g.id && b.platform === g.platform && (b.sub_platform || "") === (g.sub_platform || "");
+        const canJump = b.game_id && b.game_id !== g.id;
+        return renderPlatformBadgeHtml(b, {
+          active: isCurrent,
+          showName: true,
+          useFullLabel: true,
+          showHours: true,
+          onclick: canJump ? `openGameDetail(${b.game_id})` : "",
+          title: `${getPlatformMeta(b.platform, b.sub_platform).fullLabel} · ${fmtHours(b.seconds)}h${b.source ? `（${b.source}）` : ""}${canJump ? " · 点击切换到此平台详情" : " · 当前档案"}`,
+        });
+      }).join("");
+      const sibIdsJson = JSON.stringify(siblings.map((s) => s.id));
+      const actionBtns = siblings.length > 0
+        ? `<button type="button" class="btn btn-sm btn-outline" onclick='mergeSiblingPlatformGames(${g.id}, ${sibIdsJson})' title="将不同平台的同名档案合并到同一条目下，各自保留独立版本时长">🔗 合并为多平台统一档案</button>
+           <button type="button" class="btn btn-sm btn-ghost" onclick='markSiblingNotSameGame(${g.id}, ${sibIdsJson})' title="若属于原版与重制版等独立作品，标记后永不自动合并">🚫 标记为独立作品</button>`
+        : "";
+      multiPlatBarHtml = `
+        <div class="hero-multiplat-bar">
+          <div class="hero-multiplat-head">
+            <span class="hero-multiplat-title">🌐 多平台时长分布</span>
+            <span class="badge badge-green">全平台合计 ${fmtHours(multiMerged.totalSeconds)}h</span>
+            <div class="spacer"></div>
+            ${actionBtns}
+          </div>
+          <div class="hero-multiplat-pills">${pillsHtml}</div>
+        </div>
+      `;
+    }
 
     const foldersHtml = linkedSources.length
       ? `<div class="linked-folders-row"><span class="muted">📁 已关联历史目录 (${linkedSources.length} 个)：</span>${linkedSources.map((src) => `<span class="badge badge-cyan" title="${esc(src.folder_path)}">${esc(src.label)} (${src.file_count}帧)</span>`).join("")}</div>`
       : "";
+
+    const heroMainPlatBadge = renderPlatformBadgeHtml(
+      { platform: g.platform, sub_platform: g.sub_platform || "" },
+      { showName: true, useFullLabel: true, active: true }
+    );
 
     $("#detailHero").innerHTML = `
       <div class="game-hero-cover">${covHtml}</div>
@@ -2419,7 +3266,7 @@ window.openGameDetail = async (gameId) => {
         <div class="hero-pills">
           <span class="badge badge-green">${esc(state.presets.status_labels[g.status] || g.status)}</span>
           <span class="badge badge-cyan">${esc(ivBadge)}</span>
-          <span class="badge">${esc(g.sub_platform ? `${g.platform} · ${g.sub_platform}` : g.platform)}</span>
+          ${heroMainPlatBadge}
           ${g.edition_count > 1 ? `<span class="badge badge-cyan">🗂 ${g.edition_count} 个版本</span>` : ""}
           ${g.capture_in_background ? `<span class="badge badge-gold">📺 OBS 后台截屏</span>` : ""}
           ${g.release_year ? `<span class="badge">${g.release_year} 年</span>` : ""}
@@ -2430,6 +3277,7 @@ window.openGameDetail = async (gameId) => {
           累计 ${timeDetailHtml} · ${g.session_count} 次会话 · ${g.screenshot_count} 张截图（高光 ${g.highlight_count} 张）· ${g.review_count} 篇评测
           ${g.achievements_total ? ` · 🏆 成就 ${g.achievements_unlocked}/${g.achievements_total}${g.rare_achievements ? ` (稀有 ${g.rare_achievements})` : ""}` : ""}
         </div>
+        ${multiPlatBarHtml}
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
         ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
         ${foldersHtml}
@@ -3569,6 +4417,22 @@ function bindEvents() {
     const ids = Array.from(state.dashMergeSelected);
     if (ids.length < 2) return toast("请至少勾选 2 款要合并的游戏", true);
     openMergeModal(ids);
+  });
+
+  $("#btnOpenAiMerge").addEventListener("click", () => openAiMergeModal());
+  $("#btnRunAiMergeAnalyze").addEventListener("click", () => runAiMergeAnalysis());
+  $("#btnApplyAiMerges").addEventListener("click", () => applySelectedAiMerges());
+  $$(".ai-merge-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.aiMergeTab = btn.dataset.tab || "merge";
+      renderAiMergeModal();
+    });
+  });
+  $("#aiMergeChkAll").addEventListener("change", (e) => {
+    const merges = (state.aiMergeData && state.aiMergeData.merge_suggestions) || [];
+    if (e.target.checked) state.aiMergeSelectedIds = new Set(merges.map((m) => m.id));
+    else state.aiMergeSelectedIds.clear();
+    renderAiMergeModal();
   });
 
   $("#btnOpenMergeGames").addEventListener("click", () => setLibMergeMode(!state.libMergeMode));
