@@ -958,7 +958,7 @@ def scan_screenshot_source(
                 )
             total_sessions += 1
 
-            mark_hl = len(cl) <= 12
+            # Leave ★ Highlight strictly for user-starred or Ctrl+Alt+S manual captures (keeps UI clean & AI 4x cheaper!)
             for item in cl:
                 bulk_shots.append(
                     {
@@ -966,7 +966,7 @@ def scan_screenshot_source(
                         "session_id": sess["id"],
                         "file_path": "",
                         "capture_type": "folder",
-                        "is_highlight": mark_hl,
+                        "is_highlight": False,
                         "width": item["width"],
                         "height": item["height"],
                         "file_size": item["file_size"],

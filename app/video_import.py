@@ -269,8 +269,8 @@ def import_video_to_game(
     last_hash = ""
     kept = 0
     skipped = 0
-    # Short clips (<= 60s) treat extracted frames as highlights; long recordings as process frames (2x2 AI packed!)
-    mark_hl = dur > 0 and dur <= 60 and len(raw_frames) <= 12
+    # Extracted video frames stay normal frames (2x2 AI packed); ★ Highlight is reserved for user-starred moments
+    mark_hl = False
 
     for offset_sec, img in raw_frames:
         dh = capture.compute_dhash(img)
