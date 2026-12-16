@@ -462,8 +462,14 @@ function renderDashboardSessions() {
     state.sessionNoteMap[s.id] = s.user_note || "";
     state.sessionStartedMap[s.id] = s.started_at || "";
     if (g.preview_shots.length < 14) {
-      for (const sh of shs) {
-        if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id });
+      if (s.video_path && shs.length) {
+        // Pick a representative non-black frame (frame #1 if available) for each video clip
+        const rep = shs[Math.min(1, shs.length - 1)];
+        g.preview_shots.push({ sh: rep, sid: s.id, isVideo: true, dur: Number(s.duration_seconds || 0) });
+      } else {
+        for (const sh of shs) {
+          if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id, isVideo: false, dur: 0 });
+        }
       }
     }
   }
@@ -476,7 +482,9 @@ function renderDashboardSessions() {
     const latest = (grp.sessions[0]?.started_at || "").slice(0, 10);
     const earliest = (grp.sessions[grp.sessions.length - 1]?.started_at || "").slice(0, 10);
     const spanTxt = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : latest;
-    const thumbs = grp.preview_shots.map(({ sh, sid }) => renderShotThumbHtml(sh, sid)).join("");
+    const thumbs = grp.preview_shots.map((it) =>
+      it.isVideo ? renderVideoPreviewThumbHtml(it.sh, it.sid, it.dur) : renderShotThumbHtml(it.sh, it.sid)
+    ).join("");
     const firstShot = grp.preview_shots[0]?.sh || null;
     const covSrc = getGameCoverThumb(grp.game_id, firstShot);
     const covHtml = covSrc
@@ -595,11 +603,106 @@ function renderShotThumbHtml(sh, sid) {
   `;
 }
 
+function renderVideoPreviewThumbHtml(sh, sid, durSec) {
+  state.shotMap[sh.id] = sh;
+  return `
+    <div class="shot-thumb is-video-thumb" data-vsid="${sid}"
+         onmouseenter="startHoverVideo(this, ${sid})" onmouseleave="stopHoverVideo(this)"
+         onclick="openVideoPlayer(${sid})" title="悬停静音预览 · 点击大屏播放视频">
+      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      <span class="shot-vid-badge">▶ 录像</span>
+      <span class="shot-play-pill">▶</span>
+      <span class="shot-time">${fmtDuration(durSec)}</span>
+    </div>
+  `;
+}
+
+function renderVideoKeyframeThumbHtml(sh, sid, seekSec) {
+  state.shotMap[sh.id] = sh;
+  return `
+    <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="playInlineVideo(${sid}, ${seekSec})" title="点击跳转到约 ${fmtDuration(seekSec)} 处播放">
+      <img src="${shotUrl(sh)}" loading="lazy" alt="" />
+      <button type="button" class="shot-zoom-btn" onclick="event.stopPropagation();openLightboxById(${sh.id}, ${sid})" title="放大查看此帧原图">⤢</button>
+      <span class="shot-time">▶ ${fmtDuration(seekSec)}</span>
+    </div>
+  `;
+}
+
+const _hoverVidTimers = new WeakMap();
+window.startHoverVideo = (el, sid) => {
+  const prev = _hoverVidTimers.get(el);
+  if (prev) clearTimeout(prev);
+  const tid = setTimeout(() => {
+    if (!el.matches(":hover") || el.querySelector("video.hover-vid")) return;
+    const v = document.createElement("video");
+    v.className = "hover-vid";
+    v.src = `/api/media/video/${sid}`;
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.preload = "metadata";
+    el.appendChild(v);
+    v.play().catch(() => { });
+  }, 200);
+  _hoverVidTimers.set(el, tid);
+};
+
+window.stopHoverVideo = (el) => {
+  const prev = _hoverVidTimers.get(el);
+  if (prev) clearTimeout(prev);
+  const v = el.querySelector("video.hover-vid");
+  if (v) {
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+    v.remove();
+  }
+};
+
+window.playInlineVideo = (sid, seekSec = 0) => {
+  const stage = $(`#iv-stage-${sid}`);
+  if (!stage) {
+    openVideoPlayer(sid);
+    return;
+  }
+  let v = stage.querySelector("video");
+  if (!v) {
+    stage.innerHTML = "";
+    stage.style.cursor = "default";
+    v = document.createElement("video");
+    v.controls = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    v.src = `/api/media/video/${sid}`;
+    stage.appendChild(v);
+    if (seekSec > 0) {
+      v.addEventListener("loadedmetadata", () => {
+        try { v.currentTime = Math.min(seekSec, Math.max(0, (v.duration || seekSec) - 0.5)); } catch { }
+      }, { once: true });
+    }
+    v.play().catch(() => { });
+  } else {
+    if (seekSec >= 0) {
+      try { v.currentTime = Math.min(seekSec, Math.max(0, (v.duration || seekSec) - 0.5)); } catch { }
+    }
+    v.play().catch(() => { });
+  }
+};
+
 window.expandSessionShots = (sid) => {
   const shots = state.sessionShotsMap[sid] || [];
   const strip = $(`#filmstrip-${sid}`);
   if (!strip) return;
-  strip.innerHTML = shots.map((sh) => renderShotThumbHtml(sh, sid)).join("");
+  const card = strip.closest(".session-card");
+  if (card && card.classList.contains("is-video")) {
+    const dur = Number(card.dataset.dur || 0);
+    strip.innerHTML = shots.map((sh, i) => {
+      const seek = dur > 0 ? Math.round((i / Math.max(1, shots.length)) * dur) : 0;
+      return renderVideoKeyframeThumbHtml(sh, sid, seek);
+    }).join("");
+  } else {
+    strip.innerHTML = shots.map((sh) => renderShotThumbHtml(sh, sid)).join("");
+  }
   window.updateFilmstripNav(strip);
 };
 
@@ -614,11 +717,42 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     state.sessionShotsMap[s.id] = shots;
     state.sessionNoteMap[s.id] = s.user_note || "";
     state.sessionStartedMap[s.id] = s.started_at || "";
+    const isVid = Boolean(s.video_path);
+    const durSec = Number(s.duration_seconds || 0);
     const previewLimit = 14;
-    const thumbs = shots.slice(0, previewLimit).map((sh) => renderShotThumbHtml(sh, s.id)).join("")
+    const thumbs = shots.slice(0, previewLimit).map((sh, idx) => {
+      if (isVid) {
+        const seek = durSec > 0 ? Math.round((idx / Math.max(1, shots.length)) * durSec) : 0;
+        return renderVideoKeyframeThumbHtml(sh, s.id, seek);
+      }
+      return renderShotThumbHtml(sh, s.id);
+    }).join("")
       + (shots.length > previewLimit
         ? `<button class="btn btn-outline" style="flex-shrink:0;height:90px;min-width:110px" onclick="expandSessionShots(${s.id})">+ 全部 ${shots.length} 帧</button>`
         : "");
+
+    const posterShot = shots[Math.min(1, Math.max(0, shots.length - 1))] || null;
+    const mediaHtml = isVid
+      ? `
+        <div class="inline-video-layout">
+          <div class="inline-video-stage" id="iv-stage-${s.id}" onclick="playInlineVideo(${s.id}, 0)">
+            ${posterShot ? `<img class="iv-poster" src="${shotUrl(posterShot)}" loading="lazy" alt="" />` : ""}
+            <div class="iv-overlay">
+              <div class="iv-play-circle">▶</div>
+              <div class="iv-overlay-label">点击直接在页内播放</div>
+            </div>
+            <span class="iv-dur-pill">${fmtDuration(durSec)}</span>
+          </div>
+          <div class="iv-keyframes-col">
+            <div class="iv-kf-head">
+              <span>关键帧时间轴（点击任意帧直接跳转播放，点 ⤢ 看原图）</span>
+              <span>${shots.length} 帧</span>
+            </div>
+            ${shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : `<div class="muted">暂无抽帧缩略图</div>`}
+          </div>
+        </div>
+      `
+      : (shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : "");
 
     const eventsArr = Array.isArray(s.ai_events) ? s.ai_events : [];
     const eventsHtml = eventsArr.length
@@ -637,17 +771,17 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     const sumBtnTxt = s.ai_status === "done" ? "↻ 重新总结" : "✦ AI 总结";
 
     return `
-      <div class="session-card ${s.video_path ? "is-video" : ""}" data-sid="${s.id}">
+      <div class="session-card ${isVid ? "is-video" : ""}" data-sid="${s.id}" data-dur="${durSec}">
         <div class="session-head">
           <div class="session-meta-row">
             ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
-            ${s.video_path ? `<span class="badge badge-cyan">录像</span>` : ""}
-            <span class="session-title">${esc(s.ai_title || (s.video_path ? "录像游玩片段" : "游玩历程记录"))}</span>
+            ${isVid ? `<span class="badge badge-cyan">录像</span>` : ""}
+            <span class="session-title">${esc(s.ai_title || (isVid ? "录像游玩片段" : "游玩历程记录"))}</span>
             <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${shots.length} 帧</span>
             ${aiBadge}
           </div>
           <div class="session-actions">
-            ${s.video_path ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id})">▶ 播放视频</button>` : ""}
+            ${isVid ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id})">⛶ 剧场大屏</button>` : ""}
             <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
             ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
             <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})" title="修改游玩时间或添加个人笔记">时间/笔记</button>
@@ -657,7 +791,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
         ${s.ai_summary ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
         ${eventsHtml}
         ${s.user_note ? `<div class="session-note-line"><span>✎</span><span>${esc(s.user_note)}</span></div>` : ""}
-        ${shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : ""}
+        ${mediaHtml}
       </div>
     `;
   }).join("");
