@@ -1053,21 +1053,34 @@
         </div>
 
         <div class="ai-merge-toolbar">
-          <label class="checkbox-label">
-            <input type="checkbox" id="aiMergeIncEmu" checked />
-            <span>包含模拟器与掌机实机</span>
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="aiMergeIncXlang" checked />
-            <span>AI 中日英跨语言配对</span>
-          </label>
-          <div class="spacer"></div>
-          <button type="button" class="btn btn-sm btn-ghost" id="btnClearAiMergeCache" title="清空 AI 分析缓存与重制版拦截规则（不改动游戏库档案）">🗑 清空分析缓存</button>
-          <button type="button" class="btn btn-sm btn-danger" id="btnResetAiMerged" style="display:none" title="将已合并的多平台档案拆回各自的独立平台卡片（保留各平台时长与截图）">↩ 清空已合并多平台</button>
-          <button type="button" class="btn btn-sm btn-accent" id="btnRunAiMergeAnalyze">✨ 开始 AI 全库分析</button>
+          <div class="ai-merge-opts">
+            <label class="checkbox-label">
+              <input type="checkbox" id="aiMergeIncEmu" checked />
+              <span>包含模拟器与掌机实机</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="aiMergeIncXlang" checked />
+              <span>AI 中日英跨语言配对</span>
+            </label>
+          </div>
+          <div class="ai-merge-actions">
+            <button type="button" class="btn btn-sm btn-ghost" id="btnClearAiMergeCache" title="清空 AI 分析缓存与重制版拦截规则（不改动游戏库档案）">🗑 清空分析缓存</button>
+            <button type="button" class="btn btn-sm btn-danger" id="btnResetAiMerged" style="display:none" title="将已合并的多平台档案拆回各自的独立平台卡片（保留各平台时长与截图）">↩ 拆回已合并</button>
+            <button type="button" class="btn btn-sm btn-accent" id="btnRunAiMergeAnalyze">✨ 开始 AI 全库分析</button>
+          </div>
         </div>
 
-        <div class="muted" id="aiMergeStatusLine" style="margin:6px 0 10px"></div>
+        <div id="aiMergeProgressBox" class="pc-progress-box" style="display:none;margin-top:10px">
+          <div class="pc-progress-head">
+            <span class="task-spinner"></span>
+            <span id="aiMergeProgressText" class="pc-progress-text">正在扫描全平台游戏库...</span>
+            <span id="aiMergeProgressPct" class="pc-progress-pct">5%</span>
+            <button type="button" class="task-cancel-btn" id="btnAiMergeCancelRun">撤销</button>
+          </div>
+          <div class="pc-progress-track"><div class="pc-progress-fill" id="aiMergeProgressFill" style="width:6%"></div></div>
+        </div>
+
+        <div class="muted ai-merge-status" id="aiMergeStatusLine"></div>
 
         <div class="ai-merge-tabs">
           <button type="button" class="ai-merge-tab active" data-tab="merge" id="aiMergeTabBtnMerge">
@@ -1076,10 +1089,11 @@
           <button type="button" class="ai-merge-tab" data-tab="blocked" id="aiMergeTabBtnBlocked">
             🚫 重制版 / 独立作品拦截 (<span id="aiMergeCntBlocked">0</span>)
           </button>
+          <input type="text" id="aiMergeSearch" class="input input-sm ai-merge-search" placeholder="筛选游戏名 / 平台 / 理由..." />
           <div class="spacer"></div>
           <label class="checkbox-label" id="aiMergeSelectAllWrap" style="display:none;font-size:12px">
             <input type="checkbox" id="aiMergeChkAll" checked />
-            <span>全选建议组</span>
+            <span>全选当前</span>
           </label>
         </div>
 

@@ -34,11 +34,13 @@ _DISCOVERY_SUFFIX_RE = re.compile(
     r"hd\s*remaster(?:ed)?|remaster(?:ed)?|hd\s*ver\.?|hd\s*edition|hd\s*collection|"
     r"remake|reimagined|reload(?:ed)?|kiwami|definitive\s+edition|game\s+of\s+the\s+year(?:\s+edition)?|"
     r"goty(?:\s+edition)?|complete\s+edition|director'?s\s+cut|special\s+edition|anniversary\s+edition|"
+    r"(?:\d+(?:th|st|nd|rd)?\s*(?:year|anniversary)\s+)?celebration(?:\s+edition)?|"
+    r"standard\s+edition|gold\s+edition|platinum\s+edition|digital\s+deluxe(?:\s+edition)?|base\s+game|"
     r"ultimate\s+edition|deluxe\s+edition|enhanced\s+edition|royal|golden|final\s+remix|"
     r"nintendo\s+switch\s+ver\.?|switch\s*版|ps4\s*[&和/+]\s*ps5|ps[1-5]\s*版|for\s+ps[45]|"
     r"pc\s*版|steam\s*版|xbox\s*版|psp\s*版|3ds\s*版|nds\s*版|gba\s*版|gbc\s*版|"
     r"高清重制版?|完全重制版?|重制版?|高清复刻版?|复刻版?|高清版|决定版|终极版|完全版|完整版|"
-    r"年度版|导演剪辑版|皇家版|黄金版|加强版|典藏版|豪华版|绝景版|中文版|汉化版|简体中文|繁体中文|"
+    r"年度版|导演剪辑版|皇家版|黄金版|加强版|典藏版|豪华版|绝景版|周年纪念版|中文版|汉化版|简体中文|繁体中文|"
     r"ver\.?\s*\d+(?:\.\d+)*"
     r")"
     r")+$",
@@ -90,6 +92,27 @@ def _discovery_root_key(name: str) -> str:
     # Also handle Japanese/Chinese "极" suffix for Yakuza Kiwami discovery (e.g. 如龙 极 -> 如龙)
     s_low = s.lower()
     s_low = re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）/\\《》]+", "", s_low)
+    return s_low
+
+
+def _stopword_root_key(name: str) -> str:
+    """Secondary discovery key ignoring minor English articles ('the'/'a'/'an') so
+    'Rise of the Tomb Raider' and Sony PSN's 'Rise of Tomb Raider' enter the same AI candidate group."""
+    s = (name or "").strip()
+    s = s.replace("™", "").replace("®", "").replace("©", "")
+    for _ in range(3):
+        ns = _BRACKET_TAGS_RE.sub("", s).strip()
+        if ns == s:
+            break
+        s = ns
+    for _ in range(3):
+        ns = _DISCOVERY_SUFFIX_RE.sub("", s).strip()
+        if ns == s:
+            break
+        s = ns
+    # Strip standalone English articles before collapsing whitespace
+    s = re.sub(r"\b(?:the|a|an)\b", " ", s, flags=re.I)
+    s_low = re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）/\\《》]+", "", s.lower())
     return s_low
 
 
@@ -177,15 +200,19 @@ def _discover_local_clusters(games: list[dict[str, Any]]) -> list[list[int]]:
     """Fast local candidate clustering across ALL platforms (PC, Console, Handheld, Emulator)."""
     uf = _UnionFind()
     by_root: dict[str, list[dict[str, Any]]] = {}
+    by_stop: dict[str, list[dict[str, Any]]] = {}
     by_strict: dict[str, list[dict[str, Any]]] = {}
 
     for g in games:
         rk = _discovery_root_key(g.get("name") or "")
+        stk = _stopword_root_key(g.get("name") or "")
         sk = _strict_canon_key(g.get("name") or "")
         if len(sk) >= 2 and sk not in _GENERIC_SKIP_KEYS:
             by_strict.setdefault(sk, []).append(g)
         if len(rk) >= 2 and rk not in _GENERIC_SKIP_KEYS:
             by_root.setdefault(rk, []).append(g)
+        if len(stk) >= 4 and stk not in _GENERIC_SKIP_KEYS:
+            by_stop.setdefault(stk, []).append(g)
 
     def _link_group(items: list[dict[str, Any]]) -> None:
         if len(items) < 2 or len(items) > 16:
@@ -203,6 +230,8 @@ def _discover_local_clusters(games: list[dict[str, Any]]) -> list[list[int]]:
     for items in by_strict.values():
         _link_group(items)
     for items in by_root.values():
+        _link_group(items)
+    for items in by_stop.values():
         _link_group(items)
 
     # Also detect close prefix pairs where one title is a known edition/remaster/remake of another across platforms
@@ -237,7 +266,8 @@ def _discover_local_clusters(games: list[dict[str, Any]]) -> list[list[int]]:
                     if rest and (rest[0].isdigit() or rest[0] in "一二三四五六七八九十零"):
                         continue
                     # Only link if the remaining suffix looks like a subtitle/edition/remake/ver/demo/hd (not a different sequel number)
-                    if len(short) / max(1, len(long)) >= 0.55:
+                    min_ratio = 0.48 if len(short) >= 10 else 0.55
+                    if len(short) / max(1, len(long)) >= min_ratio:
                         uf.union(int(g1["id"]), int(g2["id"]))
 
     clusters_map: dict[int, list[int]] = {}

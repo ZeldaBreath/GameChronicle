@@ -3351,12 +3351,36 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
 .ai-merge-toolbar {
   display: flex;
   align-items: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 10px 14px;
   flex-wrap: wrap;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--bg-card);
+}
+.ai-merge-opts,
+.ai-merge-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ai-merge-status {
+  margin: 8px 0 10px;
+  line-height: 1.5;
+}
+.ai-merge-status code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+}
+html[data-theme-mode="light"] .ai-merge-status code {
+  color: var(--accent-dim);
+  background: rgba(var(--accent-rgb), 0.12);
 }
 .ai-merge-tabs {
   display: flex;
@@ -3367,7 +3391,14 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
 }
+.ai-merge-search {
+  width: 210px !important;
+  height: 31px;
+  padding: 4px 10px !important;
+  font-size: 12px;
+}
 .ai-merge-tab {
+  font-family: inherit;
   padding: 6px 12px;
   border-radius: 9px;
   border: 1px solid var(--border);
@@ -3387,11 +3418,15 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   border-color: var(--accent);
   color: var(--accent);
 }
+html[data-theme-mode="light"] .ai-merge-tab.active {
+  color: var(--accent-dim);
+  background: rgba(var(--accent-rgb), 0.12);
+}
 .ai-merge-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 52vh;
+  max-height: 48vh;
   overflow-y: auto;
   padding-right: 4px;
 }
@@ -3408,7 +3443,7 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
 }
 .aim-card-blocked {
   border-color: rgba(239, 68, 68, 0.32);
-  background: rgba(239, 68, 68, 0.04);
+  background: rgba(239, 68, 68, 0.045);
 }
 .aim-card-head {
   display: flex;
@@ -3434,11 +3469,15 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
 .aim-reason {
   font-size: 12px;
   color: var(--text-muted);
-  line-height: 1.5;
+  line-height: 1.55;
   margin-bottom: 8px;
-  padding: 5px 9px;
+  padding: 6px 10px;
   border-radius: 7px;
-  background: rgba(127, 127, 127, 0.08);
+  background: rgba(127, 127, 127, 0.09);
+}
+html[data-theme-mode="light"] .aim-reason {
+  background: rgba(20, 45, 80, 0.055);
+  color: var(--text);
 }
 .aim-members {
   display: flex;
@@ -3449,7 +3488,7 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: var(--bg-card);
@@ -3460,7 +3499,7 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   border-color: var(--border-strong);
 }
 .aim-member-row.is-target {
-  border-color: rgba(var(--accent-rgb), 0.45);
+  border-color: rgba(var(--accent-rgb), 0.48);
 }
 .aim-member-row input[type="radio"] {
   accent-color: var(--accent);
@@ -3490,10 +3529,21 @@ html[data-theme-mode="light"] .pager-plat-mode-pill {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 8px;
   background: var(--bg-card);
+  border: 1px solid var(--border);
   font-size: 12.5px;
+  color: var(--text);
+}
+.aim-blocked-name {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+.aim-blocked-name:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 /* Platform Cloud Catalog Live Progress Bar */

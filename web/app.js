@@ -3025,6 +3025,63 @@ window.markSiblingNotSameGame = async (gameId, siblingIds) => {
 };
 
 /* --- AI Multi-Platform & Port/Remaster vs Remake Modal Controller --- */
+let _aimPollTimer = null;
+let _aimActiveTaskId = null;
+
+function _setAiMergeProgress(visible, pct = 0, text = "") {
+  const box = $("#aiMergeProgressBox");
+  if (!box) return;
+  box.style.display = visible ? "block" : "none";
+  if (!visible) return;
+  const p = Math.max(4, Math.min(100, Number(pct || 0)));
+  if ($("#aiMergeProgressPct")) $("#aiMergeProgressPct").textContent = `${Math.round(p)}%`;
+  if ($("#aiMergeProgressFill")) $("#aiMergeProgressFill").style.width = `${p}%`;
+  if ($("#aiMergeProgressText") && text) $("#aiMergeProgressText").textContent = text;
+}
+
+function _stopAiMergePolling() {
+  if (_aimPollTimer) {
+    clearInterval(_aimPollTimer);
+    _aimPollTimer = null;
+  }
+  _aimActiveTaskId = null;
+}
+
+function _watchAiMergeTask(taskId) {
+  _stopAiMergePolling();
+  _aimActiveTaskId = taskId;
+  const runBtn = $("#btnRunAiMergeAnalyze");
+  if (runBtn) runBtn.disabled = true;
+  const tick = async () => {
+    try {
+      const tr = await api("/api/tasks");
+      const t = (tr.tasks || []).find((x) => x.id === _aimActiveTaskId);
+      if (!t) {
+        _stopAiMergePolling();
+        _setAiMergeProgress(false);
+        if (runBtn) runBtn.disabled = false;
+        return;
+      }
+      if (t.status === "queued" || t.status === "running") {
+        _setAiMergeProgress(true, t.progress || 8, t.detail || "AI 正在分析全平台游戏库...");
+      } else {
+        _stopAiMergePolling();
+        if (runBtn) runBtn.disabled = false;
+        if (t.status === "done") {
+          _setAiMergeProgress(true, 100, t.detail || "分析完成！");
+          state.settings = await api("/api/settings");
+          await loadAiMergeCached(true);
+          setTimeout(() => _setAiMergeProgress(false), 800);
+        } else {
+          _setAiMergeProgress(false);
+        }
+      }
+    } catch { }
+  };
+  _aimPollTimer = setInterval(tick, 700);
+  tick();
+}
+
 async function loadAiMergeCached(selectAllByDefault = true) {
   try {
     const res = await api("/api/games/ai-merge/cached");
@@ -3053,7 +3110,15 @@ async function loadAiMergeCached(selectAllByDefault = true) {
 
 async function openAiMergeModal() {
   openModal("aiMergeModal");
+  if ($("#aiMergeSearch")) $("#aiMergeSearch").value = "";
   await loadAiMergeCached(true);
+  // If an AI merge analysis task is already running in background, immediately attach live in-modal progress!
+  try {
+    const tr = await api("/api/tasks");
+    const running = (tr.tasks || []).find((t) => t.kind === "ai_merge_analyze" && (t.status === "queued" || t.status === "running"));
+    if (running) _watchAiMergeTask(running.id);
+    else _setAiMergeProgress(false);
+  } catch { }
 }
 
 function renderAiMergeModal() {
@@ -3096,34 +3161,51 @@ function renderAiMergeModal() {
     return;
   }
 
-  const merges = data.merge_suggestions || [];
-  const blocked = data.blocked_groups || [];
-  if (cntMergeEl) cntMergeEl.textContent = String(merges.length);
-  if (cntBlockedEl) cntBlockedEl.textContent = String(blocked.length);
+  const mergesAll = data.merge_suggestions || [];
+  const blockedAll = data.blocked_groups || [];
+  if (cntMergeEl) cntMergeEl.textContent = String(mergesAll.length);
+  if (cntBlockedEl) cntBlockedEl.textContent = String(blockedAll.length);
+
+  const sq = ($("#aiMergeSearch") ? $("#aiMergeSearch").value : "").trim().toLowerCase();
+  const matchGroupSearch = (grp) => {
+    if (!sq) return true;
+    const hay = [
+      grp.suggested_name || "",
+      grp.reason || "",
+      grp.relation_label || "",
+      grp.category_label || "",
+      ...(grp.games || []).map((x) => `${x.name} ${x.platform} ${x.sub_platform || ""}`),
+    ].join(" ").toLowerCase();
+    return hay.includes(sq);
+  };
+  const merges = mergesAll.filter(matchGroupSearch);
+  const blocked = blockedAll.filter(matchGroupSearch);
 
   if (statusEl) {
     statusEl.innerHTML = `上次分析：<strong>${esc((data.analyzed_at || "").slice(0, 16))}</strong> · 模型 <code>${esc(data.model || "")}</code> · 扫描 <strong>${data.total_games_scanned || 0}</strong> 款游戏（发现 ${data.candidate_clusters || 0} 组候选${data.cross_lang_found ? `，含 ${data.cross_lang_found} 组跨语言配对` : ""}）`;
   }
 
-  const selCount = merges.filter((m) => state.aiMergeSelectedIds.has(m.id)).length;
+  const selCountAll = mergesAll.filter((m) => state.aiMergeSelectedIds.has(m.id)).length;
+  const selCountVis = merges.filter((m) => state.aiMergeSelectedIds.has(m.id)).length;
   if (selAllWrap) selAllWrap.style.display = (state.aiMergeTab === "merge" && merges.length > 0) ? "inline-flex" : "none";
   if (chkAll) {
-    chkAll.checked = merges.length > 0 && selCount === merges.length;
-    chkAll.indeterminate = selCount > 0 && selCount < merges.length;
+    chkAll.checked = merges.length > 0 && selCountVis === merges.length;
+    chkAll.indeterminate = selCountVis > 0 && selCountVis < merges.length;
   }
   if (applyBtn) {
-    applyBtn.disabled = selCount === 0;
-    applyBtn.textContent = selCount > 0 ? `🔗 合并已选 ${selCount} 组多平台档案` : "🔗 合并已选多平台组";
+    applyBtn.disabled = selCountAll === 0;
+    applyBtn.textContent = selCountAll > 0 ? `🔗 合并已选 ${selCountAll} 组多平台档案` : "🔗 合并已选多平台组";
   }
   if (footEl) {
     footEl.textContent = state.aiMergeTab === "merge"
-      ? `已勾选 ${selCount} / ${merges.length} 组 · 合并时自动以「一游多版」保留各平台独立时长`
-      : `共拦截 ${blocked.length} 组重制版 / 独立作品，已自动写入防误合并规则`;
+      ? `已勾选 ${selCountAll} / ${mergesAll.length} 组${sq ? `（当前筛选显示 ${merges.length} 组）` : ""} · 合并时自动以「一游多版」保留各平台独立时长`
+      : `共拦截 ${blockedAll.length} 组重制版 / 独立作品${sq ? `（当前筛选显示 ${blocked.length} 组）` : ""}，已自动写入防误合并规则`;
   }
 
+  const prevScroll = listEl.scrollTop;
   if (state.aiMergeTab === "merge") {
     if (!merges.length) {
-      listEl.innerHTML = `<div class="empty-state">当前没有待处理的 AI 合并建议（已合并或全库已整洁）！点击右上角「✨ 开始 AI 全库分析」可重新扫描。</div>`;
+      listEl.innerHTML = `<div class="empty-state">${sq ? `没有匹配「${esc(sq)}」的合并建议。` : "当前没有待处理的 AI 合并建议（已合并或全库已整洁）！点击右上角「✨ 开始 AI 全库分析」可重新扫描。"}</div>`;
       return;
     }
     listEl.innerHTML = merges.map((grp) => {
@@ -3169,7 +3251,7 @@ function renderAiMergeModal() {
     }).join("");
   } else {
     if (!blocked.length) {
-      listEl.innerHTML = `<div class="empty-state">本次分析中未检测到需要拦截的重制版或同名独立作品。</div>`;
+      listEl.innerHTML = `<div class="empty-state">${sq ? `没有匹配「${esc(sq)}」的拦截记录。` : "本次分析中未检测到需要拦截的重制版或同名独立作品。"}</div>`;
       return;
     }
     listEl.innerHTML = blocked.map((blk) => {
@@ -3179,7 +3261,7 @@ function renderAiMergeModal() {
           { platform: gm.platform, sub_platform: gm.sub_platform || "", seconds: gm.total_seconds || 0 },
           { showName: true, useFullLabel: true, compact: true }
         );
-        return `<div class="aim-blocked-item">${pBadge} <span>${esc(gm.name)}</span> <span class="muted">(${Number(gm.hours || 0).toFixed(1)}h${gm.release_year ? ` · ${gm.release_year}` : ""})</span></div>`;
+        return `<div class="aim-blocked-item">${pBadge} <a href="javascript:void(0)" class="aim-blocked-name" onclick="closeModal('aiMergeModal');openGameDetail(${gm.id})" title="查看该游戏详情">${esc(gm.name)}</a> <span class="muted">(${Number(gm.hours || 0).toFixed(1)}h${gm.release_year ? ` · ${gm.release_year}` : ""})</span></div>`;
       }).join("");
       return `
         <div class="aim-card aim-card-blocked">
@@ -3193,6 +3275,7 @@ function renderAiMergeModal() {
       `;
     }).join("");
   }
+  listEl.scrollTop = prevScroll;
 }
 
 window.toggleAiMergeGroupSelect = (grpId, checked) => {
@@ -3246,8 +3329,9 @@ async function runAiMergeAnalysis() {
       body: JSON.stringify({ include_emulators: incEmu, include_cross_language: incXlang }),
     });
     if (res && res.async && res.task) {
-      const started = attachSubmittedTask(res.task, true);
-      if (started) toast("AI 多平台合并分析已在右下角后台运行，可随时查看进度或撤销！");
+      const started = attachSubmittedTask(res.task, false);
+      _watchAiMergeTask(res.task.id);
+      if (started) toast("AI 多平台合并分析已启动，可在弹窗内或右下角查看实时进度！");
     }
   } catch (e) {
     toast("启动 AI 分析失败：" + e.message, true);
@@ -4580,6 +4664,18 @@ function bindEvents() {
   $("#btnApplyAiMerges").addEventListener("click", () => applySelectedAiMerges());
   if ($("#btnClearAiMergeCache")) $("#btnClearAiMergeCache").addEventListener("click", () => clearAiMergeCacheAndRules());
   if ($("#btnResetAiMerged")) $("#btnResetAiMerged").addEventListener("click", () => resetAllAiMergedMultiplat());
+  if ($("#btnAiMergeCancelRun")) {
+    $("#btnAiMergeCancelRun").addEventListener("click", async () => {
+      const tid = _aimActiveTaskId;
+      _stopAiMergePolling();
+      _setAiMergeProgress(false);
+      if ($("#btnRunAiMergeAnalyze")) $("#btnRunAiMergeAnalyze").disabled = false;
+      if (tid) await window.cancelBgTask(tid);
+    });
+  }
+  if ($("#aiMergeSearch")) {
+    $("#aiMergeSearch").addEventListener("input", () => renderAiMergeModal());
+  }
   $$(".ai-merge-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.aiMergeTab = btn.dataset.tab || "merge";
@@ -4587,9 +4683,22 @@ function bindEvents() {
     });
   });
   $("#aiMergeChkAll").addEventListener("change", (e) => {
-    const merges = (state.aiMergeData && state.aiMergeData.merge_suggestions) || [];
-    if (e.target.checked) state.aiMergeSelectedIds = new Set(merges.map((m) => m.id));
-    else state.aiMergeSelectedIds.clear();
+    const mergesAll = (state.aiMergeData && state.aiMergeData.merge_suggestions) || [];
+    const sq = ($("#aiMergeSearch") ? $("#aiMergeSearch").value : "").trim().toLowerCase();
+    const visible = mergesAll.filter((grp) => {
+      if (!sq) return true;
+      const hay = [
+        grp.suggested_name || "",
+        grp.reason || "",
+        grp.relation_label || "",
+        ...(grp.games || []).map((x) => `${x.name} ${x.platform} ${x.sub_platform || ""}`),
+      ].join(" ").toLowerCase();
+      return hay.includes(sq);
+    });
+    for (const m of visible) {
+      if (e.target.checked) state.aiMergeSelectedIds.add(m.id);
+      else state.aiMergeSelectedIds.delete(m.id);
+    }
     renderAiMergeModal();
   });
 
