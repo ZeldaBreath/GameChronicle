@@ -1029,6 +1029,23 @@
   <!-- Hidden multi-file uploader for console screenshots -->
   <input type="file" id="hiddenShotsUpload" accept="image/*" multiple style="display:none" />
 
+  <!-- Collapsible Bottom-Right Floating Task Dock -->
+  <aside id="taskDock" class="task-dock" aria-live="polite">
+    <div class="task-dock-head" id="taskDockHead" title="点击折叠或展开后台任务浮窗">
+      <div class="task-dock-title">
+        <span class="pulse-dot idle" id="taskDockDot"></span>
+        <span class="td-text" id="taskDockTitle">后台任务</span>
+      </div>
+      <div class="task-dock-controls" onclick="event.stopPropagation()">
+        <button type="button" class="task-dock-btn td-clear-btn" id="btnClearTasks" title="清除已完成任务">清除已完成</button>
+        <button type="button" class="task-dock-btn" id="btnToggleTaskDock" title="折叠 / 展开">
+          <span class="task-dock-chev">▾</span>
+        </button>
+      </div>
+    </div>
+    <div class="task-dock-body" id="taskDockBody"></div>
+  </aside>
+
   <!-- Toast container -->
   <div id="toastStack" class="toast-stack"></div>
 

@@ -19,6 +19,10 @@ const state = {
   libMergeSelected: new Set(),
   mergeModalSelected: new Set(),
   mergeModalTargetId: null,
+  bgTasks: [],
+  taskDockCollapsed: false,
+  taskSeenDone: new Set(),
+  taskPollTimer: null,
   reviewStyle: "deep",
   hubRevMode: "folder",
   hubRevStyle: "deep",
@@ -80,6 +84,138 @@ function _finishConfirm(val) {
     _confirmResolve = null;
     fn(val);
   }
+}
+
+/* --- Collapsible Bottom-Right Floating Task Dock --- */
+function renderTaskDock() {
+  const dock = $("#taskDock");
+  if (!dock) return;
+  const tasks = state.bgTasks || [];
+  if (!tasks.length) {
+    dock.classList.remove("visible", "has-active");
+    return;
+  }
+  const active = tasks.filter((t) => t.status === "queued" || t.status === "running");
+  const doneCnt = tasks.filter((t) => t.status === "done").length;
+  const errCnt = tasks.filter((t) => t.status === "error").length;
+
+  dock.classList.add("visible");
+  dock.classList.toggle("has-active", active.length > 0);
+  dock.classList.toggle("collapsed", Boolean(state.taskDockCollapsed));
+
+  const dot = $("#taskDockDot");
+  dot.className = active.length > 0
+    ? "pulse-dot active"
+    : (errCnt > 0 ? "pulse-dot paused" : "pulse-dot idle");
+
+  const lead = active[0];
+  let titleTxt = "后台任务";
+  if (active.length > 0) {
+    const pctStr = lead && !lead.indeterminate ? ` · ${lead.progress}%` : "";
+    titleTxt = active.length === 1
+      ? `进行中${pctStr} · ${lead.title}`
+      : `后台任务 · ${active.length} 个进行中${pctStr}`;
+  } else if (errCnt > 0) {
+    titleTxt = `后台任务 · ${doneCnt} 完成 / ${errCnt} 失败`;
+  } else {
+    titleTxt = `后台任务 · ${doneCnt} 个已完成`;
+  }
+  $("#taskDockTitle").textContent = titleTxt;
+  const clearBtn = $("#btnClearTasks");
+  if (clearBtn) clearBtn.style.display = (doneCnt + errCnt) > 0 ? "" : "none";
+
+  $("#taskDockBody").innerHTML = tasks.map((t) => {
+    const isRun = t.status === "queued" || t.status === "running";
+    const icon = isRun
+      ? `<span class="task-spinner"></span>`
+      : (t.status === "done" ? `<span class="task-icon-done">✓</span>` : `<span class="task-icon-err">!</span>`);
+    const pctTxt = isRun
+      ? (t.indeterminate ? "处理中..." : `${t.progress}%`)
+      : (t.status === "done" ? "100%" : "失败");
+    const barHtml = isRun
+      ? `<div class="task-bar-track"><div class="task-bar-fill ${t.indeterminate ? "indet" : ""}" style="width:${t.indeterminate ? 38 : Math.max(4, t.progress)}%"></div></div>`
+      : "";
+    return `
+      <div class="task-item ${t.status}">
+        <div class="task-item-top">
+          ${icon}
+          <span class="task-item-name" title="${esc(t.title)}">${esc(t.title)}</span>
+          <span class="task-item-pct">${pctTxt}</span>
+          ${!isRun ? `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>` : ""}
+        </div>
+        <div class="task-item-detail" title="${esc(t.detail || "")}">${esc(t.detail || "")}</div>
+        ${barHtml}
+      </div>
+    `;
+  }).join("");
+}
+
+function handleTaskCompletion(task) {
+  if (task.status === "done") {
+    toast(`✓ ${task.title}${task.detail ? `（${task.detail}）` : ""}`);
+  } else if (task.status === "error") {
+    toast(`${task.title} 失败：${task.error || task.detail}`, true);
+  }
+  // Auto-refresh active view smoothly
+  if (state.activeView === "dashboard") loadDashboard();
+  else if (state.activeView === "games") loadGames();
+  else if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+  else if (state.activeView === "recap") loadRecap();
+  else if (state.activeView === "reviews") loadAllReviews();
+}
+
+async function pollBgTasks(initial = false) {
+  try {
+    const res = await api("/api/tasks");
+    const tasks = res.tasks || [];
+    state.bgTasks = tasks;
+
+    if (initial) {
+      // Mark already-finished tasks as seen so reload doesn't re-toast old tasks
+      for (const t of tasks) {
+        if (t.status === "done" || t.status === "error") state.taskSeenDone.add(t.id);
+      }
+    } else {
+      for (const t of tasks) {
+        if ((t.status === "done" || t.status === "error") && !state.taskSeenDone.has(t.id)) {
+          state.taskSeenDone.add(t.id);
+          handleTaskCompletion(t);
+        }
+      }
+    }
+    renderTaskDock();
+
+    const hasActive = tasks.some((t) => t.status === "queued" || t.status === "running");
+    if (hasActive && !state.taskPollTimer) {
+      state.taskPollTimer = setInterval(() => pollBgTasks(false), 1200);
+    } else if (!hasActive && state.taskPollTimer) {
+      clearInterval(state.taskPollTimer);
+      state.taskPollTimer = null;
+    }
+  } catch { }
+}
+
+function attachSubmittedTask(task, expandDock = true) {
+  if (!task) return;
+  if (expandDock) state.taskDockCollapsed = false;
+  state.bgTasks = [task, ...(state.bgTasks || []).filter((x) => x.id !== task.id)];
+  renderTaskDock();
+  if (!state.taskPollTimer) {
+    state.taskPollTimer = setInterval(() => pollBgTasks(false), 1200);
+  }
+}
+
+window.dismissBgTask = async (tid) => {
+  try {
+    await api(`/api/tasks/${tid}`, { method: "DELETE" });
+    state.bgTasks = (state.bgTasks || []).filter((t) => t.id !== tid);
+    renderTaskDock();
+  } catch { }
+};
+
+function toggleTaskDockCollapsed() {
+  state.taskDockCollapsed = !state.taskDockCollapsed;
+  renderTaskDock();
 }
 
 /* --- Reusable Searchable Combobox (enhances native <select> with live search) --- */
@@ -1085,12 +1221,17 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
 window.summarizeSession = async (sid, btn) => {
   const old = btn.textContent;
   btn.disabled = true;
-  btn.textContent = "AI 看图中...";
+  btn.textContent = "已入队...";
   try {
-    const res = await api(`/api/sessions/${sid}/summarize`, { method: "POST" });
-    toast(`AI 总结完成！共分析 ${res.frames_sent} 帧（打包 ${res.images_sent} 张图，消耗 ${res.tokens_in} in / ${res.tokens_out} out）`);
-    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
-    else loadDashboard();
+    const res = await api(`/api/sessions/${sid}/summarize?async_mode=true`, { method: "POST" });
+    if (res.async && res.task) {
+      attachSubmittedTask(res.task, false);
+      toast("已加入后台队列进行 AI 看图总结，可在右下角浮窗查看进度");
+    } else {
+      toast(`AI 总结完成！共分析 ${res.frames_sent} 帧`);
+      if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
+      else loadDashboard();
+    }
   } catch (e) {
     toast("AI 总结失败：" + e.message, true);
   } finally {
@@ -1855,9 +1996,14 @@ window.rescanSource = async (id, btn) => {
   btn.disabled = true;
   btn.textContent = "...";
   try {
-    const res = await api(`/api/sources/${id}/scan`, { method: "POST" });
-    toast(`重新扫描完成：索引 ${res.indexed_files} 张截图，聚类 ${res.sessions_created} 次游玩（涉及 ${res.games_matched} 款游戏）`);
-    await loadRecap();
+    const res = await api(`/api/sources/${id}/scan?async_mode=true`, { method: "POST" });
+    if (res.async && res.task) {
+      attachSubmittedTask(res.task, true);
+      toast("已转入后台重新扫描目录，可继续浏览其它页面");
+    } else {
+      toast(`重新扫描完成：索引 ${res.indexed_files} 张截图，聚类 ${res.sessions_created} 次游玩`);
+      await loadRecap();
+    }
   } catch (e) { toast(e.message, true); }
   finally { btn.disabled = false; btn.textContent = old; }
 };
@@ -2214,15 +2360,24 @@ function bindEvents() {
       if (item && !item.already_added) c.checked = true;
     });
   });
+  $("#taskDockHead").addEventListener("click", toggleTaskDockCollapsed);
+  $("#btnToggleTaskDock").addEventListener("click", toggleTaskDockCollapsed);
+  $("#btnClearTasks").addEventListener("click", async () => {
+    try {
+      await api("/api/tasks/clear", { method: "POST" });
+      await pollBgTasks(true);
+    } catch { }
+  });
+
   $("#btnDiscoverDoImport").addEventListener("click", async () => {
     const items = $$(".disc-chk:checked").map((c) => state.discoverSources[Number(c.dataset.idx)]).filter(Boolean);
     if (!items.length) return toast("请至少勾选一个平台截图目录", true);
     const btn = $("#btnDiscoverDoImport");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "正在索引截图与解析游戏名...";
+    btn.textContent = "提交后台任务中...";
     try {
-      const res = await api("/api/sources/auto-import", {
+      const res = await api("/api/sources/auto-import?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2236,11 +2391,10 @@ function bindEvents() {
         }),
       });
       closeModal("discoverSourcesModal");
-      const vTxt = res.total_videos_parsed ? `（含 ${res.total_videos_parsed} 段录像）` : "";
-      toast(`自动导入完成！已扫描 ${res.sources_scanned} 个目录，索引 ${res.total_indexed_files} 帧画面${vTxt}，聚类 ${res.total_sessions} 次历程`);
-      if (state.activeView === "recap") await loadRecap();
-      else if (state.activeView === "games") await loadGames();
-      else await loadDashboard();
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("已转入后台扫描与解析，右下角浮窗可随时查看进度或折叠");
+      }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2299,9 +2453,9 @@ function bindEvents() {
     const btn = $("#btnSaveRebindSource");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "正在重扫归类...";
+    btn.textContent = "提交中...";
     try {
-      await api(`/api/sources/${sid}?rescan=true`, {
+      const res = await api(`/api/sources/${sid}?rescan=true&async_mode=true`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2310,8 +2464,13 @@ function bindEvents() {
         }),
       });
       closeModal("rebindSourceModal");
-      toast("目录归属游戏已更新并重新归类完成！");
-      loadRecap();
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("已保存改绑并在后台重新归类，右下角可看进度");
+      } else {
+        toast("目录归属游戏已更新并重新归类完成！");
+        loadRecap();
+      }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2513,10 +2672,10 @@ function bindEvents() {
     const btn = $("#btnSaveSource");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "正在扫描与聚类历史截图...";
+    btn.textContent = "提交后台扫描...";
     try {
       const gid = $("#srcGameId").value ? Number($("#srcGameId").value) : null;
-      const res = await api("/api/sources", {
+      const res = await api("/api/sources?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2532,12 +2691,10 @@ function bindEvents() {
         }),
       });
       closeModal("sourceModal");
-      const sc = res.scan || {};
-      const vTxt = sc.videos_parsed ? `（含 ${sc.videos_parsed} 段录像抽帧）` : "";
-      toast(`目录已添加！共索引 ${sc.indexed_files || 0} 帧画面${vTxt}，聚类 ${sc.sessions_created || 0} 次游玩（${sc.games_matched || 0} 款游戏）`);
-      if (state.activeView === "dashboard") await loadDashboard();
-      else if (state.activeView === "game-detail" && state.activeGameId) await openGameDetail(state.activeGameId);
-      else await loadRecap();
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("目录已添加，正在后台扫描与聚类，右下角浮窗可查看进度");
+      }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2605,12 +2762,12 @@ function bindEvents() {
     const btn = $("#btnStartParseVideos");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "🎬 正在抽帧解析录像...";
+    btn.textContent = "提交后台任务...";
     try {
       const iv = $("#vidInterval").value ? Number($("#vidInterval").value) : null;
       let res;
       if (state.videoModalDirect) {
-        res = await api("/api/videos/parse", {
+        res = await api("/api/videos/parse?async_mode=true", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2624,7 +2781,7 @@ function bindEvents() {
           }),
         });
       } else {
-        res = await api(`/api/games/${state.activeGameId}/parse-videos`, {
+        res = await api(`/api/games/${state.activeGameId}/parse-videos?async_mode=true`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2637,9 +2794,10 @@ function bindEvents() {
         });
       }
       closeModal("videoModal");
-      toast(`录像解析完成！成功解析 ${res.parsed_count} 段视频，共提取 ${res.total_frames} 帧关键画面`);
-      if (state.videoModalDirect) loadDashboard();
-      else openGameDetail(state.activeGameId);
+      if (res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("录像抽帧已转入后台运行，右下角浮窗可查看实时进度");
+      }
     } catch (e) { toast("解析失败：" + e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2721,12 +2879,13 @@ function bindEvents() {
     const btn = $("#btnHubGenReview");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "✦ AI 正在看图深度撰写评测小作文...";
+    btn.textContent = "提交中...";
     try {
+      let res;
       if (state.hubRevMode === "folder") {
         const folder = $("#hubRevFolderPath").value.trim();
         if (!folder) throw new Error("请先选择一个本地截图/录像文件夹");
-        const res = await api("/api/reviews/generate-from-folder", {
+        res = await api("/api/reviews/generate-from-folder?async_mode=true", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2737,11 +2896,10 @@ function bindEvents() {
             include_videos: $("#hubRevIncludeVideos").checked,
           }),
         });
-        toast(`评测小作文生成成功！共参考 ${res.frames_sent || 0} 帧画面`);
       } else {
         const gid = Number($("#hubRevGameSelect").value);
         if (!gid) throw new Error("请先选择一款游戏，或切换到「直接基于自定义截图目录」模式");
-        await api(`/api/games/${gid}/review`, {
+        res = await api(`/api/games/${gid}/review?async_mode=true`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2750,9 +2908,11 @@ function bindEvents() {
             include_images: $("#hubRevGameImages").checked,
           }),
         });
-        toast("评测小作文生成成功！");
       }
-      await loadAllReviews();
+      if (res && res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("AI 评测撰写已转入后台，完成后将自动刷新文集");
+      }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2768,9 +2928,9 @@ function bindEvents() {
     const btn = $("#btnGenReview");
     const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "✦ AI 正在深度撰写评测小作文...";
+    btn.textContent = "提交中...";
     try {
-      await api(`/api/games/${state.activeGameId}/review`, {
+      const res = await api(`/api/games/${state.activeGameId}/review?async_mode=true`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2779,8 +2939,10 @@ function bindEvents() {
           include_images: $("#revIncludeImages").checked,
         }),
       });
-      toast("游戏评测小作文已生成！");
-      openGameDetail(state.activeGameId);
+      if (res && res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("AI 评测撰写已转入后台，完成后自动显示");
+      }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
@@ -2893,10 +3055,11 @@ function bindEvents() {
 
   $("#btnGenRecapAI").addEventListener("click", async () => {
     const btn = $("#btnGenRecapAI");
+    const old = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "✦ AI 正在提炼金句与阶段总结...";
+    btn.textContent = "提交中...";
     try {
-      const res = await api("/api/recap/ai-quote", {
+      const res = await api("/api/recap/ai-quote?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2906,21 +3069,17 @@ function bindEvents() {
           source_ids: getEnabledSourceIds(),
         }),
       });
-      const cachedObj = {
-        ai_quote: res.ai_quote || "",
-        ai_summary: res.ai_summary || "",
-        model_used: res.model || "",
-        updated_at: res.updated_at || "",
-      };
-      if (state.recapData) state.recapData.cached_ai = cachedObj;
-      applyRecapAiCacheUI(cachedObj, state.recapData && state.recapData.default_quote);
-      if (state.recapData) renderReplayStrip(state.recapData);
-      toast("AI 阶段金句与总结已生成并自动缓存！");
+      if (res && res.async && res.task) {
+        attachSubmittedTask(res.task, true);
+        toast("AI 阶段总结与金句已转入后台生成，完成后自动缓存并更新");
+      }
     } catch (e) {
       toast(e.message, true);
-      btn.textContent = state.recapAiSummary ? "↻ 重新生成 AI 金句与总结" : "✦ AI 生成金句与总结";
     }
-    finally { btn.disabled = false; }
+    finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
   });
 
   $("#btnClearRecapAI").addEventListener("click", async () => {
@@ -3087,6 +3246,7 @@ async function init() {
 
     bindEvents();
     loadDashboard();
+    pollBgTasks(true);
     setInterval(pollStatus, 3000);
   } catch (e) {
     toast("初始化失败：" + e.message, true);

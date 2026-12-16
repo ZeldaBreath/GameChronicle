@@ -27,6 +27,7 @@ from app.config import (
     STATUS_LABELS,
     WEB_DIR,
 )
+from app.task_manager import TaskReporter, task_manager
 from app.tracker import GameTracker
 
 db.init_db()
@@ -580,6 +581,25 @@ def api_steam_import(body: SteamImportReq) -> dict[str, Any]:
     return api_library_import(body)
 
 
+# --- Background Tasks (Non-blocking Async Job Queue) ---
+
+@app.get("/api/tasks")
+def api_list_tasks() -> dict[str, Any]:
+    tasks = task_manager.list_tasks()
+    active = sum(1 for t in tasks if t["status"] in ("queued", "running"))
+    return {"ok": True, "active_count": active, "tasks": tasks}
+
+
+@app.delete("/api/tasks/{task_id}")
+def api_dismiss_task(task_id: str) -> dict[str, Any]:
+    return {"ok": task_manager.dismiss(task_id)}
+
+
+@app.post("/api/tasks/clear")
+def api_clear_finished_tasks() -> dict[str, Any]:
+    return {"ok": True, "removed": task_manager.clear_finished()}
+
+
 # --- Custom Historical Screenshot Directories (Optional, Add / Remove / Toggle anytime) ---
 
 @app.get("/api/sources")
@@ -594,65 +614,95 @@ def api_discover_sources() -> dict[str, Any]:
 
 
 @app.post("/api/sources/auto-import")
-def api_auto_import_sources(body: DiscoverImportReq) -> dict[str, Any]:
+def api_auto_import_sources(body: DiscoverImportReq, async_mode: bool = False) -> dict[str, Any]:
     if not body.items:
         raise HTTPException(status_code=400, detail="请至少选择一个截图目录")
-    existing = db.list_screenshot_sources()
-    by_path: dict[str, dict[str, Any]] = {}
-    for s in existing:
-        try:
-            by_path[str(Path(s["folder_path"]).resolve()).lower()] = s
-        except Exception:
-            by_path[(s.get("folder_path") or "").lower()] = s
 
-    results = []
-    added_count = 0
-    total_files = 0
-    total_videos = 0
-    total_sessions = 0
-    for item in body.items:
-        p = Path(item.folder_path.strip().strip('"'))
-        if not p.exists() or not p.is_dir():
-            continue
-        rkey = str(p.resolve()).lower()
-        src = by_path.get(rkey)
-        if not src:
-            src = db.create_screenshot_source(
-                label=item.label or p.name,
-                folder_path=str(p.resolve()),
-                game_id=None,
-                platform=item.platform or "Windows",
-                recursive=True,
-                enabled=True,
-                include_videos=item.include_videos,
-                time_mode=item.time_mode or "auto",
-            )
-            by_path[rkey] = src
-            added_count += 1
-        else:
-            db.update_screenshot_source(
-                src["id"],
-                {
-                    "enabled": True,
-                    "include_videos": item.include_videos,
-                    "time_mode": item.time_mode or "auto",
-                },
-            )
-        scan_res = folder_import.scan_screenshot_source(src["id"])
-        total_files += int(scan_res.get("indexed_files") or 0)
-        total_videos += int(scan_res.get("videos_parsed") or 0)
-        total_sessions += int(scan_res.get("sessions_created") or 0)
-        results.append(scan_res)
+    def _run_batch(reporter: TaskReporter | None = None) -> dict[str, Any]:
+        existing = db.list_screenshot_sources()
+        by_path: dict[str, dict[str, Any]] = {}
+        for s in existing:
+            try:
+                by_path[str(Path(s["folder_path"]).resolve()).lower()] = s
+            except Exception:
+                by_path[(s.get("folder_path") or "").lower()] = s
 
-    return {
-        "ok": True,
-        "sources_added": added_count,
-        "sources_scanned": len(results),
-        "total_indexed_files": total_files,
-        "total_videos_parsed": total_videos,
-        "total_sessions": total_sessions,
-        "results": results,
-    }
+        results = []
+        added_count = 0
+        total_files = 0
+        total_videos = 0
+        total_sessions = 0
+        valid_items = [it for it in body.items if Path(it.folder_path.strip().strip('"')).is_dir()]
+        n_items = max(1, len(valid_items))
+
+        for idx, item in enumerate(valid_items):
+            p = Path(item.folder_path.strip().strip('"'))
+            lbl = item.label or p.name
+            base_pct = int(idx * 100 / n_items)
+            span_pct = max(1, int(100 / n_items))
+            if reporter:
+                reporter.update(progress=base_pct, detail=f"[{idx + 1}/{n_items}] 准备扫描：{lbl}")
+            rkey = str(p.resolve()).lower()
+            src = by_path.get(rkey)
+            if not src:
+                src = db.create_screenshot_source(
+                    label=lbl,
+                    folder_path=str(p.resolve()),
+                    game_id=None,
+                    platform=item.platform or "Windows",
+                    recursive=True,
+                    enabled=True,
+                    include_videos=item.include_videos,
+                    time_mode=item.time_mode or "auto",
+                )
+                by_path[rkey] = src
+                added_count += 1
+            else:
+                db.update_screenshot_source(
+                    src["id"],
+                    {
+                        "enabled": True,
+                        "include_videos": item.include_videos,
+                        "time_mode": item.time_mode or "auto",
+                    },
+                )
+
+            def _sub_cb(sub_pct: int, sub_msg: str, _b=base_pct, _s=span_pct, _i=idx) -> None:
+                if reporter:
+                    overall = min(99, _b + int(_s * sub_pct / 100))
+                    reporter.update(progress=overall, detail=f"[{_i + 1}/{n_items}] {sub_msg}")
+
+            scan_res = folder_import.scan_screenshot_source(src["id"], progress_cb=_sub_cb)
+            total_files += int(scan_res.get("indexed_files") or 0)
+            total_videos += int(scan_res.get("videos_parsed") or 0)
+            total_sessions += int(scan_res.get("sessions_created") or 0)
+            results.append(scan_res)
+
+        v_txt = f"（含 {total_videos} 段录像）" if total_videos else ""
+        return {
+            "ok": True,
+            "sources_added": added_count,
+            "sources_scanned": len(results),
+            "total_indexed_files": total_files,
+            "total_videos_parsed": total_videos,
+            "total_sessions": total_sessions,
+            "results": results,
+            "summary_text": f"已扫描 {len(results)} 个目录：{total_files} 帧{v_txt} · {total_sessions} 次历程",
+        }
+
+    if async_mode:
+        names = "、".join((it.label or Path(it.folder_path).name) for it in body.items[:2])
+        if len(body.items) > 2:
+            names += f" 等 {len(body.items)} 个目录"
+        task = task_manager.submit(
+            kind="auto_import",
+            title=f"导入并扫描 {names}",
+            fn=_run_batch,
+            detail="正在后台启动平台截图扫描...",
+            refresh_hint="all",
+        )
+        return {"ok": True, "async": True, "task": task}
+    return _run_batch(None)
 
 
 @app.post("/api/sources/browse")
@@ -662,7 +712,7 @@ def api_browse_folder() -> dict[str, Any]:
 
 
 @app.post("/api/sources")
-def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
+def api_create_source(body: SourceCreateReq, async_mode: bool = False) -> dict[str, Any]:
     p = Path(body.folder_path.strip().strip('"'))
     if not p.exists() or not p.is_dir():
         raise HTTPException(status_code=400, detail=f"目录不存在：{p}")
@@ -676,6 +726,22 @@ def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
         include_videos=body.include_videos,
         time_mode=body.time_mode,
     )
+    if body.auto_scan and async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            res = folder_import.scan_screenshot_source(src["id"], progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg))
+            v_txt = f"（含 {res.get('videos_parsed')} 段录像）" if res.get("videos_parsed") else ""
+            res["summary_text"] = f"索引 {res.get('indexed_files', 0)} 帧{v_txt} · {res.get('sessions_created', 0)} 次历程"
+            return res
+
+        task = task_manager.submit(
+            kind="scan_source",
+            title=f"扫描目录「{src['label']}」",
+            fn=_job,
+            detail="正在后台索引截图与录像...",
+            refresh_hint="all",
+        )
+        return {"ok": True, "async": True, "source": src, "task": task}
+
     scan_res = None
     if body.auto_scan:
         try:
@@ -687,11 +753,25 @@ def api_create_source(body: SourceCreateReq) -> dict[str, Any]:
 
 
 @app.put("/api/sources/{source_id}")
-def api_update_source(source_id: int, body: SourceUpdateReq, rescan: bool = False) -> dict[str, Any]:
+def api_update_source(source_id: int, body: SourceUpdateReq, rescan: bool = False, async_mode: bool = False) -> dict[str, Any]:
     updated = db.update_screenshot_source(source_id, body.model_dump(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=404, detail="未找到截图目录源")
     if rescan and not updated.get("is_builtin"):
+        if async_mode:
+            def _job(rep: TaskReporter) -> dict[str, Any]:
+                res = folder_import.scan_screenshot_source(source_id, progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg))
+                res["summary_text"] = f"已重新归类：{res.get('indexed_files', 0)} 帧 · {res.get('sessions_created', 0)} 次历程"
+                return res
+
+            task = task_manager.submit(
+                kind="scan_source",
+                title=f"重扫归类「{updated['label']}」",
+                fn=_job,
+                detail="正在后台重新归类目录...",
+                refresh_hint="all",
+            )
+            return {"ok": True, "async": True, "source": updated, "task": task}
         try:
             scan_res = folder_import.scan_screenshot_source(source_id)
             return scan_res["source"]
@@ -701,7 +781,29 @@ def api_update_source(source_id: int, body: SourceUpdateReq, rescan: bool = Fals
 
 
 @app.post("/api/sources/{source_id}/scan")
-def api_scan_source(source_id: int, gap_minutes: int = 90) -> dict[str, Any]:
+def api_scan_source(source_id: int, gap_minutes: int = 90, async_mode: bool = False) -> dict[str, Any]:
+    src = db.get_screenshot_source(source_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="未找到截图目录源")
+    if async_mode and not src.get("is_builtin"):
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            res = folder_import.scan_screenshot_source(
+                source_id,
+                gap_minutes=gap_minutes,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+            )
+            v_txt = f"（含 {res.get('videos_parsed')} 段录像）" if res.get("videos_parsed") else ""
+            res["summary_text"] = f"扫描完成：{res.get('indexed_files', 0)} 帧{v_txt} · {res.get('sessions_created', 0)} 次历程"
+            return res
+
+        task = task_manager.submit(
+            kind="scan_source",
+            title=f"扫描目录「{src['label']}」",
+            fn=_job,
+            detail="正在后台索引目录变化...",
+            refresh_hint="all",
+        )
+        return {"ok": True, "async": True, "task": task}
     try:
         return folder_import.scan_screenshot_source(source_id, gap_minutes=gap_minutes)
     except Exception as exc:
@@ -722,7 +824,7 @@ def api_browse_videos() -> dict[str, Any]:
 
 
 @app.post("/api/games/{game_id}/parse-videos")
-def api_parse_game_videos(game_id: int, body: ParseVideosReq) -> dict[str, Any]:
+def api_parse_game_videos(game_id: int, body: ParseVideosReq, async_mode: bool = False) -> dict[str, Any]:
     g = db.get_game(game_id)
     if not g:
         raise HTTPException(status_code=404, detail="未找到该游戏")
@@ -730,40 +832,65 @@ def api_parse_game_videos(game_id: int, body: ParseVideosReq) -> dict[str, Any]:
     if not paths:
         raise HTTPException(status_code=400, detail="请至少选择一个视频文件")
 
-    results = []
-    errors = []
-    for vp in paths:
-        try:
-            r = video_import.import_video_to_game(
-                game_id=game_id,
-                video_path=vp,
-                interval_seconds=body.interval_seconds,
-                user_note=body.user_note,
-                dedup=body.dedup,
-            )
-            if body.auto_summarize and r.get("session"):
-                try:
-                    ai_service.summarize_session(r["session"]["id"])
-                    r["session"] = db.get_session(r["session"]["id"])
-                except Exception as exc:
-                    r["ai_error"] = str(exc)
-            results.append(r)
-        except Exception as exc:
-            errors.append({"path": vp, "error": str(exc)})
+    def _run_videos(rep: TaskReporter | None = None) -> dict[str, Any]:
+        results = []
+        errors = []
+        total = len(paths)
+        for idx, vp in enumerate(paths, start=1):
+            if rep:
+                rep.update(
+                    progress=int((idx - 1) * 100 / max(1, total)),
+                    detail=f"[{idx}/{total}] 正在抽帧：{Path(vp).name[:36]}",
+                )
+            try:
+                r = video_import.import_video_to_game(
+                    game_id=game_id,
+                    video_path=vp,
+                    interval_seconds=body.interval_seconds,
+                    user_note=body.user_note,
+                    dedup=body.dedup,
+                )
+                if body.auto_summarize and r.get("session"):
+                    if rep:
+                        rep.update(detail=f"[{idx}/{total}] AI 正在总结：{Path(vp).name[:32]}")
+                    try:
+                        ai_service.summarize_session(r["session"]["id"])
+                        r["session"] = db.get_session(r["session"]["id"])
+                    except Exception as exc:
+                        r["ai_error"] = str(exc)
+                results.append(r)
+            except Exception as exc:
+                errors.append({"path": vp, "error": str(exc)})
 
-    if not results and errors:
-        raise HTTPException(status_code=400, detail=errors[0]["error"])
-    return {
-        "ok": True,
-        "parsed_count": len(results),
-        "total_frames": sum(r.get("kept_frames", 0) for r in results),
-        "results": results,
-        "errors": errors,
-    }
+        if not results and errors:
+            raise ValueError(errors[0]["error"])
+        total_frames = sum(r.get("kept_frames", 0) for r in results)
+        return {
+            "ok": True,
+            "parsed_count": len(results),
+            "total_frames": total_frames,
+            "results": results,
+            "errors": errors,
+            "summary_text": f"已解析 {len(results)} 段录像 · 提取 {total_frames} 帧画面",
+        }
+
+    if async_mode:
+        task = task_manager.submit(
+            kind="parse_videos",
+            title=f"解析《{g['name']}》{len(paths)} 段录像",
+            fn=_run_videos,
+            detail="正在后台抽帧解析...",
+            refresh_hint="sessions",
+        )
+        return {"ok": True, "async": True, "task": task}
+    try:
+        return _run_videos(None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/videos/parse")
-def api_parse_videos_direct(body: ParseVideosReq) -> dict[str, Any]:
+def api_parse_videos_direct(body: ParseVideosReq, async_mode: bool = False) -> dict[str, Any]:
     """Parse local videos directly from the Dashboard without entering a game page first."""
     gid = body.game_id
     if not gid:
@@ -777,7 +904,7 @@ def api_parse_videos_direct(body: ParseVideosReq) -> dict[str, Any]:
             gid = existing["id"]
         else:
             gid = db.create_game({"name": gname, "platform": "Windows", "status": "playing", "auto_capture": False})["id"]
-    return api_parse_game_videos(gid, body)
+    return api_parse_game_videos(gid, body, async_mode=async_mode)
 
 
 @app.get("/api/media/video/{session_id}")
@@ -845,7 +972,29 @@ def api_delete_session(session_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/sessions/{session_id}/summarize")
-def api_summarize_session(session_id: int) -> dict[str, Any]:
+def api_summarize_session(session_id: int, async_mode: bool = False) -> dict[str, Any]:
+    if async_mode:
+        sess = db.get_session(session_id)
+        if not sess:
+            raise HTTPException(status_code=404, detail="未找到游玩记录")
+        g = db.get_game(sess["game_id"])
+        gname = g["name"] if g else f"会话 #{session_id}"
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            rep.update(detail="正在打包关键帧并调用多模态 AI 看图...")
+            res = ai_service.summarize_session(session_id)
+            res["summary_text"] = f"AI 总结完成：分析 {res.get('frames_sent', 0)} 帧（{res.get('tokens_in', 0)} in / {res.get('tokens_out', 0)} out）"
+            return res
+
+        task = task_manager.submit(
+            kind="ai_summarize",
+            title=f"AI 总结《{gname}》历程",
+            fn=_job,
+            detail="排队中...",
+            indeterminate=True,
+            refresh_hint="sessions",
+        )
+        return {"ok": True, "async": True, "task": task}
     try:
         return ai_service.summarize_session(session_id)
     except Exception as exc:
@@ -893,7 +1042,31 @@ def api_list_reviews(game_id: int | None = None) -> list[dict[str, Any]]:
 
 
 @app.post("/api/games/{game_id}/review")
-def api_generate_review(game_id: int, body: ReviewGenerateReq) -> dict[str, Any]:
+def api_generate_review(game_id: int, body: ReviewGenerateReq, async_mode: bool = False) -> dict[str, Any]:
+    if async_mode:
+        g = db.get_game(game_id)
+        if not g:
+            raise HTTPException(status_code=404, detail="未找到该游戏")
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            rep.update(detail="正在汇总历史日志与高光截图，调用写作模型成稿...")
+            rev = ai_service.generate_game_review(
+                game_id=game_id,
+                style=body.style,
+                custom_prompt=body.custom_prompt,
+                include_images=body.include_images,
+            )
+            return {"review": rev, "summary_text": f"《{g['name']}》评测已完成：{rev.get('title', '')[:28]}"}
+
+        task = task_manager.submit(
+            kind="ai_review",
+            title=f"AI 撰写《{g['name']}》评测",
+            fn=_job,
+            detail="正在组织素材并撰写...",
+            indeterminate=True,
+            refresh_hint="reviews",
+        )
+        return {"ok": True, "async": True, "task": task}
     try:
         return ai_service.generate_game_review(
             game_id=game_id,
@@ -906,7 +1079,7 @@ def api_generate_review(game_id: int, body: ReviewGenerateReq) -> dict[str, Any]
 
 
 @app.post("/api/reviews/generate-from-folder")
-def api_generate_review_from_folder(body: FolderReviewReq) -> dict[str, Any]:
+def api_generate_review_from_folder(body: FolderReviewReq, async_mode: bool = False) -> dict[str, Any]:
     folder = (body.folder_path or "").strip()
     if not folder and body.source_id:
         src = db.get_screenshot_source(body.source_id)
@@ -915,6 +1088,30 @@ def api_generate_review_from_folder(body: FolderReviewReq) -> dict[str, Any]:
         folder = src["folder_path"]
     if not folder:
         raise HTTPException(status_code=400, detail="请先选择一个本地截图/录像目录")
+    if async_mode:
+        title_name = (body.game_name or Path(folder).name or "目录").strip()
+
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            rep.update(detail="正在挑选目录截图并调用多模态写作模型...")
+            rev = ai_service.generate_review_from_folder(
+                folder_path=folder,
+                game_name=body.game_name,
+                game_id=body.game_id,
+                style=body.style,
+                custom_prompt=body.custom_prompt,
+                include_videos=body.include_videos,
+            )
+            return {"review": rev, "summary_text": f"评测已生成：{rev.get('title', '')[:28]}"}
+
+        task = task_manager.submit(
+            kind="ai_review",
+            title=f"AI 基于目录写《{title_name}》评测",
+            fn=_job,
+            detail="正在读取目录截图与录像...",
+            indeterminate=True,
+            refresh_hint="reviews",
+        )
+        return {"ok": True, "async": True, "task": task}
     try:
         return ai_service.generate_review_from_folder(
             folder_path=folder,
@@ -982,14 +1179,17 @@ def api_get_recap(
 
 
 @app.post("/api/recap/ai-quote")
-def api_recap_ai_quote(body: RecapQuoteReq) -> dict[str, Any]:
+def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[str, Any]:
     stats = recap.compute_recap(
         period_type=body.period_type,
         start_date=body.start_date,
         end_date=body.end_date,
         source_ids=body.source_ids,
     )
-    try:
+
+    def _run_quote(rep: TaskReporter | None = None) -> dict[str, Any]:
+        if rep:
+            rep.update(detail=f"正在提炼「{stats.get('label', '阶段')}」金句与回顾总结...")
         res = ai_service.generate_recap_commentary(stats)
         cached = db.set_recap_ai_cache(
             period_type=stats["period_type"],
@@ -1001,7 +1201,21 @@ def api_recap_ai_quote(body: RecapQuoteReq) -> dict[str, Any]:
             model_used=res.get("model") or "",
         )
         res["updated_at"] = cached["updated_at"]
+        res["summary_text"] = f"「{stats.get('label', '阶段')}」AI 总结与金句已缓存"
         return res
+
+    if async_mode:
+        task = task_manager.submit(
+            kind="recap_ai",
+            title=f"AI 生成「{stats.get('label', '阶段回顾')}」总结",
+            fn=_run_quote,
+            detail="正在调用 AI 提炼回顾金句与总结...",
+            indeterminate=True,
+            refresh_hint="recap",
+        )
+        return {"ok": True, "async": True, "task": task}
+    try:
+        return _run_quote(None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

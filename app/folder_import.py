@@ -14,7 +14,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from PIL import Image
@@ -609,12 +609,23 @@ def discover_platform_screenshot_dirs() -> list[dict[str, Any]]:
     return candidates
 
 
-def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, Any]:
+def scan_screenshot_source(
+    source_id: int,
+    gap_minutes: int = 90,
+    progress_cb: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
     """Scan a registered custom screenshot directory, auto-cluster into sessions & index shots.
 
     Zero-copy: references user's original files via `external_path` and never modifies or deletes them.
     Preserves any previously generated AI session summaries if matching sessions still exist.
     """
+    def _report(pct: int, msg: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(pct, msg)
+            except Exception:
+                pass
+
     src = db.get_screenshot_source(source_id)
     if not src:
         raise ValueError("Screenshot source not found")
@@ -624,6 +635,8 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
     root = Path(src["folder_path"])
     if not root.exists() or not root.is_dir():
         raise ValueError(f"目录不存在或无法访问：{root}")
+
+    _report(4, f"正在扫描目录「{src['label']}」中的文件...")
 
     # Preserve existing AI summaries for this source before rebuilding clusters
     preserved_ai: dict[tuple[int, str], dict[str, Any]] = {}
@@ -659,6 +672,7 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
         str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")
     }
     existing_by_appid = _build_steam_appid_map(root, existing_games, resolve_online=True)
+    _report(10, f"发现 {len(images)} 张截图、{len(videos)} 段录像，正在读取时间戳与归类...")
 
     bound_game_id: int | None = src.get("game_id")
     default_platform = src.get("platform") or "Windows"
@@ -699,8 +713,10 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
 
     # Group discovered images by target game_id
     per_game_items: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    img_weight = 40 if videos else 82
+    n_imgs = len(images)
 
-    for fp in images:
+    for idx_i, fp in enumerate(images, start=1):
         gid = _resolve_gid(fp)
 
         ts, ts_kind = _extract_timestamp(fp, time_mode=time_mode)
@@ -722,6 +738,9 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
                 "file_size": fsize,
             }
         )
+        if n_imgs and (idx_i % 25 == 0 or idx_i == n_imgs):
+            pct = 10 + int(img_weight * idx_i / n_imgs)
+            _report(pct, f"「{src['label']}」已索引截图 {idx_i}/{n_imgs}")
 
     # Rebuild indexed rows cleanly for this source
     db.clear_source_records(source_id)
@@ -808,7 +827,10 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
     # Also parse saved gameplay videos in this folder (Switch clips / Xbox Game Bar / OBS)
     matched_gids = set(per_game_items.keys())
     videos_parsed = 0
-    for vp in videos:
+    n_vids = len(videos)
+    for idx_v, vp in enumerate(videos, start=1):
+        pct = 52 + int(45 * (idx_v - 1) / max(1, n_vids))
+        _report(pct, f"「{src['label']}」抽帧录像 {idx_v}/{n_vids}：{vp.name[:32]}")
         try:
             gid = _resolve_gid(vp)
             res_v = video_import.import_video_to_game(
@@ -855,6 +877,7 @@ def scan_screenshot_source(source_id: int, gap_minutes: int = 90) -> dict[str, A
         source_id,
         {"last_scanned_at": db.now_iso(), "file_count": total_files},
     )
+    _report(100, f"「{src['label']}」完成：{total_files} 帧 · {total_sessions} 次历程")
     return {
         "ok": True,
         "source": updated_src,
