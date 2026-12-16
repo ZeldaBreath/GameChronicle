@@ -8,7 +8,10 @@ const state = {
   activeView: "dashboard",
   dashGroupMode: "grouped",
   dashSessions: [],
+  gameGroupsMap: {},
   expandedGameGroups: {},
+  groupFilters: {},
+  groupLimits: {},
   reviewStyle: "deep",
   hubRevMode: "folder",
   hubRevStyle: "deep",
@@ -47,6 +50,27 @@ function toast(msg, isErr = false) {
   el.textContent = msg;
   stack.appendChild(el);
   setTimeout(() => el.remove(), 3600);
+}
+
+let _confirmResolve = null;
+function showConfirm(message, { title = "确认操作", okText = "确认", danger = true } = {}) {
+  return new Promise((resolve) => {
+    _confirmResolve = resolve;
+    $("#confirmTitle").textContent = title;
+    $("#confirmMessage").textContent = message;
+    const okBtn = $("#confirmOkBtn");
+    okBtn.textContent = okText;
+    okBtn.className = danger ? "btn btn-danger" : "btn btn-accent";
+    openModal("confirmModal");
+  });
+}
+function _finishConfirm(val) {
+  closeModal("confirmModal");
+  if (_confirmResolve) {
+    const fn = _confirmResolve;
+    _confirmResolve = null;
+    fn(val);
+  }
 }
 
 async function api(url, opts = {}) {
@@ -300,15 +324,112 @@ async function loadDashboard() {
   }
 }
 
+function renderFilmstripHtml(innerHtml, stripId = "") {
+  const idAttr = stripId ? `id="${stripId}"` : "";
+  return `
+    <div class="filmstrip-wrap">
+      <button type="button" class="fs-nav-btn prev" onclick="scrollFilmstrip(this, -1)" aria-label="向左滚动">‹</button>
+      <div class="filmstrip" ${idAttr} onscroll="updateFilmstripNav(this)">${innerHtml}</div>
+      <button type="button" class="fs-nav-btn next" onclick="scrollFilmstrip(this, 1)" aria-label="向右滚动">›</button>
+    </div>
+  `;
+}
+
+window.scrollFilmstrip = (btn, dir) => {
+  const wrap = btn.closest(".filmstrip-wrap");
+  const strip = wrap && wrap.querySelector(".filmstrip");
+  if (!strip) return;
+  const step = Math.max(320, Math.round(strip.clientWidth * 0.72));
+  strip.scrollBy({ left: dir * step, behavior: "smooth" });
+};
+
+window.updateFilmstripNav = (strip) => {
+  if (!strip) return;
+  const wrap = strip.closest(".filmstrip-wrap");
+  if (!wrap) return;
+  const prev = wrap.querySelector(".fs-nav-btn.prev");
+  const next = wrap.querySelector(".fs-nav-btn.next");
+  const maxScroll = strip.scrollWidth - strip.clientWidth;
+  if (prev) prev.classList.toggle("visible", strip.scrollLeft > 8);
+  if (next) next.classList.toggle("visible", maxScroll > 8 && strip.scrollLeft < maxScroll - 8);
+};
+
+function refreshAllFilmstrips(root = document) {
+  requestAnimationFrame(() => {
+    root.querySelectorAll(".filmstrip").forEach((s) => window.updateFilmstripNav(s));
+  });
+}
+
+function getGameCoverThumb(gameId, fallbackShot) {
+  const g = state.games.find((x) => x.id === gameId);
+  if (g && g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
+    return coverUrl(g.cover_path);
+  }
+  if (fallbackShot) return shotUrl(fallbackShot);
+  return "";
+}
+
+function renderGroupDrawerContent(gid) {
+  const grp = state.gameGroupsMap[gid];
+  const toolbar = $(`#grp-toolbar-${gid}`);
+  const childrenEl = $(`#grp-children-${gid}`);
+  if (!grp || !childrenEl) return;
+
+  const filter = state.groupFilters[gid] || "all";
+  const limit = state.groupLimits[gid] || 8;
+  const filtered = grp.sessions.filter((s) => {
+    if (filter === "video") return Boolean(s.video_path);
+    if (filter === "ai") return s.ai_status === "done";
+    return true;
+  });
+
+  if (toolbar) {
+    toolbar.innerHTML = `
+      <div class="gg-filter-pills">
+        <button type="button" class="gg-fpill ${filter === "all" ? "active" : ""}" onclick="setGroupFilter(${gid}, 'all')">全部 (${grp.sessions.length})</button>
+        ${grp.video_count ? `<button type="button" class="gg-fpill ${filter === "video" ? "active" : ""}" onclick="setGroupFilter(${gid}, 'video')">仅录像 (${grp.video_count})</button>` : ""}
+        ${grp.ai_done_count ? `<button type="button" class="gg-fpill ${filter === "ai" ? "active" : ""}" onclick="setGroupFilter(${gid}, 'ai')">AI 已总结 (${grp.ai_done_count})</button>` : ""}
+      </div>
+      <div class="row-inline" style="gap:8px">
+        <span class="muted">按时间倒序</span>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="toggleGameGroup(${gid})">收起</button>
+      </div>
+    `;
+  }
+
+  const visible = filtered.slice(0, limit);
+  renderSessionCards(`#grp-children-${gid}`, visible, false);
+  if (filtered.length > visible.length) {
+    const rest = filtered.length - visible.length;
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn btn-sm btn-outline gg-load-more";
+    moreBtn.textContent = `展开更多（还有 ${rest} 条历程）`;
+    moreBtn.onclick = () => {
+      state.groupLimits[gid] = limit + 12;
+      renderGroupDrawerContent(gid);
+    };
+    childrenEl.appendChild(moreBtn);
+  }
+  refreshAllFilmstrips(childrenEl);
+}
+
+window.setGroupFilter = (gid, filter) => {
+  state.groupFilters[gid] = filter;
+  state.groupLimits[gid] = 8;
+  renderGroupDrawerContent(gid);
+};
+
 function renderDashboardSessions() {
   const sessions = state.dashSessions || [];
   if (state.dashGroupMode === "flat") {
     renderSessionCards("#dashSessions", sessions.slice(0, 40), true);
+    refreshAllFilmstrips($("#dashSessions"));
     return;
   }
   const box = $("#dashSessions");
   if (!sessions.length) {
-    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「🎬 扫描/解析录像」「📁 添加截图/录像目录」。</div>`;
+    box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「扫描/解析录像」「+ 截图/录像目录」。</div>`;
     return;
   }
 
@@ -335,15 +456,17 @@ function renderDashboardSessions() {
     g.total_shots += shs.length;
     if (s.video_path) g.video_count += 1;
     if (s.ai_status === "done") g.ai_done_count += 1;
-    // Register for Lightbox even before expanding
     state.sessionShotsMap[s.id] = shs;
     state.sessionNoteMap[s.id] = s.user_note || "";
-    if (g.preview_shots.length < 12) {
+    if (g.preview_shots.length < 14) {
       for (const sh of shs) {
-        if (g.preview_shots.length < 12) g.preview_shots.push({ sh, sid: s.id });
+        if (g.preview_shots.length < 14) g.preview_shots.push({ sh, sid: s.id });
       }
     }
   }
+
+  state.gameGroupsMap = {};
+  for (const grp of groups.values()) state.gameGroupsMap[grp.game_id] = grp;
 
   box.innerHTML = Array.from(groups.values()).map((grp) => {
     const isExp = Boolean(state.expandedGameGroups[grp.game_id]);
@@ -351,26 +474,50 @@ function renderDashboardSessions() {
     const earliest = (grp.sessions[grp.sessions.length - 1]?.started_at || "").slice(0, 10);
     const spanTxt = earliest && latest && earliest !== latest ? `${earliest} ~ ${latest}` : latest;
     const thumbs = grp.preview_shots.map(({ sh, sid }) => renderShotThumbHtml(sh, sid)).join("");
+    const firstShot = grp.preview_shots[0]?.sh || null;
+    const covSrc = getGameCoverThumb(grp.game_id, firstShot);
+    const covHtml = covSrc
+      ? `<img src="${covSrc}" loading="lazy" alt="" />`
+      : `<span>${esc(grp.game_name.slice(0, 2))}</span>`;
 
     return `
-      <div class="game-group-card ${isExp ? "expanded" : ""}">
-        <div class="session-head">
-          <div>
-            <a href="javascript:void(0)" onclick="openGameDetail(${grp.game_id})" style="color:var(--accent);font-weight:900;font-size:16px;text-decoration:none;margin-right:8px">《${esc(grp.game_name)}》</a>
-            ${grp.game_platform ? `<span class="badge" style="margin-right:6px">${esc(grp.game_platform)}</span>` : ""}
-            <span class="badge badge-green" style="margin-right:6px">${grp.sessions.length} 次历程</span>
-            ${grp.video_count ? `<span class="badge badge-cyan" style="margin-right:6px">🎬 ${grp.video_count} 段录像</span>` : ""}
-            ${grp.ai_done_count ? `<span class="badge badge-gold" style="margin-right:6px">AI 已总结 ${grp.ai_done_count} 次</span>` : ""}
-            <span class="muted">共 ${fmtHours(grp.total_seconds)}h · ${grp.total_shots} 帧${spanTxt ? ` · ${spanTxt}` : ""}</span>
+      <div class="game-group-card ${isExp ? "expanded" : ""}" data-gid="${grp.game_id}">
+        <div class="gg-header" onclick="toggleGameGroup(${grp.game_id})">
+          <div class="gg-left">
+            <div class="gg-cover">${covHtml}</div>
+            <div class="gg-info">
+              <div class="gg-title-row">
+                <a href="javascript:void(0)" class="gg-title" onclick="event.stopPropagation();openGameDetail(${grp.game_id})">${esc(grp.game_name)}</a>
+                ${grp.game_platform ? `<span class="badge">${esc(grp.game_platform)}</span>` : ""}
+              </div>
+              <div class="gg-stats">
+                <span class="gg-stat-hi">${grp.sessions.length} 次历程</span>
+                ${grp.video_count ? `<span class="gg-stat-dot">·</span><span class="gg-stat-cyan">${grp.video_count} 段录像</span>` : ""}
+                ${grp.ai_done_count ? `<span class="gg-stat-dot">·</span><span class="gg-stat-gold">AI 总结 ${grp.ai_done_count}</span>` : ""}
+                <span class="gg-stat-dot">·</span>
+                <span>共 ${fmtHours(grp.total_seconds)}h</span>
+                <span class="gg-stat-dot">·</span>
+                <span>${grp.total_shots} 帧</span>
+                ${spanTxt ? `<span class="gg-stat-dot">·</span><span>${spanTxt}</span>` : ""}
+              </div>
+            </div>
           </div>
-          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
-            <button class="btn btn-sm btn-accent" onclick="toggleGameGroup(${grp.game_id})">${isExp ? "▴ 收起历程" : `▾ 展开全部 ${grp.sessions.length} 条`}</button>
-            <button class="btn btn-sm btn-outline" onclick="openGameDetail(${grp.game_id})">详情 / 写评测</button>
-            <button class="btn btn-sm btn-ghost" onclick="openMergeModal(${grp.game_id})" title="如与其他重复游戏是同一款，可一键合并">🔀 合并</button>
+          <div class="gg-actions" onclick="event.stopPropagation()">
+            <button type="button" class="btn btn-sm btn-ghost" onclick="openGameDetail(${grp.game_id})">详情 / 评测</button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="openMergeModal(${grp.game_id})" title="如与其他重复游戏是同一款，可一键合并">合并</button>
+            <button type="button" class="gg-chevron-btn" onclick="toggleGameGroup(${grp.game_id})">
+              <span class="gg-toggle-lbl">${isExp ? "收起" : `展开 ${grp.sessions.length} 条`}</span>
+              <span class="gg-chevron-icon">▾</span>
+            </button>
           </div>
         </div>
-        ${!isExp && thumbs ? `<div class="filmstrip">${thumbs}</div>` : ""}
-        <div class="game-group-children" id="grp-children-${grp.game_id}" style="display:${isExp ? "flex" : "none"}"></div>
+        ${thumbs ? `<div class="gg-preview-strip">${renderFilmstripHtml(thumbs)}</div>` : ""}
+        <div class="gg-drawer">
+          <div class="gg-drawer-inner">
+            <div class="gg-toolbar" id="grp-toolbar-${grp.game_id}"></div>
+            <div class="game-group-children" id="grp-children-${grp.game_id}"></div>
+          </div>
+        </div>
       </div>
     `;
   }).join("");
@@ -378,14 +525,28 @@ function renderDashboardSessions() {
   // Populate already-expanded groups
   for (const grp of groups.values()) {
     if (state.expandedGameGroups[grp.game_id]) {
-      renderSessionCards(`#grp-children-${grp.game_id}`, grp.sessions, false);
+      renderGroupDrawerContent(grp.game_id);
     }
   }
+  refreshAllFilmstrips(box);
 }
 
 window.toggleGameGroup = (gid) => {
-  state.expandedGameGroups[gid] = !state.expandedGameGroups[gid];
-  renderDashboardSessions();
+  const next = !state.expandedGameGroups[gid];
+  state.expandedGameGroups[gid] = next;
+  const card = document.querySelector(`.game-group-card[data-gid="${gid}"]`);
+  if (!card) {
+    renderDashboardSessions();
+    return;
+  }
+  const grp = state.gameGroupsMap[gid];
+  if (next) {
+    renderGroupDrawerContent(gid);
+  }
+  card.classList.toggle("expanded", next);
+  const lbl = card.querySelector(".gg-toggle-lbl");
+  if (lbl && grp) lbl.textContent = next ? "收起" : `展开 ${grp.sessions.length} 条`;
+  refreshAllFilmstrips(card);
 };
 
 async function renderHeatmap(year) {
@@ -436,6 +597,7 @@ window.expandSessionShots = (sid) => {
   const strip = $(`#filmstrip-${sid}`);
   if (!strip) return;
   strip.innerHTML = shots.map((sh) => renderShotThumbHtml(sh, sid)).join("");
+  window.updateFilmstripNav(strip);
 };
 
 function renderSessionCards(containerSel, sessions, showGameName = false) {
@@ -451,7 +613,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     const previewLimit = 14;
     const thumbs = shots.slice(0, previewLimit).map((sh) => renderShotThumbHtml(sh, s.id)).join("")
       + (shots.length > previewLimit
-        ? `<button class="btn btn-outline" style="flex-shrink:0;height:88px;min-width:110px" onclick="expandSessionShots(${s.id})">+ 全部 ${shots.length} 帧</button>`
+        ? `<button class="btn btn-outline" style="flex-shrink:0;height:90px;min-width:110px" onclick="expandSessionShots(${s.id})">+ 全部 ${shots.length} 帧</button>`
         : "");
 
     const eventsArr = Array.isArray(s.ai_events) ? s.ai_events : [];
@@ -460,41 +622,42 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
       : "";
 
     const aiBadge = s.ai_status === "done"
-      ? `<span class="badge badge-green">AI 已总结 (${s.ai_model || ""})</span>`
+      ? `<span class="badge badge-green">AI 已总结${s.ai_model ? ` · ${esc(s.ai_model)}` : ""}</span>`
       : s.ai_status === "running"
         ? `<span class="badge badge-cyan">AI 总结中...</span>`
         : s.ai_status === "error"
           ? `<span class="badge" style="color:#ff8e8e" title="${esc(s.ai_error)}">AI 总结失败</span>`
-          : `<span class="badge">待 AI 总结</span>`;
+          : ``;
 
     const hasAi = s.ai_status === "done" || s.ai_status === "error" || Boolean(s.ai_summary) || Boolean(s.ai_title);
     const sumBtnTxt = s.ai_status === "done" ? "↻ 重新总结" : "✦ AI 总结";
 
     return `
-      <div class="session-card" data-sid="${s.id}">
+      <div class="session-card ${s.video_path ? "is-video" : ""}" data-sid="${s.id}">
         <div class="session-head">
-          <div>
-            ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;margin-right:8px;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
-            ${s.video_path ? `<span class="badge badge-cyan" style="margin-right:6px">🎬 录像</span>` : ""}
-            <span class="session-title">${esc(s.ai_title || "游玩历程记录")}</span>
-            <span class="muted" style="margin-left:8px">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${shots.length} 帧</span>
-          </div>
-          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+          <div class="session-meta-row">
+            ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
+            ${s.video_path ? `<span class="badge badge-cyan">录像</span>` : ""}
+            <span class="session-title">${esc(s.ai_title || (s.video_path ? "录像游玩片段" : "游玩历程记录"))}</span>
+            <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${fmtDuration(s.duration_seconds)} · ${shots.length} 帧</span>
             ${aiBadge}
-            ${s.video_path ? `<button class="btn btn-sm btn-outline" onclick="openVideoPlayer(${s.id})">▶ 播放视频</button>` : ""}
+          </div>
+          <div class="session-actions">
+            ${s.video_path ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id})">▶ 播放视频</button>` : ""}
             <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
             ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
-            <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})">✎ 笔记</button>
-            <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删</button>
+            <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})">笔记</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删除</button>
           </div>
         </div>
         ${s.ai_summary ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
         ${eventsHtml}
-        ${s.user_note ? `<div class="muted" style="margin:6px 0">📝 玩家笔记：${esc(s.user_note)}</div>` : ""}
-        ${shots.length ? `<div class="filmstrip" id="filmstrip-${s.id}">${thumbs}</div>` : ""}
+        ${s.user_note ? `<div class="session-note-line"><span>✎</span><span>${esc(s.user_note)}</span></div>` : ""}
+        ${shots.length ? renderFilmstripHtml(thumbs, `filmstrip-${s.id}`) : ""}
       </div>
     `;
   }).join("");
+  refreshAllFilmstrips(box);
 }
 
 window.summarizeSession = async (sid, btn) => {
@@ -514,10 +677,17 @@ window.summarizeSession = async (sid, btn) => {
   }
 };
 
-window.editSessionNoteById = async (sid) => {
-  const current = state.sessionNoteMap[sid] || "";
-  const note = prompt("编辑本次游玩笔记（AI 总结和写评测小作文时会优先参考）：", current);
-  if (note === null) return;
+window.editSessionNoteById = (sid) => {
+  $("#noteSessionId").value = String(sid);
+  $("#noteTextarea").value = state.sessionNoteMap[sid] || "";
+  openModal("noteModal");
+  setTimeout(() => $("#noteTextarea").focus(), 40);
+};
+
+async function saveSessionNoteModal() {
+  const sid = Number($("#noteSessionId").value);
+  if (!sid) return;
+  const note = $("#noteTextarea").value.trim();
   try {
     await api(`/api/sessions/${sid}`, {
       method: "PUT",
@@ -525,14 +695,20 @@ window.editSessionNoteById = async (sid) => {
       body: JSON.stringify({ user_note: note }),
     });
     state.sessionNoteMap[sid] = note;
+    closeModal("noteModal");
     toast("笔记已保存");
     if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
     else loadDashboard();
   } catch (e) { toast(e.message, true); }
-};
+}
 
 window.clearSessionAI = async (sid) => {
-  if (!confirm("确定清空本次游玩的 AI 总结内容吗？（不会删除截图、时长和你的个人笔记）")) return;
+  const ok = await showConfirm("确定清空本次游玩的 AI 总结内容吗？不会删除截图、时长和你的个人笔记。", {
+    title: "清空 AI 总结",
+    okText: "确认清空",
+    danger: false,
+  });
+  if (!ok) return;
   try {
     await api(`/api/sessions/${sid}/clear-ai`, { method: "POST" });
     toast("已清空 AI 总结，可随时重新生成");
@@ -550,7 +726,12 @@ window.openVideoPlayer = (sid) => {
 };
 
 window.deleteSession = async (sid) => {
-  if (!confirm("确定删除这次游玩记录及其关联截图吗？")) return;
+  const ok = await showConfirm("确定删除这次游玩记录及其关联索引吗？（不会删除你本地历史目录中的原图/原视频）", {
+    title: "删除游玩记录",
+    okText: "删除记录",
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/sessions/${sid}`, { method: "DELETE" });
     toast("已删除记录");
@@ -1430,7 +1611,12 @@ function bindEvents() {
     const srcId = Number($("#mergeSourceGame").value);
     const dstId = Number($("#mergeTargetGame").value);
     if (!srcId || !dstId || srcId === dstId) return toast("请选择两款不同的游戏进行合并", true);
-    if (!confirm("确认合并？被合并游戏的全部历程、截图、录像、评测及绑定目录都将迁移到目标游戏下，且不可撤销。")) return;
+    const ok = await showConfirm("被合并游戏的全部历程、截图、录像、评测及绑定目录都将迁移到目标游戏下，且不可撤销。", {
+      title: "确认合并重复游戏",
+      okText: "确认合并",
+      danger: false,
+    });
+    if (!ok) return;
     try {
       const res = await api("/api/games/merge", {
         method: "POST",
@@ -1931,15 +2117,47 @@ function bindEvents() {
     finally { btn.disabled = false; btn.textContent = old; }
   });
 
-  // Lightbox actions & keyboard navigation
+  // Note Editor & Custom Confirm Modal
+  $("#btnSaveSessionNote").addEventListener("click", saveSessionNoteModal);
+  $("#noteTextarea").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      saveSessionNoteModal();
+    }
+  });
+  $("#confirmOkBtn").addEventListener("click", () => _finishConfirm(true));
+  $("#confirmCancelBtn").addEventListener("click", () => _finishConfirm(false));
+  $("#confirmCloseBtn").addEventListener("click", () => _finishConfirm(false));
+  $("#confirmModal").addEventListener("click", (e) => {
+    if (e.target === $("#confirmModal")) _finishConfirm(false);
+  });
+
+  // Smooth horizontal wheel scroll on filmstrips & responsive resize recalculation
+  document.addEventListener("wheel", (e) => {
+    const strip = e.target.closest && e.target.closest(".filmstrip");
+    if (!strip) return;
+    if (strip.scrollWidth <= strip.clientWidth + 4) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      strip.scrollLeft += e.deltaY * 1.15;
+    }
+  }, { passive: false });
+  window.addEventListener("resize", () => refreshAllFilmstrips(document));
+
+  // Lightbox actions & universal Escape / keyboard navigation
   $("#lbPrev").addEventListener("click", () => stepLightbox(-1));
   $("#lbNext").addEventListener("click", () => stepLightbox(1));
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if ($("#confirmModal").classList.contains("open")) { _finishConfirm(false); return; }
+      const openBackdrop = $$(".modal-backdrop.open").pop();
+      if (openBackdrop) closeModal(openBackdrop.id);
+      return;
+    }
     if (!$("#lightboxModal").classList.contains("open")) return;
-    if (document.activeElement && document.activeElement.tagName === "INPUT") return;
+    if (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA")) return;
     if (e.key === "ArrowLeft") stepLightbox(-1);
     else if (e.key === "ArrowRight") stepLightbox(1);
-    else if (e.key === "Escape") closeModal("lightboxModal");
   });
 
   $("#lbSaveCap").addEventListener("click", async () => {

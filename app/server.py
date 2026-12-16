@@ -10,9 +10,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -1054,9 +1054,29 @@ WEB_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 
+@app.middleware("http")
+async def _no_cache_frontend(request: Request, call_next):
+    resp = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
 @app.get("/")
-def serve_index() -> FileResponse:
+def serve_index() -> HTMLResponse:
     idx = WEB_DIR / "index.html"
     if not idx.exists():
         raise HTTPException(status_code=404, detail="Web UI not found")
-    return FileResponse(idx)
+    html = idx.read_text(encoding="utf-8")
+    css_f = WEB_DIR / "styles.css"
+    js_f = WEB_DIR / "app.js"
+    css_v = int(css_f.stat().st_mtime) if css_f.exists() else 1
+    js_v = int(js_f.stat().st_mtime) if js_f.exists() else 1
+    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
