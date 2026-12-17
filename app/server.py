@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, recap, steam_import, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -418,6 +418,18 @@ class ModToggleReq(BaseModel):
 
 class OpenDirReq(BaseModel):
     path: str = ""
+
+
+class RatingManualReq(BaseModel):
+    value: float
+    count: int = 0
+    url: str = ""
+
+
+class RatingBatchReq(BaseModel):
+    game_ids: list[int] | None = None
+    stale_days: int = 30
+    use_ai: bool = True
 
 
 # --- Bootstrap & Tracker ---
@@ -2580,6 +2592,115 @@ def api_delete_mod(mod_id: int, delete_files: bool = False) -> dict[str, Any]:
 @app.get("/api/collections")
 def api_list_collections() -> list[dict[str, Any]]:
     return db.list_collections()
+
+
+# --- Game Reputation: multi-source ratings, composite score & rarity ---
+
+def _rating_payload(game_id: int) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="游戏不存在")
+    rs = db.list_game_ratings(game_id)
+    comp = ratings.compute_composite(rs, ai_adjust=float(g.get("gc_ai_adjust") or 0))
+    return {
+        "ok": True,
+        "game_id": game_id,
+        "ratings": rs,
+        "composite": comp,
+        "note": g.get("gc_score_note") or "",
+        "en_name": g.get("en_name") or "",
+        "rating_updated_at": g.get("rating_updated_at") or "",
+        "sources": {k: {"label": v["label"], "weight": v["w"]} for k, v in ratings.SOURCE_META.items()},
+    }
+
+
+@app.get("/api/games/{game_id}/ratings")
+def api_game_ratings(game_id: int) -> dict[str, Any]:
+    return _rating_payload(game_id)
+
+
+@app.post("/api/games/{game_id}/ratings/refresh")
+def api_refresh_game_ratings(game_id: int, use_ai: bool = True) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="游戏不存在")
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        rep.update(progress=10, detail="正在拉取 Steam / Metacritic / 商店 / 社区评分...")
+        r = ratings.refresh_game_ratings(game_id, use_ai=use_ai)
+        comp = r.get("composite") or {}
+        got = "、".join(ratings.SOURCE_META[k]["label"] for k in r.get("fetched") or [] if k in ratings.SOURCE_META)
+        if comp.get("score") is None:
+            return {"ok": True, "summary_text": "未找到可用评分，可手动录入"}
+        return {"ok": True, "summary_text": f"综合 {comp['score']:.0f} 分 · {comp.get('rarity') or '未定级'}" + (f"（{got}）" if got else "")}
+
+    task = task_manager.submit(
+        kind="ratings_one",
+        title=f"更新评分《{str(g.get('name') or '')[:20]}》",
+        fn=_run,
+        detail="排队中...",
+        indeterminate=True,
+        refresh_hint="games",
+        dedup_key=f"ratings_one_{game_id}",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+
+
+@app.put("/api/games/{game_id}/ratings/{source}")
+def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> dict[str, Any]:
+    if source not in ratings.SOURCE_META or source == "ai_web":
+        raise HTTPException(status_code=400, detail="不支持的评分来源")
+    v, cnt = float(body.value), max(0, int(body.count or 0))
+    if source == "steam":
+        if not 0 <= v <= 100:
+            raise HTTPException(status_code=400, detail="Steam 好评率范围 0-100")
+        s100 = ratings.steamdb_rating(int(round(v * cnt / 100)), cnt) if cnt > 0 else v
+        raw, label = f"{v:g}%", ratings.steam_review_label(v, cnt) if cnt else "手动录入"
+    elif source in ("ps_store", "xbox_store"):
+        if not 0 < v <= 5:
+            raise HTTPException(status_code=400, detail="商店星级范围 0-5")
+        s100, raw, label = round(v * 20, 1), f"★{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
+    elif source == "bangumi":
+        if not 0 < v <= 10:
+            raise HTTPException(status_code=400, detail="Bangumi 评分范围 0-10")
+        s100, raw, label = round(v * 10, 1), f"{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
+    else:
+        if not 0 < v <= 100:
+            raise HTTPException(status_code=400, detail="评分范围 0-100")
+        s100, raw, label = v, f"{v:g}", "手动录入"
+    db.upsert_game_rating(game_id, {"source": source, "score100": s100, "raw": raw, "count": cnt, "label": label, "url": body.url}, manual=True)
+    ratings.recompute_game(game_id)
+    return _rating_payload(game_id)
+
+
+@app.delete("/api/games/{game_id}/ratings/{source}")
+def api_delete_rating(game_id: int, source: str) -> dict[str, Any]:
+    db.delete_game_rating(game_id, source)
+    ratings.recompute_game(game_id)
+    return _rating_payload(game_id)
+
+
+@app.post("/api/ratings/batch-refresh")
+def api_batch_refresh_ratings(body: RatingBatchReq) -> dict[str, Any]:
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return ratings.batch_refresh(
+            game_ids=body.game_ids,
+            stale_days=max(0, int(body.stale_days)),
+            use_ai=body.use_ai,
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="ratings_batch",
+        title="批量刷新游戏评分与稀有度",
+        fn=_run,
+        detail="正在汇总 Steam / Metacritic / 商店 / 社区评分...",
+        indeterminate=False,
+        refresh_hint="games",
+        dedup_key="ratings_batch",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
 
 
 @app.post("/api/collections")

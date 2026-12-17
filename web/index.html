@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/static/recap_studio.css" />
   <link rel="stylesheet" href="/static/secret_arcade.css" />
   <link rel="stylesheet" href="/static/power_features.css" />
+  <link rel="stylesheet" href="/static/ratings_ui.css" />
 </head>
 
 <body>
@@ -244,6 +245,21 @@
             <select id="gameFilterTag" class="input" style="width:138px">
               <option value="">全部标签</option>
             </select>
+            <select id="gameFilterRarity" class="input" style="width:118px" title="按综合口碑稀有度筛选">
+              <option value="">全部稀有度</option>
+              <option value="UR">UR 传说</option>
+              <option value="SSR+">SSR 及以上</option>
+              <option value="SR+">SR 及以上</option>
+              <option value="R">R 良作</option>
+              <option value="N">N 普通</option>
+              <option value="none">未定级</option>
+            </select>
+            <select id="gameSortKey" class="input" style="width:118px" title="排序">
+              <option value="">最近游玩</option>
+              <option value="score">综合评分</option>
+              <option value="time">游玩时长</option>
+              <option value="name">名称</option>
+            </select>
             <div class="spacer"></div>
             <div class="gc-menu-wrap">
               <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入 ▾</button>
@@ -264,6 +280,7 @@
                 <div class="gc-menu-group-lbl">AI</div>
                 <button type="button" class="gc-menu-item" id="btnOpenAiMerge">✨ AI 多平台合并</button>
                 <button type="button" class="gc-menu-item" id="btnOpenAiTagModal" onclick="openAiTagModal()">🏷️ AI 自动打标签</button>
+                <button type="button" class="gc-menu-item" id="btnBatchRatings">⭐ 刷新评分</button>
                 <div class="gc-menu-sep"></div>
                 <div class="gc-menu-group-lbl">其它</div>
                 <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
@@ -319,6 +336,8 @@
         </div>
 
         <div class="game-hero" id="detailHero"></div>
+
+        <div class="panel rt-panel" id="detailRatingPanel"></div>
 
         <div class="panel editions-panel" id="detailEditionsPanel">
           <div class="panel-head" style="margin-bottom:10px">
@@ -684,6 +703,29 @@
                 <button type="button" class="btn btn-sm btn-accent" id="btnSettingsOpenSync">打开校准面板</button>
               </div>
               <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (微软官方直连) / Exophase；双轨校准，绝不伪造每日会话污染热力图。</div>
+            </div>
+
+            <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+              <div class="row-inline" style="margin-bottom:8px">
+                <h3 style="margin:0">⭐ 游戏评分</h3>
+                <div class="spacer"></div>
+                <button type="button" class="btn btn-sm btn-accent" id="btnSettingsBatchRatings">刷新评分</button>
+              </div>
+              <div class="field-hint" style="margin-bottom:8px">默认使用 Steam / Metacritic / Xbox / Bangumi 公开数据，缺失项由 AI 联网补充。以下凭证可选。</div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="field-label">IGDB Client ID <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener" style="float:right;color:var(--accent)">获取 ↗</a></label>
+                  <input type="text" id="setIgdbClientId" class="input" placeholder="Twitch 应用 Client ID" autocomplete="off" />
+                </div>
+                <div>
+                  <label class="field-label">IGDB Client Secret</label>
+                  <input type="password" id="setIgdbClientSecret" class="input" placeholder="Twitch 应用 Secret" autocomplete="off" />
+                </div>
+                <div class="span-2">
+                  <label class="field-label">OpenCritic RapidAPI Key <a href="https://rapidapi.com/opencritic-opencritic-default/api/opencritic-api" target="_blank" rel="noopener" style="float:right;color:var(--accent)">获取 ↗</a></label>
+                  <input type="password" id="setOpenCriticKey" class="input" placeholder="可选" autocomplete="off" />
+                </div>
+              </div>
             </div>
           </div>
 
@@ -2227,6 +2269,7 @@
   <script src="/static/recap_studio.js"></script>
   <script src="/static/secret_arcade.js"></script>
   <script src="/static/power_features.js"></script>
+  <script src="/static/ratings_ui.js"></script>
 </body>
 
 </html>

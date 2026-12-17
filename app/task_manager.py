@@ -38,6 +38,10 @@ class TaskReporter:
     def is_cancelled(self) -> bool:
         return self._cancel_event.is_set()
 
+    @property
+    def cancel_event(self) -> threading.Event:
+        return self._cancel_event
+
     def check_cancelled(self) -> None:
         if self._cancel_event.is_set():
             raise TaskCancelledError("任务已被用户撤销")

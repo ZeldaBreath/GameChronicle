@@ -675,6 +675,16 @@
     }
 
     fxRuntime.gachaBusy = true;
+    // Fisher-Yates pick unique items up-front so the summon animation can foreshadow the real rarity
+    const copy = [...pool];
+    const picks = [];
+    const n = Math.min(count, copy.length);
+    for (let i = 0; i < n; i++) {
+      const j = i + Math.floor(Math.random() * (copy.length - i));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+      picks.push(copy[i]);
+    }
+    const hasTop = picks.some((g) => g.gc_rarity === "UR" || g.gc_rarity === "SSR");
     window.playAnimeSfx("gacha_tick");
     stage.innerHTML = `
       <div class="gacha-summon-anim">
@@ -694,34 +704,27 @@
     setTimeout(() => {
       const cap = document.getElementById("gachaLiveCap");
       const txt = document.getElementById("gachaSummonTxt");
-      if (cap) cap.classList.add("stage-ssr");
-      if (txt) txt.textContent = "🌟 彩光迸发！！命运之作降临！！";
+      if (cap && hasTop) cap.classList.add("stage-ssr");
+      if (txt) txt.textContent = hasTop ? "🌟 彩光迸发！！命运之作降临！！" : "✨ 命运星轨已锁定！";
     }, 680);
 
     setTimeout(() => {
       fxRuntime.gachaBusy = false;
-      // Fisher-Yates pick unique items
-      const copy = [...pool];
-      const picks = [];
-      const n = Math.min(count, copy.length);
-      for (let i = 0; i < n; i++) {
-        const j = i + Math.floor(Math.random() * (copy.length - i));
-        [copy[i], copy[j]] = [copy[j], copy[i]];
-        picks.push(copy[i]);
-      }
-
-      window.playAnimeSfx("gacha_ssr");
-      _fireConfetti(count > 1 ? 85 : 55);
+      const RAR_TAG = { UR: "UR ★ 传说", SSR: "SSR ★ 神作", SR: "SR ✦ 佳作", R: "R 良作", N: "N 普通" };
+      window.playAnimeSfx(hasTop ? "gacha_ssr" : "gacha_tick");
+      _fireConfetti(hasTop ? (count > 1 ? 85 : 55) : 24);
       if (window.gcRecordEvent) {
         window.gcRecordEvent("gacha_pulls", count);
-        window.gcRecordEvent("gacha_ssr", 1);
+        if (hasTop) window.gcRecordEvent("gacha_ssr", 1);
       }
 
       stage.innerHTML = `<div class="gacha-results-grid${picks.length === 1 ? " is-single" : ""}">${picks.map((g, idx) => {
-        const isSsr = idx === 0 || Number(g.rating || 0) >= 8.5 || Number(g.total_seconds || 0) > 36000;
-        const rarity = isSsr ? "SSR" : (idx === 1 ? "SR" : "R");
-        const rCls = rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : "");
-        const tagCls = rarity === "SSR" ? "" : (rarity === "SR" ? "sr" : "r");
+        // Real rarity from the multi-source reputation score (unrated games show 未定级)
+        const rarity = g.gc_rarity || "";
+        const isSsr = rarity === "UR" || rarity === "SSR";
+        const rCls = rarity === "UR" ? "rarity-ssr rarity-ur" : (rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : ""));
+        const tagCls = rarity === "UR" ? "ur" : (rarity === "SSR" ? "" : (rarity === "SR" ? "sr" : "r"));
+        const tagTxt = rarity ? `${RAR_TAG[rarity] || rarity}${g.gc_score != null ? ` · ${Math.round(Number(g.gc_score))}` : ""}` : "未定级";
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
         const covHtml = cov
           ? `<div class="gacha-cov-bg" style="background-image:url('${cov}')"></div><img class="gacha-cov-img" src="${cov}" alt="" />`
@@ -738,7 +741,7 @@
           <div class="gacha-card ${rCls}" style="animation-delay:${idx * 0.11}s">
             <div class="gacha-card-cov">
               ${covHtml}
-              <span class="gacha-rarity-tag ${tagCls}">${rarity} ${isSsr ? "★ 命运之选" : "✦ 推荐"}</span>
+              <span class="gacha-rarity-tag ${tagCls}">${tagTxt}</span>
             </div>
             <div class="gacha-card-body">
               <div class="gacha-card-name" title="${_esc(g.name)}">${_esc(g.name)}</div>

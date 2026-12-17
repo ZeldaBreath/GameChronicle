@@ -272,6 +272,23 @@ def init_db() -> None:
                 sort_order INTEGER NOT NULL DEFAULT 100,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS game_ratings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                score100 REAL,
+                raw TEXT NOT NULL DEFAULT '',
+                count INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT '',
+                url TEXT NOT NULL DEFAULT '',
+                method TEXT NOT NULL DEFAULT 'api',
+                is_manual INTEGER NOT NULL DEFAULT 0,
+                extra_json TEXT NOT NULL DEFAULT '{}',
+                fetched_at TEXT NOT NULL,
+                UNIQUE(game_id, source)
+            );
+            CREATE INDEX IF NOT EXISTS idx_gratings_game ON game_ratings(game_id);
             """
         )
         # Safe additive schema migrations for existing DBs
@@ -312,6 +329,13 @@ def init_db() -> None:
             ("sessions", "ai_review_status", "TEXT NOT NULL DEFAULT ''"),
             ("sessions", "ai_review_model", "TEXT NOT NULL DEFAULT ''"),
             ("sessions", "ai_review_at", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "en_name", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "gc_score", "REAL"),
+            ("games", "gc_rarity", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "gc_confidence", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "gc_score_note", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "gc_ai_adjust", "REAL NOT NULL DEFAULT 0"),
+            ("games", "rating_updated_at", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -843,6 +867,9 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "platform_first_played",
         "install_dir",
         "launch_cmd",
+        "en_name",
+        "gc_score_note",
+        "gc_ai_adjust",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
@@ -3246,4 +3273,77 @@ def delete_collection(col_id: int) -> bool:
     with get_db() as conn:
         cur = conn.execute("DELETE FROM collections WHERE id = ?", (col_id,))
         return cur.rowcount > 0
+
+
+# --- Game Ratings / Reputation ---
+
+def list_game_ratings(game_id: int) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM game_ratings WHERE game_id = ? ORDER BY id ASC", (game_id,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_manual"] = bool(d["is_manual"])
+        try:
+            d["extra"] = json.loads(d.pop("extra_json") or "{}")
+        except Exception:
+            d["extra"] = {}
+        out.append(d)
+    return out
+
+
+def upsert_game_rating(game_id: int, rec: dict[str, Any], manual: bool = False) -> None:
+    ts = now_iso()
+    with get_db() as conn:
+        if not manual:
+            cur = conn.execute("SELECT is_manual FROM game_ratings WHERE game_id = ? AND source = ?", (game_id, rec["source"])).fetchone()
+            if cur and cur["is_manual"]:
+                return  # never overwrite user's manual entry
+        conn.execute(
+            """
+            INSERT INTO game_ratings (game_id, source, score100, raw, count, label, url, method, is_manual, extra_json, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(game_id, source) DO UPDATE SET
+                score100 = excluded.score100, raw = excluded.raw, count = excluded.count, label = excluded.label,
+                url = excluded.url, method = excluded.method, is_manual = excluded.is_manual,
+                extra_json = excluded.extra_json, fetched_at = excluded.fetched_at
+            """,
+            (
+                game_id,
+                rec["source"],
+                float(rec["score100"]) if rec.get("score100") is not None else None,
+                str(rec.get("raw") or "")[:40],
+                int(rec.get("count") or 0),
+                str(rec.get("label") or "")[:120],
+                str(rec.get("url") or "")[:400],
+                "manual" if manual else str(rec.get("method") or "api"),
+                1 if manual else 0,
+                json.dumps(rec.get("extra") or {}, ensure_ascii=False),
+                ts,
+            ),
+        )
+
+
+def delete_game_rating(game_id: int, source: str) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM game_ratings WHERE game_id = ? AND source = ?", (game_id, source))
+        return cur.rowcount > 0
+
+
+def update_game_rating_meta(game_id: int, patch: dict[str, Any]) -> None:
+    """Update reputation metadata WITHOUT bumping updated_at (so batch refresh never reorders the library)."""
+    allowed = {k: v for k, v in patch.items() if k in ("en_name", "gc_score_note", "gc_ai_adjust")}
+    if not allowed:
+        return
+    sets = ", ".join(f"{k} = ?" for k in allowed)
+    with get_db() as conn:
+        conn.execute(f"UPDATE games SET {sets} WHERE id = ?", [*allowed.values(), game_id])
+
+
+def update_game_reputation(game_id: int, score: float | None, rarity: str, confidence: str) -> None:
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE games SET gc_score = ?, gc_rarity = ?, gc_confidence = ?, rating_updated_at = ? WHERE id = ?",
+            (score, rarity or "", confidence or "", now_iso(), game_id),
+        )
 

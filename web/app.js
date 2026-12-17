@@ -3109,6 +3109,7 @@ function renderGamesGrid() {
       if (!subs.includes(fSub)) return false;
     }
     if (window.matchGameAgainstActiveCollection && !window.matchGameAgainstActiveCollection(g)) return false;
+    if (window.gcLibRarityPass && !window.gcLibRarityPass(g)) return false;
     if (q) {
       const edTxt = (g.editions || []).map((e) => `${e.edition_label} ${e.sub_platform} ${e.emulator_name}`).join(" ");
       const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")} ${(g.custom_tags || []).join(" ")}`.toLowerCase();
@@ -3303,6 +3304,7 @@ function renderGamesGrid() {
     }
   }
 
+  if (window.gcSortDisplayList) window.gcSortDisplayList(displayList);
   const grid = $("#gamesGrid");
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!displayList.length) {
@@ -3383,6 +3385,7 @@ function renderGamesGrid() {
       g.rating ? `★${g.rating}` : "",
     ].filter(Boolean).join(" · ");
     const trackCall = item.focusEditionId ? `startManualTrack(${g.id}, ${item.focusEditionId})` : `startManualTrack(${g.id})`;
+    const rarBest = window.gcBestRarityOf ? window.gcBestRarityOf(item.members) : null;
 
     return `
       <div class="game-card ${isSel ? "merge-selected" : ""}" data-gid="${g.id}" onclick="${cardClick}">
@@ -3394,6 +3397,7 @@ function renderGamesGrid() {
             </div>
           ` : `<span class="badge badge-tl ${cardStatus === "perfect" ? "badge-gold" : ""}">${esc(stLabel)}</span>`}
           <span class="badge badge-tr ${ivCls}">${esc(ivText)}</span>
+          ${rarBest && window.gcRarityChip ? `<span class="rt-card-chip">${window.gcRarityChip(rarBest.gc_rarity, rarBest.gc_score)}</span>` : ""}
         </div>
         <div class="game-card-body">
           <div class="game-card-title" title="${esc(g.name)}">${esc(g.name)}</div>
@@ -4115,6 +4119,7 @@ window.openGameDetail = async (gameId, opts = {}) => {
       }
     }
     if (window.refreshDetailLaunchButtons) window.refreshDetailLaunchButtons(g.id);
+    if (window.loadGameRatingsPanel) window.loadGameRatingsPanel(g.id, g);
 
     renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
@@ -5124,6 +5129,9 @@ function fillSettingsForm() {
   $("#setLosslessHL").checked = Boolean(s.keep_highlight_lossless);
   $("#setAntiCheatSafe").checked = s.anti_cheat_safe_mode !== false;
   if ($("#setLolLiveData")) $("#setLolLiveData").checked = s.lol_live_data_enabled !== false;
+  if ($("#setIgdbClientId")) $("#setIgdbClientId").value = s.igdb_client_id || "";
+  if ($("#setIgdbClientSecret")) $("#setIgdbClientSecret").value = s.igdb_client_secret || "";
+  if ($("#setOpenCriticKey")) $("#setOpenCriticKey").value = s.opencritic_rapidapi_key || "";
   $("#setPerfMonitor").checked = s.perf_monitor_enabled !== false;
   $("#setPerfFps").checked = s.perf_fps_enabled !== false;
   $("#setPerfInterval").value = s.perf_sample_interval ?? 10;
@@ -5163,6 +5171,9 @@ function collectSettingsPatch() {
     keep_highlight_lossless: $("#setLosslessHL").checked,
     anti_cheat_safe_mode: $("#setAntiCheatSafe").checked,
     lol_live_data_enabled: $("#setLolLiveData") ? $("#setLolLiveData").checked : true,
+    igdb_client_id: ($("#setIgdbClientId")?.value || "").trim(),
+    igdb_client_secret: ($("#setIgdbClientSecret")?.value || "").trim(),
+    opencritic_rapidapi_key: ($("#setOpenCriticKey")?.value || "").trim(),
     perf_monitor_enabled: $("#setPerfMonitor").checked,
     perf_fps_enabled: $("#setPerfFps").checked,
     perf_sample_interval: Math.max(5, Math.min(120, Number($("#setPerfInterval").value || 10))),
