@@ -382,7 +382,7 @@ function buildTwoLayerLive2DCharacter() {
   };
 
   // Layer 1: Stationary plumb-straight snowy-window wall (rotation === 0 ALWAYS!)
-  const bgTex = loadTex("/static/mascots/rinne_bg_window.webp?v=3");
+  const bgTex = loadTex("/static/mascots/rinne_bg_window.webp?v=4");
   const bgGeo = new THREE.PlaneGeometry(3.04, 3.04, 1, 1);
   const bgMat = new THREE.MeshBasicMaterial({ map: bgTex, depthWrite: false });
   const bgMesh = new THREE.Mesh(bgGeo, bgMat);
@@ -1869,6 +1869,7 @@ function renderVoicePresetsDrawer() {
   });
   _updateAuditionBtnStates();
   renderVoicePackPanel();
+  if (typeof clampDockToViewport === "function") requestAnimationFrame(clampDockToViewport);
 }
 
 function renderVoicePackPanel() {
@@ -2582,6 +2583,24 @@ function resizeRenderer() {
   refreshStageRect();
 }
 
+function clampDockToViewport() {
+  if (!dockEl || !dockEl.classList.contains("open")) return;
+  const r = dockEl.getBoundingClientRect();
+  if (dockEl.style.top && dockEl.style.top !== "auto") {
+    const maxTop = Math.max(12, window.innerHeight - r.height - 14);
+    const curTop = parseFloat(dockEl.style.top) || r.top;
+    if (curTop > maxTop) dockEl.style.top = `${maxTop}px`;
+    else if (curTop < 12) dockEl.style.top = "12px";
+  }
+  if (dockEl.style.left && dockEl.style.left !== "auto") {
+    const maxLeft = Math.max(12, window.innerWidth - r.width - 14);
+    const curLeft = parseFloat(dockEl.style.left) || r.left;
+    if (curLeft > maxLeft) dockEl.style.left = `${maxLeft}px`;
+    else if (curLeft < 12) dockEl.style.left = "12px";
+  }
+  refreshStageRect();
+}
+
 function ensureDockDom() {
   if (dockEl) return;
   dockEl = document.createElement("aside");
@@ -2757,13 +2776,7 @@ function ensureDockDom() {
     if (isDrawerOpen) {
       refreshModelsList(false);
       loadVoicePresetsList();
-      requestAnimationFrame(() => {
-        const r = dockEl.getBoundingClientRect();
-        if (r.bottom > window.innerHeight - 12 && dockEl.style.top && dockEl.style.top !== "auto") {
-          dockEl.style.top = `${Math.max(12, window.innerHeight - r.height - 14)}px`;
-        }
-        refreshStageRect();
-      });
+      requestAnimationFrame(clampDockToViewport);
     } else {
       requestAnimationFrame(refreshStageRect);
     }

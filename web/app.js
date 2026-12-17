@@ -6,6 +6,8 @@ const state = {
   games: [],
   activeGameId: null,
   activeView: "dashboard",
+  viewScroll: {},
+  detailScroll: {},
   dashGroupMode: "grouped",
   dashSelectedPlatform: "",
   dashPlatSort: "hours",
@@ -379,13 +381,31 @@ function esc(s) {
     .replace(/'/g, "&#39;");
 }
 
+function escJsStr(s) {
+  return esc(
+    String(s ?? "")
+      .replace(/\\/g, "\\\\")
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, "\\r")
+      .replace(/\n/g, "\\n")
+  );
+}
+
+function debounce(fn, wait = 140) {
+  let tm = null;
+  return function (...args) {
+    if (tm) clearTimeout(tm);
+    tm = setTimeout(() => { tm = null; fn.apply(this, args); }, wait);
+  };
+}
+
 function toast(msg, isErr = false) {
   const stack = $("#toastStack");
   const el = document.createElement("div");
   el.className = "toast" + (isErr ? " err" : "");
   el.textContent = msg;
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  setTimeout(() => el.remove(), isErr ? 6800 : 4200);
 }
 
 let _confirmResolve = null;
@@ -431,7 +451,8 @@ function scheduleTaskDockAutoHide() {
     const tasks = state.bgTasks || [];
     const stillActive = tasks.some((t) => t.status === "queued" || t.status === "running");
     const hasErr = tasks.some((t) => t.status === "error");
-    if (stillActive || hasErr || !tasks.length) return;
+    const hasWarn = tasks.some((t) => Number(t.warning_count || 0) > 0 || _taskWarnOpenIds.has(t.id));
+    if (stillActive || hasErr || hasWarn || !tasks.length) return;
     const dock = $("#taskDock");
     if (!dock) return;
     dock.classList.add("fading-out");
@@ -440,19 +461,21 @@ function scheduleTaskDockAutoHide() {
       const cur = state.bgTasks || [];
       const curActive = cur.some((t) => t.status === "queued" || t.status === "running");
       const curErr = cur.some((t) => t.status === "error");
-      if (state.taskDockHovered || curActive || curErr) {
+      const curWarn = cur.some((t) => Number(t.warning_count || 0) > 0 || _taskWarnOpenIds.has(t.id));
+      if (state.taskDockHovered || curActive || curErr || curWarn) {
         dock.classList.remove("fading-out");
         return;
       }
       try { await api("/api/tasks/clear", { method: "POST" }); } catch { }
-      state.bgTasks = (state.bgTasks || []).filter((t) => t.status === "queued" || t.status === "running" || t.status === "error");
+      state.bgTasks = (state.bgTasks || []).filter((t) => t.status === "queued" || t.status === "running" || t.status === "error" || Number(t.warning_count || 0) > 0);
       dock.classList.remove("fading-out");
       renderTaskDock();
     }, 460);
-  }, 3800);
+  }, 5200);
 }
 
 const _taskWarnOpenIds = new Set();
+const _taskSeenWarnCnt = new Map();
 
 function _hasSelectionInside(el) {
   try {
@@ -507,9 +530,10 @@ function _buildTaskItemEl(t) {
     <details class="task-warn-details" style="display:none">
       <summary class="task-warn-summary"></summary>
       <div class="task-warn-ops">
+        <button type="button" class="task-warn-mini-btn task-warn-auth-btn" style="display:none;background:rgba(245,158,11,0.2);font-weight:800">🔑 立即重新授权</button>
         <button type="button" class="task-warn-mini-btn task-warn-copy-btn">📋 复制日志</button>
         <button type="button" class="task-warn-mini-btn task-warn-retry-btn" style="display:none">🔁 重试失败项</button>
-        <span class="muted" style="font-size:10px">超时项可随时重跑或点击重试</span>
+        <span class="muted task-warn-hint" style="font-size:10px">超时项可随时重跑或点击重试</span>
       </div>
       <div class="task-warn-log"></div>
     </details>
@@ -518,6 +542,10 @@ function _buildTaskItemEl(t) {
   det.addEventListener("toggle", () => {
     if (det.open) _taskWarnOpenIds.add(t.id);
     else _taskWarnOpenIds.delete(t.id);
+  });
+  card.querySelector(".task-warn-auth-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (typeof window.openAuthAlertFix === "function") window.openAuthAlertFix();
   });
   card.querySelector(".task-warn-copy-btn").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -585,8 +613,8 @@ function _patchTaskItemEl(card, t) {
   if (actSlot.dataset.state !== actKey) {
     actSlot.dataset.state = actKey;
     actSlot.innerHTML = isRun
-      ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${t.id}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
-      : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>`;
+      ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${escJsStr(t.id)}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
+      : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${escJsStr(t.id)}')" title="隐藏">×</button>`;
   }
 
   const detTxtEl = card.querySelector(".task-item-detail");
@@ -632,6 +660,18 @@ function _patchTaskItemEl(card, t) {
       if (retryBtn.textContent !== rTxt) retryBtn.textContent = rTxt;
     } else {
       retryBtn.style.display = "none";
+    }
+
+    const authBtn = card.querySelector(".task-warn-auth-btn");
+    const warnHint = card.querySelector(".task-warn-hint");
+    const hasAuthWarn = (t.kind === "platform_sync" || t.kind === "platform_catalog") && (
+      warnings.some((w) => /凭证|授权|过期|失效|npsso|401|403/i.test(String(w))) ||
+      (t.result && Array.isArray(t.result.auth_alerts) && t.result.auth_alerts.length > 0)
+    );
+    if (authBtn) authBtn.style.display = hasAuthWarn ? "" : "none";
+    if (warnHint) {
+      const hTxt = hasAuthWarn ? "凭证失效不会自动隐藏，点击左侧按钮立即修复" : "超时项可随时重跑或点击重试";
+      if (warnHint.textContent !== hTxt) warnHint.textContent = hTxt;
     }
 
     const logEl = card.querySelector(".task-warn-log");
@@ -747,8 +787,24 @@ function renderTaskDock() {
 }
 
 function handleTaskCompletion(task) {
+  const isSyncKind = task.kind === "platform_sync" || task.kind === "platform_catalog";
+  const hasWarnings = Number(task.warning_count || 0) > 0;
+  const authAlerts = (task.result && Array.isArray(task.result.auth_alerts)) ? task.result.auth_alerts : [];
+  if (isSyncKind && typeof window.refreshPlatformAuthAlerts === "function") {
+    window.refreshPlatformAuthAlerts();
+  }
   if (task.status === "done") {
-    toast(`✓ ${task.title}${task.detail ? `（${task.detail}）` : ""}`);
+    if (authAlerts.length > 0 || (isSyncKind && hasWarnings)) {
+      _taskWarnOpenIds.add(task.id);
+      state.taskDockCollapsed = false;
+      cancelTaskDockAutoHide();
+      const alertBrief = authAlerts.length
+        ? authAlerts.map((a) => `${a.label} 凭证已过期`).join("、")
+        : "部分平台同步异常";
+      toast(`⚠ ${task.title}完成，但 ${alertBrief}（已固定在顶部横幅与右下角详情）`, true);
+    } else {
+      toast(`✓ ${task.title}${task.detail ? `（${task.detail}）` : ""}`);
+    }
     if ((task.kind === "review" || task.refresh_hint === "reviews") && window.triggerAchievementUnlock) {
       window.triggerAchievementUnlock("深度评测完成！", task.title || "你的游戏历程已沉淀为一篇评测文章", "✍", "REVIEW COMPLETED");
     }
@@ -769,7 +825,7 @@ function handleTaskCompletion(task) {
   } else if (task.kind === "ach_batch_sync" && task.status === "done") {
     const gm = $("#globalAchModal");
     if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
-  } else if ((task.kind === "ai_arrange" || task.refresh_hint === "arcade_library") && task.status === "done") {
+  } else if (task.refresh_hint === "arcade_library" && task.status === "done") {
     const tid = task.result && task.result.track_id;
     if (typeof window.saRefreshMusicLibrary === "function") window.saRefreshMusicLibrary(tid);
   }
@@ -780,19 +836,43 @@ function handleTaskCompletion(task) {
   else if (state.activeView === "reviews") loadAllReviews();
 }
 
+let _pollTasksInFlight = false;
 async function pollBgTasks(initial = false) {
+  if (_pollTasksInFlight && !initial) return;
+  _pollTasksInFlight = true;
   try {
     const res = await api("/api/tasks");
     const tasks = res.tasks || [];
     state.bgTasks = tasks;
+    const activeIds = new Set(tasks.map((t) => t.id));
+    for (const k of _taskSeenWarnCnt.keys()) {
+      if (!activeIds.has(k)) _taskSeenWarnCnt.delete(k);
+    }
 
     if (initial) {
       // Mark already-finished tasks as seen so reload doesn't re-toast old tasks
       for (const t of tasks) {
+        _taskSeenWarnCnt.set(t.id, Number(t.warning_count || 0));
         if (t.status === "done" || t.status === "error" || t.status === "cancelled") state.taskSeenDone.add(t.id);
       }
     } else {
       for (const t of tasks) {
+        const wCnt = Number(t.warning_count || 0);
+        const prevW = _taskSeenWarnCnt.get(t.id) || 0;
+        if (wCnt > prevW) {
+          _taskSeenWarnCnt.set(t.id, wCnt);
+          if (t.kind === "platform_sync" || t.kind === "platform_catalog") {
+            _taskWarnOpenIds.add(t.id);
+            state.taskDockCollapsed = false;
+            cancelTaskDockAutoHide();
+            if (typeof window.refreshPlatformAuthAlerts === "function") window.refreshPlatformAuthAlerts();
+            const ws = Array.isArray(t.warnings) ? t.warnings : [];
+            const latestW = ws[ws.length - 1] || "";
+            if (/凭证|授权|过期|失效|npsso|401|403/i.test(latestW)) {
+              toast(latestW.replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, ""), true);
+            }
+          }
+        }
         if ((t.status === "done" || t.status === "error" || t.status === "cancelled") && !state.taskSeenDone.has(t.id)) {
           state.taskSeenDone.add(t.id);
           handleTaskCompletion(t);
@@ -803,12 +883,13 @@ async function pollBgTasks(initial = false) {
 
     const hasActive = tasks.some((t) => t.status === "queued" || t.status === "running");
     if (hasActive && !state.taskPollTimer) {
-      state.taskPollTimer = setInterval(() => pollBgTasks(false), 1200);
+      state.taskPollTimer = setInterval(() => { if (!document.hidden) pollBgTasks(false); }, 1200);
     } else if (!hasActive && state.taskPollTimer) {
       clearInterval(state.taskPollTimer);
       state.taskPollTimer = null;
     }
   } catch { }
+  finally { _pollTasksInFlight = false; }
 }
 
 function attachSubmittedTask(task, expandDock = true) {
@@ -826,7 +907,7 @@ function attachSubmittedTask(task, expandDock = true) {
   }
   renderTaskDock();
   if (!state.taskPollTimer) {
-    state.taskPollTimer = setInterval(() => pollBgTasks(false), 1200);
+    state.taskPollTimer = setInterval(() => { if (!document.hidden) pollBgTasks(false); }, 1200);
   }
   if (task.deduplicated) {
     toast(`「${task.title}」已在后台运行中，已自动去重`);
@@ -953,19 +1034,20 @@ function enhanceSearchSelect(selectId, placeholder = "输入关键词搜索或�
         ${o.value === sel.value ? `<span style="font-size:11px;flex-shrink:0">✓</span>` : ""}
       </div>
     `).join("");
-    menu.querySelectorAll(".sselect-opt").forEach((el) => {
-      el.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        const chosen = ctx.visibleOpts[Number(el.dataset.idx)];
-        if (chosen) {
-          sel.value = chosen.value;
-          inp.value = chosen.textContent;
-          sel.dispatchEvent(new Event("change", { bubbles: true }));
-        }
-        _closeAllSearchSelects();
-      });
-    });
   }
+
+  menu.addEventListener("mousedown", (e) => {
+    const el = e.target && e.target.closest ? e.target.closest(".sselect-opt") : null;
+    if (!el) return;
+    e.preventDefault();
+    const chosen = ctx.visibleOpts[Number(el.dataset.idx)];
+    if (chosen) {
+      sel.value = chosen.value;
+      inp.value = chosen.textContent;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    _closeAllSearchSelects();
+  });
 
   function openMenu(clearQuery = false) {
     _closeAllSearchSelects(selectId);
@@ -1256,9 +1338,129 @@ function _updateBackBtnLabel() {
   btn.textContent = `← 返回${VIEW_LABELS[prev] || "上一页"}`;
 }
 
+if (typeof window !== "undefined" && window.history && "scrollRestoration" in window.history) {
+  try { window.history.scrollRestoration = "manual"; } catch { }
+}
+
+let _scrollRestoreSeq = 0;
+let _userScrolledToken = 0;
+let _isRestoringScroll = false;
+
+(() => {
+  const markUserScroll = () => { _userScrolledToken += 1; };
+  window.addEventListener("wheel", markUserScroll, { passive: true });
+  window.addEventListener("touchstart", markUserScroll, { passive: true });
+  window.addEventListener("keydown", (e) => {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) {
+      markUserScroll();
+    }
+  }, { passive: true });
+
+  // Continuously persist current scroll position (debounced) so browser/mouse Back & Forward
+  // ALWAYS know the exact scrollY of the outgoing view even before popstate fires!
+  let scrollSaveTimer = null;
+  window.addEventListener("scroll", () => {
+    if (_isRestoringScroll) return;
+    if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = setTimeout(() => {
+      scrollSaveTimer = null;
+      if (!_isRestoringScroll) _saveCurrentViewScroll(false);
+    }, 110);
+  }, { passive: true });
+})();
+
+function _getScrollY() {
+  return Math.max(window.scrollY || 0, document.documentElement?.scrollTop || 0, document.body?.scrollTop || 0);
+}
+
+function _setScrollY(y) {
+  const top = Math.max(0, Math.round(Number(y) || 0));
+  try {
+    window.scrollTo({ top, left: 0, behavior: "instant" });
+  } catch {
+    window.scrollTo(0, top);
+  }
+}
+
+function _saveCurrentViewScroll(skipHistoryReplace = false) {
+  const view = state.activeView;
+  if (!view) return;
+  const y = _getScrollY();
+  if (!state.viewScroll) state.viewScroll = {};
+  if (!state.detailScroll) state.detailScroll = {};
+  state.viewScroll[view] = y;
+  if (view === "game-detail" && state.activeGameId) {
+    state.detailScroll[String(state.activeGameId)] = y;
+  }
+  if (skipHistoryReplace) return;
+  try {
+    const cur = window.history.state && typeof window.history.state === "object"
+      ? window.history.state
+      : { view, gameId: view === "game-detail" ? state.activeGameId : null, prevView: state.prevView || "games" };
+    window.history.replaceState({ ...cur, scrollY: y }, "");
+  } catch { }
+}
+
+function _restoreScrollReliable(targetY, asyncWork = null) {
+  const y = Math.max(0, Math.round(Number(targetY) || 0));
+  const seq = ++_scrollRestoreSeq;
+  const uTok = _userScrolledToken;
+  _isRestoringScroll = true;
+
+  const applyIfValid = () => {
+    if (_scrollRestoreSeq !== seq || _userScrolledToken !== uTok) return false;
+    _setScrollY(y);
+    return true;
+  };
+
+  applyIfValid();
+  requestAnimationFrame(() => {
+    if (applyIfValid()) {
+      requestAnimationFrame(() => {
+        if (applyIfValid()) {
+          if (!asyncWork && _scrollRestoreSeq === seq) _isRestoringScroll = false;
+        } else if (_scrollRestoreSeq === seq) {
+          _isRestoringScroll = false;
+        }
+      });
+    } else if (_scrollRestoreSeq === seq) {
+      _isRestoringScroll = false;
+    }
+  });
+
+  if (asyncWork && typeof asyncWork.finally === "function") {
+    asyncWork.finally(() => {
+      requestAnimationFrame(() => {
+        if (applyIfValid()) {
+          setTimeout(() => {
+            applyIfValid();
+            if (_scrollRestoreSeq === seq) _isRestoringScroll = false;
+          }, 90);
+        } else if (_scrollRestoreSeq === seq) {
+          _isRestoringScroll = false;
+        }
+      });
+    });
+  }
+}
+
 function switchView(view, opts = {}) {
   pauseAllPageVideos(document);
   const oldView = state.activeView;
+
+  // Clicking the already-active sidebar nav item smoothly scrolls back to top
+  if (oldView === view && opts.fromNavClick) {
+    _scrollRestoreSeq += 1;
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+
+  // Snapshot exact scroll position of the view we are leaving BEFORE hiding it
+  // (When fromPopState is true, window.history.state already points to the destination entry — don't overwrite it!)
+  if (oldView && oldView !== view) {
+    _saveCurrentViewScroll(Boolean(opts.fromPopState));
+  }
+
   if (view === "game-detail" && oldView && oldView !== "game-detail") {
     state.prevView = oldView;
   }
@@ -1266,7 +1468,6 @@ function switchView(view, opts = {}) {
   $$(".view").forEach((v) => v.classList.remove("active"));
   const target = $(`#view-${view}`);
   if (target) target.classList.add("active");
-  if (!opts.keepScroll && oldView !== view) window.scrollTo(0, 0);
 
   $$("#mainNav .nav-item").forEach((btn) => {
     const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
@@ -1280,48 +1481,98 @@ function switchView(view, opts = {}) {
     const curSt = window.history.state || {};
     const same = curSt.view === view && curSt.gameId === gid && window.location.hash === hash;
     if (!same) {
-      state._histDepth = (state._histDepth || 0) + 1;
+      state._histIdx = (state._histIdx || 0) + 1;
+      state._histDepth = state._histIdx;
       try {
-        window.history.pushState({ view, gameId: gid, prevView: state.prevView || "games" }, "", hash);
+        window.history.pushState({ view, gameId: gid, prevView: state.prevView || "games", scrollY: 0, histIdx: state._histIdx }, "", hash);
       } catch { }
     }
   }
 
-  if (view === "dashboard") loadDashboard();
-  else if (view === "games") loadGames();
-  else if (view === "recap") loadRecap();
-  else if (view === "reviews") loadAllReviews();
+  let loadPromise = null;
+  if (view === "dashboard") loadPromise = loadDashboard();
+  else if (view === "games") loadPromise = loadGames();
+  else if (view === "recap") loadPromise = loadRecap();
+  else if (view === "reviews") loadPromise = loadAllReviews();
   else if (view === "settings") fillSettingsForm();
+
+  if (opts.keepScroll) {
+    return;
+  }
+  if (opts.resetScroll) {
+    _scrollRestoreSeq += 1;
+    _isRestoringScroll = false;
+    _setScrollY(0);
+    return;
+  }
+  if (view === "game-detail") {
+    // New game-detail starts at top; popstate/restore scroll is finalized by openGameDetail after data loads
+    if (!opts.fromPopState && !opts.restoreScroll && oldView !== view) {
+      _scrollRestoreSeq += 1;
+      _isRestoringScroll = false;
+      _setScrollY(0);
+    }
+    return;
+  }
+  if (oldView !== view) {
+    const savedY = typeof opts.savedScrollY === "number"
+      ? opts.savedScrollY
+      : Number((state.viewScroll && state.viewScroll[view]) || 0);
+    if (savedY > 0) {
+      _restoreScrollReliable(savedY, loadPromise);
+    } else {
+      _scrollRestoreSeq += 1;
+      _isRestoringScroll = false;
+      _setScrollY(0);
+    }
+  }
 }
 
 window.addEventListener("popstate", (ev) => {
   // Close open modals cleanly on mouse back button navigation
-  $$(".modal-backdrop.open").forEach((m) => closeModal(m.id));
+  $$(".modal-backdrop.open").forEach((m) => (m.id ? closeModal(m.id) : m.classList.remove("open")));
   const st = ev.state;
+  if (st && typeof st.histIdx === "number") {
+    state._histIdx = st.histIdx;
+    state._histDepth = st.histIdx;
+  } else {
+    state._histIdx = 0;
+    state._histDepth = 0;
+  }
+  const savedScrollY = (st && typeof st.scrollY === "number") ? st.scrollY : undefined;
   if (st && st.view) {
     if (st.prevView) state.prevView = st.prevView;
     if (st.view === "game-detail" && st.gameId) {
-      openGameDetail(st.gameId, { fromPopState: true });
+      openGameDetail(st.gameId, { fromPopState: true, savedScrollY });
     } else {
-      switchView(st.view, { fromPopState: true });
+      switchView(st.view, { fromPopState: true, savedScrollY });
     }
     return;
   }
   const h = (window.location.hash || "").replace(/^#/, "");
   const mGame = /^game\/(\d+)$/.exec(h);
   if (mGame) {
-    openGameDetail(Number(mGame[1]), { fromPopState: true });
+    openGameDetail(Number(mGame[1]), { fromPopState: true, savedScrollY });
   } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(h)) {
-    switchView(h, { fromPopState: true });
+    switchView(h, { fromPopState: true, savedScrollY });
   } else {
-    switchView("dashboard", { fromPopState: true });
+    switchView("dashboard", { fromPopState: true, savedScrollY });
   }
 });
 
-function openModal(id) { $(`#${id}`).classList.add("open"); }
+function openModal(id) {
+  const el = id ? document.getElementById(id) : null;
+  if (el) el.classList.add("open");
+}
 function closeModal(id) {
-  $(`#${id}`).classList.remove("open");
-  if (id === "videoPlayerModal") {
+  const el = id ? document.getElementById(id) : null;
+  if (!el) return;
+  el.classList.remove("open");
+  if (id === "confirmModal" && _confirmResolve) {
+    const fn = _confirmResolve;
+    _confirmResolve = null;
+    fn(false);
+  } else if (id === "videoPlayerModal") {
     const vp = $("#vpPlayer");
     if (vp) { vp.pause(); vp.removeAttribute("src"); vp.load(); }
   } else if (id === "themeModal") {
@@ -1401,7 +1652,7 @@ function renderStatus(st) {
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
       ${takeoverBtn}
       <button class="btn btn-ghost" onclick="stopActiveSession(false)">⏹ 结束本次</button>
-      <button class="btn btn-ghost" onclick="stopActiveSession(true)" title="丢弃本次误录的会话与临时截图，不计入时长" style="color:#f87171">🗑 丢弃</button>
+      <button class="btn btn-ghost" onclick="stopActiveSession(true)" title="丢弃本次误录的会话与临时截图，不计入时长" style="color:var(--danger,#f87171)">🗑 丢弃</button>
     `);
   } else if (tMode === "manual") {
     dot.className = "pulse-dot manual";
@@ -1510,7 +1761,10 @@ function renderUnmatchedEmuBanner(st) {
   }
 }
 
-async function pollStatus() {
+let _pollStatusInFlight = false;
+async function pollStatus(force = false) {
+  if (_pollStatusInFlight || (!force && document.hidden)) return;
+  _pollStatusInFlight = true;
   try {
     const st = await api("/api/status");
     renderStatus(st);
@@ -1518,6 +1772,7 @@ async function pollStatus() {
       pollBgTasks(false);
     }
   } catch { }
+  finally { _pollStatusInFlight = false; }
 }
 
 window.toggleTrackerPause = async () => {
@@ -1624,7 +1879,9 @@ window.openManualTrackModal = async (preferGameId = null) => {
   refreshManualTrackWindows();
 };
 
+let _manualStartBusy = false;
 window.confirmManualTrackStart = async () => {
+  if (_manualStartBusy) return;
   const gid = Number($("#mtGameSelect")?.value || 0);
   if (!gid) { toast("请先选择一款要记录的游戏", true); return; }
   const edId = $("#mtEditionSelect")?.value || "";
@@ -1633,12 +1890,14 @@ window.confirmManualTrackStart = async () => {
   if (edId) qs.set("edition_id", edId);
   if (hwnd) qs.set("hwnd", hwnd);
   const qstr = qs.toString() ? `?${qs.toString()}` : "";
+  _manualStartBusy = true;
   try {
     const st = await api(`/api/tracker/start/${gid}${qstr}`, { method: "POST" });
     closeModal("manualTrackModal");
     renderStatus(st);
     toast("🖐 已开始手动记录本次游玩！");
   } catch (e) { toast(e.message, true); }
+  finally { _manualStartBusy = false; }
 };
 
 window.triggerHighlight = async (gameId = null) => {
@@ -1688,13 +1947,13 @@ window.focusDashRightTab = (tab) => {
 window.jumpToGamesByPlatform = (plat, sub = "") => {
   const sel = $("#gameFilterPlatform");
   if (sel) sel.value = plat || "";
-  state.libFilterSubPlatform = plat === "模拟器" ? (sub || "") : "";
+  state.libFilterSubPlatform = (plat === "模拟器" || _MODERN_SUB_PRESETS[plat]) ? (sub || "") : "";
   const stSel = $("#gameFilterStatus");
   if (stSel) stSel.value = "";
   const qEl = $("#gameSearch");
   if (qEl) qEl.value = "";
   state.gamesPage = 1;
-  switchView("games");
+  switchView("games", { resetScroll: true });
 };
 
 window.jumpToGamesByStatus = (statusVal) => {
@@ -1704,7 +1963,7 @@ window.jumpToGamesByStatus = (statusVal) => {
   if (pSel) pSel.value = state.dashSelectedPlatform || "";
   state.libFilterSubPlatform = "";
   state.gamesPage = 1;
-  switchView("games");
+  switchView("games", { resetScroll: true });
 };
 
 function _computeDashPlatformStats(visGames) {
@@ -1800,7 +2059,7 @@ function renderDashboardOverview() {
       <div class="kpi-label">${kpiTimeLabel}</div>
       <div class="kpi-sub">${esc(kpiTimeSub)}</div>
     </div>
-    <div class="kpi-card kpi-clickable ${selPlat ? "kpi-scoped" : ""}" onclick="${selPlat ? `jumpToGamesByPlatform('${esc(selPlat)}')` : "switchView('games')"}" title="点击进入游戏库">
+    <div class="kpi-card kpi-clickable ${selPlat ? "kpi-scoped" : ""}" onclick="${selPlat ? `jumpToGamesByPlatform('${escJsStr(selPlat)}')` : "switchView('games')"}" title="点击进入游戏库">
       <div class="kpi-val">${scopedGames.length.toLocaleString()}</div>
       <div class="kpi-label">${selPlat ? `${esc(selPlat)} 收录游戏` : "游戏库收录"}</div>
       <div class="kpi-sub">在玩 ${playing} · 通关/白金 ${completed}${perfect ? `（🏆${perfect}）` : ""}</div>
@@ -1846,7 +2105,7 @@ function renderDashboardOverview() {
         const isAct = activePlat === p.platform;
         const isDim = Boolean(activePlat) && !isAct;
         const tip = `${p.platform}：${fmtHours(p.seconds)}h（${totalSecAll > 0 ? ((p.seconds / totalSecAll) * 100).toFixed(1) : "0.0"}%）· 共 ${p.games} 款（已玩 ${p.playedGames} 款）· 点击筛选`;
-        return `<div class="dash-stack-seg${isAct ? " active" : ""}${isDim ? " dim" : ""}" style="width:${Math.max(1.2, pct).toFixed(2)}%;background:${meta.color}" title="${esc(tip)}" onclick="selectDashPlatform('${esc(p.platform)}')"></div>`;
+        return `<div class="dash-stack-seg${isAct ? " active" : ""}${isDim ? " dim" : ""}" style="width:${Math.max(1.2, pct).toFixed(2)}%;background:${meta.color}" title="${esc(tip)}" onclick="selectDashPlatform('${escJsStr(p.platform)}')"></div>`;
       })
       .join("");
     stackEl.innerHTML = segs || `<div class="muted" style="padding:4px 0">暂无平台游玩数据</div>`;
@@ -1865,7 +2124,7 @@ function renderDashboardOverview() {
         const isAct = activePlat === p.platform;
         const isDim = Boolean(activePlat) && !isAct;
         return `
-          <div class="dash-plat-row${isAct ? " active" : ""}${isDim ? " dim" : ""}" onclick="selectDashPlatform('${esc(p.platform)}')" title="点击筛选「${esc(p.platform)}」独立时长榜单（共 ${p.games} 款 · 已玩 ${p.playedGames} 款）">
+          <div class="dash-plat-row${isAct ? " active" : ""}${isDim ? " dim" : ""}" onclick="selectDashPlatform('${escJsStr(p.platform)}')" title="点击筛选「${esc(p.platform)}」独立时长榜单（共 ${p.games} 款 · 已玩 ${p.playedGames} 款）">
             <div class="dash-plat-left">
               <span class="dash-plat-ico" style="--plat-c:${meta.color}">${meta.svg}</span>
               <span class="dash-plat-name">${esc(p.platform)}</span>
@@ -1878,7 +2137,7 @@ function renderDashboardOverview() {
               <span class="dash-plat-pct">${pctShare >= 0.1 ? `${pctShare.toFixed(1)}%` : (p.seconds > 0 ? "<0.1%" : "0%")}</span>
               <span class="dash-plat-cnt">${p.games}款</span>
             </div>
-            <button type="button" class="dash-plat-go" onclick="event.stopPropagation();jumpToGamesByPlatform('${esc(p.platform)}')" title="在游戏库中查看 ${esc(p.platform)}">→</button>
+            <button type="button" class="dash-plat-go" onclick="event.stopPropagation();jumpToGamesByPlatform('${escJsStr(p.platform)}')" title="在游戏库中查看 ${esc(p.platform)}">→</button>
           </div>
         `;
       }).join("");
@@ -1890,7 +2149,7 @@ function renderDashboardOverview() {
     if (activePlat === "模拟器" && emuSubRows.length) {
       emuRowEl.style.display = "flex";
       emuRowEl.innerHTML = `<span class="muted" style="font-size:11.5px;margin-right:4px">模拟器子机种：</span>` + emuSubRows.slice(0, 12).map((s) =>
-        `<button type="button" class="emu-sub-pill" style="padding:3px 9px;font-size:11px" onclick="jumpToGamesByPlatform('模拟器','${esc(s.sub)}')">${esc(s.sub)} <span class="sub-cnt">${s.seconds > 0 ? `${fmtHours(s.seconds)}h · ` : ""}${s.games}款</span></button>`
+        `<button type="button" class="emu-sub-pill" style="padding:3px 9px;font-size:11px" onclick="jumpToGamesByPlatform('模拟器','${escJsStr(s.sub)}')">${esc(s.sub)} <span class="sub-cnt">${s.seconds > 0 ? `${fmtHours(s.seconds)}h · ` : ""}${s.games}款</span></button>`
       ).join("");
     } else {
       emuRowEl.style.display = "none";
@@ -1936,7 +2195,7 @@ function renderDashboardOverview() {
       const pm = getPlatformMeta(activePlat);
       rightBadgeEl.innerHTML = `
         <span class="plat-ico-pill active clickable" style="--plat-c:${pm.color}" onclick="selectDashPlatform('')" title="点击取消筛选，回到全平台视图">${pm.svg}<span>${esc(activePlat)}</span><span style="opacity:0.75;margin-left:2px">×</span></span>
-        <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="jumpToGamesByPlatform('${esc(activePlat)}')">进入游戏库 →</button>
+        <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="jumpToGamesByPlatform('${escJsStr(activePlat)}')">进入游戏库 →</button>
       `;
     } else {
       rightBadgeEl.innerHTML = "";
@@ -2087,11 +2346,13 @@ function renderDashboardOverview() {
 }
 
 async function loadDashboard() {
+  const reqSeq = (state._dashReqSeq = (state._dashReqSeq || 0) + 1);
   try {
     const [games, sessions] = await Promise.all([
       api("/api/games"),
       api("/api/sessions?limit=1000"),
     ]);
+    if (reqSeq !== state._dashReqSeq) return;
     state.games = games;
     state.dashSessions = sessions;
 
@@ -2101,6 +2362,7 @@ async function loadDashboard() {
     renderHeatmap(Number($("#heatmapYear").value || new Date().getFullYear()));
     renderDashboardSessions();
   } catch (e) {
+    if (reqSeq !== state._dashReqSeq) return;
     toast("加载总览失败：" + e.message, true);
   }
 }
@@ -3240,7 +3502,7 @@ const _REMAKE_TITLE_RE = /(?:重制版?|remake|reimagined|reload(?:ed)?|kiwami|\
 
 function _isRetroRow(g) {
   const p = String(g.platform || "");
-  return p === "模拟器" || p === "掌机实机" || Boolean(g.sub_platform);
+  return p === "模拟器" || p === "掌机实机";
 }
 
 function _buildAiExclusionSet() {
@@ -3425,37 +3687,73 @@ function setLibMergeMode(active) {
 }
 
 async function loadGames() {
+  const reqSeq = (state._gamesReqSeq = (state._gamesReqSeq || 0) + 1);
   try {
-    state.games = await api("/api/games");
+    const games = await api("/api/games");
+    if (reqSeq !== state._gamesReqSeq) return;
+    state.games = games;
     if (window.renderCollectionsBar) window.renderCollectionsBar();
     renderLibMergeBar();
     renderGamesGrid();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (reqSeq !== state._gamesReqSeq) return;
+    toast(e.message, true);
+  }
+}
+
+const _MODERN_SUB_PRESETS = {
+  "PlayStation": ["PS5", "PS4", "PS3", "PSV"],
+  "Xbox / XGP": ["XSX", "Xbox One", "Xbox 360", "PC XGP"],
+  "Switch / NS2": ["NS2", "Switch"],
+};
+
+function _extractPlatformSubsForGame(g, plat) {
+  const out = new Set();
+  if (g.platform === plat && g.sub_platform) out.add(g.sub_platform);
+  for (const ed of (g.editions || [])) {
+    if (ed.platform === plat && ed.sub_platform) out.add(ed.sub_platform);
+  }
+  if (!out.size && plat === "模拟器") {
+    for (const sp of (g.sub_platforms || [])) if (sp) out.add(sp);
+  }
+  return [...out];
 }
 
 function renderEmuSubPlatformBar() {
   const bar = $("#emuSubPlatformBar");
   if (!bar) return;
   const fPlat = $("#gameFilterPlatform").value;
-  if (fPlat !== "模拟器") {
+  const isEmu = fPlat === "模拟器";
+  const isModernSubPlat = Boolean(_MODERN_SUB_PRESETS[fPlat]);
+  if (!isEmu && !isModernSubPlat) {
     bar.style.display = "none";
     state.libFilterSubPlatform = "";
     return;
   }
-  const emuGames = state.games.filter((g) => (g.all_platforms || [g.platform]).includes("模拟器") || (g.sub_platforms || []).length > 0);
+  const targetGames = state.games.filter((g) => (g.all_platforms || [g.platform]).includes(fPlat));
   const counts = {};
-  for (const g of emuGames) {
-    const subs = (g.sub_platforms && g.sub_platforms.length) ? g.sub_platforms : (g.sub_platform ? [g.sub_platform] : ["Atari / 其它"]);
-    for (const sp of subs) counts[sp] = (counts[sp] || 0) + 1;
+  for (const g of targetGames) {
+    const subs = _extractPlatformSubsForGame(g, fPlat);
+    if (subs.length) {
+      for (const sp of subs) counts[sp] = (counts[sp] || 0) + 1;
+    } else if (isEmu) {
+      counts["Atari / 其它"] = (counts["Atari / 其它"] || 0) + 1;
+    }
   }
-  const presetOrder = state.presets.emulator_subplatforms || [];
+  const presetOrder = isEmu ? (state.presets.emulator_subplatforms || []) : (_MODERN_SUB_PRESETS[fPlat] || []);
   const ordered = [
     ...presetOrder.filter((sp) => counts[sp] > 0),
     ...Object.keys(counts).filter((sp) => !presetOrder.includes(sp)),
   ];
+  if (!isEmu && !ordered.length) {
+    bar.style.display = "none";
+    state.libFilterSubPlatform = "";
+    return;
+  }
+  const allLabel = isEmu ? "全部模拟器" : `全部 ${fPlat}`;
   const pills = [
-    `<button type="button" class="emu-sub-pill ${!state.libFilterSubPlatform ? "active" : ""}" onclick="selectEmuSubPlatform('')">全部模拟器 <span class="sub-cnt">${emuGames.length}</span></button>`,
-    ...ordered.map((sp) => `<button type="button" class="emu-sub-pill ${state.libFilterSubPlatform === sp ? "active" : ""}" onclick="selectEmuSubPlatform('${esc(sp)}')">${esc(sp)} <span class="sub-cnt">${counts[sp]}</span></button>`),
+    `<button type="button" class="emu-sub-pill ${!state.libFilterSubPlatform ? "active" : ""}" onclick="selectEmuSubPlatform('')">${esc(allLabel)} <span class="sub-cnt">${targetGames.length}</span></button>`,
+    ...ordered.map((sp) => `<button type="button" class="emu-sub-pill ${state.libFilterSubPlatform === sp ? "active" : ""}" onclick="selectEmuSubPlatform('${escJsStr(sp)}')">${esc(sp)} <span class="sub-cnt">${counts[sp]}</span></button>`),
   ];
   bar.innerHTML = pills.join("");
   bar.style.display = "flex";
@@ -3666,7 +3964,7 @@ function renderGamesGrid() {
   const q = ($("#gameSearch").value || "").trim().toLowerCase();
   const fStatus = $("#gameFilterStatus").value;
   const fPlat = $("#gameFilterPlatform").value;
-  const fSub = fPlat === "模拟器" ? (state.libFilterSubPlatform || "") : "";
+  const fSub = (fPlat === "模拟器" || _MODERN_SUB_PRESETS[fPlat]) ? (state.libFilterSubPlatform || "") : "";
   const defIv = state.settings.default_capture_interval || 20;
   const exclSet = _buildAiExclusionSet();
 
@@ -3676,11 +3974,11 @@ function renderGamesGrid() {
     if (fStatus && g.status !== fStatus) return false;
     if (fPlat) {
       const plats = g.all_platforms && g.all_platforms.length ? g.all_platforms : [g.platform];
-      const hasEmuSub = fPlat === "模拟器" && (g.sub_platforms || []).length > 0;
-      if (!plats.includes(fPlat) && !hasEmuSub) return false;
+      if (!plats.includes(fPlat)) return false;
     }
     if (fSub) {
-      const subs = g.sub_platforms && g.sub_platforms.length ? g.sub_platforms : (g.sub_platform ? [g.sub_platform] : ["Atari / 其它"]);
+      const subs = _extractPlatformSubsForGame(g, fPlat);
+      if (fPlat === "模拟器" && !subs.length) subs.push("Atari / 其它");
       if (!subs.includes(fSub)) return false;
     }
     if (window.matchGameAgainstActiveCollection && !window.matchGameAgainstActiveCollection(g)) return false;
@@ -4030,6 +4328,7 @@ function renderGamesGrid() {
     `;
   };
 
+  const prevGridY = (state.activeView === "games" && !_isRestoringScroll) ? _getScrollY() : 0;
   grid.innerHTML = pageSlice.map(renderOneGameCard).join("");
   if (window.gcDecorateGameCards) window.gcDecorateGameCards();
   renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
@@ -4037,6 +4336,10 @@ function renderGamesGrid() {
     filterSubPlatform: fSub,
     multiPlatCount,
   });
+  if (prevGridY > 0 && state.activeView === "games" && !_isRestoringScroll) {
+    const afterY = _getScrollY();
+    if (Math.abs(afterY - prevGridY) > 4) _setScrollY(prevGridY);
+  }
 }
 
 window.startManualTrack = async (gameId, editionId = null, hwnd = null) => {
@@ -4210,7 +4513,10 @@ function _watchAiMergeTask(taskId) {
   _aimActiveTaskId = taskId;
   const runBtn = $("#btnRunAiMergeAnalyze");
   if (runBtn) runBtn.disabled = true;
+  let tickBusy = false;
   const tick = async () => {
+    if (tickBusy) return;
+    tickBusy = true;
     try {
       const tr = await api("/api/tasks");
       const t = (tr.tasks || []).find((x) => x.id === _aimActiveTaskId);
@@ -4235,6 +4541,7 @@ function _watchAiMergeTask(taskId) {
         }
       }
     } catch { }
+    finally { tickBusy = false; }
   };
   _aimPollTimer = setInterval(tick, 700);
   tick();
@@ -4604,8 +4911,33 @@ async function resetAllAiMergedMultiplat() {
 
 /* --- Game Detail View --- */
 window.openGameDetail = async (gameId, opts = {}) => {
+  const prevView = state.activeView;
+  const prevGameId = state.activeGameId;
+  const isSameGame = prevView === "game-detail" && Number(prevGameId) === Number(gameId) && !opts.resetScroll;
+
+  // Save previous game detail scroll when jumping Game A -> Game B
+  if (!isSameGame && prevView === "game-detail" && prevGameId) {
+    _saveCurrentViewScroll(Boolean(opts.fromPopState));
+  }
+
+  const restoreY = (isSameGame || opts.keepScroll)
+    ? _getScrollY()
+    : ((opts.fromPopState || opts.restoreScroll)
+      ? (typeof opts.savedScrollY === "number" ? opts.savedScrollY : Number((state.detailScroll && state.detailScroll[String(gameId)]) || 0))
+      : 0);
+
   state.activeGameId = gameId;
-  switchView("game-detail", opts);
+  switchView("game-detail", {
+    ...opts,
+    keepScroll: isSameGame || Boolean(opts.keepScroll),
+    skipHistory: isSameGame || Boolean(opts.skipHistory),
+  });
+  if (!isSameGame && !opts.keepScroll && !opts.fromPopState && !opts.restoreScroll) {
+    _scrollRestoreSeq += 1;
+    _isRestoringScroll = false;
+    _setScrollY(0);
+  }
+  const myDetailSeq = (state._detailReqSeq = (state._detailReqSeq || 0) + 1);
   try {
     const [g, sessions, reviews, linkedSources] = await Promise.all([
       api(`/api/games/${gameId}`),
@@ -4613,6 +4945,7 @@ window.openGameDetail = async (gameId, opts = {}) => {
       api(`/api/reviews?game_id=${gameId}`),
       api(`/api/games/${gameId}/sources`),
     ]);
+    if (myDetailSeq !== state._detailReqSeq || state.activeView !== "game-detail" || Number(state.activeGameId) !== Number(gameId)) return;
     syncCachedGame(g);
 
     const defIv = state.settings.default_capture_interval || 20;
@@ -4749,9 +5082,11 @@ window.openGameDetail = async (gameId, opts = {}) => {
       </div>
     `;
 
-    // Reset subtab to timeline when entering detail & refresh launch/dir buttons + tab badges
-    $$("#detailSubtabs .subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === "timeline"));
-    $$("#view-game-detail .subview").forEach((sv) => sv.classList.toggle("active", sv.id === "subview-timeline"));
+    // Reset subtab to timeline ONLY when opening a different game; preserve active subtab on same-game refresh!
+    if (!isSameGame && !opts.keepSubtab) {
+      $$("#detailSubtabs .subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === "timeline"));
+      $$("#view-game-detail .subview").forEach((sv) => sv.classList.toggle("active", sv.id === "subview-timeline"));
+    }
     const achBadge = $("#detailAchTabBadge");
     if (achBadge) {
       if (g.achievements_total > 0) {
@@ -4768,6 +5103,10 @@ window.openGameDetail = async (gameId, opts = {}) => {
     renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
     renderReviewCards("#detailReviewsList", reviews, { defaultCollapsed: false, collapseAfterFirst: true });
+
+    if (restoreY > 0 && state.activeView === "game-detail" && Number(state.activeGameId) === Number(gameId)) {
+      _restoreScrollReliable(restoreY);
+    }
   } catch (e) { toast(e.message, true); }
 };
 
@@ -5029,11 +5368,16 @@ window.toggleReviewSelect = (rid, checked) => {
 };
 
 function renderFilteredAllReviews() {
+  const prevRevY = (state.activeView === "reviews" && !_isRestoringScroll) ? _getScrollY() : 0;
   const list = getFilteredReviewsList();
   const cntBadge = $("#reviewsCountBadge");
   if (cntBadge) cntBadge.textContent = `${list.length} 篇`;
   renderReviewCards("#allReviewsList", list, { defaultCollapsed: true, selectable: true });
   updateReviewsBatchControls(list);
+  if (prevRevY > 0 && state.activeView === "reviews" && !_isRestoringScroll) {
+    const afterY = _getScrollY();
+    if (Math.abs(afterY - prevRevY) > 4) _setScrollY(prevRevY);
+  }
 }
 
 window.copyReview = async (id) => {
@@ -5057,12 +5401,14 @@ window.deleteReview = async (id) => {
 };
 
 async function loadAllReviews() {
+  const reqSeq = (state._reviewsReqSeq = (state._reviewsReqSeq || 0) + 1);
   try {
     const [reviews, games, sources] = await Promise.all([
       api("/api/reviews"),
       api("/api/games"),
       api("/api/sources"),
     ]);
+    if (reqSeq !== state._reviewsReqSeq) return;
     state.games = games;
     state.sources = sources;
 
@@ -5105,7 +5451,17 @@ function populateGameModal(game = null) {
   $("#gmProcs").value = game ? (game.process_names || []).join(", ") : "";
   $("#gmKeywords").value = game ? (game.window_keywords || []).join(", ") : "";
   $("#gmPlatform").value = game ? (game.platform || "Windows") : "Windows";
-  if ($("#gmSubPlatform")) $("#gmSubPlatform").value = game ? (game.sub_platform || "") : "";
+  if ($("#gmSubPlatform")) {
+    const gmSubSel = $("#gmSubPlatform");
+    const wantSub = game ? (game.sub_platform || "") : "";
+    if (wantSub && !Array.from(gmSubSel.options).some((o) => o.value === wantSub)) {
+      const opt = document.createElement("option");
+      opt.value = wantSub;
+      opt.textContent = wantSub;
+      gmSubSel.appendChild(opt);
+    }
+    gmSubSel.value = wantSub;
+  }
   $("#gmStatus").value = game ? (game.status || "playing") : "playing";
   $("#gmYear").value = game && game.release_year ? game.release_year : "";
   $("#gmRating").value = game && game.rating != null ? game.rating : "";
@@ -5142,10 +5498,27 @@ function populateGameModal(game = null) {
 }
 
 window.openAddGameModal = () => { populateGameModal(null); openModal("gameModal"); };
-window.openEditGameModal = (gameId) => {
-  const g = state.games.find((x) => x.id === gameId);
-  if (g) { populateGameModal(g); openModal("gameModal"); }
-  else api(`/api/games/${gameId}`).then((fg) => { populateGameModal(fg); openModal("gameModal"); });
+let _editGameReqSeq = 0;
+window.openEditGameModal = async (gameId) => {
+  if (!gameId) return;
+  const reqSeq = ++_editGameReqSeq;
+  try {
+    // Always load canonical full game record so detail-only fields (description / official_intro / auto_tags / launch_profiles) are never blanked out if /api/games returns slim summaries
+    const fg = await api(`/api/games/${gameId}`);
+    if (reqSeq !== _editGameReqSeq) return;
+    syncCachedGame(fg);
+    populateGameModal(fg);
+    openModal("gameModal");
+  } catch (e) {
+    if (reqSeq !== _editGameReqSeq) return;
+    const g = state.games.find((x) => Number(x.id) === Number(gameId));
+    if (g) {
+      populateGameModal(g);
+      openModal("gameModal");
+    } else {
+      toast("加载游戏信息失败：" + e.message, true);
+    }
+  }
 };
 
 /* --- Universal PC Library Scanner Modal (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net + AI Folder Scan) --- */
@@ -5278,7 +5651,7 @@ function buildRadarSvg(radar) {
     const lx = cx + Math.cos(a) * (r + 22);
     const ly = cy + Math.sin(a) * (r + 18) + 4;
     const anchor = Math.cos(a) < -0.25 ? "end" : Math.cos(a) > 0.25 ? "start" : "middle";
-    return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="#eef7f1" font-size="11.5" font-weight="700">${esc(it.genre)}</text>`;
+    return `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" fill="var(--text, #eef7f1)" font-size="11.5" font-weight="700">${esc(it.genre)}</text>`;
   }).join("");
 
   return `
@@ -5287,7 +5660,7 @@ function buildRadarSvg(radar) {
       <polygon points="${poly(0.66)}" fill="none" stroke="rgba(120,160,130,0.28)"/>
       <polygon points="${poly(1.0)}" fill="none" stroke="rgba(120,160,130,0.34)"/>
       ${spokes}
-      <polygon points="${valPts}" fill="rgba(206,184,234,0.75)" stroke="#e9dcfb" stroke-width="2"/>
+      <polygon points="${valPts}" fill="rgba(var(--accent-rgb, 168, 139, 250), 0.34)" stroke="var(--accent, #e9dcfb)" stroke-width="2"/>
       ${labels}
     </svg>
   `;
@@ -5315,7 +5688,7 @@ function buildDonutSvg(era) {
   return `
     <svg viewBox="0 0 220 164" style="width:100%;max-width:220px;margin:0 auto;display:block">
       ${arcs}
-      <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#eef7f1" font-size="12" font-weight="700">${tot > 0 ? lead.label : "暂无"}</text>
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="var(--text, #eef7f1)" font-size="12" font-weight="700">${tot > 0 ? lead.label : "暂无"}</text>
       <text x="${cx}" y="${cy + 18}" text-anchor="middle" fill="${tot > 0 ? lead.color : "#889f90"}" font-size="19" font-weight="900">${tot > 0 ? lead.pct + "%" : "--"}</text>
     </svg>
     <div style="display:grid;grid-template-columns:repeat(3,1fr);text-align:center;margin-top:6px">
@@ -5339,12 +5712,12 @@ function renderReplayStrip(data) {
     ? Array.from({ length: 6 }, (_, i) => {
       const g = mosaicSrc[i % mosaicSrc.length];
       const u = topGameCoverUrl(g);
-      return u ? `<img src="${u}" alt=""/>` : `<div style="background:#183322"></div>`;
+      return u ? `<img src="${u}" loading="lazy" decoding="async" alt=""/>` : `<div style="background:#183322"></div>`;
     }).join("")
     : "";
 
   const avHtml = data.user_avatar
-    ? `<img src="${coverUrl(data.user_avatar)}" alt=""/>`
+    ? `<img src="${coverUrl(data.user_avatar)}" loading="lazy" decoding="async" alt=""/>`
     : `<div style="width:34px;height:34px;border-radius:8px;background:#7cf24e;color:#07140b;display:grid;place-items:center;font-weight:900">${esc((data.user_nickname || "P").slice(0, 1))}</div>`;
 
   const ach = data.achievements_unlocked || 0;
@@ -5396,7 +5769,7 @@ function renderReplayStrip(data) {
     const u = topGameCoverUrl(g);
     return `
               <div class="strip-t3-card">
-                ${u ? `<img src="${u}" alt="${esc(g.name)}"/>` : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`}
+                ${u ? `<img src="${u}" loading="lazy" decoding="async" alt="${esc(g.name)}"/>` : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`}
                 <span class="badge badge-green" style="position:absolute;top:8px;left:8px">#${i + 1}</span>
                 <span class="badge" style="position:absolute;top:8px;right:8px">${g.hours}h</span>
                 <div class="strip-t3-scrim">
@@ -5419,7 +5792,7 @@ function renderReplayStrip(data) {
     return `
               <div class="strip-rank-row">
                 <span class="strip-rk">${String(idx + 4).padStart(2, "0")}</span>
-                ${u ? `<img class="strip-thumb" src="${u}" alt=""/>` : `<div class="strip-thumb"></div>`}
+                ${u ? `<img class="strip-thumb" src="${u}" loading="lazy" decoding="async" alt=""/>` : `<div class="strip-thumb"></div>`}
                 <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</strong>
                 <strong style="text-align:right">${g.share_pct}%</strong>
                 <span class="muted" style="text-align:right">${g.sessions} 次</span>
@@ -5810,8 +6183,10 @@ function applyRecapAiCacheUI(cached, defaultQuote) {
 }
 
 async function loadRecap() {
+  const reqSeq = (state._recapReqSeq = (state._recapReqSeq || 0) + 1);
   try {
     const sources = await api("/api/sources");
+    if (reqSeq !== state._recapReqSeq) return;
     state.sources = sources;
     renderSources();
 
@@ -5830,12 +6205,16 @@ async function loadRecap() {
       api(`/api/recap?${params.toString()}`),
       api("/api/recaps"),
     ]);
+    if (reqSeq !== state._recapReqSeq) return;
     state.recapData = data;
     applyRecapAiCacheUI(data.cached_ai, data.default_quote);
     if (window.renderRecapStudio) window.renderRecapStudio(data);
     else if ($("#replayStripStage")) renderReplayStrip(data);
     renderExportedPosters(saved);
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (reqSeq !== state._recapReqSeq) return;
+    toast(e.message, true);
+  }
 }
 
 function renderExportedPosters(list) {
@@ -5963,6 +6342,7 @@ function fillSettingsForm() {
   $("#setWriterProvider").value = s.ai_writer_provider_type || "";
   $("#setWriterKey").value = s.ai_writer_api_key || "";
   $("#setWriterBaseUrl").value = s.ai_writer_base_url || "";
+  if (typeof window.refreshAiProviderUi === "function") window.refreshAiProviderUi();
   if ($("#setUpdateAutoCheck")) $("#setUpdateAutoCheck").checked = s.update_auto_check !== false;
   if ($("#setUpdateRepo")) $("#setUpdateRepo").value = s.update_repo || "ZeldaBreath/GameChronicle";
   if ($("#setUpdateChannel")) $("#setUpdateChannel").value = s.update_channel || "auto";
@@ -6031,7 +6411,7 @@ function collectSettingsPatch() {
 
 /* --- Event Bindings & Bootstrap --- */
 function bindEvents() {
-  $$("#mainNav .nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+  $$("#mainNav .nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view, { fromNavClick: true })));
   $$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.close)));
   $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => {
     if (e.target === m) closeModal(m.id);
@@ -6084,7 +6464,8 @@ function bindEvents() {
       const tasks = state.bgTasks || [];
       const active = tasks.some((t) => t.status === "queued" || t.status === "running");
       const hasErr = tasks.some((t) => t.status === "error");
-      if (!active && !hasErr && tasks.length) scheduleTaskDockAutoHide();
+      const hasWarn = tasks.some((t) => Number(t.warning_count || 0) > 0 || _taskWarnOpenIds.has(t.id));
+      if (!active && !hasErr && !hasWarn && tasks.length) scheduleTaskDockAutoHide();
     });
   }
   $("#btnClearTasks").addEventListener("click", async () => {
@@ -6126,9 +6507,11 @@ function bindEvents() {
   $("#btnDashAddSource").addEventListener("click", () => openAddSourceForGame(null));
   $("#btnDashMergeMode").addEventListener("click", () => setDashMergeMode(!state.dashMergeMode));
   $("#btnDashExitMerge").addEventListener("click", () => setDashMergeMode(false));
+  const _debDashMerge = debounce(() => renderDashboardSessions(), 140);
   $("#dashMergeSearch").addEventListener("input", (e) => {
     state.dashMergeQuery = e.target.value || "";
-    renderDashboardSessions();
+    if (!state.dashMergeQuery) renderDashboardSessions();
+    else _debDashMerge();
   });
   $("#btnDashConfirmMerge").addEventListener("click", () => {
     const ids = Array.from(state.dashMergeSelected);
@@ -6151,7 +6534,11 @@ function bindEvents() {
     });
   }
   if ($("#aiMergeSearch")) {
-    $("#aiMergeSearch").addEventListener("input", () => renderAiMergeModal());
+    const _debAiMerge = debounce(() => renderAiMergeModal(), 140);
+    $("#aiMergeSearch").addEventListener("input", (e) => {
+      if (!e.target.value) renderAiMergeModal();
+      else _debAiMerge();
+    });
   }
   $$(".ai-merge-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -6187,8 +6574,14 @@ function bindEvents() {
     openMergeModal(ids);
   });
 
-  $("#mergeModalSearch").addEventListener("input", renderMergeModalLists);
+  const _debMergeModal = debounce(renderMergeModalLists, 140);
+  $("#mergeModalSearch").addEventListener("input", (e) => {
+    if (!e.target.value) renderMergeModalLists();
+    else _debMergeModal();
+  });
   $("#btnDoMergeGames").addEventListener("click", async () => {
+    const btn = $("#btnDoMergeGames");
+    if (btn && btn.disabled) return;
     const dstId = Number(state.mergeModalTargetId || 0);
     const srcIds = Array.from(state.mergeModalSelected).filter((id) => id !== dstId);
     if (!dstId || !srcIds.length) return toast("请至少勾选 2 款游戏并选择要保留的主条目", true);
@@ -6199,6 +6592,8 @@ function bindEvents() {
       danger: false,
     });
     if (!ok) return;
+    const oldTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "合并中..."; }
     try {
       const keepEd = $("#mergeKeepEditions") ? $("#mergeKeepEditions").checked : true;
       const res = await api("/api/games/merge", {
@@ -6214,6 +6609,7 @@ function bindEvents() {
       else if (state.activeView === "games") loadGames();
       else loadDashboard();
     } catch (e) { toast(e.message, true); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = oldTxt; } }
   });
 
   $("#btnSaveRebindSource").addEventListener("click", async () => {
@@ -6263,7 +6659,11 @@ function bindEvents() {
   });
   $("#heatmapYear").addEventListener("change", (e) => renderHeatmap(Number(e.target.value)));
 
-  $("#gameSearch").addEventListener("input", () => { state.gamesPage = 1; renderGamesGrid(); });
+  const _debGameSearch = debounce(() => { state.gamesPage = 1; renderGamesGrid(); }, 140);
+  $("#gameSearch").addEventListener("input", (e) => {
+    if (!e.target.value) { state.gamesPage = 1; renderGamesGrid(); }
+    else _debGameSearch();
+  });
   $("#gameFilterStatus").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   $("#gameFilterPlatform").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   const btnResetLib = $("#btnResetLibFilters");
@@ -6272,7 +6672,9 @@ function bindEvents() {
   $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
 
   // Multi-Platform Calibration Modal (Scheme B: Local Steam/GOG + Cloud Steam/PSN/Xbox/Exophase)
+  let _psModalReqSeq = 0;
   window.openPlatformSyncModal = async () => {
+    const reqSeq = ++_psModalReqSeq;
     openModal("platformSyncModal");
     $("#psSourceList").innerHTML = `<div class="muted">正在检测本机 Steam / GOG 库与云端凭证状态...</div>`;
     $("#psExistingOnly").checked = true;
@@ -6285,6 +6687,7 @@ function bindEvents() {
     $("#psExophaseUser").value = s.sync_exophase_username || "";
     try {
       const st = await api("/api/sync/status");
+      if (reqSeq !== _psModalReqSeq) return;
       if (typeof window.refreshPlatformAuthAlerts === "function") window.refreshPlatformAuthAlerts();
       if (!$("#psSteamId").value && st.steam_api && st.steam_api.detected_steam_id) {
         $("#psSteamId").value = st.steam_api.detected_steam_id;
@@ -6643,23 +7046,30 @@ function bindEvents() {
       bar.style.display = "flex";
     } catch { }
   };
+  window.openAuthAlertFix = async () => {
+    if (!_cachedAuthAlerts.length) {
+      try {
+        const res = await api("/api/sync/auth-alerts");
+        _cachedAuthAlerts = (res && res.alerts) || [];
+      } catch { }
+    }
+    const first = _cachedAuthAlerts[0];
+    await openPlatformSyncModal();
+    if (first && first.focus_id) {
+      setTimeout(() => {
+        const el = document.getElementById(first.focus_id);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.style.outline = "2px solid #f59e0b";
+          el.style.outlineOffset = "3px";
+          if (typeof el.focus === "function") el.focus();
+          setTimeout(() => { el.style.outline = ""; el.style.outlineOffset = ""; }, 3500);
+        }
+      }, 320);
+    }
+  };
   if ($("#btnAuthAlertFix")) {
-    $("#btnAuthAlertFix").addEventListener("click", async () => {
-      const first = _cachedAuthAlerts[0];
-      await openPlatformSyncModal();
-      if (first && first.focus_id) {
-        setTimeout(() => {
-          const el = document.getElementById(first.focus_id);
-          if (el) {
-            el.scrollIntoView({ behavior: "smooth", block: "center" });
-            el.style.outline = "2px solid #f59e0b";
-            el.style.outlineOffset = "3px";
-            if (typeof el.focus === "function") el.focus();
-            setTimeout(() => { el.style.outline = ""; el.style.outlineOffset = ""; }, 3500);
-          }
-        }, 320);
-      }
-    });
+    $("#btnAuthAlertFix").addEventListener("click", () => window.openAuthAlertFix());
   }
   if ($("#btnAuthAlertDismiss")) {
     $("#btnAuthAlertDismiss").addEventListener("click", async () => {
@@ -6681,6 +7091,7 @@ function bindEvents() {
     const items = state.switchImportItems || [];
     if ($("#swImportSummary")) $("#swImportSummary").textContent = summaryText || `共识别出 ${items.length} 条 Switch / NS2 游玩记录`;
     const box = $("#swImportList");
+    const prevBoxScroll = box ? box.scrollTop : 0;
     if (!items.length) {
       box.innerHTML = `<div class="empty-state">未识别到有效的游戏记录</div>`;
       if ($("#btnSwConfirmImport")) {
@@ -6706,6 +7117,7 @@ function bindEvents() {
         </div>
       `;
     }).join("");
+    if (box && prevBoxScroll > 0) box.scrollTop = prevBoxScroll;
     const updateCount = () => {
       const n = items.filter((x) => x._checked !== false && (x.name || "").trim()).length;
       if ($("#btnSwConfirmImport")) {
@@ -6879,7 +7291,7 @@ function bindEvents() {
     if (platBar) {
       platBar.innerHTML = [
         `<button type="button" class="emu-sub-pill ${!state.pcFilterPlatform ? "active" : ""}" onclick="selectPcPlatform('')">全部平台 <span class="sub-cnt">${visTotal}</span></button>`,
-        ...plats.map((p) => `<button type="button" class="emu-sub-pill ${state.pcFilterPlatform === p.platform ? "active" : ""}" onclick="selectPcPlatform('${esc(p.platform)}')">${esc(p.platform)} <span class="sub-cnt">${p.count}</span></button>`),
+        ...plats.map((p) => `<button type="button" class="emu-sub-pill ${state.pcFilterPlatform === p.platform ? "active" : ""}" onclick="selectPcPlatform('${escJsStr(p.platform)}')">${esc(p.platform)} <span class="sub-cnt">${p.count}</span></button>`),
       ].join("");
     }
     const filtered = getFilteredPlatformCatalog();
@@ -6899,6 +7311,7 @@ function bindEvents() {
     if ($("#pcNext")) $("#pcNext").disabled = state.pcPage >= totalPages;
 
     const listEl = $("#pcList");
+    const prevPcScroll = listEl ? listEl.scrollTop : 0;
     if (!slice.length) {
       listEl.innerHTML = `<div class="empty-state">当前筛选条件下没有平台游戏，可取消上方勾选或切换平台标签查看。</div>`;
       updatePcSelectionUI(filtered);
@@ -6942,12 +7355,15 @@ function bindEvents() {
         </div>
       `;
     }).join("");
+    if (listEl && prevPcScroll > 0) listEl.scrollTop = prevPcScroll;
     updatePcSelectionUI(filtered);
   }
 
   window.selectPcPlatform = (p) => {
     state.pcFilterPlatform = p || "";
     state.pcPage = 1;
+    const listEl = $("#pcList");
+    if (listEl) listEl.scrollTop = 0;
     renderPlatformCatalogModal();
   };
 
@@ -7032,7 +7448,10 @@ function bindEvents() {
         _pcActiveTaskId = res.task.id;
         attachSubmittedTask(res.task, false);
         _setPcProgress(true, res.task.progress || 8, res.task.detail || "正在并发拉取各平台...");
+        let checkBusy = false;
         const checkOnce = async () => {
+          if (checkBusy) return;
+          checkBusy = true;
           try {
             const tr = await api("/api/tasks");
             const t = (tr.tasks || []).find((x) => x.id === _pcActiveTaskId);
@@ -7065,6 +7484,7 @@ function bindEvents() {
               }
             }
           } catch { }
+          finally { checkBusy = false; }
         };
         _pcPollTimer = setInterval(checkOnce, 550);
         checkOnce();
@@ -7141,13 +7561,19 @@ function bindEvents() {
     });
   }
   if ($("#btnPcRefresh")) $("#btnPcRefresh").addEventListener("click", () => loadPlatformCatalog(true));
-  if ($("#pcSearch")) $("#pcSearch").addEventListener("input", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcSearch")) {
+    const _debPcSearch = debounce(() => { state.pcPage = 1; renderPlatformCatalogModal(); }, 140);
+    $("#pcSearch").addEventListener("input", (e) => {
+      if (!e.target.value) { state.pcPage = 1; renderPlatformCatalogModal(); }
+      else _debPcSearch();
+    });
+  }
   if ($("#pcOnlyNotLocal")) $("#pcOnlyNotLocal").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
   if ($("#pcOnlyNotInLib")) $("#pcOnlyNotInLib").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
   if ($("#pcOnlyPlayed")) $("#pcOnlyPlayed").addEventListener("change", () => { state.pcPage = 1; renderPlatformCatalogModal(); });
-  if ($("#pcPrev")) $("#pcPrev").addEventListener("click", () => { if (state.pcPage > 1) { state.pcPage -= 1; renderPlatformCatalogModal(); } });
-  if ($("#pcNext")) $("#pcNext").addEventListener("click", () => { state.pcPage += 1; renderPlatformCatalogModal(); });
-  if ($("#pcPageSize")) $("#pcPageSize").addEventListener("change", (e) => { state.pcPageSize = Math.max(10, Number(e.target.value || 60)); state.pcPage = 1; renderPlatformCatalogModal(); });
+  if ($("#pcPrev")) $("#pcPrev").addEventListener("click", () => { if (state.pcPage > 1) { state.pcPage -= 1; const l = $("#pcList"); if (l) l.scrollTop = 0; renderPlatformCatalogModal(); } });
+  if ($("#pcNext")) $("#pcNext").addEventListener("click", () => { state.pcPage += 1; const l = $("#pcList"); if (l) l.scrollTop = 0; renderPlatformCatalogModal(); });
+  if ($("#pcPageSize")) $("#pcPageSize").addEventListener("change", (e) => { state.pcPageSize = Math.max(10, Number(e.target.value || 60)); state.pcPage = 1; const l = $("#pcList"); if (l) l.scrollTop = 0; renderPlatformCatalogModal(); });
   if ($("#pcSelectAllChk")) {
     $("#pcSelectAllChk").addEventListener("change", (e) => {
       const ck = e.target.checked;
@@ -7237,7 +7663,10 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
+  const _genDescBusy = new Set();
   window.gcGenSingleDescription = async (gameId) => {
+    if (!gameId || _genDescBusy.has(gameId)) return;
+    _genDescBusy.add(gameId);
     toast("✨ 正在让 AI 补全游戏简介...");
     try {
       const res = await api(`/api/games/${gameId}/description/ai`, { method: "POST" });
@@ -7249,6 +7678,7 @@ function bindEvents() {
         toast("未能识别该冷门作品简介，可点击编辑手动填写", true);
       }
     } catch (e) { toast("生成简介失败：" + e.message, true); }
+    finally { _genDescBusy.delete(gameId); }
   };
 
   function _openMergedCoverBatchModal() {
@@ -7260,7 +7690,7 @@ function bindEvents() {
       m.innerHTML = `
         <div class="modal" style="max-width:500px">
           <div class="modal-head">
-            <h3>🖼 封面补全与实体盒绘刷新</h3>
+            <h3>🖼 批量补全与刷新封面</h3>
             <button type="button" class="icon-btn" onclick="closeModal('coverBatchModal')">✕</button>
           </div>
           <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
@@ -7268,14 +7698,14 @@ function bindEvents() {
               <input type="radio" name="cbMode" value="missing" checked style="margin-top:3px" />
               <div>
                 <strong style="font-size:13.5px">✨ 仅补全缺失封面（日常推荐）</strong>
-                <div class="muted" style="font-size:12px;margin-top:2px">仅处理当前没有封面的游戏，优先拉取各平台实体卡带/光盘盒绘，不触碰已有封面。</div>
+                <div class="muted" style="font-size:12px;margin-top:2px">仅处理当前没有封面的游戏：优先拉取同世代实体盒绘，数字版自动兜底官方商店 / 高清竖版封面，不触碰已有封面。</div>
               </div>
             </label>
             <label style="display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border-radius:11px;border:1px solid var(--border);background:var(--bg-soft,rgba(127,127,127,0.06));cursor:pointer">
               <input type="radio" name="cbMode" value="refresh" style="margin-top:3px" />
               <div>
-                <strong style="font-size:13.5px">📦 全量刷新实体盒绘 &amp; 校验错图</strong>
-                <div class="muted" style="font-size:12px;margin-top:2px">用最新实体盒绘引擎 + 严格片名校验重刷所有自动拉取的封面（完全保留手动挑选封面，自动跳过已有官方 AppID 的 Steam 竖版封面）。</div>
+                <strong style="font-size:13.5px">🔄 全量刷新自动封面 &amp; 校验错图</strong>
+                <div class="muted" style="font-size:12px;margin-top:2px">按当前主机世代与严格片名重刷全部自动封面（优先实体盒绘，无实体盘自动兜底数字版/官方竖版；完全保留手动封面，未匹配到新图时保留原图，自动跳过已有官方 AppID 的 Steam 竖版封面）。</div>
               </div>
             </label>
             <div class="row-inline" style="justify-content:space-between;padding-top:4px">
@@ -7304,7 +7734,7 @@ function bindEvents() {
           const res = await api(`/api/covers/batch-fetch?overwrite_online=${overwrite}&workers=${workers}&async_mode=true`, { method: "POST" });
           if (res.async && res.task) {
             if (attachSubmittedTask(res.task, true)) {
-              toast(overwrite ? `已开始后台刷新实体盒绘（${workers}路并发），可在右下角查看进度` : `已开始后台补全缺失封面（${workers}路并发），可在右下角查看进度`);
+              toast(overwrite ? `已开始后台全量刷新封面（${workers}路并发），可在右下角查看进度` : `已开始后台补全缺失封面（${workers}路并发），可在右下角查看进度`);
             }
           }
         } catch (e) { toast(e.message, true); }
@@ -7316,15 +7746,18 @@ function bindEvents() {
   $("#btnBatchFetchCovers").addEventListener("click", () => _openMergedCoverBatchModal());
 
   // Online Cover Picker (single game)
+  let _coverSearchSeq = 0;
+  let _coverDownloadBusy = false;
   async function runCoverSearch() {
     const gid = Number($("#cpGameId").value || 0);
     const q = ($("#cpSearchInput").value || "").trim();
     const g = state.games.find((x) => x.id === gid) || {};
     if (!q && !g.steam_appid) return toast("请输入游戏名称", true);
-    const srcHint = (g.platform === "模拟器" || g.sub_platform)
+    const mySeq = ++_coverSearchSeq;
+    const srcHint = (g.platform === "模拟器" || g.platform === "掌机实机")
       ? "天马本地盒绘 / Libretro & LaunchBox 实体盒绘 / Bangumi"
       : (["Switch / NS2", "PlayStation", "Xbox / XGP"].includes(g.platform)
-        ? "LaunchBox 实体卡带盒绘 / 平台官方库 / Bangumi"
+        ? `LaunchBox & TheGamesDB ${g.sub_platform ? g.sub_platform + " " : ""}实体盒绘 / 平台官方库 / Bangumi`
         : "Steam / LaunchBox 盒绘 / GOG / Bangumi");
     $("#cpStatus").textContent = `正在从 ${srcHint} 搜寻「${q || g.name}」的官方封面...`;
     $("#cpGrid").innerHTML = "";
@@ -7338,6 +7771,7 @@ function bindEvents() {
         limit: "8",
       });
       const res = await api(`/api/covers/search?${params.toString()}`);
+      if (mySeq !== _coverSearchSeq) return;
       const items = res.items || [];
       if (!items.length) {
         $("#cpStatus").textContent = "未搜到匹配封面，试试换英文原名或简称（例如去掉副标题）。";
@@ -7347,7 +7781,7 @@ function bindEvents() {
       $("#cpGrid").innerHTML = items.map((it) => `
         <div class="cover-cand-card" data-url="${esc(it.url)}" data-appid="${esc(it.steam_appid || "")}">
           <div class="cover-cand-img-wrap">
-            <img src="${esc(it.url)}" referrerpolicy="no-referrer" loading="lazy" alt="${esc(it.title)}" />
+            <img src="${esc(it.url)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" alt="${esc(it.title)}" />
             <span class="cover-cand-src">${esc(it.source)}</span>
           </div>
           <div class="cover-cand-meta" title="${esc(it.title)}">${esc(it.title)}</div>
@@ -7355,6 +7789,8 @@ function bindEvents() {
       `).join("");
       $("#cpGrid").querySelectorAll(".cover-cand-card").forEach((card) => {
         card.addEventListener("click", async () => {
+          if (_coverDownloadBusy) return;
+          _coverDownloadBusy = true;
           $("#cpStatus").textContent = "正在下载并缓存高清封面到本机...";
           try {
             const covRes = await api(`/api/games/${gid}/cover/online`, {
@@ -7374,10 +7810,13 @@ function bindEvents() {
           } catch (err) {
             toast("下载封面失败：" + err.message, true);
             $("#cpStatus").textContent = "下载失败：" + err.message;
+          } finally {
+            _coverDownloadBusy = false;
           }
         });
       });
     } catch (e) {
+      if (mySeq !== _coverSearchSeq) return;
       $("#cpStatus").textContent = "搜索失败：" + e.message;
     }
   }
@@ -7477,6 +7916,8 @@ function bindEvents() {
     });
   }
   $("#btnSaveGame").addEventListener("click", async () => {
+    const saveBtn = $("#btnSaveGame");
+    if (saveBtn && saveBtn.disabled) return;
     const id = $("#gmId").value;
     const name = $("#gmName").value.trim();
     if (!name) return toast("请填写游戏名称", true);
@@ -7518,6 +7959,8 @@ function bindEvents() {
       payload.playtime_source = secVal > 0 ? "手动校准" : "";
     }
 
+    const oldSaveTxt = saveBtn ? saveBtn.textContent : "";
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "保存中..."; }
     try {
       const prevGame = id ? (state.games || []).find((x) => Number(x.id) === Number(id)) : null;
       const prevStatus = prevGame ? prevGame.status : "";
@@ -7547,6 +7990,7 @@ function bindEvents() {
       if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
       else loadGames();
     } catch (e) { toast(e.message, true); }
+    finally { if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = oldSaveTxt || "保存"; } }
   });
 
   $("#btnDeleteGame").addEventListener("click", async () => {
@@ -7567,7 +8011,11 @@ function bindEvents() {
   });
 
   // Universal PC Library Import + AI Custom Folder Scan
-  $("#libScanSearch").addEventListener("input", renderLibraryScanList);
+  const _debLibScan = debounce(renderLibraryScanList, 140);
+  $("#libScanSearch").addEventListener("input", (e) => {
+    if (!e.target.value) renderLibraryScanList();
+    else _debLibScan();
+  });
   if ($("#btnLibAiBrowse")) {
     $("#btnLibAiBrowse").addEventListener("click", async () => {
       try {
@@ -7681,10 +8129,11 @@ function bindEvents() {
 
   // Game Detail controls
   $("#btnBackGames").addEventListener("click", () => {
-    if ((state._histDepth || 0) > 0) {
+    if ((state._histIdx || 0) > 0) {
       window.history.back();
     } else {
-      switchView(state.prevView && state.prevView !== "game-detail" ? state.prevView : "games");
+      const prev = state.prevView && state.prevView !== "game-detail" ? state.prevView : "games";
+      switchView(prev, { restoreScroll: true });
     }
   });
   $("#btnDetailStartTrack").addEventListener("click", () => startManualTrack(state.activeGameId));
@@ -7700,6 +8149,10 @@ function bindEvents() {
     openModal("manualLogModal");
   });
   $("#btnSaveManualLog").addEventListener("click", async () => {
+    const btn = $("#btnSaveManualLog");
+    if (btn && btn.disabled) return;
+    const oldTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "保存中..."; }
     try {
       await api(`/api/games/${state.activeGameId}/sessions`, {
         method: "POST",
@@ -7714,6 +8167,7 @@ function bindEvents() {
       toast("已补录本次游玩记录");
       openGameDetail(state.activeGameId);
     } catch (e) { toast(e.message, true); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = oldTxt; } }
   });
 
   $("#btnDetailParseVideo").addEventListener("click", () => {
@@ -8009,7 +8463,14 @@ function bindEvents() {
       strip.scrollLeft += e.deltaY * 1.15;
     }
   }, { passive: false });
-  window.addEventListener("resize", () => refreshAllFilmstrips(document));
+  let _resizeFilmstripRaf = 0;
+  window.addEventListener("resize", () => {
+    if (_resizeFilmstripRaf) return;
+    _resizeFilmstripRaf = requestAnimationFrame(() => {
+      _resizeFilmstripRaf = 0;
+      refreshAllFilmstrips(document);
+    });
+  }, { passive: true });
 
   // Lightbox actions & universal Escape / keyboard navigation
   $("#lbPrev").addEventListener("click", () => stepLightbox(-1));
@@ -8018,7 +8479,10 @@ function bindEvents() {
     if (e.key === "Escape") {
       if ($("#confirmModal").classList.contains("open")) { _finishConfirm(false); return; }
       const openBackdrop = $$(".modal-backdrop.open").pop();
-      if (openBackdrop) closeModal(openBackdrop.id);
+      if (openBackdrop) {
+        if (openBackdrop.id) closeModal(openBackdrop.id);
+        else openBackdrop.classList.remove("open");
+      }
       return;
     }
     if (!$("#lightboxModal").classList.contains("open")) return;
@@ -8265,6 +8729,10 @@ function bindEvents() {
   }
 
   $("#btnSaveSettings").addEventListener("click", async () => {
+    const btn = $("#btnSaveSettings");
+    if (btn && btn.disabled) return;
+    const oldTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "保存中..."; }
     try {
       state.settings = await api("/api/settings", {
         method: "PUT",
@@ -8280,8 +8748,9 @@ function bindEvents() {
       if (state.dashSessions && state.dashSessions.length) renderDashboardSessions();
       _markSettingsDirty(false);
       toast("全部设置已保存生效！");
-      pollStatus();
+      pollStatus(true);
     } catch (e) { toast(e.message, true); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = oldTxt; } }
   });
 
   async function _runAiConnTest(tier = "vision") {
@@ -8312,7 +8781,12 @@ function bindEvents() {
   if ($("#btnTestWriterAi")) $("#btnTestWriterAi").addEventListener("click", () => _runAiConnTest("writer"));
 
   // Non-Fullscreen Unmatched Emulator Quick Manual Bind Banner
-  $("#emuBindSearch").addEventListener("input", (e) => populateEmuBindOptions(e.target.value));
+  const _debEmuBind = debounce((val) => populateEmuBindOptions(val), 120);
+  $("#emuBindSearch").addEventListener("input", (e) => {
+    const v = e.target.value;
+    if (!v) populateEmuBindOptions("");
+    else _debEmuBind(v);
+  });
   $("#btnEmuBindStart").addEventListener("click", async () => {
     const emu = state.unmatchedEmuCurrent;
     const rawVal = ($("#emuBindSelect").value || "").trim();
@@ -8451,9 +8925,11 @@ function bindEvents() {
   });
 
   // Pegasus G Full ROM Catalog Browser Modal
+  let _emuCatReqSeq = 0;
   async function loadEmuCatalogPage() {
     const grid = $("#emuCatGrid");
     if (!grid) return;
+    const reqSeq = ++_emuCatReqSeq;
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">正在加载图鉴...</div>`;
     try {
       const params = new URLSearchParams({
@@ -8464,13 +8940,14 @@ function bindEvents() {
         page_size: String(state.emuCatPageSize || 48),
       });
       const res = await api(`/api/emulators/catalog?${params.toString()}`);
+      if (reqSeq !== _emuCatReqSeq) return;
       const subs = res.sub_platforms || [];
       $("#emuCatInfo").textContent = res.catalog_total
         ? `共 ${res.total.toLocaleString()} / ${res.catalog_total.toLocaleString()} 款`
         : "图鉴为空，请先点「扫描模拟器库」建立天马 G 索引";
       $("#emuCatSubBar").innerHTML = [
         `<button type="button" class="emu-sub-pill ${!state.emuCatSub ? "active" : ""}" onclick="selectEmuCatSub('')">全部平台 <span class="sub-cnt">${res.catalog_total || 0}</span></button>`,
-        ...subs.map((s) => `<button type="button" class="emu-sub-pill ${state.emuCatSub === s.sub_platform ? "active" : ""}" onclick="selectEmuCatSub('${esc(s.sub_platform)}')">${esc(s.sub_platform)} <span class="sub-cnt">${s.count}</span></button>`),
+        ...subs.map((s) => `<button type="button" class="emu-sub-pill ${state.emuCatSub === s.sub_platform ? "active" : ""}" onclick="selectEmuCatSub('${escJsStr(s.sub_platform)}')">${esc(s.sub_platform)} <span class="sub-cnt">${s.count}</span></button>`),
       ].join("");
 
       state.emuCatTotalPages = Math.max(1, Math.ceil((res.total || 0) / (res.page_size || 48)));
@@ -8494,14 +8971,14 @@ function bindEvents() {
           <div class="emu-cat-card">
             <div class="emu-cat-cover">
               ${covHtml}
-              <span class="badge" style="position:absolute;top:6px;left:6px;background:rgba(5,12,8,0.86)">${esc(it.sub_platform)}</span>
+              <span class="badge" style="position:absolute;top:6px;left:6px;background:rgba(5,12,8,0.86);color:#f8fafc">${esc(it.sub_platform)}</span>
               ${actTag}
             </div>
             <div class="emu-cat-body">
               <div class="emu-cat-title" title="${esc(it.raw_title || it.title)}">${esc(it.title)}</div>
               <div class="emu-cat-meta" title="${esc(it.edition_label)}">${esc(it.edition_label || it.sub_platform)}</div>
               <button type="button" class="btn btn-sm ${it.in_library ? "btn-ghost" : "btn-accent"}" style="margin-top:auto"
-                ${it.in_library ? "disabled" : ""} onclick="importOneCatalogItem('${esc(it.id)}', this)">
+                ${it.in_library ? "disabled" : ""} onclick="importOneCatalogItem('${escJsStr(it.id)}', this)">
                 ${it.in_library ? "✓ 已在游戏库" : "+ 加入游戏库"}
               </button>
             </div>
@@ -8509,6 +8986,7 @@ function bindEvents() {
         `;
       }).join("");
     } catch (e) {
+      if (reqSeq !== _emuCatReqSeq) return;
       grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">加载失败：${esc(e.message)}</div>`;
     }
   }
@@ -8563,7 +9041,13 @@ function bindEvents() {
   };
   if ($("#hubReviewComposerHead")) $("#hubReviewComposerHead").addEventListener("click", toggleHubComposer);
   if ($("#btnToggleHubComposer")) $("#btnToggleHubComposer").addEventListener("click", toggleHubComposer);
-  if ($("#reviewsSearch")) $("#reviewsSearch").addEventListener("input", renderFilteredAllReviews);
+  if ($("#reviewsSearch")) {
+    const _debRevSearch = debounce(renderFilteredAllReviews, 140);
+    $("#reviewsSearch").addEventListener("input", (e) => {
+      if (!e.target.value) renderFilteredAllReviews();
+      else _debRevSearch();
+    });
+  }
   if ($("#btnExpandAllReviews")) {
     $("#btnExpandAllReviews").addEventListener("click", () => {
       for (const r of state.allReviewsCache || []) state.reviewExpandedMap[r.id] = true;
@@ -8921,9 +9405,15 @@ async function init() {
     $("#srcPlatform").innerHTML = plOpts;
     $("#gameFilterPlatform").innerHTML = `<option value="">全部平台</option>` + plOpts;
 
-    const subOpts = `<option value="">无（非模拟器 / 自动）</option>` +
-      (state.presets.emulator_subplatforms || [])
-        .map((sp) => `<option value="${esc(sp)}">${esc(sp)}</option>`).join("");
+    const modernSubs = ["PS5", "PS4", "XSX", "Xbox One", "Xbox 360", "PC XGP", "NS2", "Switch"];
+    const emuSubs = (state.presets.emulator_subplatforms || []).filter((sp) => !modernSubs.includes(sp));
+    const subOpts = `<option value="">无（自动 / 不区分世代）</option>` +
+      `<optgroup label="现代主机细分机型">` +
+      modernSubs.map((sp) => `<option value="${esc(sp)}">${esc(sp)}</option>`).join("") +
+      `</optgroup>` +
+      `<optgroup label="复古 / 模拟器机型">` +
+      emuSubs.map((sp) => `<option value="${esc(sp)}">${esc(sp)}</option>`).join("") +
+      `</optgroup>`;
     if ($("#gmSubPlatform")) $("#gmSubPlatform").innerHTML = subOpts;
     if ($("#aeSubPlatform")) $("#aeSubPlatform").innerHTML = subOpts;
 
@@ -8946,21 +9436,29 @@ async function init() {
 
     bindEvents();
     // Honor initial URL hash route and seed clean History API state for mouse Back/Forward buttons
+    state._histIdx = 0;
+    state._histDepth = 0;
     const initHash = (window.location.hash || "").replace(/^#/, "");
     const mInitGame = /^game\/(\d+)$/.exec(initHash);
     if (mInitGame) {
       const initGid = Number(mInitGame[1]);
-      try { window.history.replaceState({ view: "game-detail", gameId: initGid, prevView: "games" }, "", `#game/${initGid}`); } catch { }
+      try { window.history.replaceState({ view: "game-detail", gameId: initGid, prevView: "games", scrollY: 0, histIdx: 0 }, "", `#game/${initGid}`); } catch { }
       openGameDetail(initGid, { fromPopState: true });
     } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(initHash)) {
-      try { window.history.replaceState({ view: initHash, gameId: null }, "", `#${initHash}`); } catch { }
+      try { window.history.replaceState({ view: initHash, gameId: null, scrollY: 0, histIdx: 0 }, "", `#${initHash}`); } catch { }
       switchView(initHash, { fromPopState: true });
     } else {
-      try { window.history.replaceState({ view: "dashboard", gameId: null }, "", "#dashboard"); } catch { }
+      try { window.history.replaceState({ view: "dashboard", gameId: null, scrollY: 0, histIdx: 0 }, "", "#dashboard"); } catch { }
       loadDashboard();
     }
     pollBgTasks(true);
-    setInterval(pollStatus, 3000);
+    setInterval(() => pollStatus(false), 3000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        pollStatus(true);
+        if (state.taskPollTimer) pollBgTasks(false);
+      }
+    });
   } catch (e) {
     toast("初始化失败：" + e.message, true);
   }

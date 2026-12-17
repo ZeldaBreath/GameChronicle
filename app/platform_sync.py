@@ -28,6 +28,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -112,8 +113,33 @@ def _map_genres(raw_list: list[str]) -> list[str]:
     return out[:4]
 
 
+def _normalize_proxy_url(raw: Any) -> str | None:
+    p = str(raw or "").strip()
+    if not p:
+        return None
+    if "://" not in p:
+        p = f"http://{p}"
+    return p
+
+
+def _atomic_write_json(path: Path, data: Any, indent: int | None = None) -> None:
+    """Atomically persist JSON to disk via same-directory temp file + os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
+
+
 def _build_client(timeout: float = 12.0) -> httpx.Client:
-    proxy = str(db.get_all_settings().get("ai_proxy") or "").strip() or None
+    proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
     kw: dict[str, Any] = {
         "timeout": timeout,
         "follow_redirects": True,
@@ -271,10 +297,10 @@ def get_sync_sources_status() -> dict[str, Any]:
 
     gog_info: dict[str, Any] = {"available": False, "total_games": 0, "updated_at": "", "path": ""}
     if GOG_GALAXY_DB_PATH.exists():
+        gog_conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(f"{GOG_GALAXY_DB_PATH.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
-            cnt = conn.execute("SELECT COUNT(*) FROM LibraryReleases").fetchone()[0]
-            conn.close()
+            gog_conn = sqlite3.connect(f"{GOG_GALAXY_DB_PATH.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
+            cnt = gog_conn.execute("SELECT COUNT(*) FROM LibraryReleases").fetchone()[0]
             gog_info = {
                 "available": True,
                 "total_games": int(cnt),
@@ -288,8 +314,14 @@ def get_sync_sources_status() -> dict[str, Any]:
                 "updated_at": datetime.fromtimestamp(GOG_GALAXY_DB_PATH.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "path": str(GOG_GALAXY_DB_PATH),
             }
+        finally:
+            if gog_conn is not None:
+                try:
+                    gog_conn.close()
+                except Exception:
+                    pass
 
-    sw_cnt = sum(1 for g in db.list_games() if (g.get("platform") or "") == "Switch / NS2")
+    sw_cnt = db.count_games_by_platform("Switch / NS2")
     return {
         "steam_local": steam_local_info,
         "gog_local": gog_info,
@@ -330,9 +362,20 @@ def get_sync_sources_status() -> dict[str, Any]:
 
 
 _AUTH_EXPIRY_RE = re.compile(
-    r"(?:401|403|过期|失效|无效|认证失败|重新授权|重新登录|invalid_grant|unauthorized|expired|revoked|access denied|npsso)",
+    r"(?:401|403|过期|失效|无效|认证失败|授权失败|重新授权|重新登录|invalid_grant|unauthorized|expired|revoked|access denied|npsso)",
     re.I,
 )
+_AUTH_ALERTS_LOCK = threading.Lock()
+_SOURCE_DISPLAY_LABELS = {
+    "steam_local": "Steam 本地",
+    "gog_local": "GOG Galaxy",
+    "steam_api": "Steam 云端",
+    "psn": "PlayStation",
+    "xbox": "Xbox / XGP",
+    "epic": "Epic Games",
+    "exophase": "Exophase",
+    "nintendo": "Nintendo Switch",
+}
 _AUTH_PROVIDER_META: dict[str, tuple[str, str]] = {
     "psn": ("PlayStation (PSN)", "psPsnNpsso"),
     "xbox": ("Xbox Live", "btnXboxOauthStart"),
@@ -352,48 +395,67 @@ def _provider_key_from_source(src_label: str) -> str:
         return "nintendo"
     if "epic" in s:
         return "epic"
-    if "steam web" in s or s == "steam_api":
+    if "steam web" in s or "steam 云端" in s or s == "steam_api":
         return "steam_api"
     return ""
 
 
 def record_platform_auth_results(source_reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Persist expired/invalid credential alerts for failed platforms and auto-clear recovered ones."""
-    cur_raw = db.get_all_settings().get("platform_auth_alerts")
-    alerts: dict[str, dict[str, Any]] = dict(cur_raw) if isinstance(cur_raw, dict) else {}
-    changed = False
-    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+    with _AUTH_ALERTS_LOCK:
+        cur_raw = db.get_all_settings().get("platform_auth_alerts")
+        alerts: dict[str, dict[str, Any]] = dict(cur_raw) if isinstance(cur_raw, dict) else {}
+        changed = False
+        now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    for rep in (source_reports or []):
-        if not isinstance(rep, dict):
-            continue
-        pk = _provider_key_from_source(rep.get("source") or "")
-        if not pk or pk not in _AUTH_PROVIDER_META:
-            continue
-        if rep.get("ok"):
-            if pk in alerts:
-                alerts.pop(pk, None)
+        for rep in (source_reports or []):
+            if not isinstance(rep, dict):
+                continue
+            pk = _provider_key_from_source(rep.get("source") or "")
+            if not pk or pk not in _AUTH_PROVIDER_META:
+                continue
+            if rep.get("ok"):
+                if pk in alerts:
+                    alerts.pop(pk, None)
+                    changed = True
+                continue
+            msg = str(rep.get("message") or "").strip()
+            if "未配置" in msg or "未授权" in msg:
+                continue
+            if rep.get("auth_expired") or _AUTH_EXPIRY_RE.search(msg):
+                lbl, focus_id = _AUTH_PROVIDER_META[pk]
+                rep["auth_expired"] = True
+                rep["auth_provider"] = pk
+                alerts[pk] = {
+                    "provider": pk,
+                    "label": lbl,
+                    "message": msg[:220],
+                    "focus_id": focus_id,
+                    "detected_at": now_s,
+                }
                 changed = True
-            continue
-        msg = str(rep.get("message") or "").strip()
-        if "未配置" in msg:
-            continue
-        if _AUTH_EXPIRY_RE.search(msg):
-            lbl, focus_id = _AUTH_PROVIDER_META[pk]
-            rep["auth_expired"] = True
-            rep["auth_provider"] = pk
-            alerts[pk] = {
-                "provider": pk,
-                "label": lbl,
-                "message": msg[:220],
-                "focus_id": focus_id,
-                "detected_at": now_s,
-            }
-            changed = True
 
-    if changed:
-        db.update_settings({"platform_auth_alerts": alerts})
-    return list(alerts.values())
+        if changed:
+            db.update_settings({"platform_auth_alerts": alerts})
+        return list(alerts.values())
+
+
+def _emit_source_report_now(
+    src_key: str,
+    rep: dict[str, Any],
+    warn_cb: Callable[[str], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Immediately persist auth-expiry alerts and push live warning log as soon as a single source finishes."""
+    alerts = record_platform_auth_results([rep])
+    if warn_cb and not rep.get("ok"):
+        msg = str(rep.get("message") or "").strip()
+        if msg and "未配置" not in msg and "未授权" not in msg and msg != "已取消":
+            src_lbl = str(rep.get("source") or _SOURCE_DISPLAY_LABELS.get(src_key, src_key))
+            if rep.get("auth_expired") or _AUTH_EXPIRY_RE.search(msg):
+                warn_cb(f"🔑 {src_lbl} 凭证已过期或失效：{msg}")
+            else:
+                warn_cb(f"⚠️ {src_lbl}：{msg}")
+    return alerts
 
 
 def get_platform_auth_alerts() -> list[dict[str, Any]]:
@@ -404,25 +466,23 @@ def get_platform_auth_alerts() -> list[dict[str, Any]]:
 
 
 def clear_platform_auth_alert(provider: str = "") -> list[dict[str, Any]]:
-    raw = db.get_all_settings().get("platform_auth_alerts")
-    alerts: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
-    if not provider:
-        if alerts:
-            db.update_settings({"platform_auth_alerts": {}})
-        return []
-    if provider in alerts:
-        alerts.pop(provider, None)
-        db.update_settings({"platform_auth_alerts": alerts})
-    return [v for v in alerts.values() if isinstance(v, dict) and v.get("provider")]
+    with _AUTH_ALERTS_LOCK:
+        raw = db.get_all_settings().get("platform_auth_alerts")
+        alerts: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+        if not provider:
+            if alerts:
+                db.update_settings({"platform_auth_alerts": {}})
+            return []
+        if provider in alerts:
+            alerts.pop(provider, None)
+            db.update_settings({"platform_auth_alerts": alerts})
+        return [v for v in alerts.values() if isinstance(v, dict) and v.get("provider")]
 
 
 # --- Individual Platform Connectors ---
 
 def _load_steam_appid_names() -> dict[str, str]:
-    mapping: dict[str, str] = {}
-    for g in db.list_games():
-        if g.get("steam_appid"):
-            mapping[str(g["steam_appid"]).strip()] = g["name"]
+    mapping: dict[str, str] = db.get_steam_appid_names()
     sp = steam_import.find_steam_path()
     if sp:
         for lib in steam_import.get_steam_library_folders(sp):
@@ -512,16 +572,33 @@ def _collect_steam_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
 def _open_gog_db_readonly() -> tuple[sqlite3.Connection, Path | None]:
     """Open GOG Galaxy DB read-only; if locked by running client, copy to temp file cleanly."""
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(f"{GOG_GALAXY_DB_PATH.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
         conn.execute("SELECT 1 FROM LibraryReleases LIMIT 1").fetchone()
         return conn, None
     except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
         td = Path(tempfile.mkdtemp(prefix="gc_gog_"))
-        tmp_db = td / "galaxy.db"
-        shutil.copy2(GOG_GALAXY_DB_PATH, tmp_db)
-        conn = sqlite3.connect(str(tmp_db), timeout=5)
-        return conn, td
+        try:
+            tmp_db = td / "galaxy.db"
+            shutil.copy2(GOG_GALAXY_DB_PATH, tmp_db)
+            for ext in ("-wal", "-shm"):
+                side = Path(str(GOG_GALAXY_DB_PATH) + ext)
+                if side.exists():
+                    try:
+                        shutil.copy2(side, Path(str(tmp_db) + ext))
+                    except Exception:
+                        pass
+            tmp_conn = sqlite3.connect(str(tmp_db), timeout=5)
+            return tmp_conn, td
+        except Exception:
+            shutil.rmtree(td, ignore_errors=True)
+            raise
 
 
 def _collect_gog_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -728,7 +805,17 @@ def _collect_steam_api(
                 },
             )
             if r.status_code != 200:
-                return [], {"ok": False, "source": "Steam Web API", "message": f"HTTP {r.status_code}（请检查 API Key 与资料公开设置）"}
+                is_auth_err = r.status_code in (401, 403)
+                return [], {
+                    "ok": False,
+                    "source": "Steam Web API",
+                    "auth_expired": is_auth_err,
+                    "message": (
+                        f"Steam Web API Key 无效或已失效 (HTTP {r.status_code})，请重新核对或申请新的 Key"
+                        if is_auth_err
+                        else f"HTTP {r.status_code}（请检查 API Key 与资料公开设置）"
+                    ),
+                }
             games_raw = ((r.json() or {}).get("response") or {}).get("games") or []
     except Exception as exc:
         return [], {"ok": False, "source": "Steam Web API", "message": f"网络超时或连接失败：{exc}"}
@@ -823,6 +910,80 @@ def _collect_steam_api(
     }
 
 
+_MODERN_SUB_RANK: dict[str, int] = {
+    "PS5": 50,
+    "PS4": 40,
+    "PSV": 30,
+    "PS3": 20,
+    "XSX": 50,
+    "Xbox One": 40,
+    "PC XGP": 35,
+    "Xbox 360": 20,
+    "NS2": 50,
+    "Switch": 40,
+}
+
+
+def _infer_psn_sub_platform(category: str = "", trophy_platform: str = "", title_id: str = "") -> str:
+    """Resolve exact PlayStation hardware generation (PS5/PS4/PSV/PS3) from official PSN API fields."""
+    cat = (category or "").strip().lower()
+    tid = (title_id or "").strip().upper()
+    tp = (trophy_platform or "").strip().upper()
+    if "ps5" in cat or "PPSA" in tid:
+        return "PS5"
+    if "ps4" in cat or "CUSA" in tid:
+        return "PS4"
+    # Official trophyTitlePlatform is comma-separated e.g. "PS5", "PS4", "PS3,PS4", "PSVITA"
+    if tp:
+        toks = {t.strip() for t in re.split(r"[,;/\s]+", tp) if t.strip()}
+        if "PS5" in toks:
+            return "PS5"
+        if "PS4" in toks:
+            return "PS4"
+        if "PSVITA" in toks or "PSV" in toks or "VITA" in toks:
+            return "PSV"
+        if "PS3" in toks:
+            return "PS3"
+    return ""
+
+
+def _infer_xbox_sub_platform(devices: list[str] | None = None, external_id: str = "", title: str = "") -> str:
+    """Resolve exact Xbox hardware generation (XSX / Xbox One / Xbox 360 / PC XGP) from TitleHub devices[]."""
+    dl = {str(d or "").strip().lower() for d in (devices or []) if d}
+    if any(k in dl for k in ("xboxseries", "xboxseriesx", "xboxseriess", "scarlett")):
+        return "XSX"
+    if "xboxone" in dl:
+        return "Xbox One"
+    if "xbox360" in dl:
+        return "Xbox 360"
+    if dl and dl <= {"win32", "pc", "windows", "windowscore", "mobile", "android", "ios"}:
+        return "PC XGP"
+    tl = (title or "").lower()
+    if "for windows" in tl or tl.endswith("- windows") or "(pc)" in tl:
+        return "PC XGP"
+    el = (external_id or "").lower()
+    if el.startswith("xbox:microsoft."):
+        return "PC XGP"
+    if el.startswith("xboxone_"):
+        return "Xbox One"
+    return ""
+
+
+def _pick_better_sub_platform(cur_sub: str, new_sub: str, platform: str = "") -> str:
+    """Upgrade empty or lower-generation sub_platform for modern consoles without touching retro emulators."""
+    cur = (cur_sub or "").strip()
+    new = (new_sub or "").strip()
+    if not new:
+        return cur
+    if platform in ("模拟器", "掌机实机"):
+        return cur or new
+    if not cur:
+        return new
+    if _MODERN_SUB_RANK.get(new, 0) > _MODERN_SUB_RANK.get(cur, 0):
+        return new
+    return cur
+
+
 def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     token = (npsso or "").strip()
     if not token:
@@ -845,6 +1006,7 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                 },
                 headers={"Cookie": f"npsso={token}"},
                 follow_redirects=False,
+                timeout=8.0,
             )
             loc = auth_resp.headers.get("location") or ""
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
@@ -859,7 +1021,8 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                 return [], {
                     "ok": False,
                     "source": "PlayStation",
-                    "message": f"PSN npsso 认证失败：{err_desc or 'Cookie 已过期或无效，请在浏览器重新登录 PlayStation 后复制新的 npsso'}",
+                    "auth_expired": True,
+                    "message": f"PSN npsso 凭证已过期或无效：{err_desc or '请在浏览器重新登录 PlayStation 后复制新的 npsso'}",
                 }
 
             # Step 2: Exchange code for access_token
@@ -876,12 +1039,18 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     "grant_type": "authorization_code",
                     "token_format": "jwt",
                 },
+                timeout=8.0,
             )
             if tok_resp.status_code != 200:
-                return [], {"ok": False, "source": "PlayStation", "message": f"PSN 令牌换取失败 (HTTP {tok_resp.status_code})"}
+                return [], {
+                    "ok": False,
+                    "source": "PlayStation",
+                    "auth_expired": tok_resp.status_code in (400, 401, 403),
+                    "message": f"PSN npsso 令牌换取失败 (HTTP {tok_resp.status_code})，凭证可能已过期，请重新复制 npsso",
+                }
             access_token = (tok_resp.json() or {}).get("access_token") or ""
             if not access_token:
-                return [], {"ok": False, "source": "PlayStation", "message": "未获得 PSN access_token"}
+                return [], {"ok": False, "source": "PlayStation", "auth_expired": True, "message": "未获得 PSN access_token，请重新获取 npsso"}
 
             auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
 
@@ -896,6 +1065,13 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     params={"limit": 200, "offset": offset, "categories": "ps4_game,ps5_native_game"},
                     headers=auth_h,
                 )
+                if gl_resp.status_code in (401, 403) and offset == 0:
+                    return [], {
+                        "ok": False,
+                        "source": "PlayStation",
+                        "auth_expired": True,
+                        "message": f"PSN 登录凭证已失效 (HTTP {gl_resp.status_code})，请重新登录 PlayStation 获取新的 npsso",
+                    }
                 if gl_resp.status_code != 200:
                     break
                 data = gl_resp.json() or {}
@@ -903,12 +1079,15 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                 for it in items:
                     nm = str(it.get("name") or "").strip()
                     tid = str(it.get("titleId") or "").strip()
+                    cat = str(it.get("category") or "").strip()
                     if not nm:
                         continue
                     sec = _parse_iso8601_duration(str(it.get("playDuration") or ""))
+                    sub_p = _infer_psn_sub_platform(category=cat, title_id=tid)
                     rec = {
                         "name": nm,
                         "platform": "PlayStation",
+                        "sub_platform": sub_p,
                         "steam_appid": "",
                         "external_id": f"psn_{tid}" if tid else "",
                         "playtime_seconds": sec,
@@ -926,11 +1105,17 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     }
                     ck = _canon_key(nm)
                     if ck in titles_by_key:
-                        titles_by_key[ck]["playtime_seconds"] += sec
-                        if rec["last_played"] > titles_by_key[ck]["last_played"]:
-                            titles_by_key[ck]["last_played"] = rec["last_played"]
-                        if rec["first_played"] and (not titles_by_key[ck].get("first_played") or rec["first_played"] < titles_by_key[ck]["first_played"]):
-                            titles_by_key[ck]["first_played"] = rec["first_played"]
+                        prev_rec = titles_by_key[ck]
+                        prev_rec["playtime_seconds"] += sec
+                        better_sub = _pick_better_sub_platform(prev_rec.get("sub_platform") or "", sub_p, "PlayStation")
+                        if better_sub != (prev_rec.get("sub_platform") or ""):
+                            prev_rec["sub_platform"] = better_sub
+                            if tid and "PPSA" in tid.upper():
+                                prev_rec["external_id"] = f"psn_{tid}"
+                        if rec["last_played"] > prev_rec["last_played"]:
+                            prev_rec["last_played"] = rec["last_played"]
+                        if rec["first_played"] and (not prev_rec.get("first_played") or rec["first_played"] < prev_rec["first_played"]):
+                            prev_rec["first_played"] = rec["first_played"]
                     else:
                         titles_by_key[ck] = rec
                 nxt = data.get("nextOffset")
@@ -963,6 +1148,8 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     has_plat = int(earn_t.get("platinum") or 0) > 0
                     # Gold + Platinum trophies serve as high-rarity highlight trophies
                     rare_t = int(earn_t.get("gold") or 0) + int(earn_t.get("platinum") or 0)
+                    tr_plat = str(it.get("trophyTitlePlatform") or "").strip()
+                    tr_sub = _infer_psn_sub_platform(trophy_platform=tr_plat)
                     ck = _canon_key(nm)
                     if ck in titles_by_key:
                         rec = titles_by_key[ck]
@@ -970,10 +1157,13 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                         rec["achievements_total"] = max(rec["achievements_total"], tot)
                         rec["rare_achievements"] = max(rec["rare_achievements"], rare_t)
                         rec["is_platinum"] = rec["is_platinum"] or has_plat
+                        if tr_sub:
+                            rec["sub_platform"] = _pick_better_sub_platform(rec.get("sub_platform") or "", tr_sub, "PlayStation")
                     else:
                         titles_by_key[ck] = {
                             "name": nm,
                             "platform": "PlayStation",
+                            "sub_platform": tr_sub,
                             "steam_appid": "",
                             "external_id": f"psn_{it.get('npCommunicationId') or ''}",
                             "playtime_seconds": 0,
@@ -1018,7 +1208,16 @@ def _collect_xbox(api_key: str, progress_cb: Callable[[str], None] | None = None
                 headers={"X-Authorization": key, "Accept": "application/json", "Accept-Language": "zh-CN,en-US;q=0.9"},
             )
             if r.status_code != 200:
-                return [], {"ok": False, "source": "Xbox / XGP", "message": f"OpenXBL 返回 HTTP {r.status_code}（请检查 API Key）"}
+                return [], {
+                    "ok": False,
+                    "source": "Xbox / XGP",
+                    "auth_expired": r.status_code in (401, 403),
+                    "message": (
+                        f"OpenXBL API Key 无效或已过期 (HTTP {r.status_code})，请重新核对或改用微软官方授权"
+                        if r.status_code in (401, 403)
+                        else f"OpenXBL 返回 HTTP {r.status_code}（请检查 API Key）"
+                    ),
+                }
             titles = (r.json() or {}).get("titles") or []
             records: list[dict[str, Any]] = []
             for it in titles:
@@ -1039,10 +1238,12 @@ def _collect_xbox(api_key: str, progress_cb: Callable[[str], None] | None = None
                     continue
                 if tot == 0 and tot_gs > 0 and cur_gs >= tot_gs:
                     tot = max(unlocked, 1)
+                xb_sub = _infer_xbox_sub_platform(devs, external_id=f"xbox_{tid}" if tid else "", title=nm)
                 records.append(
                     {
                         "name": nm,
                         "platform": "Xbox / XGP",
+                        "sub_platform": xb_sub,
                         "steam_appid": "",
                         "external_id": f"xbox_{tid}" if tid else "",
                         "playtime_seconds": 0,
@@ -1225,7 +1426,7 @@ def _enrich_steam_store_metadata(
 
     cache_dirty = False
     fail_streak = [0]
-    streak_lock = __import__("threading").Lock()
+    streak_lock = threading.Lock()
 
     def _fetch_one_meta(g: dict[str, Any]) -> tuple[dict[str, Any], str, int | None, list[str], bool]:
         with streak_lock:
@@ -1275,7 +1476,7 @@ def _enrich_steam_store_metadata(
 
     if cache_dirty:
         try:
-            STEAM_META_CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            _atomic_write_json(STEAM_META_CACHE_FILE, cache, indent=2)
         except Exception:
             pass
     return updated_cnt
@@ -1290,6 +1491,7 @@ def run_platform_sync(
     enrich_steam_meta: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run multi-platform playtime, achievement & metadata calibration cleanly without polluting heatmaps."""
     def _rep(pct: int, msg: str) -> None:
@@ -1315,6 +1517,9 @@ def run_platform_sync(
         if settings.get("sync_nintendo_session_token"):
             sources.append("nintendo")
 
+    src_labels = [_SOURCE_DISPLAY_LABELS.get(s, s) for s in sources]
+    _rep(5, f"正在并发校验凭证并连接 {len(sources)} 个平台（{' / '.join(src_labels) or '本地库'}）...")
+
     existing_games = db.list_games()
     # Strictly isolate Steam AppID index to Steam/generic Windows games so Steam NEVER overwrites Xbox/PS/Switch/Epic!
     by_appid = {
@@ -1339,12 +1544,11 @@ def run_platform_sync(
     all_records: list[dict[str, Any]] = []
     source_reports: list[dict[str, Any]] = []
     n_src = max(1, len(sources))
+    matched_appids_hint = set(by_appid.keys())
 
-    for idx, src_key in enumerate(sources):
+    def _run_sync_source(src_key: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
         if cancel_check and cancel_check():
-            raise RuntimeError("平台同步已撤销")
-        base_pct = int(5 + idx * 65 / n_src)
-        _rep(base_pct, f"正在读取同步源：{src_key}...")
+            return src_key, [], {"ok": False, "source": _SOURCE_DISPLAY_LABELS.get(src_key, src_key), "message": "已取消"}
         try:
             if src_key == "steam_local":
                 recs, rep = _collect_steam_local()
@@ -1354,48 +1558,80 @@ def run_platform_sync(
                 recs, rep = _collect_steam_api(
                     str(settings.get("sync_steam_api_key") or ""),
                     str(settings.get("sync_steam_id") or ""),
-                    matched_appids_hint=set(by_appid.keys()),
-                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
+                    matched_appids_hint=matched_appids_hint,
                 )
             elif src_key == "psn":
-                recs, rep = _collect_psn(
-                    str(settings.get("sync_psn_npsso") or ""),
-                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-                )
+                recs, rep = _collect_psn(str(settings.get("sync_psn_npsso") or ""))
             elif src_key == "xbox":
                 if str(settings.get("sync_xbox_refresh_token") or "").strip():
-                    recs, rep = _collect_xbox_direct(
-                        str(settings.get("sync_xbox_refresh_token") or ""),
-                        progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-                    )
+                    recs, rep = _collect_xbox_direct(str(settings.get("sync_xbox_refresh_token") or ""))
                 else:
-                    recs, rep = _collect_xbox(
-                        str(settings.get("sync_xbox_api_key") or ""),
-                        progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-                    )
+                    recs, rep = _collect_xbox(str(settings.get("sync_xbox_api_key") or ""))
             elif src_key == "epic":
                 recs, rep = _collect_epic_direct(
                     str(settings.get("sync_epic_refresh_token") or ""),
                     str(settings.get("sync_epic_account_id") or ""),
-                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
                 )
             elif src_key == "exophase":
-                recs, rep = _collect_exophase(
-                    str(settings.get("sync_exophase_username") or ""),
-                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
-                )
+                recs, rep = _collect_exophase(str(settings.get("sync_exophase_username") or ""))
             elif src_key == "nintendo":
                 recs, rep = _collect_nintendo_switch(
                     str(settings.get("sync_nintendo_session_token") or ""),
                     locale=str(settings.get("sync_nintendo_locale") or "zh-HK"),
-                    progress_cb=lambda m, p=base_pct: _rep(p + 3, m),
                 )
             else:
-                continue
+                return src_key, [], {"ok": False, "source": src_key, "message": "未知同步源"}
+            return src_key, recs, rep
         except Exception as exc:
-            recs, rep = [], {"ok": False, "source": src_key, "message": f"读取异常：{exc}"}
-        all_records.extend(recs)
-        source_reports.append(rep)
+            lbl = _SOURCE_DISPLAY_LABELS.get(src_key, src_key)
+            return src_key, [], {"ok": False, "source": lbl, "message": f"读取异常：{exc}"}
+
+    if sources:
+        workers = max(1, min(6, len(sources)))
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gc-sync")
+        futs = {pool.submit(_run_sync_source, sk): sk for sk in sources}
+        pending_set = set(sources)
+        done_names: list[str] = []
+        done_cnt = 0
+        try:
+            for fut in as_completed(futs, timeout=45):
+                if cancel_check and cancel_check():
+                    for f in futs:
+                        f.cancel()
+                    raise RuntimeError("平台同步已撤销")
+                sk, recs, rep = fut.result()
+                all_records.extend(recs)
+                source_reports.append(rep)
+                # Surface expired credentials & errors IMMEDIATELY as each platform finishes!
+                _emit_source_report_now(sk, rep, warn_cb=warn_cb)
+                done_cnt += 1
+                pending_set.discard(sk)
+                lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
+                if rep.get("ok"):
+                    done_names.append(f"{lbl}({len(recs)})")
+                elif rep.get("auth_expired"):
+                    done_names.append(f"{lbl}(凭证过期!)")
+                else:
+                    done_names.append(f"{lbl}(异常)")
+                pct = int(8 + (done_cnt / n_src) * 62)
+                wait_txt = (
+                    f" · 等待 {' / '.join(_SOURCE_DISPLAY_LABELS.get(x, x) for x in sources if x in pending_set)}"
+                    if pending_set
+                    else ""
+                )
+                _rep(pct, f"已完成 {done_cnt}/{len(sources)}：{'、'.join(done_names[-4:])}{wait_txt}")
+        except TimeoutError:
+            for sk in list(pending_set):
+                lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
+                t_rep = {
+                    "ok": False,
+                    "source": lbl,
+                    "message": "连接超时已跳过（若凭证异常或需代理，请检查授权设置与网络）",
+                }
+                source_reports.append(t_rep)
+                _emit_source_report_now(sk, t_rep, warn_cb=warn_cb)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     _rep(72, f"已收集 {len(all_records)} 条平台记录，正在合并匹配并校准游戏库...")
 
@@ -1444,6 +1680,12 @@ def run_platform_sync(
             prev["steam_appid"] = aid
         if not prev["external_id"] and rec["external_id"]:
             prev["external_id"] = rec["external_id"]
+        if rec.get("sub_platform"):
+            prev["sub_platform"] = _pick_better_sub_platform(
+                str(prev.get("sub_platform") or ""),
+                str(rec.get("sub_platform") or ""),
+                str(prev.get("platform") or ""),
+            )
         if rec.get("last_played") and int(rec.get("playtime_seconds") or 0) > 0 and rec["last_played"] > prev["last_played"]:
             prev["last_played"] = rec["last_played"]
         if rec.get("first_played") and int(rec.get("playtime_seconds") or 0) > 0:
@@ -1495,6 +1737,15 @@ def run_platform_sync(
                 ed_patch["status"] = "playing"
             if rec.get("is_platinum") and ed_row.get("status") != "perfect":
                 ed_patch["status"] = "perfect"
+            rec_ed_sub = str(rec.get("sub_platform") or "").strip()
+            if rec_ed_sub:
+                cur_ed_sub = str(ed_row.get("sub_platform") or "").strip()
+                better_ed_sub = _pick_better_sub_platform(cur_ed_sub, rec_ed_sub, str(ed_row.get("platform") or ""))
+                if better_ed_sub and better_ed_sub != cur_ed_sub:
+                    ed_patch["sub_platform"] = better_ed_sub
+                    cur_lbl = str(ed_row.get("edition_label") or "").strip()
+                    if cur_lbl in ("", "PlayStation 版", "Switch / NS2 版", "Xbox / XGP 版", "Xbox 主机 版"):
+                        ed_patch["edition_label"] = f"{better_ed_sub} 版"
             if ed_patch:
                 db.update_game_edition(int(ed_row["id"]), ed_patch)
                 games_calibrated += 1
@@ -1572,6 +1823,16 @@ def run_platform_sync(
             if aid and not target.get("steam_appid"):
                 patch["steam_appid"] = aid
                 meta_changed = True
+            rec_sub = str(rec.get("sub_platform") or "").strip()
+            if rec_sub:
+                cur_sub = str(target.get("sub_platform") or "").strip()
+                better_sub = _pick_better_sub_platform(cur_sub, rec_sub, str(target.get("platform") or ""))
+                if better_sub and better_sub != cur_sub:
+                    patch["sub_platform"] = better_sub
+                    meta_changed = True
+            if ext and (not target.get("external_id") or ("PPSA" in ext.upper() and "PPSA" not in str(target.get("external_id") or "").upper())):
+                patch["external_id"] = ext
+                meta_changed = True
             if rec.get("dlcs"):
                 merged_d = list(target.get("dlcs") or [])
                 added_d = False
@@ -1636,7 +1897,7 @@ def run_platform_sync(
                     "notes": f"由平台同步导入（{rec['playtime_source']}）",
                 }
             )
-            db.update_game(
+            created = db.update_game(
                 created["id"],
                 {
                     "platform_playtime_seconds": pt_sec,
@@ -1645,7 +1906,7 @@ def run_platform_sync(
                     "platform_last_played": rec["last_played"],
                     **({"dlcs": rec["dlcs"]} if rec.get("dlcs") else {}),
                 },
-            )
+            ) or created
             games_imported += 1
             if aid:
                 by_appid[aid] = created
@@ -1704,18 +1965,6 @@ def _get_installed_steam_appids() -> set[str]:
             if m:
                 out.add(m.group(1))
     return out
-
-
-_SOURCE_DISPLAY_LABELS = {
-    "steam_local": "Steam 本地",
-    "gog_local": "GOG Galaxy",
-    "steam_api": "Steam 云端",
-    "psn": "PlayStation",
-    "xbox": "Xbox / XGP",
-    "epic": "Epic Games",
-    "exophase": "Exophase",
-    "nintendo": "Nintendo Switch",
-}
 
 
 def _rehydrate_catalog_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1797,6 +2046,7 @@ def preview_platform_catalog(
     sources: list[str] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Collect & return ALL games across connected platforms concurrently with live progress & disk caching.
 
@@ -1885,15 +2135,20 @@ def preview_platform_catalog(
                 if cancel_check and cancel_check():
                     for f in futs:
                         f.cancel()
-                    pool.shutdown(wait=False, cancel_futures=True)
                     raise RuntimeError("已取消平台云端库拉取")
                 sk, recs, rep = fut.result()
                 all_records.extend(recs)
                 source_reports.append(rep)
+                _emit_source_report_now(sk, rep, warn_cb=warn_cb)
                 done_cnt += 1
                 pending_set.discard(sk)
                 lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
-                done_names.append(f"{lbl}({len(recs)})")
+                if rep.get("ok"):
+                    done_names.append(f"{lbl}({len(recs)})")
+                elif rep.get("auth_expired"):
+                    done_names.append(f"{lbl}(凭证过期!)")
+                else:
+                    done_names.append(f"{lbl}(异常)")
                 pct = 8 + int((done_cnt / max(1, len(sources))) * 80)
                 wait_txt = (
                     f" · 等待 {' / '.join(_SOURCE_DISPLAY_LABELS.get(x, x) for x in sources if x in pending_set)}"
@@ -1904,10 +2159,11 @@ def preview_platform_catalog(
         except TimeoutError:
             for sk in list(pending_set):
                 lbl = _SOURCE_DISPLAY_LABELS.get(sk, sk)
-                source_reports.append({"ok": False, "source": lbl, "message": "连接超时（已跳过）"})
+                t_rep = {"ok": False, "source": lbl, "message": "连接超时（已跳过，若凭证异常请检查授权设置）"}
+                source_reports.append(t_rep)
+                _emit_source_report_now(sk, t_rep, warn_cb=warn_cb)
+        finally:
             pool.shutdown(wait=False, cancel_futures=True)
-        else:
-            pool.shutdown(wait=False)
 
     _prog(91, f"正在去重汇总 {len(all_records)} 条平台记录并比对本机入库状态...")
 
@@ -1952,6 +2208,12 @@ def preview_platform_catalog(
             prev["steam_appid"] = aid
         if not prev["external_id"] and rec["external_id"]:
             prev["external_id"] = rec["external_id"]
+        if rec.get("sub_platform"):
+            prev["sub_platform"] = _pick_better_sub_platform(
+                str(prev.get("sub_platform") or ""),
+                str(rec.get("sub_platform") or ""),
+                str(prev.get("platform") or ""),
+            )
         if (rec.get("last_played") or "") > (prev.get("last_played") or ""):
             prev["last_played"] = rec["last_played"]
         prev["achievements_unlocked"] = max(int(prev.get("achievements_unlocked") or 0), int(rec.get("achievements_unlocked") or 0))
@@ -2002,6 +2264,7 @@ def preview_platform_catalog(
         if p not in plat_order:
             ordered_plats.append({"platform": p, "count": cnt})
 
+    auth_alerts = record_platform_auth_results(source_reports)
     elapsed = round(time.perf_counter() - t0, 1)
     payload: dict[str, Any] = {
         "ok": True,
@@ -2013,6 +2276,7 @@ def preview_platform_catalog(
         "not_in_library_count": 0,
         "platforms": ordered_plats,
         "source_reports": source_reports,
+        "auth_alerts": auth_alerts,
         "items": items,
     }
     payload = _rehydrate_catalog_payload(payload)
@@ -2024,7 +2288,7 @@ def preview_platform_catalog(
         )
     )
     try:
-        CATALOG_CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_json(CATALOG_CACHE_FILE, payload)
     except Exception:
         pass
     _prog(100, f"已聚合 {len(payload['items'])} 款全平台云端游戏（并发耗时 {elapsed}s）")
@@ -2039,7 +2303,11 @@ def import_platform_catalog_items(
     if progress_cb:
         progress_cb(2, "正在读取现有游戏库索引...")
     existing_games = db.list_games()
-    by_appid = {str(g["steam_appid"]).strip(): g for g in existing_games if g.get("steam_appid")}
+    by_appid = {
+        str(g["steam_appid"]).strip(): g
+        for g in existing_games
+        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
+    }
     by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
     by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
     for g in existing_games:
@@ -2103,6 +2371,14 @@ def import_platform_catalog_items(
                 patch["genres"] = genres
             if aid and not target.get("steam_appid"):
                 patch["steam_appid"] = aid
+            rec_sub = str(rec.get("sub_platform") or "").strip()
+            if rec_sub:
+                cur_sub = str(target.get("sub_platform") or "").strip()
+                better_sub = _pick_better_sub_platform(cur_sub, rec_sub, str(target.get("platform") or ""))
+                if better_sub and better_sub != cur_sub:
+                    patch["sub_platform"] = better_sub
+            if ext and (not target.get("external_id") or ("PPSA" in ext.upper() and "PPSA" not in str(target.get("external_id") or "").upper())):
+                patch["external_id"] = ext
             if patch:
                 db.update_game(target["id"], patch)
                 updated_count += 1
@@ -2130,7 +2406,7 @@ def import_platform_catalog_items(
                     "notes": f"云端 / 非本机平台同步（{src_lbl}）",
                 }
             )
-            db.update_game(
+            created = db.update_game(
                 created["id"],
                 {
                     "platform_playtime_seconds": pt_sec,
@@ -2138,7 +2414,7 @@ def import_platform_catalog_items(
                     "playtime_synced_at": now_ts,
                     "platform_last_played": lp,
                 },
-            )
+            ) or created
             created_count += 1
             imported_ids.append(int(created["id"]))
             if aid:
@@ -2166,22 +2442,23 @@ _NINTENDO_CLIENT_ID = "5c38e31cd085304b"
 _NINTENDO_REDIRECT_URI = "npf5c38e31cd085304b://auth"
 _NINTENDO_SCOPE = "openid user user.mii user.email user.links[].id"
 _NINTENDO_UA = "com.nintendo.znej/2.7.0 (iOS/18.0)"
+_NINTENDO_PKCE_LOCK = threading.Lock()
 _NINTENDO_PKCE_STORE: dict[str, tuple[str, float]] = {}  # state -> (code_verifier, created_ts)
 
 
 def start_nintendo_oauth() -> dict[str, Any]:
     """Generate a fresh Nintendo official OAuth 2.0 + PKCE authorization link (runs 100% locally)."""
     now_t = time.time()
-    # Prune expired PKCE states (> 30 min)
-    for k in [k for k, (_, ts) in _NINTENDO_PKCE_STORE.items() if k != "__latest__" and now_t - ts > 1800]:
-        _NINTENDO_PKCE_STORE.pop(k, None)
-
     state = base64.urlsafe_b64encode(secrets.token_bytes(36)).decode("ascii").rstrip("=")
     verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii").rstrip("=")
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
 
-    _NINTENDO_PKCE_STORE[state] = (verifier, now_t)
-    _NINTENDO_PKCE_STORE["__latest__"] = (verifier, now_t)
+    with _NINTENDO_PKCE_LOCK:
+        # Prune expired PKCE states (> 30 min)
+        for k in [k for k, (_, ts) in _NINTENDO_PKCE_STORE.items() if k != "__latest__" and now_t - ts > 1800]:
+            _NINTENDO_PKCE_STORE.pop(k, None)
+        _NINTENDO_PKCE_STORE[state] = (verifier, now_t)
+        _NINTENDO_PKCE_STORE["__latest__"] = (verifier, now_t)
 
     params = {
         "state": state,
@@ -2207,7 +2484,7 @@ def _nintendo_exchange_tokens(client: httpx.Client, session_token: str) -> tuple
             "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token",
         },
         headers={"User-Agent": _NINTENDO_UA, "Accept": "application/json"},
-        timeout=12.0,
+        timeout=8.0,
     )
     if r.status_code != 200:
         detail = ""
@@ -2216,7 +2493,7 @@ def _nintendo_exchange_tokens(client: httpx.Client, session_token: str) -> tuple
             detail = j.get("error_description") or j.get("error") or ""
         except Exception:
             detail = r.text[:160]
-        raise RuntimeError(f"任天堂凭证换取令牌失败 (HTTP {r.status_code})：{detail or '授权可能已失效，请重新授权'}")
+        raise RuntimeError(f"任天堂授权已过期或失效 (HTTP {r.status_code})：{detail or '请重新点击「打开任天堂官方授权页」授权'}")
     data = r.json() or {}
     id_tok = str(data.get("id_token") or "").strip()
     acc_tok = str(data.get("access_token") or "").strip()
@@ -2262,11 +2539,12 @@ def complete_nintendo_oauth(
         if direct_session_token:
             session_token = direct_session_token
         else:
-            verifier = ""
-            if st and st in _NINTENDO_PKCE_STORE:
-                verifier = _NINTENDO_PKCE_STORE[st][0]
-            elif "__latest__" in _NINTENDO_PKCE_STORE:
-                verifier = _NINTENDO_PKCE_STORE["__latest__"][0]
+            with _NINTENDO_PKCE_LOCK:
+                verifier = ""
+                if st and st in _NINTENDO_PKCE_STORE:
+                    verifier = _NINTENDO_PKCE_STORE[st][0]
+                elif "__latest__" in _NINTENDO_PKCE_STORE:
+                    verifier = _NINTENDO_PKCE_STORE["__latest__"][0]
             if not verifier:
                 raise RuntimeError("本机授权会话已过期（可能重启过服务），请重新点击「① 打开任天堂官方授权页」并复制新链接")
 
@@ -2294,7 +2572,8 @@ def complete_nintendo_oauth(
             if not session_token:
                 raise RuntimeError("任天堂未返回 session_token，请重试授权")
             if st:
-                _NINTENDO_PKCE_STORE.pop(st, None)
+                with _NINTENDO_PKCE_LOCK:
+                    _NINTENDO_PKCE_STORE.pop(st, None)
 
         # Immediately validate token & fetch Nintendo nickname (best-effort)
         id_tok, acc_tok = _nintendo_exchange_tokens(client, session_token)
@@ -2375,10 +2654,16 @@ def _collect_nintendo_switch(
                     err_txt = ej.get("detail") or ej.get("title") or ej.get("error_description") or ""
                 except Exception:
                     err_txt = resp.text[:160]
+                is_auth_err = resp.status_code in (401, 403)
                 return [], {
                     "ok": False,
                     "source": "Nintendo 账号",
-                    "message": f"拉取游玩记录失败 (HTTP {resp.status_code})：{err_txt or '请检查代理或重新授权'}",
+                    "auth_expired": is_auth_err,
+                    "message": (
+                        f"任天堂授权已过期或失效 (HTTP {resp.status_code})：{err_txt or '请重新点击「打开任天堂官方授权页」授权'}"
+                        if is_auth_err
+                        else f"拉取游玩记录失败 (HTTP {resp.status_code})：{err_txt or '请检查代理或重新授权'}"
+                    ),
                 }
 
             payload = resp.json() or {}
@@ -2442,9 +2727,12 @@ def _collect_nintendo_switch(
                 elif dev in ("WUP", "WIIU", "WII_U"):
                     plat = "掌机实机"
                     sub_plat = "Wii U"
+                elif dev == "BEE" or (tid and tid.lower().startswith("0400")):
+                    plat = "Switch / NS2"
+                    sub_plat = "NS2"
                 else:
                     plat = "Switch / NS2"
-                    sub_plat = ""
+                    sub_plat = "Switch"
 
                 mins_raw = row.get("totalPlayedMinutes")
                 if mins_raw is None:
@@ -2503,7 +2791,13 @@ def _collect_nintendo_switch(
                 "message": f"从任天堂账号同步 {len(records)} 款游玩记录（Switch/NS2 {sw_n} 款{extra_txt}）",
             }
     except Exception as exc:
-        return [], {"ok": False, "source": "Nintendo 账号", "message": f"任天堂同步异常：{exc}"}
+        emsg = str(exc)
+        return [], {
+            "ok": False,
+            "source": "Nintendo 账号",
+            "auth_expired": bool(_AUTH_EXPIRY_RE.search(emsg)),
+            "message": f"任天堂同步异常：{emsg}",
+        }
 
 
 # --- Xbox Live Pure-Local Official OAuth (Direct Microsoft TitleHub + UserStats MinutesPlayed) ---
@@ -2649,10 +2943,15 @@ def _collect_xbox_direct(
                     "scope": _XBOX_SCOPE,
                 },
                 headers={"Accept": "application/json"},
-                timeout=14.0,
+                timeout=8.0,
             )
             if tr.status_code != 200:
-                return [], {"ok": False, "source": "Xbox Live", "message": "Xbox 授权已过期，请重新点击「打开微软 Xbox 授权页」授权"}
+                return [], {
+                    "ok": False,
+                    "source": "Xbox Live",
+                    "auth_expired": tr.status_code in (400, 401, 403),
+                    "message": "Xbox 授权已过期，请重新点击「打开微软 Xbox 授权页」授权",
+                }
             td = tr.json() or {}
             ms_acc = str(td.get("access_token") or "").strip()
             new_ref = str(td.get("refresh_token") or "").strip()
@@ -2677,7 +2976,17 @@ def _collect_xbox_direct(
                 timeout=16.0,
             )
             if r_th.status_code != 200:
-                return [], {"ok": False, "source": "Xbox Live", "message": f"TitleHub 返回 HTTP {r_th.status_code}"}
+                is_auth_err = r_th.status_code in (401, 403)
+                return [], {
+                    "ok": False,
+                    "source": "Xbox Live",
+                    "auth_expired": is_auth_err,
+                    "message": (
+                        f"Xbox Live 授权已失效 (HTTP {r_th.status_code})，请重新授权微软账号"
+                        if is_auth_err
+                        else f"TitleHub 返回 HTTP {r_th.status_code}"
+                    ),
+                }
             titles = (r_th.json() or {}).get("titles") or []
 
             records_by_tid: dict[str, dict[str, Any]] = {}
@@ -2705,9 +3014,11 @@ def _collect_xbox_direct(
                     continue
                 if tot == 0 and tot_gs > 0 and cur_gs >= tot_gs:
                     tot = max(unlocked, 1)
+                xb_sub = _infer_xbox_sub_platform(devs, external_id=f"xbox_{tid}", title=nm)
                 records_by_tid[tid] = {
                     "name": nm,
                     "platform": "Xbox / XGP",
+                    "sub_platform": xb_sub,
                     "steam_appid": "",
                     "external_id": f"xbox_{tid}",
                     "playtime_seconds": 0,
@@ -2864,10 +3175,15 @@ def _collect_epic_direct(
                     "Accept": "application/json",
                 },
                 data={"grant_type": "refresh_token", "refresh_token": ref, "token_type": "eg1"},
-                timeout=14.0,
+                timeout=8.0,
             )
             if tr.status_code != 200:
-                return [], {"ok": False, "source": "Epic Games", "message": "Epic 授权已过期，请重新点击「打开 Epic 官方授权页」授权"}
+                return [], {
+                    "ok": False,
+                    "source": "Epic Games",
+                    "auth_expired": tr.status_code in (400, 401, 403),
+                    "message": "Epic 授权已过期，请重新点击「打开 Epic 官方授权页」授权",
+                }
             td = tr.json() or {}
             acc_tok = str(td.get("access_token") or "").strip()
             new_ref = str(td.get("refresh_token") or "").strip()
@@ -2980,19 +3296,22 @@ def _collect_epic_direct(
                                 headers=hdrs,
                                 timeout=8.0,
                             )
-                            if rc.status_code == 200 and isinstance(rc.json(), dict):
-                                for cid_k, meta_v in rc.json().items():
-                                    if isinstance(meta_v, dict):
-                                        # Store compact essential fields in cache
-                                        slim = {
-                                            "title": meta_v.get("title") or "",
-                                            "mainGameItem": bool(meta_v.get("mainGameItem")),
-                                            "categories": meta_v.get("categories") or [],
-                                            "keyImages": (meta_v.get("keyImages") or [])[:6],
-                                            "releaseInfo": (meta_v.get("releaseInfo") or [])[:1],
-                                            "creationDate": meta_v.get("creationDate") or "",
-                                        }
-                                        out_rows.append((ns_arg, cid_k, slim))
+                            if rc.status_code == 200:
+                                rj = rc.json()
+                                if isinstance(rj, dict):
+                                    for cid_k, meta_v in rj.items():
+                                        if isinstance(meta_v, dict):
+                                            # Store compact essential fields in cache
+                                            slim = {
+                                                "title": meta_v.get("title") or "",
+                                                "mainGameItem": bool(meta_v.get("mainGameItem")),
+                                                "categories": meta_v.get("categories") or [],
+                                                "keyImages": (meta_v.get("keyImages") or [])[:6],
+                                                "releaseInfo": (meta_v.get("releaseInfo") or [])[:1],
+                                                "releaseDate": meta_v.get("releaseDate") or "",
+                                                "creationDate": meta_v.get("creationDate") or "",
+                                            }
+                                            out_rows.append((ns_arg, cid_k, slim))
                     except Exception:
                         pass
                     return out_rows
@@ -3007,7 +3326,7 @@ def _collect_epic_direct(
                             cache_dirty = True
                 if cache_dirty:
                     try:
-                        EPIC_META_CACHE_FILE.write_text(json.dumps(disk_cache, ensure_ascii=False), encoding="utf-8")
+                        _atomic_write_json(EPIC_META_CACHE_FILE, disk_cache)
                     except Exception:
                         pass
 
@@ -3039,7 +3358,8 @@ def _collect_epic_direct(
                             if ki.get("type") == "DieselGameBoxTall":
                                 break
                 rel_yr = None
-                rd = str(meta.get("releaseDate") or meta.get("creationDate") or "")
+                rel_info0 = (meta.get("releaseInfo") or [{}])[0] if isinstance(meta.get("releaseInfo"), list) and meta.get("releaseInfo") else {}
+                rd = str(meta.get("releaseDate") or (rel_info0.get("dateAdded") if isinstance(rel_info0, dict) else "") or meta.get("creationDate") or "")
                 ym = re.search(r"(19\d{2}|20\d{2})", rd)
                 if ym:
                     rel_yr = int(ym.group(1))
@@ -3130,7 +3450,7 @@ def parse_switch_playtime_screenshots(image_items: list[tuple[str, bytes]]) -> d
 
     settings = db.get_all_settings()
     cfg = ai_service._resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("请先在「设置与 AI」中配置 AI API Key，即可自动识别 Switch 游玩记录截图")
 
     prompt_parts: list[dict[str, Any]] = [
@@ -3224,14 +3544,20 @@ def parse_switch_playtime_file(filename: str, content: bytes) -> dict[str, Any]:
                     hrs = 0.0
             elif row.get("playtime_minutes") is not None or row.get("minutes") is not None:
                 val = row.get("playtime_minutes") if row.get("playtime_minutes") is not None else row.get("minutes")
-                hrs = float(val or 0) / 60.0
+                try:
+                    hrs = float(val or 0) / 60.0
+                except Exception:
+                    hrs = 0.0
             elif row.get("playtime_seconds") is not None or row.get("playtime") is not None or row.get("summary") is not None:
                 # NX-Activity-Log stores `summary.playtime` in seconds
-                if isinstance(row.get("summary"), dict) and row["summary"].get("playtime") is not None:
-                    hrs = float(row["summary"]["playtime"] or 0) / 3600.0
-                else:
-                    raw_p = float(row.get("playtime_seconds") or row.get("playtime") or 0)
-                    hrs = raw_p / 3600.0 if raw_p > 500 else raw_p / 60.0
+                try:
+                    if isinstance(row.get("summary"), dict) and row["summary"].get("playtime") is not None:
+                        hrs = float(row["summary"]["playtime"] or 0) / 3600.0
+                    else:
+                        raw_p = float(row.get("playtime_seconds") or row.get("playtime") or 0)
+                        hrs = raw_p / 3600.0 if raw_p > 500 else raw_p / 60.0
+                except Exception:
+                    hrs = 0.0
             raw_items.append({"name": nm, "hours": hrs, "note": f"来自文件 {Path(filename).name}"})
     else:
         # CSV / TSV
@@ -3250,10 +3576,13 @@ def parse_switch_playtime_file(filename: str, content: bytes) -> dict[str, Any]:
                 if kl in ("name", "title", "game", "游戏", "游戏名", "名称") and not nm:
                     nm = vs
                 elif any(x in kl for x in ("hour", "小时", "时长", "time", "minute", "分钟")):
-                    num_s = re.sub(r"[^\d.]", "", vs)
-                    if num_s:
-                        val = float(num_s)
-                        hrs = val / 60.0 if ("minute" in kl or "分钟" in kl) else val
+                    num_m = re.search(r"\d+(?:\.\d+)?", vs)
+                    if num_m:
+                        try:
+                            val = float(num_m.group(0))
+                            hrs = val / 60.0 if ("minute" in kl or "分钟" in kl) else val
+                        except ValueError:
+                            pass
             if nm:
                 raw_items.append({"name": nm, "hours": hrs, "note": f"来自表格 {Path(filename).name}"})
 

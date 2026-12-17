@@ -1,252 +1,67 @@
 /* ============================================================================
-   GameChronicle · Pure Hatsune Miku / Virtual Singer Re-Arrangement Engine
-   - 8 Virtual Singer Voicebanks (Hatsune Miku Classic/Sweet/Dark/Solid/Vivid/Soft + Teto UTAU + Luo Tianyi)
-   - 6 Legendary P-Producer Tuning & Re-Arrangement Presets (Mitchie M / ryo / DECO*27 / wowaka / kz / 40mP)
+   GameChronicle · Pure Instrumental Synthesizer & Full-Song MIDI Engine
+   - 5 Expressive Lead Instruments (Piano / Guitar / Violin / Music Box / Anime Synth)
+   - 6 Multi-Instrument Backing Arrangement Styles (Pop / Rock / Electro / Piano Rock / Future / Ballad)
    - Pure-JS Standard MIDI File (SMF Format 0 & 1) Full-Song Parser
-   - 4-Stem Chroma Key + Scale-Snapped YIN Melody Audio Transcriber (ZERO original voice bleed!)
+   - Chroma Key + Scale-Snapped YIN Melody Audio Transcriber (Instrumental)
    ============================================================================ */
 (() => {
   const midiToHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
-
-  const VOICES = {
-    miku_classic: { name: "初音 · Classic (V2/V3)",      short: "初音 Classic", formant: 1.24, oct: 0,   vibRate: 5.8, vibDepth: 11, breath: 0.045, bright: 1.18, color: "#39c5bb" },
-    miku_sweet:   { name: "初音 · Sweet (甜美气声)",      short: "初音 Sweet",   formant: 1.32, oct: 0,   vibRate: 5.1, vibDepth: 8,  breath: 0.115, bright: 0.94, color: "#f9a8d4" },
-    miku_dark:    { name: "初音 · Dark (深邃空灵)",       short: "初音 Dark",    formant: 1.07, oct: -12, vibRate: 4.6, vibDepth: 14, breath: 0.095, bright: 0.76, color: "#818cf8" },
-    miku_solid:   { name: "初音 · Solid / NT (力量电子)", short: "初音 Solid",   formant: 1.18, oct: 0,   vibRate: 6.2, vibDepth: 14, breath: 0.028, bright: 1.42, color: "#22d3ee" },
-    miku_vivid:   { name: "初音 · Vivid (元气高音)",      short: "初音 Vivid",   formant: 1.35, oct: 0,   vibRate: 6.0, vibDepth: 10, breath: 0.042, bright: 1.32, color: "#34d399" },
-    miku_soft:    { name: "初音 · Soft (温柔治愈)",       short: "初音 Soft",    formant: 1.22, oct: 0,   vibRate: 4.9, vibDepth: 9,  breath: 0.120, bright: 0.82, color: "#93c5fd" },
-    teto_utau:    { name: "重音 Teto 风 (UTAU 开源)",     short: "重音 Teto",    formant: 1.15, oct: 0,   vibRate: 6.6, vibDepth: 18, breath: 0.052, bright: 1.28, color: "#fb7185" },
-    luotianyi:    { name: "洛天依风 (国风甜嗓)",          short: "洛天依风",     formant: 1.27, oct: 0,   vibRate: 5.3, vibDepth: 12, breath: 0.082, bright: 0.98, color: "#66ccff" },
+  const _safeFreq = (ac, f) => Math.max(20, Math.min(Number(f) || 440, ((ac && ac.sampleRate) || 48000) * 0.48));
+  const _autoDisconnect = (src, ...nodes) => {
+    if (!src) return;
+    src.onended = () => {
+      for (const n of nodes) {
+        if (n && typeof n.disconnect === "function") {
+          try { n.disconnect(); } catch { }
+        }
+      }
+      try { src.disconnect(); } catch { }
+    };
   };
 
-  // 6 Legendary Vocaloid P-Producer Vocal Tuning & Re-Arrangement Presets
+  // 6 Multi-Instrument Backing Arrangement Presets (keys kept for saved-preference compatibility)
   const PRODUCERS = {
     mitchie_m: {
-      name: "🌟 Mitchie M · 拟真神调教",
-      short: "Mitchie M 调教",
-      scoopSemi: -1.5, scoopMs: 0.055, flickSemi: 0, fallSemi: -0.6,
-      vibMul: 1.12, breathMul: 1.25, brightAdd: 0.12, swell: true, consonant: 1.15,
-      backing: "pop", desc: "自然起音滑音 + 真实换气强弱动态 + 明亮流行钢琴电音",
+      name: "🎹 流行钢琴电音",
+      short: "流行钢琴",
+      backing: "pop", desc: "明亮饱满流行钢琴和弦 + 轻快跳跃鼓组与贝斯",
     },
     ryo: {
-      name: "🎸 ryo (supercell) · 疾走摇滚",
-      short: "ryo 摇滚调教",
-      scoopSemi: -0.9, scoopMs: 0.036, flickSemi: 0.35, fallSemi: -1.8,
-      vibMul: 1.45, breathMul: 0.95, brightAdd: 0.22, swell: true, consonant: 1.05,
-      backing: "rock", desc: "高张力清亮嗓音 + 句尾情绪滑落 + 爆发摇滚钢琴电吉他",
+      name: "🎸 疾走摇滚乐队",
+      short: "疾走摇滚",
+      backing: "rock", desc: "高能量摇滚钢琴 + 爆发力强贝斯与摇滚鼓组",
     },
     deco27: {
-      name: "⚡ DECO*27 · 流行电音爆裂",
-      short: "DECO*27 电音调教",
-      scoopSemi: 0, scoopMs: 0.022, flickSemi: 0.95, fallSemi: -0.5,
-      vibMul: 0.95, breathMul: 0.85, brightAdd: 0.30, swell: false, consonant: 1.35,
-      backing: "electro", desc: "爽脆断奏 + 句头尖锐上挑 Pitch Flick + 4/4 电音贝斯鼓组",
+      name: "⚡ 流行电音节拍",
+      short: "流行电音",
+      backing: "electro", desc: "爽脆电音和弦 + 4/4 电音贝斯与节拍鼓组",
     },
     wowaka: {
-      name: "🎹 wowaka · 疾走钢琴摇滚",
-      short: "wowaka 疾走调教",
-      scoopSemi: -0.5, scoopMs: 0.020, flickSemi: 0.55, fallSemi: -1.2,
-      vibMul: 0.85, breathMul: 1.15, brightAdd: 0.25, swell: false, consonant: 1.25,
-      backing: "piano_rock", desc: "高速紧密连唱 + 紧绷情绪颗粒感 + 疾走强钢琴与双踩",
+      name: "🔥 疾走钢琴摇滚",
+      short: "钢琴摇滚",
+      backing: "piano_rock", desc: "高速密集高音区钢琴切分 + 疾走双踩鼓组",
     },
     kz: {
-      name: "💎 kz (livetune) · 透明 Future-Pop",
-      short: "kz 透明电音调教",
-      scoopSemi: -0.7, scoopMs: 0.048, flickSemi: 0, fallSemi: -0.3,
-      vibMul: 1.05, breathMul: 1.10, brightAdd: 0.26, swell: true, consonant: 0.85,
-      backing: "future", desc: "极致通透空气高音 + 丝滑连音 + 梦幻星光 Supersaw 琶音",
+      name: "💎 透明 Future-Pop",
+      short: "Future-Pop",
+      backing: "future", desc: "梦幻星光铺底和弦 + 通透电子琶音与清脆节奏",
     },
     "40mp": {
-      name: "☁ 40mP · 温暖治愈抒情",
-      short: "40mP 抒情调教",
-      scoopSemi: -1.1, scoopMs: 0.062, flickSemi: 0, fallSemi: -0.9,
-      vibMul: 1.20, breathMul: 1.55, brightAdd: -0.08, swell: true, consonant: 0.80,
-      backing: "ballad", desc: "柔和气声包裹 + 温柔慢颤音 + 温暖电钢与木吉他分解",
+      name: "☁ 温暖治愈抒情",
+      short: "温暖抒情",
+      backing: "ballad", desc: "柔和电钢铺底 + 温暖木吉他分解与轻柔鼓点",
     },
   };
-
-  const VOWEL_FORMANTS = {
-    a: [[780, 7.2, 1.00], [1280, 9.2, 0.74], [2750, 12.0, 0.34]],
-    i: [[310, 7.8, 0.95], [2350, 11.2, 0.80], [3150, 12.8, 0.38]],
-    u: [[360, 7.8, 0.95], [960, 9.2, 0.60],  [2450, 12.0, 0.26]],
-    e: [[530, 7.8, 0.95], [1960, 10.2, 0.76], [2800, 12.0, 0.35]],
-    o: [[490, 7.8, 0.95], [920, 9.2, 0.66],  [2600, 12.0, 0.30]],
-  };
-
-  const SING_SYLLABLES = [
-    { v: "i", txt: "ミ", cons: 2600 }, { v: "u", txt: "ク", cons: 3400 },
-    { v: "a", txt: "ラ", cons: 2200 }, { v: "o", txt: "ノ", cons: 1900 },
-    { v: "i", txt: "ヒ", cons: 4100 }, { v: "a", txt: "カ", cons: 3300 },
-    { v: "i", txt: "リ", cons: 2400 }, { v: "e", txt: "セ", cons: 5200 },
-    { v: "a", txt: "カ", cons: 3300 }, { v: "i", txt: "イ", cons: 2600 },
-    { v: "o", txt: "ソ", cons: 4800 }, { v: "a", txt: "ラ", cons: 2200 },
-    { v: "u", txt: "ユ", cons: 2500 }, { v: "e", txt: "メ", cons: 2000 },
-    { v: "a", txt: "ハ", cons: 3900 }, { v: "e", txt: "ネ", cons: 2100 },
-  ];
-
-  /* =========================================================================
-     1. P-Producer Tuned 3-Formant Vocal Synthesizer
-     ========================================================================= */
-  function schedVocalNote(ac, vocalBus, noiseBuf, at, midi, dur, voiceKey, producerKey, vowelKey = "a", glideFromMidi = 0, opts = {}) {
-    if (!vocalBus || !midi || dur <= 0.02) return;
-    const vp = VOICES[voiceKey] || VOICES.miku_classic;
-    const pp = PRODUCERS[producerKey] || PRODUCERS.mitchie_m;
-
-    let targetMidi = midi + (vp.oct || 0);
-    while (targetMidi > 88) targetMidi -= 12;
-    while (targetMidi < 55) targetMidi += 12;
-    const freq = midiToHz(targetMidi);
-
-    const isPhraseStart = Boolean(opts.phraseStart);
-    const isPhraseEnd = Boolean(opts.phraseEnd);
-    const art = String(opts.art || "legato").toLowerCase();
-    const prevValid = glideFromMidi && Math.abs(glideFromMidi - targetMidi) <= 10;
-
-    // P-Producer + Original Singing Articulation Pitch Curve (PIT)
-    let startFreq = freq;
-    let glideSec = 0.032;
-    if (art === "scoop" || (isPhraseStart && pp.scoopSemi)) {
-      const semi = art === "scoop" ? -1.45 : pp.scoopSemi;
-      startFreq = freq * Math.pow(2, semi / 12);
-      glideSec = Math.min(dur * 0.36, pp.scoopMs || 0.05);
-    } else if (pp.flickSemi && !prevValid) {
-      startFreq = freq * Math.pow(2, pp.flickSemi / 12);
-      glideSec = Math.min(dur * 0.22, 0.028);
-    } else if (prevValid) {
-      startFreq = midiToHz(glideFromMidi);
-      glideSec = Math.min(dur * 0.32, (art === "legato" || producerKey === "kz") ? 0.052 : 0.028);
-    } else {
-      startFreq = freq * 0.988;
-    }
-
-    // Glottal oscillators: main saw + chorus detuned saw + warm fundamental sine
-    const osc1 = ac.createOscillator();
-    const osc2 = ac.createOscillator();
-    const sub = ac.createOscillator();
-    osc1.type = "sawtooth";
-    osc2.type = "sawtooth";
-    sub.type = "sine";
-
-    const applyPitchCurve = (param, detuneRatio) => {
-      param.setValueAtTime(Math.max(40, startFreq * detuneRatio), at);
-      param.exponentialRampToValueAtTime(Math.max(40, freq * detuneRatio), at + Math.max(0.012, glideSec));
-      if (isPhraseEnd && dur >= 0.24 && pp.fallSemi) {
-        const tailStart = at + Math.max(glideSec + 0.04, dur * 0.74);
-        param.setValueAtTime(Math.max(40, freq * detuneRatio), tailStart);
-        param.exponentialRampToValueAtTime(Math.max(40, freq * detuneRatio * Math.pow(2, pp.fallSemi / 12)), at + dur + 0.02);
-      }
-    };
-    applyPitchCurve(osc1.frequency, 1.0);
-    applyPitchCurve(osc2.frequency, producerKey === "kz" ? 1.0048 : 1.0034);
-    applyPitchCurve(sub.frequency, 1.0);
-
-    // Delayed Vibrato LFO (VIB) scaled by both Voicebank & P-Producer
-    const lfo = ac.createOscillator();
-    const lfoG = ac.createGain();
-    lfo.type = "sine";
-    lfo.frequency.setValueAtTime(vp.vibRate * (producerKey === "ryo" ? 1.05 : (producerKey === "40mp" ? 0.88 : 1.0)), at);
-    lfoG.gain.setValueAtTime(0.0001, at);
-    const vibBoost = art === "vibrato" ? 1.55 : (art === "staccato" ? 0.55 : 1.0);
-    const vibDepth = vp.vibDepth * (pp.vibMul || 1.0) * vibBoost * (dur > 0.34 ? 1.25 : 0.72);
-    lfoG.gain.linearRampToValueAtTime(vibDepth, at + Math.min(0.15, dur * 0.55));
-    lfo.connect(lfoG);
-    lfoG.connect(osc1.detune);
-    lfoG.connect(osc2.detune);
-
-    const srcMix = ac.createGain();
-    const g1 = ac.createGain(); g1.gain.value = 0.54;
-    const g2 = ac.createGain(); g2.gain.value = 0.35;
-    const gSub = ac.createGain(); gSub.gain.value = 0.30;
-    osc1.connect(g1); g1.connect(srcMix);
-    osc2.connect(g2); g2.connect(srcMix);
-    sub.connect(gSub); gSub.connect(srcMix);
-
-    // Consonant articulation burst + expressive breathiness (BRE)
-    if (noiseBuf && opts.consHz !== 0) {
-      const br = ac.createBufferSource();
-      br.buffer = noiseBuf;
-      br.loop = true;
-      const brFlt = ac.createBiquadFilter();
-      brFlt.type = "bandpass";
-      const consHz = Number(opts.consHz || 3100) * Math.max(0.75, vp.bright + (pp.brightAdd || 0) * 0.4);
-      brFlt.frequency.setValueAtTime(Math.min(7200, consHz), at);
-      brFlt.Q.value = 1.9;
-      const brG = ac.createGain();
-      const bBoost = art === "breath" ? 1.65 : 1.0;
-      const bAmt = Math.min(0.28, vp.breath * (pp.breathMul || 1.0) * bBoost);
-      const cAmt = Math.min(0.32, bAmt * 1.95 * (pp.consonant || 1.0));
-      const cDur = Math.max(0.014, Math.min(0.044, Number(opts.consMs || 24) / 1000));
-      const tAtkB = at + Math.min(0.010, dur * 0.20);
-      const tDecB = at + Math.min(cDur, dur * 0.50);
-      const tEndB = at + Math.max(0.045, dur);
-      brG.gain.setValueAtTime(0.0001, at);
-      brG.gain.linearRampToValueAtTime(cAmt, tAtkB);
-      brG.gain.exponentialRampToValueAtTime(Math.max(0.001, bAmt * 0.42), tDecB);
-      brG.gain.exponentialRampToValueAtTime(0.0001, tEndB);
-      br.connect(brFlt); brFlt.connect(brG); brG.connect(srcMix);
-      br.start(at); br.stop(tEndB + 0.03);
-    }
-
-    // 3-Band Parallel Vowel Formant Resonator Bank with Diphthong Glide (v1 -> v2 for authentic CN/JP singing!)
-    const formants = VOWEL_FORMANTS[vowelKey] || VOWEL_FORMANTS.a;
-    const v2Key = String(opts.v2 || "").trim().toLowerCase();
-    const formants2 = (v2Key && v2Key !== vowelKey && VOWEL_FORMANTS[v2Key]) ? VOWEL_FORMANTS[v2Key] : null;
-    const formantOut = ac.createGain();
-    for (let fi = 0; fi < formants.length; fi++) {
-      const [fHz, q, amp] = formants[fi];
-      const bp = ac.createBiquadFilter();
-      bp.type = "bandpass";
-      const f1 = Math.min(7400, fHz * vp.formant);
-      bp.frequency.setValueAtTime(f1, at);
-      if (formants2 && dur >= 0.14) {
-        const f2 = Math.min(7400, formants2[fi][0] * vp.formant);
-        bp.frequency.setValueAtTime(f1, at + dur * 0.26);
-        bp.frequency.exponentialRampToValueAtTime(Math.max(120, f2), at + dur * 0.84);
-      }
-      bp.Q.value = q;
-      const fg = ac.createGain();
-      fg.gain.value = amp;
-      srcMix.connect(bp); bp.connect(fg); fg.connect(formantOut);
-    }
-
-    // Presence air shelf (BRI / CLE)
-    const shelf = ac.createBiquadFilter();
-    shelf.type = "highshelf";
-    shelf.frequency.setValueAtTime(2900, at);
-    shelf.gain.setValueAtTime(((vp.bright + (pp.brightAdd || 0)) - 1.0) * 9.5, at);
-
-    // Expressive Dynamics Envelope (DYN) respecting original articulation (staccato vs legato)
-    const env = ac.createGain();
-    const effDur = art === "staccato" ? Math.max(0.06, dur * 0.68) : dur;
-    const atk = Math.min((pp.swell && art !== "staccato") ? 0.042 : 0.016, effDur * 0.25);
-    const rel = Math.min(isPhraseEnd ? 0.11 : (art === "staccato" ? 0.035 : 0.065), effDur * 0.30);
-    env.gain.setValueAtTime(0.0001, at);
-    if (pp.swell && art !== "staccato" && effDur >= 0.28) {
-      env.gain.linearRampToValueAtTime(0.38, at + atk);
-      env.gain.linearRampToValueAtTime(0.50, at + effDur * 0.45);
-      env.gain.linearRampToValueAtTime(0.38, Math.max(at + atk + 0.01, at + effDur - rel));
-    } else {
-      env.gain.linearRampToValueAtTime(0.48, at + atk);
-      env.gain.setValueAtTime(0.42, Math.max(at + atk + 0.01, at + effDur - rel));
-    }
-    env.gain.exponentialRampToValueAtTime(0.0001, at + effDur + 0.04);
-
-    formantOut.connect(shelf);
-    shelf.connect(env);
-    env.connect(vocalBus);
-
-    osc1.start(at); osc2.start(at); sub.start(at); lfo.start(at);
-    const stopT = at + Math.max(dur, effDur) + 0.06;
-    osc1.stop(stopT); osc2.stop(stopT); sub.stop(stopT); lfo.stop(stopT);
-  }
 
   /* =========================================================================
      1B. Expressive Pure Instrumental Lead Synthesizer (Piano / Guitar / Violin / Musicbox / Synth)
      Used automatically for pure instrumental pieces & instrumental intro/interlude bars (ZERO vocals!)
      ========================================================================= */
   function schedLeadInstrumentNote(ac, dest, at, midi, dur, instKind = "piano") {
-    if (!dest || !midi || dur <= 0.02) return;
-    const freq = midiToHz(midi);
+    if (!ac || !dest || !midi || dur <= 0.02) return;
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    const freq = _safeFreq(ac, midiToHz(midi));
     const kind = String(instKind || "piano").toLowerCase();
 
     if (kind === "violin") {
@@ -254,7 +69,7 @@
       const o1 = ac.createOscillator(), o2 = ac.createOscillator();
       o1.type = "sawtooth"; o2.type = "sawtooth";
       o1.frequency.setValueAtTime(freq, at);
-      o2.frequency.setValueAtTime(freq * 1.0035, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 1.0035), at);
       const lfo = ac.createOscillator(), lg = ac.createGain();
       lfo.frequency.setValueAtTime(5.4, at);
       lg.gain.setValueAtTime(0.0001, at);
@@ -268,6 +83,7 @@
       g.gain.setValueAtTime(0.14, Math.max(at + atk + 0.01, at + dur * 0.8));
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.08);
       o1.connect(flt); o2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, lfo, lg, flt, g);
       o1.start(at); o2.start(at); lfo.start(at);
       o1.stop(at + dur + 0.1); o2.stop(at + dur + 0.1); lfo.stop(at + dur + 0.1);
     } else if (kind === "guitar") {
@@ -275,7 +91,7 @@
       const o1 = ac.createOscillator(), o2 = ac.createOscillator();
       o1.type = "triangle"; o2.type = "sawtooth";
       o1.frequency.setValueAtTime(freq, at);
-      o2.frequency.setValueAtTime(freq * 2, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 2), at);
       const g2 = ac.createGain(); g2.gain.value = 0.22;
       const flt = ac.createBiquadFilter(); flt.type = "lowpass";
       flt.frequency.setValueAtTime(4400, at);
@@ -286,6 +102,7 @@
       g.gain.linearRampToValueAtTime(0.24, at + 0.005);
       g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
       o1.connect(flt); o2.connect(g2); g2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, g2, flt, g);
       o1.start(at); o2.start(at);
       o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
     } else if (kind === "musicbox") {
@@ -293,7 +110,7 @@
       const o1 = ac.createOscillator(), o2 = ac.createOscillator();
       o1.type = "sine"; o2.type = "sine";
       o1.frequency.setValueAtTime(freq, at);
-      o2.frequency.setValueAtTime(freq * 2.998, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 2.998), at);
       const g1 = ac.createGain(), g2 = ac.createGain();
       const ring = Math.max(0.35, dur * 1.5);
       g1.gain.setValueAtTime(0.0001, at);
@@ -304,6 +121,7 @@
       g2.gain.exponentialRampToValueAtTime(0.0001, at + ring * 0.45);
       o1.connect(g1); g1.connect(dest);
       o2.connect(g2); g2.connect(dest);
+      _autoDisconnect(o1, o2, g1, g2);
       o1.start(at); o2.start(at);
       o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
     } else if (kind === "synth") {
@@ -318,14 +136,15 @@
       g.gain.linearRampToValueAtTime(0.16, at + 0.01);
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.04);
       o1.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, flt, g);
       o1.start(at); o1.stop(at + dur + 0.06);
     } else {
       // Concert Grand Piano (rich layered fundamental + 2nd/3rd harmonics + realistic hammer decay)
       const o1 = ac.createOscillator(), o2 = ac.createOscillator(), o3 = ac.createOscillator();
       o1.type = "triangle"; o2.type = "sine"; o3.type = "sine";
       o1.frequency.setValueAtTime(freq, at);
-      o2.frequency.setValueAtTime(freq * 2, at);
-      o3.frequency.setValueAtTime(freq * 3, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 2), at);
+      o3.frequency.setValueAtTime(_safeFreq(ac, freq * 3), at);
       const g2 = ac.createGain(); g2.gain.value = 0.32;
       const g3 = ac.createGain(); g3.gain.value = 0.10;
       const flt = ac.createBiquadFilter(); flt.type = "lowpass";
@@ -338,6 +157,7 @@
       g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
       o1.connect(flt); o2.connect(g2); g2.connect(flt); o3.connect(g3); g3.connect(flt);
       flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, o3, g2, g3, flt, g);
       o1.start(at); o2.start(at); o3.start(at);
       o1.stop(at + ring + 0.04); o2.stop(at + ring + 0.04); o3.stop(at + ring + 0.04);
     }
@@ -352,79 +172,91 @@
      2. P-Producer Multi-Instrument Re-Arrangement Backing Synthesizers
      ========================================================================= */
   function _schedPianoNote(ac, dest, at, midi, dur, gainPeak = 0.09, bright = 2600) {
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    dur = Math.max(0.03, Number(dur) || 0.2);
     const osc = ac.createOscillator();
     const osc2 = ac.createOscillator();
     const flt = ac.createBiquadFilter();
     const g = ac.createGain();
-    const f = midiToHz(midi);
+    const f = _safeFreq(ac, midiToHz(midi));
     osc.type = "triangle";
     osc2.type = "sine";
     osc.frequency.setValueAtTime(f, at);
-    osc2.frequency.setValueAtTime(f * 2, at);
+    osc2.frequency.setValueAtTime(_safeFreq(ac, f * 2), at);
     flt.type = "lowpass";
     flt.frequency.setValueAtTime(bright, at);
     flt.frequency.exponentialRampToValueAtTime(Math.max(480, bright * 0.32), at + dur);
     g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gainPeak, at + 0.008);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
     const g2 = ac.createGain(); g2.gain.value = 0.25;
     osc.connect(flt); osc2.connect(g2); g2.connect(flt);
     flt.connect(g); g.connect(dest);
+    _autoDisconnect(osc, osc2, g2, flt, g);
     osc.start(at); osc2.start(at);
     osc.stop(at + dur + 0.03); osc2.stop(at + dur + 0.03);
   }
 
   function _schedPadChord(ac, dest, at, chord, dur, gainPeak = 0.055) {
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    dur = Math.max(0.05, Number(dur) || 0.4);
     for (const m of chord.slice(0, 3)) {
       const o1 = ac.createOscillator();
       const o2 = ac.createOscillator();
       const flt = ac.createBiquadFilter();
       const g = ac.createGain();
-      const f = midiToHz(m);
+      const f = _safeFreq(ac, midiToHz(m));
       o1.type = "sawtooth"; o2.type = "sawtooth";
       o1.frequency.setValueAtTime(f * 0.996, at);
-      o2.frequency.setValueAtTime(f * 1.004, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, f * 1.004), at);
       flt.type = "lowpass";
       flt.frequency.setValueAtTime(1500, at);
       g.gain.setValueAtTime(0.0001, at);
-      g.gain.linearRampToValueAtTime(gainPeak, at + Math.min(0.18, dur * 0.3));
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + Math.min(0.18, dur * 0.3));
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
       o1.connect(flt); o2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, flt, g);
       o1.start(at); o2.start(at);
       o1.stop(at + dur + 0.04); o2.stop(at + dur + 0.04);
     }
   }
 
   function _schedBass(ac, dest, at, midi, dur, punchy = true, gainPeak = 0.17) {
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    dur = Math.max(0.03, Number(dur) || 0.2);
     const osc = ac.createOscillator();
     const flt = ac.createBiquadFilter();
     const g = ac.createGain();
     osc.type = punchy ? "sawtooth" : "triangle";
-    osc.frequency.setValueAtTime(midiToHz(midi), at);
+    osc.frequency.setValueAtTime(_safeFreq(ac, midiToHz(midi)), at);
     flt.type = "lowpass";
     flt.frequency.setValueAtTime(punchy ? 460 : 300, at);
     g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gainPeak, at + 0.01);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + 0.01);
     g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
     osc.connect(flt); flt.connect(g); g.connect(dest);
+    _autoDisconnect(osc, flt, g);
     osc.start(at); osc.stop(at + dur + 0.03);
   }
 
   function _schedKick(ac, dest, at, gainPeak = 0.30) {
+    at = Math.max(ac.currentTime, Number(at) || 0);
     const osc = ac.createOscillator();
     const g = ac.createGain();
     osc.type = "sine";
     osc.frequency.setValueAtTime(145, at);
     osc.frequency.exponentialRampToValueAtTime(42, at + 0.11);
     g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gainPeak, at + 0.004);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, at + 0.15);
     osc.connect(g); g.connect(dest);
+    _autoDisconnect(osc, g);
     osc.start(at); osc.stop(at + 0.17);
   }
 
   function _schedSnare(ac, dest, noiseBuf, at, gainPeak = 0.14) {
     if (!noiseBuf) return;
+    at = Math.max(ac.currentTime, Number(at) || 0);
     const src = ac.createBufferSource();
     src.buffer = noiseBuf;
     const bp = ac.createBiquadFilter();
@@ -432,14 +264,16 @@
     bp.frequency.setValueAtTime(1850, at);
     const g = ac.createGain();
     g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gainPeak, at + 0.003);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + 0.003);
     g.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
     src.connect(bp); bp.connect(g); g.connect(dest);
+    _autoDisconnect(src, bp, g);
     src.start(at); src.stop(at + 0.13);
   }
 
   function _schedHat(ac, dest, noiseBuf, at, open = false, gainPeak = 0.055) {
     if (!noiseBuf) return;
+    at = Math.max(ac.currentTime, Number(at) || 0);
     const src = ac.createBufferSource();
     src.buffer = noiseBuf;
     const hp = ac.createBiquadFilter();
@@ -448,9 +282,10 @@
     const g = ac.createGain();
     const d = open ? 0.11 : 0.038;
     g.gain.setValueAtTime(0.0001, at);
-    g.gain.linearRampToValueAtTime(gainPeak, at + 0.002);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gainPeak), at + 0.002);
     g.gain.exponentialRampToValueAtTime(0.0001, at + d);
     src.connect(hp); hp.connect(g); g.connect(dest);
+    _autoDisconnect(src, hp, g);
     src.start(at); src.stop(at + d + 0.02);
   }
 
@@ -518,7 +353,289 @@
   }
 
   /* =========================================================================
-     3. Pure-JS Standard MIDI File (SMF Format 0 & 1) Full-Song Parser
+     2B. Full Polyphonic General MIDI Synthesizer (Multi-Track + Channel 9 Drums)
+     ========================================================================= */
+  function _gmProgramToKind(prog) {
+    if (prog < 0) return "drum";
+    if (prog <= 7) return "piano";
+    if (prog <= 15) return "bell";
+    if (prog <= 23) return "organ";
+    if (prog <= 31) return "guitar";
+    if (prog <= 39) return "bass";
+    if (prog <= 55) return "strings";
+    if (prog <= 79) return "brass";
+    if (prog <= 111) return "synth";
+    return "bell";
+  }
+
+  function _schedGmDrum(ac, dest, noiseBuf, at, note, vel, scale = 1.0) {
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    const v = Math.max(0.08, Math.min(1.0, vel || 0.7)) * Math.max(0.05, scale);
+    if (note === 35 || note === 36) {
+      // Acoustic / Electric Bass Drum
+      _schedKick(ac, dest, at, 0.34 * v);
+      return;
+    }
+    if (note === 38 || note === 40) {
+      // Acoustic / Electric Snare (body tone + noise)
+      _schedSnare(ac, dest, noiseBuf, at, 0.19 * v);
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      o.type = "triangle";
+      o.frequency.setValueAtTime(195, at);
+      o.frequency.exponentialRampToValueAtTime(115, at + 0.06);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, 0.11 * v), at + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.08);
+      o.connect(g); g.connect(dest);
+      _autoDisconnect(o, g);
+      o.start(at); o.stop(at + 0.09);
+      return;
+    }
+    if (note === 37 || note === 39) {
+      // Side Stick / Hand Clap
+      _schedSnare(ac, dest, noiseBuf, at, 0.13 * v);
+      return;
+    }
+    if (note === 42 || note === 44) {
+      // Closed / Pedal Hi-Hat
+      _schedHat(ac, dest, noiseBuf, at, false, 0.085 * v);
+      return;
+    }
+    if (note === 46) {
+      // Open Hi-Hat
+      _schedHat(ac, dest, noiseBuf, at, true, 0.095 * v);
+      return;
+    }
+    if (note === 49 || note === 51 || note === 52 || note === 55 || note === 57 || note === 59) {
+      // Crash / Ride Cymbal
+      if (!noiseBuf) return;
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      src.loop = true;
+      const hp = ac.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(note === 51 || note === 59 ? 6200 : 4800, at);
+      const g = ac.createGain();
+      const dur = (note === 51 || note === 59) ? 0.20 : 0.42;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, 0.095 * v), at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      src.connect(hp); hp.connect(g); g.connect(dest);
+      _autoDisconnect(src, hp, g);
+      src.start(at); src.stop(at + dur + 0.03);
+      return;
+    }
+    if (note === 41 || note === 43 || note === 45 || note === 47 || note === 48 || note === 50) {
+      // Low -> High Toms
+      const tomHz = { 41: 82, 43: 98, 45: 118, 47: 142, 48: 168, 50: 198 }[note] || 130;
+      const o = ac.createOscillator();
+      const g = ac.createGain();
+      o.type = "sine";
+      o.frequency.setValueAtTime(tomHz * 1.25, at);
+      o.frequency.exponentialRampToValueAtTime(tomHz * 0.72, at + 0.14);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(Math.max(0.0002, 0.22 * v), at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.18);
+      o.connect(g); g.connect(dest);
+      _autoDisconnect(o, g);
+      o.start(at); o.stop(at + 0.20);
+      return;
+    }
+    // Aux percussion (tambourine / shaker / cowbell / bongo)
+    _schedHat(ac, dest, noiseBuf, at, false, 0.06 * v);
+  }
+
+  function schedMidiEvent(ac, dest, noiseBuf, at, ev, opts = {}) {
+    if (!ac || !dest || !ev) return;
+    at = Math.max(ac.currentTime, Number(at) || 0);
+    const scale = Math.max(0.05, Number(opts.gainScale || 0.72));
+    const kindRaw = ev.k || _gmProgramToKind(ev.p ?? 0);
+    if (kindRaw === "drum" || ev.p === -1) {
+      _schedGmDrum(ac, dest, noiseBuf, at, ev.m, ev.v ?? 0.75, scale * 1.15);
+      return;
+    }
+    const midi = Number(ev.m || 0);
+    if (midi < 21 || midi > 112) return;
+    const dur = Math.max(0.045, Math.min(4.2, Number(ev.d || 0.25)));
+    const vel = Math.max(0.08, Math.min(1.0, Number(ev.v || 0.7)));
+    const override = opts.overrideInst && opts.overrideInst !== "auto" ? opts.overrideInst : "";
+    const kind = (override && kindRaw !== "bass") ? override : kindRaw;
+    const freq = _safeFreq(ac, midiToHz(midi));
+
+    if (kind === "bass") {
+      const peak = Math.max(0.0002, 0.16 * vel * scale);
+      const o1 = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      o1.type = (ev.p >= 38) ? "sawtooth" : "triangle";
+      o1.frequency.setValueAtTime(freq, at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(Math.min(720, Math.max(240, freq * 3.4)), at);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(180, freq * 1.6), at + dur);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.008);
+      g.gain.setValueAtTime(peak * 0.82, at + Math.max(0.015, dur * 0.72));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.04);
+      o1.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, flt, g);
+      o1.start(at); o1.stop(at + dur + 0.06);
+      return;
+    }
+
+    if (kind === "strings" || kind === "violin") {
+      const peak = Math.max(0.0002, 0.085 * vel * scale);
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      o1.type = "sawtooth"; o2.type = "triangle";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 1.003), at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(Math.min(2800, Math.max(900, freq * 3.2)), at);
+      const atk = Math.min(0.055, dur * 0.28);
+      const rel = Math.min(0.14, Math.max(0.05, dur * 0.25));
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + atk);
+      g.gain.setValueAtTime(peak * 0.85, at + Math.max(atk + 0.01, dur));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + rel);
+      o1.connect(flt); o2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, flt, g);
+      o1.start(at); o2.start(at);
+      o1.stop(at + dur + rel + 0.03); o2.stop(at + dur + rel + 0.03);
+      return;
+    }
+
+    if (kind === "brass") {
+      const peak = Math.max(0.0002, 0.11 * vel * scale);
+      const o1 = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      o1.type = "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      flt.type = "lowpass";
+      const fHi = Math.min(3600, Math.max(1100, freq * 4.2));
+      flt.frequency.setValueAtTime(Math.max(420, fHi * 0.35), at);
+      flt.frequency.linearRampToValueAtTime(fHi, at + Math.min(0.045, dur * 0.25));
+      flt.frequency.exponentialRampToValueAtTime(Math.max(550, fHi * 0.55), at + dur);
+      const atk = Math.min(0.028, dur * 0.2);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + atk);
+      g.gain.setValueAtTime(peak * 0.84, at + Math.max(atk + 0.01, dur * 0.85));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.07);
+      o1.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, flt, g);
+      o1.start(at); o1.stop(at + dur + 0.09);
+      return;
+    }
+
+    if (kind === "organ") {
+      const peak = Math.max(0.0002, 0.095 * vel * scale);
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      const g2 = ac.createGain(), flt = ac.createBiquadFilter(), g = ac.createGain();
+      o1.type = "triangle"; o2.type = "sine";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 2), at);
+      g2.gain.value = 0.38;
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(2600, at);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.012);
+      g.gain.setValueAtTime(peak * 0.9, at + Math.max(0.02, dur));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.06);
+      o1.connect(flt); o2.connect(g2); g2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, g2, flt, g);
+      o1.start(at); o2.start(at);
+      o1.stop(at + dur + 0.08); o2.stop(at + dur + 0.08);
+      return;
+    }
+
+    if (kind === "guitar") {
+      const peak = Math.max(0.0002, 0.13 * vel * scale);
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      const g2 = ac.createGain(), flt = ac.createBiquadFilter(), g = ac.createGain();
+      o1.type = "triangle"; o2.type = "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(freq, at);
+      g2.gain.value = 0.24;
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(Math.min(4200, freq * 5.2), at);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(460, freq * 1.5), at + Math.min(0.45, dur + 0.15));
+      const ring = Math.max(dur, 0.20) + 0.10;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.005);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.22), at + Math.min(ring * 0.6, dur + 0.05));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      o1.connect(flt); o2.connect(g2); g2.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, g2, flt, g);
+      o1.start(at); o2.start(at);
+      o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
+      return;
+    }
+
+    if (kind === "bell" || kind === "musicbox") {
+      const peak = Math.max(0.0002, 0.11 * vel * scale);
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      const g2 = ac.createGain(), g = ac.createGain();
+      o1.type = "sine"; o2.type = "sine";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(_safeFreq(ac, freq * 3.0), at);
+      g2.gain.value = 0.22;
+      const ring = Math.max(dur, 0.34) + 0.18;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      o1.connect(g); o2.connect(g2); g2.connect(g); g.connect(dest);
+      _autoDisconnect(o1, o2, g2, g);
+      o1.start(at); o2.start(at);
+      o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
+      return;
+    }
+
+    if (kind === "synth") {
+      const peak = Math.max(0.0002, 0.105 * vel * scale);
+      const o1 = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      o1.type = (ev.p === 80) ? "square" : "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(Math.min(3800, freq * 4.5), at);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(650, freq * 1.8), at + dur);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.008);
+      g.gain.setValueAtTime(peak * 0.82, at + Math.max(0.015, dur * 0.82));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.06);
+      o1.connect(flt); flt.connect(g); g.connect(dest);
+      _autoDisconnect(o1, flt, g);
+      o1.start(at); o1.stop(at + dur + 0.08);
+      return;
+    }
+
+    // Default: Expressive Polyphonic Piano
+    const peak = Math.max(0.0002, 0.135 * vel * scale);
+    const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+    const g2 = ac.createGain(), flt = ac.createBiquadFilter(), g = ac.createGain();
+    o1.type = "triangle"; o2.type = "sine";
+    o1.frequency.setValueAtTime(freq, at);
+    o2.frequency.setValueAtTime(_safeFreq(ac, freq * 2), at);
+    g2.gain.value = 0.28;
+    flt.type = "lowpass";
+    flt.frequency.setValueAtTime(Math.min(4800, Math.max(1200, freq * 5.2)), at);
+    flt.frequency.exponentialRampToValueAtTime(Math.max(520, freq * 1.6), at + Math.min(0.6, dur + 0.15));
+    const ring = Math.max(dur, 0.16) + 0.12;
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(peak, at + 0.005);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * 0.28), at + Math.min(ring * 0.72, dur + 0.04));
+    g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+    o1.connect(flt); o2.connect(g2); g2.connect(flt); flt.connect(g); g.connect(dest);
+    _autoDisconnect(o1, o2, g2, flt, g);
+    o1.start(at); o2.start(at);
+    o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
+  }
+
+  /* =========================================================================
+     3. Pure-JS Standard MIDI File (SMF Format 0 & 1) Full-Polyphony Parser
      ========================================================================= */
   function parseMidiToScore(arrayBuffer, title = "MIDI 曲目", artist = "") {
     const dv = new DataView(arrayBuffer);
@@ -527,6 +644,9 @@
       throw new Error("不是有效的标准 MIDI (.mid) 文件");
     }
     const headerLen = dv.getUint32(4);
+    if (headerLen < 6 || 8 + headerLen > len) {
+      throw new Error("MIDI 文件头长度损坏");
+    }
     const nTracks = dv.getUint16(10);
     const division = dv.getUint16(12);
     if (division & 0x8000) throw new Error("暂不支持 SMPTE 时间码 MIDI");
@@ -534,11 +654,13 @@
 
     let offset = 8 + headerLen;
     const tempoEvents = [{ tick: 0, usPerBeat: 500000 }]; // default 120 BPM
-    const trackNotes = []; // array of arrays of { startTick, endTick, midi, vel, ch }
+    // Group notes by logical voice `(trackIdx, channel)` so SMF Format 0 & 1 both separate instruments cleanly!
+    const voiceBuckets = new Map();
+    const drumRaw = [];
 
-    const readVLQ = () => {
+    const readVLQ = (bound = len) => {
       let val = 0;
-      for (let i = 0; i < 4 && offset < len; i++) {
+      for (let i = 0; i < 4 && offset < bound; i++) {
         const b = dv.getUint8(offset++);
         val = (val << 7) | (b & 0x7F);
         if ((b & 0x80) === 0) break;
@@ -548,7 +670,6 @@
 
     for (let t = 0; t < nTracks && offset + 8 <= len; t++) {
       if (dv.getUint32(offset) !== 0x4D54726B) { // 'MTrk'
-        // Skip unknown chunk safely
         const sk = dv.getUint32(offset + 4);
         offset += 8 + sk;
         continue;
@@ -559,10 +680,24 @@
       let tick = 0;
       let runStatus = 0;
       const active = new Map();
-      const notes = [];
+      const chProg = new Array(16).fill(0);
+      const chVol = new Array(16).fill(100);
+      const chExpr = new Array(16).fill(127);
+
+      const pushFinishedNote = (st, endTick) => {
+        if (endTick <= st.startTick) return;
+        const item = { ...st, endTick };
+        if (st.ch === 9) {
+          drumRaw.push(item);
+        } else {
+          const bk = `${t}:${st.ch}`;
+          if (!voiceBuckets.has(bk)) voiceBuckets.set(bk, []);
+          voiceBuckets.get(bk).push(item);
+        }
+      };
 
       while (offset < trkEnd) {
-        tick += readVLQ();
+        tick += readVLQ(trkEnd);
         if (offset >= trkEnd) break;
         let status = dv.getUint8(offset);
         if (status < 0x80) {
@@ -577,14 +712,14 @@
         if (status === 0xFF) {
           if (offset >= trkEnd) break;
           const metaType = dv.getUint8(offset++);
-          const mLen = readVLQ();
+          const mLen = readVLQ(trkEnd);
           if (metaType === 0x51 && mLen === 3 && offset + 3 <= trkEnd) {
             const us = (dv.getUint8(offset) << 16) | (dv.getUint8(offset + 1) << 8) | dv.getUint8(offset + 2);
             if (us > 100000 && us < 2000000) tempoEvents.push({ tick, usPerBeat: us });
           }
           offset = Math.min(trkEnd, offset + mLen);
         } else if (status === 0xF0 || status === 0xF7) {
-          const sLen = readVLQ();
+          const sLen = readVLQ(trkEnd);
           offset = Math.min(trkEnd, offset + sLen);
         } else if (type === 0x90 || type === 0x80) {
           if (offset + 2 > trkEnd) break;
@@ -592,30 +727,51 @@
           const vel = dv.getUint8(offset++);
           const key = (ch << 8) | note;
           if (type === 0x90 && vel > 0) {
-            active.set(key, { startTick: tick, midi: note, vel, ch });
+            if (active.has(key)) {
+              pushFinishedNote(active.get(key), tick);
+            }
+            const effVel = Math.max(0.08, Math.min(1.0, (vel / 127) * (chVol[ch] / 127) * (chExpr[ch] / 127)));
+            active.set(key, {
+              startTick: tick,
+              midi: note,
+              vel: effVel,
+              ch,
+              prog: ch === 9 ? -1 : chProg[ch],
+            });
           } else {
             const st = active.get(key);
             if (st) {
               active.delete(key);
-              if (tick > st.startTick) notes.push({ ...st, endTick: tick });
+              pushFinishedNote(st, tick);
             }
           }
-        } else if (type === 0xC0 || type === 0xD0) {
+        } else if (type === 0xC0) {
+          if (offset < trkEnd) chProg[ch] = dv.getUint8(offset++) & 0x7F;
+        } else if (type === 0xD0) {
           offset = Math.min(trkEnd, offset + 1);
-        } else if (type === 0xA0 || type === 0xB0 || type === 0xE0) {
+        } else if (type === 0xB0) {
+          if (offset + 2 > trkEnd) break;
+          const ctrl = dv.getUint8(offset++);
+          const val = dv.getUint8(offset++);
+          if (ctrl === 7) chVol[ch] = val;
+          else if (ctrl === 11) chExpr[ch] = val;
+        } else if (type === 0xA0 || type === 0xE0) {
           offset = Math.min(trkEnd, offset + 2);
         } else {
           break;
         }
       }
+      // Close any hanging notes cleanly at end of track
+      for (const st of active.values()) {
+        pushFinishedNote(st, Math.max(tick, st.startTick + ppq));
+      }
       offset = trkEnd;
-      const nonDrum = notes.filter((n) => n.ch !== 9);
-      if (nonDrum.length >= 6) trackNotes.push(nonDrum);
     }
 
-    if (!trackNotes.length) throw new Error("此 MIDI 文件中未解析到可用旋律音轨");
+    const rawVoices = [...voiceBuckets.values()].filter((arr) => arr.length >= 4);
+    if (!rawVoices.length && !drumRaw.length) throw new Error("此 MIDI 文件中未解析到可用音轨");
 
-    // Sort tempo map & convert ticks -> seconds accurately across tempo changes
+    // Sort tempo map & convert ticks -> seconds accurately across ALL tempo changes
     tempoEvents.sort((a, b) => a.tick - b.tick);
     const dedupTempos = [];
     for (const te of tempoEvents) {
@@ -625,116 +781,150 @@
         dedupTempos.push(te);
       }
     }
-    const tickToSec = (tk) => {
-      let sec = 0;
-      for (let i = 0; i < dedupTempos.length; i++) {
-        const cur = dedupTempos[i];
-        const nextTick = (i + 1 < dedupTempos.length) ? dedupTempos[i + 1].tick : Infinity;
-        if (tk <= cur.tick) break;
-        const span = Math.min(tk, nextTick) - cur.tick;
-        sec += (span / ppq) * (cur.usPerBeat / 1e6);
-        if (tk <= nextTick) break;
+    // Precompute cumulative seconds for O(log T) binary search across large rubato tempo maps
+    let accSec = 0;
+    for (let i = 0; i < dedupTempos.length; i++) {
+      if (i > 0) {
+        accSec += ((dedupTempos[i].tick - dedupTempos[i - 1].tick) / ppq) * (dedupTempos[i - 1].usPerBeat / 1e6);
       }
-      return sec;
+      dedupTempos[i].baseSec = accSec;
+    }
+    const tickToSec = (tk) => {
+      let lo = 0, hi = dedupTempos.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (dedupTempos[mid].tick <= tk) lo = mid;
+        else hi = mid - 1;
+      }
+      const cur = dedupTempos[lo];
+      if (tk <= cur.tick) return cur.baseSec;
+      return cur.baseSec + ((tk - cur.tick) / ppq) * (cur.usPerBeat / 1e6);
     };
 
-    const mainBpm = Math.round(Math.max(68, Math.min(196, 60e6 / (dedupTempos[0].usPerBeat || 500000))));
-    const allTimedTracks = trackNotes.map((tr) =>
-      tr.map((n) => ({
-        time: tickToSec(n.startTick),
-        dur: Math.max(0.06, Math.min(2.2, tickToSec(n.endTick) - tickToSec(n.startTick))),
-        midi: n.midi,
-        vel: n.vel,
-      })).sort((a, b) => a.time - b.time)
+    const timedVoices = rawVoices.map((tr) =>
+      tr.map((n) => {
+        const t0 = tickToSec(n.startTick);
+        const t1 = tickToSec(n.endTick);
+        return {
+          t: Number(t0.toFixed(4)),
+          d: Number(Math.max(0.045, Math.min(4.2, t1 - t0)).toFixed(4)),
+          m: n.midi,
+          v: Number(n.vel.toFixed(3)),
+          p: n.prog,
+          k: _gmProgramToKind(n.prog),
+        };
+      }).sort((a, b) => a.t - b.t)
     );
 
-    // Pick best Lead Vocal Melody Track: singing register (60-84), high monophonic clarity, strong note density
-    let bestIdx = 0, bestScore = -1;
-    allTimedTracks.forEach((tr, idx) => {
-      let avgMidi = 0, monoHits = 0;
-      for (let i = 0; i < tr.length; i++) {
-        avgMidi += tr[i].midi;
-        if (i === 0 || tr[i].time - tr[i - 1].time > 0.04) monoHits += 1;
-      }
-      avgMidi /= tr.length;
-      const monoRatio = monoHits / tr.length;
-      const regBonus = (avgMidi >= 60 && avgMidi <= 84) ? 1.5 : (avgMidi >= 54 ? 1.0 : 0.4);
-      const sc = monoRatio * regBonus * Math.min(260, tr.length);
-      if (sc > bestScore) { bestScore = sc; bestIdx = idx; }
-    });
+    const timedDrums = drumRaw.map((n) => ({
+      t: Number(tickToSec(n.startTick).toFixed(4)),
+      d: 0.08,
+      m: n.midi,
+      v: Number(n.vel.toFixed(3)),
+      p: -1,
+      k: "drum",
+    })).sort((a, b) => a.t - b.t);
 
-    // Build monophonic top-line vocal melody from chosen lead track
-    const rawLead = allTimedTracks[bestIdx];
-    const vocalNotes = [];
-    let sylPtr = 0;
-    for (let i = 0; i < rawLead.length; i++) {
-      const n = rawLead[i];
-      if (vocalNotes.length && Math.abs(n.time - vocalNotes[vocalNotes.length - 1].time) < 0.045) {
-        // Keep highest pitch on simultaneous chord hits in lead track
-        if (n.midi > vocalNotes[vocalNotes.length - 1].midi) vocalNotes[vocalNotes.length - 1].midi = n.midi;
+    // Combine ALL tracks (melody + harmony + bass + drums) into a single faithful polyphonic event timeline!
+    let allEvents = timedVoices.flat().concat(timedDrums);
+    allEvents.sort((a, b) => a.t - b.t || a.p - b.p);
+    // Cap extreme black-MIDI files safely without dropping musical structure
+    if (allEvents.length > 16000) {
+      const stride = Math.ceil(allEvents.length / 16000);
+      allEvents = allEvents.filter((_, idx) => idx % stride === 0);
+    }
+
+    const maxEnd = allEvents.reduce((mx, e) => Math.max(mx, e.t + e.d), 10);
+    const songDur = Math.min(360, maxEnd + 1.5);
+    if (maxEnd + 1.5 > 360) {
+      allEvents = allEvents.filter((e) => e.t <= songDur - 0.1);
+    }
+
+    // Compute duration-weighted dominant BPM across the entire tempo map (not just tick 0!)
+    let domUs = dedupTempos[0].usPerBeat || 500000;
+    let bestSpanSec = -1;
+    const maxTick = [...rawVoices.flat(), ...drumRaw].reduce((mx, n) => Math.max(mx, n.endTick), ppq * 16);
+    for (let i = 0; i < dedupTempos.length; i++) {
+      const tStart = dedupTempos[i].tick;
+      const tEnd = (i + 1 < dedupTempos.length) ? Math.min(maxTick, dedupTempos[i + 1].tick) : maxTick;
+      if (tEnd <= tStart) continue;
+      const spanSec = ((tEnd - tStart) / ppq) * (dedupTempos[i].usPerBeat / 1e6);
+      if (spanSec > bestSpanSec) {
+        bestSpanSec = spanSec;
+        domUs = dedupTempos[i].usPerBeat;
+      }
+    }
+    const mainBpm = Math.round(Math.max(60, Math.min(210, 60e6 / (domUs || 500000))));
+
+    // Estimate average polyphony density to set a clean non-clipping mix gain scale
+    const avgNotesPerSec = allEvents.length / Math.max(10, maxEnd);
+    const polyGainScale = Number(Math.max(0.42, Math.min(0.95, 1.35 / Math.pow(Math.max(2.5, avgNotesPerSec), 0.34))).toFixed(3));
+
+    // Pick the BEST Lead Melody voice ONLY for generating the 4-lane rhythm game chart (playback uses ALL tracks!)
+    let chartSource = timedVoices[0] || timedDrums || [];
+    let bestChartScore = -1;
+    for (const tr of timedVoices) {
+      if (tr.length < 12) continue;
+      let sumM = 0, monoHits = 0;
+      const pitchSet = new Set();
+      let bassCount = 0;
+      for (let i = 0; i < tr.length; i++) {
+        sumM += tr[i].m;
+        pitchSet.add(tr[i].m);
+        if (tr[i].k === "bass") bassCount += 1;
+        if (i === 0 || tr[i].t - tr[i - 1].t > 0.045) monoHits += 1;
+      }
+      if (bassCount > tr.length * 0.5) continue;
+      const avgMidi = sumM / tr.length;
+      if (avgMidi < 50) continue;
+      const span = Math.max(1, tr[tr.length - 1].t - tr[0].t);
+      const coverage = Math.min(1, span / Math.max(1, maxEnd * 0.75));
+      const nps = monoHits / span;
+      // Sweet spot for playable lead melody: 1.0 ~ 6.0 hits/sec
+      const densityScore = (nps >= 1.0 && nps <= 6.0) ? 1.35 : (nps > 6.0 ? Math.max(0.35, 6.0 / nps) : Math.max(0.25, nps));
+      const regScore = (avgMidi >= 60 && avgMidi <= 84) ? 1.5 : (avgMidi >= 54 ? 1.05 : 0.6);
+      const pitchVar = Math.min(1.6, pitchSet.size / 10);
+      const monoRatio = monoHits / tr.length;
+      const sc = coverage * densityScore * regScore * pitchVar * (0.5 + 0.5 * monoRatio) * Math.min(260, monoHits);
+      if (sc > bestChartScore) {
+        bestChartScore = sc;
+        chartSource = tr;
+      }
+    }
+
+    // Build clean chart-reference melody hits from best lead track (for 4-lane note generation)
+    const chartNotes = [];
+    for (let i = 0; i < chartSource.length; i++) {
+      const n = chartSource[i];
+      if (n.t > songDur - 0.3) break;
+      if (chartNotes.length && Math.abs(n.t - chartNotes[chartNotes.length - 1].time) < 0.045) {
+        if (n.m > chartNotes[chartNotes.length - 1].midi) chartNotes[chartNotes.length - 1].midi = n.m;
         continue;
       }
-      // Trim previous note slightly so vocal stays crisp & monophonic
-      if (vocalNotes.length) {
-        const prev = vocalNotes[vocalNotes.length - 1];
-        if (prev.time + prev.dur > n.time - 0.015) {
-          prev.dur = Math.max(0.06, n.time - prev.time - 0.015);
-        }
-      }
-      let m = n.midi;
-      while (m < 60) m += 12;
-      while (m > 86) m -= 12;
-      const syl = SING_SYLLABLES[sylPtr % SING_SYLLABLES.length];
-      sylPtr += 1;
-      vocalNotes.push({ time: n.time, dur: n.dur, midi: m, v: syl.v, txt: syl.txt, consHz: syl.cons });
+      chartNotes.push({ time: n.t, dur: n.d, midi: n.m, art: "inst", txt: "♪" });
     }
 
-    // Build per-bar chords & bassline from ALL tracks!
-    const allNotes = allTimedTracks.flat();
-    const maxEnd = allNotes.reduce((mx, n) => Math.max(mx, n.time + n.dur), 10);
-    const barDur = (60 / mainBpm) * 4;
-    const totalBars = Math.max(4, Math.ceil(maxEnd / barDur));
-    const chordBars = [];
-    for (let b = 0; b < totalBars; b++) {
-      const t0 = b * barDur, t1 = (b + 1) * barDur;
-      const pcHist = new Array(12).fill(0);
-      let lowestMidi = 999;
-      for (const n of allNotes) {
-        if (n.time >= t1) continue;
-        if (n.time + n.dur <= t0) continue;
-        const w = Math.min(t1, n.time + n.dur) - Math.max(t0, n.time);
-        pcHist[n.midi % 12] += w;
-        if (n.midi < lowestMidi) lowestMidi = n.midi;
-      }
-      const ranked = pcHist.map((w, pc) => ({ pc, w })).filter((x) => x.w > 0).sort((a, b) => b.w - a.w);
-      const topPCs = ranked.slice(0, 3).map((x) => x.pc);
-      const rootPc = lowestMidi < 999 ? (lowestMidi % 12) : (topPCs[0] ?? 0);
-      const chord = topPCs.length >= 3
-        ? topPCs.map((pc) => 60 + pc)
-        : [60 + rootPc, 60 + ((rootPc + 4) % 12), 60 + ((rootPc + 7) % 12)];
-      let bass = lowestMidi < 999 ? lowestMidi : (48 + rootPc);
-      while (bass < 36) bass += 12;
-      while (bass > 55) bass -= 12;
-      chordBars.push({ time: t0, dur: barDur, chord, bass });
-    }
-
-    const isInst = isLikelyInstrumentalTitle(title, artist);
     return {
       title,
       artist,
-      is_instrumental: isInst,
-      lead_instrument: /piano|钢琴/i.test(title) ? "piano" : (/box|orgel|八音盒/i.test(title) ? "musicbox" : "piano"),
+      is_instrumental: true,
+      is_poly_midi: true,
+      lead_instrument: "auto",
       bpm: mainBpm,
-      duration: Math.min(360, maxEnd + 1.5),
-      bar_count: totalBars,
-      vocal_notes: vocalNotes,
-      chord_bars: chordBars,
+      duration: Number(songDur.toFixed(2)),
+      bar_count: Math.max(4, Math.ceil(maxEnd / ((60 / mainBpm) * 4))),
+      track_count: timedVoices.length + (timedDrums.length ? 1 : 0),
+      drum_count: timedDrums.length,
+      poly_gain_scale: polyGainScale,
+      midi_events: allEvents,
+      vocal_notes: chartNotes,
+      chord_bars: [],
       source_kind: "midi",
     };
   }
 
   /* =========================================================================
-     4. 4-Stem Pure-Miku Audio Transcriber (Key-Snapped Melody + Chroma Chords — ZERO Original Audio!)
+     4. Pure Instrumental Audio Transcriber (Key-Snapped Melody + Chroma Chords)
      ========================================================================= */
   const MAJOR_INTERVALS = [0, 2, 4, 5, 7, 9, 11];
   const MINOR_INTERVALS = [0, 2, 3, 5, 7, 8, 10];
@@ -937,8 +1127,7 @@
     });
 
     const vocalNotes = [];
-    const VOWELS = ["u", "o", "a", "e", "i"];
-    let sylIdx = 0, cur = null;
+    let cur = null;
     for (let i = 0; i < frames.length; i++) {
       const m = smooth[i], t = frames[i].t;
       if (!m) { if (cur) { vocalNotes.push(cur); cur = null; } continue; }
@@ -946,20 +1135,20 @@
         cur.dur = Math.min(1.4, (t - cur.time) + stepSec * 0.92);
       } else {
         if (cur) vocalNotes.push(cur);
-        const vIdx = Math.max(0, Math.min(4, Math.floor((frames[i].bright || 0.12) * 14)));
-        const syl = SING_SYLLABLES[sylIdx % SING_SYLLABLES.length];
-        sylIdx += 1;
-        cur = { time: t, dur: stepSec * 0.92, midi: m, v: VOWELS[vIdx] || syl.v, txt: syl.txt, consHz: syl.cons };
+        cur = { time: t, dur: stepSec * 0.92, midi: m, art: "inst", txt: "♪" };
       }
     }
     if (cur) vocalNotes.push(cur);
 
-    const isInst = isLikelyInstrumentalTitle(title, artist);
+    const guessedInst = /music box|orgel|八音盒/i.test(title) ? "musicbox"
+      : (/violin|小提琴|弦乐/i.test(title) ? "violin"
+        : (/guitar|吉他/i.test(title) ? "guitar"
+          : (/synth|electro|电音|合成/i.test(title) ? "synth" : "piano")));
     return {
       title,
       artist,
-      is_instrumental: isInst,
-      lead_instrument: /piano|钢琴/i.test(title) ? "piano" : "piano",
+      is_instrumental: true,
+      lead_instrument: guessedInst,
       bpm: safeBpm,
       key: `${NOTE_NAMES[bestRoot]} ${bestMode === "major" ? "Major" : "Minor"}`,
       duration: audioBuffer.duration,
@@ -1021,7 +1210,8 @@
       candidates.push({ time: t, midi: vn.midi || 72, strength, isDownbeat, isBeat, isPhraseStart });
     }
 
-    // Beat-priority selection: if a stronger on-beat note arrives within minGap of a weaker note, replace the weaker one!
+    // Beat-priority selection: ensure chronological order after grid snapping, then replace weaker notes within minGap!
+    candidates.sort((a, b) => a.time - b.time);
     const kept = [];
     for (const c of candidates) {
       if (!kept.length) {
@@ -1074,12 +1264,10 @@
   }
 
   window.GCVocaloid = {
-    VOICES,
     PRODUCERS,
-    SING_SYLLABLES,
-    schedVocalNote,
     schedLeadInstrumentNote,
     schedProducerBackingStep,
+    schedMidiEvent,
     isLikelyInstrumentalTitle,
     parseMidiToScore,
     transcribeAudioToPureScore,

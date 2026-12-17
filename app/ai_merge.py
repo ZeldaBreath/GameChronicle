@@ -13,7 +13,10 @@ Core judgment rule:
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
@@ -22,6 +25,7 @@ from app import ai_service, db
 from app.config import DATA_DIR, is_demo_or_trial_game
 
 CACHE_PATH = DATA_DIR / "ai_merge_cache.json"
+_MERGE_STATE_LOCK = threading.RLock()
 
 _GENERIC_SKIP_KEYS = {
     "", "其他", "其它", "未命名", "未命名游戏", "other", "unknown", "game", "demo", "beta", "test",
@@ -364,8 +368,7 @@ _EMU_REGION_TAG_RE = re.compile(
 
 def _is_retro_game(m: dict[str, Any]) -> bool:
     plat = str(m.get("platform") or "")
-    sub = str(m.get("sub_platform") or "")
-    return plat in ("模拟器", "掌机实机") or bool(sub)
+    return plat in ("模拟器", "掌机实机")
 
 
 def _is_ns2_native_game(m: dict[str, Any]) -> bool:
@@ -696,10 +699,22 @@ def load_cached_analysis() -> dict[str, Any] | None:
 
 
 def _save_cache(payload: dict[str, Any]) -> None:
-    try:
-        CACHE_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    with _MERGE_STATE_LOCK:
+        tmp_path: Path | None = None
+        try:
+            CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = CACHE_PATH.parent / f".{CACHE_PATH.name}.{secrets.token_hex(4)}.tmp"
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, CACHE_PATH)
+            tmp_path = None
+        except Exception:
+            pass
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
 
 
 def _persist_exclusions(
@@ -708,57 +723,59 @@ def _persist_exclusions(
     source: str = "ai",
 ) -> int:
     """Persist AI-detected or user-marked Remake/Different pairs into settings['ai_merge_exclusions']."""
-    seen = _load_exclusion_map()
-    # Never block two IDs that AI explicitly placed into the same merge_group
-    # (unless the user explicitly marked them independent — user rules always win!).
-    allowed_merge_pairs: set[tuple[int, int]] = set()
-    for mg in (merge_suggestions or []):
-        mids = sorted({int(x) for x in (mg.get("game_ids") or []) if int(x) > 0})
-        for i in range(len(mids)):
-            for j in range(i + 1, len(mids)):
-                allowed_merge_pairs.add((mids[i], mids[j]))
+    with _MERGE_STATE_LOCK:
+        seen = _load_exclusion_map()
+        # Never block two IDs that AI explicitly placed into the same merge_group
+        # (unless the user explicitly marked them independent — user rules always win!).
+        allowed_merge_pairs: set[tuple[int, int]] = set()
+        for mg in (merge_suggestions or []):
+            mids = sorted({int(x) for x in (mg.get("game_ids") or []) if int(x) > 0})
+            for i in range(len(mids)):
+                for j in range(i + 1, len(mids)):
+                    allowed_merge_pairs.add((mids[i], mids[j]))
 
-    added = 0
-    for blk in blocked_groups:
-        gids = sorted({int(x) for x in (blk.get("game_ids") or []) if int(x) > 0})
-        cat = str(blk.get("category") or "remake")
-        reason = str(blk.get("reason") or "")
-        blk_src = str(blk.get("source") or source or "ai").strip().lower()
-        if blk_src not in ("user", "ai"):
-            blk_src = "ai"
-        for i in range(len(gids)):
-            for j in range(i + 1, len(gids)):
-                k = (gids[i], gids[j])
-                if blk_src != "user" and k in allowed_merge_pairs:
-                    continue
-                prev = seen.get(k)
-                # Never allow an AI run to overwrite a manual user exclusion!
-                if prev and prev.get("source") == "user" and blk_src != "user":
-                    continue
-                if prev is None:
-                    added += 1
-                seen[k] = {"a": k[0], "b": k[1], "category": cat, "reason": reason, "source": blk_src}
+        added = 0
+        for blk in blocked_groups:
+            gids = sorted({int(x) for x in (blk.get("game_ids") or []) if int(x) > 0})
+            cat = str(blk.get("category") or "remake")
+            reason = str(blk.get("reason") or "")
+            blk_src = str(blk.get("source") or source or "ai").strip().lower()
+            if blk_src not in ("user", "ai"):
+                blk_src = "ai"
+            for i in range(len(gids)):
+                for j in range(i + 1, len(gids)):
+                    k = (gids[i], gids[j])
+                    if blk_src != "user" and k in allowed_merge_pairs:
+                        continue
+                    prev = seen.get(k)
+                    # Never allow an AI run to overwrite a manual user exclusion!
+                    if prev and prev.get("source") == "user" and blk_src != "user":
+                        continue
+                    if prev is None:
+                        added += 1
+                    seen[k] = {"a": k[0], "b": k[1], "category": cat, "reason": reason, "source": blk_src}
 
-    # Prune pairs referencing deleted games
-    valid_ids = {int(g["id"]) for g in db.list_games()}
-    final_list = [v for (a, b), v in sorted(seen.items()) if a in valid_ids and b in valid_ids]
-    db.update_settings({"ai_merge_exclusions": final_list})
-    return added
+        # Prune pairs referencing deleted games (lightweight SELECT id query)
+        valid_ids = db.get_all_game_ids()
+        final_list = [v for (a, b), v in sorted(seen.items()) if a in valid_ids and b in valid_ids]
+        db.update_settings({"ai_merge_exclusions": final_list})
+        return added
 
 
 def add_manual_exclusion(game_ids: list[int], category: str = "remake", reason: str = "用户手动判定为独立作品/重制版") -> dict[str, Any]:
     ids = sorted({int(x) for x in game_ids if int(x) > 0})
     if len(ids) < 2:
         return {"ok": False, "count": 0}
-    added = _persist_exclusions(
-        [{"game_ids": ids, "category": category, "reason": reason, "source": "user"}],
-        source="user",
-    )
-    # Immediately sync on-disk AI cache so reopening the modal never shows this group again!
-    cached = load_cached_analysis()
-    if cached is not None:
-        _save_cache(cached)
-    return {"ok": True, "added": added}
+    with _MERGE_STATE_LOCK:
+        added = _persist_exclusions(
+            [{"game_ids": ids, "category": category, "reason": reason, "source": "user"}],
+            source="user",
+        )
+        # Immediately sync on-disk AI cache so reopening the modal never shows this group again!
+        cached = load_cached_analysis()
+        if cached is not None:
+            _save_cache(cached)
+        return {"ok": True, "added": added}
 
 
 def remove_exclusion(game_ids: list[int]) -> dict[str, Any]:
@@ -767,28 +784,29 @@ def remove_exclusion(game_ids: list[int]) -> dict[str, Any]:
     if len(ids) < 2:
         return {"ok": False, "removed": 0}
     drop_pairs = {(ids[i], ids[j]) for i in range(len(ids)) for j in range(i + 1, len(ids))}
-    seen = _load_exclusion_map()
-    removed = 0
-    for k in drop_pairs:
-        if k in seen:
-            del seen[k]
-            removed += 1
-    db.update_settings({"ai_merge_exclusions": [v for _, v in sorted(seen.items())]})
+    with _MERGE_STATE_LOCK:
+        seen = _load_exclusion_map()
+        removed = 0
+        for k in drop_pairs:
+            if k in seen:
+                del seen[k]
+                removed += 1
+        db.update_settings({"ai_merge_exclusions": [v for _, v in sorted(seen.items())]})
 
-    # Also remove matching blocked_groups card from on-disk cache
-    if CACHE_PATH.exists():
-        try:
-            data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("blocked_groups"), list):
-                id_set = set(ids)
-                data["blocked_groups"] = [
-                    blk for blk in data["blocked_groups"]
-                    if set(int(x) for x in (blk.get("game_ids") or [])) != id_set
-                ]
-                _save_cache(data)
-        except Exception:
-            pass
-    return {"ok": True, "removed": removed}
+        # Also remove matching blocked_groups card from on-disk cache
+        if CACHE_PATH.exists():
+            try:
+                data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("blocked_groups"), list):
+                    id_set = set(ids)
+                    data["blocked_groups"] = [
+                        blk for blk in data["blocked_groups"]
+                        if set(int(x) for x in (blk.get("game_ids") or [])) != id_set
+                    ]
+                    _save_cache(data)
+            except Exception:
+                pass
+        return {"ok": True, "removed": removed}
 
 
 def run_ai_merge_analysis(
@@ -800,7 +818,7 @@ def run_ai_merge_analysis(
     """Run full-library AI multi-platform & port/remaster vs remake merge analysis."""
     settings = db.get_all_settings()
     cfg = ai_service._resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面配置后再使用 AI 多平台分析。")
 
     def _prog(pct: int, msg: str) -> None:
@@ -812,7 +830,7 @@ def run_ai_merge_analysis(
     hide_demos = bool(settings.get("hide_demo_games", True))
     games = [
         g for g in all_games
-        if (include_emulators or (str(g.get("platform") or "") not in ("模拟器", "掌机实机") and not g.get("sub_platform")))
+        if (include_emulators or str(g.get("platform") or "") not in ("模拟器", "掌机实机"))
         and (not hide_demos or not is_demo_or_trial_game(str(g.get("name") or "")))
     ]
     games_by_id = {int(g["id"]): g for g in games}
@@ -928,7 +946,8 @@ def run_ai_merge_analysis(
     if batches:
         _prog(32, f"AI ({cfg['model']} · {eff_workers}路并发) 正在甄别移植/复刻与重制版（共 {len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
         done_b = 0
-        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-merge") as ex:
+        ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-merge")
+        try:
             futs = {ex.submit(_adjudicate_batch, batch, cfg): (b_idx, batch) for b_idx, batch in enumerate(batches)}
             for fut in as_completed(futs):
                 if cancel_check and cancel_check():
@@ -941,6 +960,8 @@ def run_ai_merge_analysis(
                 done_b += 1
                 pct = 32 + int((done_b / max(1, len(batches))) * 60)
                 _prog(pct, f"AI ({cfg['model']} · {eff_workers}路并发) 已完成 {done_b}/{len(batches)} 批（待判 {len(clusters_for_ai)} 组）...")
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
     for batch, batch_results in completed_batches:
         cluster_member_ids = {cid: {int(m["id"]) for m in ms} for cid, ms in batch}
@@ -1011,7 +1032,7 @@ def run_ai_merge_analysis(
                         "suggested_name": str(mg.get("suggested_name") or members[0].get("name") or "").strip(),
                         "confidence": str(mg.get("confidence") or "high").strip().lower(),
                         "reason": str(mg.get("reason") or "AI 判定为同一作品跨平台/移植版本，建议合并并保留各平台独立时长。").strip(),
-                        "includes_retro": any(str(m.get("platform") or "") in ("模拟器", "掌机实机") or bool(m.get("sub_platform")) for m in members),
+                        "includes_retro": any(str(m.get("platform") or "") in ("模拟器", "掌机实机") for m in members),
                         "games": [_game_brief(m) for m in members],
                     }
                 )
@@ -1146,31 +1167,32 @@ def count_merged_multiplat_games() -> int:
 
 def clear_ai_merge_cache(clear_exclusions: bool = True, preserve_user_exclusions: bool = True) -> dict[str, Any]:
     """Delete cached AI merge analysis report and clear AI-generated exclusion rules (preserving manual user rules by default)."""
-    removed_cache = False
-    if CACHE_PATH.exists():
-        try:
-            CACHE_PATH.unlink()
-            removed_cache = True
-        except Exception:
-            pass
-    cleared_excl = 0
-    preserved_user = 0
-    if clear_exclusions:
-        cur_map = _load_exclusion_map()
-        if preserve_user_exclusions:
-            kept = [v for _, v in sorted(cur_map.items()) if v.get("source") == "user"]
-            cleared_excl = len(cur_map) - len(kept)
-            preserved_user = len(kept)
-            db.update_settings({"ai_merge_exclusions": kept})
-        else:
-            cleared_excl = len(cur_map)
-            db.update_settings({"ai_merge_exclusions": []})
-    return {
-        "ok": True,
-        "removed_cache": removed_cache,
-        "cleared_exclusions": cleared_excl,
-        "preserved_user_exclusions": preserved_user,
-    }
+    with _MERGE_STATE_LOCK:
+        removed_cache = False
+        if CACHE_PATH.exists():
+            try:
+                CACHE_PATH.unlink()
+                removed_cache = True
+            except Exception:
+                pass
+        cleared_excl = 0
+        preserved_user = 0
+        if clear_exclusions:
+            cur_map = _load_exclusion_map()
+            if preserve_user_exclusions:
+                kept = [v for _, v in sorted(cur_map.items()) if v.get("source") == "user"]
+                cleared_excl = len(cur_map) - len(kept)
+                preserved_user = len(kept)
+                db.update_settings({"ai_merge_exclusions": kept})
+            else:
+                cleared_excl = len(cur_map)
+                db.update_settings({"ai_merge_exclusions": []})
+        return {
+            "ok": True,
+            "removed_cache": removed_cache,
+            "cleared_exclusions": cleared_excl,
+            "preserved_user_exclusions": preserved_user,
+        }
 
 
 def _restore_edition_title(origin_name: str, ed: dict[str, Any]) -> str:
@@ -1308,13 +1330,15 @@ def reset_merged_multiplat_games(
                         """,
                         (ed_pt, clean_src, str(ed.get("last_played") or ""), ts, new_gid),
                     )
-                # Reassign any sessions/screenshots explicitly tagged to this edition
-                s_rows = conn.execute("SELECT id FROM sessions WHERE edition_id = ?", (eid,)).fetchall()
-                sids = [int(r["id"]) for r in s_rows]
-                if sids:
-                    ph = ",".join("?" for _ in sids)
-                    conn.execute(f"UPDATE sessions SET game_id = ?, edition_id = NULL WHERE id IN ({ph})", [new_gid, *sids])
-                    conn.execute(f"UPDATE screenshots SET game_id = ? WHERE session_id IN ({ph})", [new_gid, *sids])
+                # Reassign any sessions/screenshots explicitly tagged to this edition (subquery avoids 999 variable limit)
+                conn.execute(
+                    "UPDATE screenshots SET game_id = ? WHERE session_id IN (SELECT id FROM sessions WHERE edition_id = ?)",
+                    (new_gid, eid),
+                )
+                conn.execute(
+                    "UPDATE sessions SET game_id = ?, edition_id = NULL WHERE edition_id = ?",
+                    (new_gid, eid),
+                )
                 if ed.get("rom_path") or ed.get("save_path"):
                     conn.execute("UPDATE game_editions SET game_id = ?, updated_at = ? WHERE id = ?", (new_gid, ts, eid))
                 else:

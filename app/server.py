@@ -1,10 +1,12 @@
 """FastAPI local server powering GameChronicle's Web UI and REST API."""
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import secrets
 import shutil
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
@@ -95,7 +98,14 @@ def _cleanup_shot_thumbs(shot_ids: list[int]) -> None:
 
 tracker = GameTracker(on_session_ended=_auto_summarize_callback)
 
-app = FastAPI(title="GameChronicle", version="0.1.0")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    db.close_connection()
+
+
+app = FastAPI(title="GameChronicle", version="0.1.0", lifespan=_lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -547,6 +557,7 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
                 enrich_steam_meta=body.enrich_steam_meta,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 cancel_check=rep.is_cancelled,
+                warn_cb=rep.warn,
             )
 
         task = task_manager.submit(
@@ -584,6 +595,7 @@ def api_sync_catalog(body: PlatformCatalogReq, async_mode: bool = False) -> dict
                 sources=srcs,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 cancel_check=rep.is_cancelled,
+                warn_cb=rep.warn,
             )
 
         task = task_manager.submit(
@@ -638,10 +650,10 @@ async def api_sync_switch_parse_screenshots(files: list[UploadFile] = File(...))
     imgs: list[tuple[str, bytes]] = []
     for f in files[:10]:
         raw = await f.read()
-        if raw:
+        if raw and len(raw) <= 25 * 1024 * 1024:
             imgs.append((f.filename or "switch.jpg", raw))
     try:
-        return platform_sync.parse_switch_playtime_screenshots(imgs)
+        return await asyncio.to_thread(platform_sync.parse_switch_playtime_screenshots, imgs)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -649,10 +661,10 @@ async def api_sync_switch_parse_screenshots(files: list[UploadFile] = File(...))
 @app.post("/api/sync/switch/parse-file")
 async def api_sync_switch_parse_file(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="上传文件为空")
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="上传文件为空或超过 25MB 限制")
     try:
-        return platform_sync.parse_switch_playtime_file(file.filename or "switch.json", raw)
+        return await asyncio.to_thread(platform_sync.parse_switch_playtime_file, file.filename or "switch.json", raw)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -832,8 +844,8 @@ def api_window_preview(
 # --- Games ---
 
 @app.get("/api/games")
-def api_list_games() -> list[dict[str, Any]]:
-    return db.list_games()
+def api_list_games(full: bool = False) -> list[dict[str, Any]]:
+    return db.list_games(slim=not full)
 
 
 @app.post("/api/games")
@@ -1104,7 +1116,15 @@ def api_serve_catalog_cover(path: str = "") -> FileResponse:
         raise HTTPException(status_code=400, detail="不支持的图片格式")
     roots = emulator_scanner.get_configured_emulator_roots()
     rp = str(p.resolve()).lower()
-    allowed = any(rp.startswith(str(Path(r).resolve()).lower()) for r in roots if Path(r).exists())
+    allowed = False
+    for r in roots:
+        rp_root = Path(r)
+        if not rp_root.exists():
+            continue
+        rr = str(rp_root.resolve()).lower().rstrip("\\/")
+        if rp == rr or rp.startswith(rr + os.sep):
+            allowed = True
+            break
     if not allowed:
         raise HTTPException(status_code=403, detail="路径不在已配置的模拟器目录内")
     return FileResponse(p, headers={"Cache-Control": "public, max-age=604800"})
@@ -1266,6 +1286,8 @@ async def api_upload_cover(game_id: int, file: UploadFile = File(...)) -> dict[s
     if not g:
         raise HTTPException(status_code=404, detail="未找到该游戏")
     raw = await file.read()
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="封面图片为空或超过 25MB 限制")
     try:
         with Image.open(io.BytesIO(raw)) as im:
             im = im.convert("RGB")
@@ -1505,7 +1527,7 @@ def api_import_steam_shots(game_id: int, limit: int = 30) -> dict[str, Any]:
 
 @app.get("/api/library/scan")
 def api_library_scan() -> dict[str, Any]:
-    games = db.list_games()
+    games = db.list_game_identities()
     return library_scanner.scan_all_pc_libraries(
         existing_steam_ids={g["steam_appid"] for g in games if g.get("steam_appid")},
         existing_ext_ids={g["external_id"] for g in games if g.get("external_id")},
@@ -1515,7 +1537,7 @@ def api_library_scan() -> dict[str, Any]:
 
 @app.post("/api/library/ai-scan")
 def api_library_ai_scan(body: PcAiScanReq) -> dict[str, Any]:
-    games = db.list_games()
+    games = db.list_game_identities()
     ex_names = {g["name"] for g in games} | {g["en_name"] for g in games if g.get("en_name")}
     try:
         return library_scanner.ai_scan_custom_folder(
@@ -1529,7 +1551,7 @@ def api_library_ai_scan(body: PcAiScanReq) -> dict[str, Any]:
 
 @app.post("/api/library/import")
 def api_library_import(body: SteamImportReq) -> dict[str, Any]:
-    games = db.list_games()
+    games = db.list_game_identities()
     ex_steam = {g["steam_appid"] for g in games if g.get("steam_appid")}
     ex_ext = {g["external_id"] for g in games if g.get("external_id")}
     ex_names = {g["name"].lower() for g in games}
@@ -1575,7 +1597,7 @@ def api_library_import(body: SteamImportReq) -> dict[str, Any]:
 
 @app.get("/api/steam/scan")
 def api_steam_scan() -> dict[str, Any]:
-    existing_ids = {g["steam_appid"] for g in db.list_games() if g.get("steam_appid")}
+    existing_ids = set(db.get_steam_appid_names().keys())
     return steam_import.scan_installed_steam_games(existing_appids=existing_ids)
 
 
@@ -1964,9 +1986,9 @@ def api_parse_videos_direct(body: ParseVideosReq, async_mode: bool = False) -> d
             gname = Path(body.video_paths[0].strip().strip('"')).parent.name or "录像游玩记录"
         if not gname:
             raise HTTPException(status_code=400, detail="请选择一款游戏或填写游戏名称")
-        existing = next((g for g in db.list_games() if g["name"].strip().lower() == gname.lower()), None)
-        if existing:
-            gid = existing["id"]
+        existing_id = db.find_game_id_by_name(gname)
+        if existing_id is not None:
+            gid = existing_id
         else:
             gid = db.create_game({"name": gname, "platform": "Windows", "status": "playing", "auto_capture": False})["id"]
     return api_parse_game_videos(gid, body, async_mode=async_mode)
@@ -2367,8 +2389,7 @@ def api_delete_review(review_id: int) -> dict[str, Any]:
 
 @app.get("/api/reviews/{review_id}/export")
 def api_export_review_md(review_id: int) -> Response:
-    revs = db.list_reviews()
-    rev = next((r for r in revs if r["id"] == review_id), None)
+    rev = db.get_review(review_id)
     if not rev:
         raise HTTPException(status_code=404, detail="未找到评测")
     rating_line = f"> 推荐评分：{rev['rating_suggested']} / 10\n\n" if rev.get("rating_suggested") else ""
@@ -2582,8 +2603,7 @@ def api_recap_export_poster(body: RecapExportReq) -> dict[str, Any]:
 @app.get("/api/media/export/{recap_id}")
 def api_serve_export_poster(recap_id: int) -> FileResponse:
     """Serve exported Replay Strip PNG whether stored in default or custom exports folder."""
-    recs = db.list_recaps(limit=200)
-    rec = next((r for r in recs if r["id"] == recap_id), None)
+    rec = db.get_recap(recap_id)
     if not rec or not rec.get("poster_path"):
         raise HTTPException(status_code=404, detail="海报记录不存在")
     raw = Path(rec["poster_path"])
@@ -2683,6 +2703,8 @@ def api_test_ai(override: dict[str, Any] | None = None, tier: str = "vision") ->
 @app.post("/api/settings/avatar")
 async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="头像图片为空或超过 25MB 限制")
     try:
         with Image.open(io.BytesIO(raw)) as im:
             im = im.convert("RGB")
@@ -2701,6 +2723,8 @@ async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
 async def api_upload_theme_bg(file: UploadFile = File(...)) -> dict[str, Any]:
     """Upload a custom wallpaper/anime illustration for the UI background."""
     raw = await file.read()
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="壁纸图片为空或超过 25MB 限制")
     old_bg = str(db.get_all_settings().get("ui_theme_bg_image") or "").strip()
     try:
         with Image.open(io.BytesIO(raw)) as im:
@@ -2917,6 +2941,7 @@ def api_open_game_dir(game_id: int, body: OpenDirReq | None = None) -> dict[str,
 @app.post("/api/system/browse-exe")
 def api_browse_exe() -> dict[str, Any]:
     """Open Windows file picker for selecting a game or platform launcher executable."""
+    root = None
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -2927,10 +2952,15 @@ def api_browse_exe() -> dict[str, Any]:
             title="选择游戏或平台启动器程序",
             filetypes=[("可执行程序 / 快捷方式", "*.exe *.lnk *.bat *.cmd *.url"), ("所有文件", "*.*")],
         )
-        root.destroy()
         return {"ok": bool(p), "path": str(Path(p)) if p else ""}
     except Exception as exc:
         return {"ok": False, "path": "", "error": str(exc)}
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
 
 
 # --- Open-Source Software Version & Auto-Update ---
@@ -3022,7 +3052,8 @@ def api_system_backups() -> dict[str, Any]:
 @app.post("/api/system/restore-backup")
 def api_system_restore_backup(body: RestoreBackupReq) -> dict[str, Any]:
     try:
-        return updater.restore_database_backup(body.filename)
+        with db.suspended_connection():
+            return updater.restore_database_backup(body.filename)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -3056,7 +3087,8 @@ async def api_import_game_mod(
 ) -> dict[str, Any]:
     try:
         raw = await file.read()
-        return mod_manager.import_mod_file(
+        return await asyncio.to_thread(
+            mod_manager.import_mod_file,
             game_id=game_id,
             filename=file.filename or "mod.zip",
             raw_bytes=raw,
@@ -3437,73 +3469,19 @@ def api_arcade_midi_file(url: str = Query(..., min_length=10)) -> Response:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-class AiVocaloidArrangeRequest(BaseModel):
-    title: str
-    artist: str = ""
-    producer_style: str = "mitchie_m"
-    voice_id: str = "miku_classic"
-    force_mode: str = "auto"  # "auto" | "vocal" | "instrumental"
-    replace_track_id: int | None = None
-    async_mode: bool = True
-
-
 class SaveArcadeTrackRequest(BaseModel):
     title: str
     artist: str = ""
     kind: str = "midi"
-    is_instrumental: bool = False
-    lead_instrument: str = "piano"
+    is_instrumental: bool = True
+    lead_instrument: str = "auto"
     bpm: int = 120
     musical_key: str = ""
     duration: float = 60.0
     producer_style: str = "mitchie_m"
-    voice_id: str = "miku_classic"
+    voice_id: str = ""
     notes_count: int = 0
     score: dict[str, Any] = {}
-
-
-@app.post("/api/arcade/music/ai-arrange")
-def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
-    title = (body.title or "").strip()
-    if not title:
-        raise HTTPException(status_code=400, detail="请输入歌曲名")
-    if body.async_mode:
-        def _job(rep: TaskReporter) -> dict[str, Any]:
-            return music_rhythm.ai_arrange_vocaloid_score(
-                title=title,
-                artist=body.artist,
-                producer_style=body.producer_style,
-                voice_id=body.voice_id,
-                force_mode=body.force_mode,
-                replace_track_id=body.replace_track_id,
-                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
-                cancel_event=rep.cancel_event,
-            )
-
-        is_re = bool(body.replace_track_id)
-        dedup = f"ai_arrange:{title.lower()[:40]}:{body.producer_style}:{body.force_mode}:{body.replace_track_id or 0}"
-        task = task_manager.submit(
-            kind="ai_arrange",
-            title=(f"AI 重新扒曲《{title[:22]}》" if is_re else f"AI 精准扒谱重编《{title[:22]}》"),
-            fn=_job,
-            detail="正在联网核对原曲调性、和弦与主旋律...",
-            indeterminate=False,
-            refresh_hint="arcade_library",
-            dedup_key=dedup,
-            stall_threshold=120,
-        )
-        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
-    try:
-        return music_rhythm.ai_arrange_vocaloid_score(
-            title=title,
-            artist=body.artist,
-            producer_style=body.producer_style,
-            voice_id=body.voice_id,
-            force_mode=body.force_mode,
-            replace_track_id=body.replace_track_id,
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/arcade/music/library")
@@ -3884,16 +3862,7 @@ def api_delete_3d_model(filename: str) -> dict[str, Any]:
 
 @app.get("/api/smart-organize/stats")
 def api_smart_organize_stats() -> dict[str, Any]:
-    games = db.list_games()
-    by_src: dict[str, int] = {}
-    for g in games:
-        src = str(g.get("tag_source") or "")
-        if not src and (g.get("custom_tags") or []):
-            src = "ai"
-        by_src[src or "none"] = by_src.get(src or "none", 0) + 1
-    rated = sum(1 for g in games if g.get("gc_rarity"))
-    aliased = sum(1 for g in games if g.get("aliases"))
-    described = sum(1 for g in games if str(g.get("description") or "").strip())
+    stats = db.get_smart_organize_stats()
     s = db.get_all_settings()
     prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
     wprov = str(s.get("ai_writer_provider_type") or "").strip().lower()
@@ -3902,7 +3871,7 @@ def api_smart_organize_stats() -> dict[str, Any]:
         or wprov == "ollama"
         or bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
     )
-    return {"total": len(games), "tags": by_src, "rated": rated, "aliased": aliased, "described": described, "has_ai": has_ai}
+    return {**stats, "has_ai": has_ai}
 
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")

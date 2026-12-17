@@ -1,4 +1,5 @@
 """SQLite database layer for GameChronicle."""
+import atexit
 import json
 import os
 import re
@@ -19,6 +20,10 @@ from app.config import (
 )
 
 _LOCK = threading.RLock()
+_CONN: sqlite3.Connection | None = None
+_CONN_PATH: str | None = None
+_TX_DEPTH: int = 0
+_SETTINGS_CACHE: dict[str, Any] | None = None
 
 
 def now_iso() -> str:
@@ -29,22 +34,90 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=30000;")
+    conn.execute("PRAGMA cache_size=-16384;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
     return conn
+
+
+def _ensure_connection() -> sqlite3.Connection:
+    """Return the persistent thread-safe SQLite connection (must be called under _LOCK)."""
+    global _CONN, _CONN_PATH, _TX_DEPTH
+    target_path = str(DB_PATH)
+    if _CONN is not None and _CONN_PATH != target_path:
+        try:
+            _CONN.close()
+        except Exception:
+            pass
+        _CONN = None
+        _CONN_PATH = None
+        _TX_DEPTH = 0
+    if _CONN is None:
+        _CONN = _connect()
+        _CONN_PATH = target_path
+    return _CONN
+
+
+def close_connection() -> None:
+    """Checkpoint WAL passively and close the persistent connection (safe before backup restore or exit)."""
+    global _CONN, _CONN_PATH, _TX_DEPTH
+    with _LOCK:
+        if _CONN is not None:
+            try:
+                _CONN.execute("PRAGMA wal_checkpoint(PASSIVE);")
+            except Exception:
+                pass
+            try:
+                _CONN.close()
+            except Exception:
+                pass
+            _CONN = None
+            _CONN_PATH = None
+            _TX_DEPTH = 0
+        invalidate_settings_cache()
+
+
+@contextmanager
+def suspended_connection():
+    """Hold DB lock and close the persistent connection for exclusive external DB operations (e.g. restore)."""
+    with _LOCK:
+        close_connection()
+        try:
+            yield
+        finally:
+            invalidate_settings_cache()
 
 
 @contextmanager
 def get_db():
+    global _CONN, _CONN_PATH, _TX_DEPTH
     with _LOCK:
-        conn = _connect()
+        conn = _ensure_connection()
+        is_outer = _TX_DEPTH == 0
+        _TX_DEPTH += 1
         try:
             yield conn
-            conn.commit()
+            if is_outer:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            if is_outer:
+                try:
+                    conn.rollback()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    _CONN = None
+                    _CONN_PATH = None
             raise
         finally:
-            conn.close()
+            _TX_DEPTH = max(0, _TX_DEPTH - 1)
+
+
+atexit.register(close_connection)
 
 
 def init_db() -> None:
@@ -368,10 +441,28 @@ def init_db() -> None:
             ("games", "official_intro_source", "TEXT NOT NULL DEFAULT ''"),
             ("games", "dlcs", "TEXT NOT NULL DEFAULT '[]'"),
         ]
+        table_cols: dict[str, set[str]] = {}
         for tbl, col, ddl in _migrations:
-            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            cols = table_cols.get(tbl)
+            if cols is None:
+                cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                table_cols[tbl] = cols
             if col not in cols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+                cols.add(col)
+
+        # Idempotent covering & lookup indexes (created after additive migrations so migrated columns exist)
+        for idx_ddl in (
+            "CREATE INDEX IF NOT EXISTS idx_reviews_game_created ON reviews(game_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_source_id ON sessions(source_id)",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_game_started_dur ON sessions(game_id, started_at, duration_seconds)",
+            "CREATE INDEX IF NOT EXISTS idx_screenshots_external_path ON screenshots(external_path)",
+            "CREATE INDEX IF NOT EXISTS idx_screenshots_game_hl ON screenshots(game_id, is_highlight, is_ai_picked, id)",
+            "CREATE INDEX IF NOT EXISTS idx_games_steam_appid ON games(steam_appid)",
+            "CREATE INDEX IF NOT EXISTS idx_games_external_id ON games(external_id)",
+            "CREATE INDEX IF NOT EXISTS idx_game_editions_game_pt ON game_editions(game_id, playtime_seconds DESC, id ASC)",
+        ):
+            conn.execute(idx_ddl)
         conn.execute("UPDATE games SET cover_source = 'local' WHERE cover_path != '' AND cover_source = ''")
 
         # Seed builtin screenshot source (GameChronicle's own capture folder)
@@ -413,54 +504,124 @@ def init_db() -> None:
                     """,
                     (nm, ico, col, knd, json.dumps(rls, ensure_ascii=False), so, ts_seed),
                 )
+    invalidate_settings_cache()
+
+
+def _clone_json_value(v: Any) -> Any:
+    """Fast deep clone for JSON-compatible setting values so callers can never mutate the cache."""
+    t = type(v)
+    if t is dict:
+        return {k: _clone_json_value(val) for k, val in v.items()}
+    if t is list:
+        return [_clone_json_value(x) for x in v]
+    return v
+
+
+def invalidate_settings_cache() -> None:
+    global _SETTINGS_CACHE
+    with _LOCK:
+        _SETTINGS_CACHE = None
 
 
 def get_all_settings() -> dict[str, Any]:
-    res = dict(DEFAULT_SETTINGS)
-    with get_db() as conn:
-        for row in conn.execute("SELECT key, value FROM settings").fetchall():
-            try:
-                res[row["key"]] = json.loads(row["value"])
-            except Exception:
-                res[row["key"]] = row["value"]
-    return res
+    global _SETTINGS_CACHE
+    with _LOCK:
+        if _SETTINGS_CACHE is None:
+            res = dict(DEFAULT_SETTINGS)
+            with get_db() as conn:
+                for row in conn.execute("SELECT key, value FROM settings").fetchall():
+                    try:
+                        res[row["key"]] = json.loads(row["value"])
+                    except Exception:
+                        res[row["key"]] = row["value"]
+            _SETTINGS_CACHE = res
+        return _clone_json_value(_SETTINGS_CACHE)
 
 
 def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
-    with get_db() as conn:
-        for k, v in patch.items():
-            conn.execute(
-                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (k, json.dumps(v, ensure_ascii=False)),
-            )
-    return get_all_settings()
+    with _LOCK:
+        if patch:
+            with get_db() as conn:
+                for k, v in patch.items():
+                    conn.execute(
+                        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (k, json.dumps(v, ensure_ascii=False)),
+                    )
+            invalidate_settings_cache()
+        return get_all_settings()
+
+
+def delete_setting(key: str) -> bool:
+    with _LOCK:
+        with get_db() as conn:
+            cur = conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            removed = cur.rowcount > 0
+        if removed:
+            invalidate_settings_cache()
+        return removed
 
 
 def set_setting(key: str, value: Any) -> dict[str, Any]:
     return update_settings({key: value})
 
 
-def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
+_JSON_LIST_GAME_FIELDS = (
+    "process_names",
+    "window_keywords",
+    "genres",
+    "custom_tags",
+    "auto_tags",
+    "aliases",
+    "launch_profiles",
+    "dlcs",
+)
+
+# Columns fetched for slim list views (GET /api/games); omits 12 heavy/detail-only DB columns
+# proven unused in frontend list views (detail & edit modals fetch canonical GET /api/games/{id}).
+_SLIM_GAME_COLS = (
+    "id, name, process_names, window_keywords, platform, genres, release_year, "
+    "status, rating, capture_interval, auto_capture, cover_path, steam_appid, "
+    "achievements_unlocked, achievements_total, rare_achievements, notes, "
+    "created_at, updated_at, capture_in_background, capture_crop, cover_source, "
+    "online_cover_path, platform_playtime_seconds, playtime_source, "
+    "playtime_synced_at, use_platform_playtime, platform_last_played, "
+    "sub_platform, install_dir, launch_cmd, custom_tags, en_name, gc_score, "
+    "gc_rarity, gc_confidence, tag_source, aliases"
+)
+
+
+def _hydrate_game(row: sqlite3.Row, stats: dict | None = None, slim: bool = False) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases", "launch_profiles", "dlcs"):
+    for field in _JSON_LIST_GAME_FIELDS:
         if field not in d:
             continue
-        try:
-            d[field] = json.loads(d[field]) if isinstance(d[field], str) else (d[field] or [])
-        except Exception:
+        raw_v = d[field]
+        if isinstance(raw_v, str):
+            if not raw_v or raw_v == "[]":
+                d[field] = []
+            else:
+                try:
+                    d[field] = json.loads(raw_v)
+                except Exception:
+                    d[field] = []
+        elif not raw_v:
             d[field] = []
     d["install_dir"] = str(d.get("install_dir") or "")
     d["launch_cmd"] = str(d.get("launch_cmd") or "")
-    d["default_launch_id"] = str(d.get("default_launch_id") or "")
-    d["description"] = str(d.get("description") or "")
-    d["official_intro"] = str(d.get("official_intro") or "")
-    d["official_intro_source"] = str(d.get("official_intro_source") or "")
+    if not slim:
+        d["description"] = str(d.get("description") or "")
+        d["default_launch_id"] = str(d.get("default_launch_id") or "")
+        d["official_intro"] = str(d.get("official_intro") or "")
+        d["official_intro_source"] = str(d.get("official_intro_source") or "")
+        d["platform_first_played"] = str(d.get("platform_first_played") or "")
     # Deduplicate accidentally repeated import notes (e.g. "由模拟器目录扫描导入（...） 由模拟器目录扫描导入（...）")
     raw_notes = str(d.get("notes") or "").strip()
     if raw_notes:
         parts_n: list[str] = []
+        seen_n: set[str] = set()
         for seg in raw_notes.split():
-            if seg and seg not in parts_n:
+            if seg and seg not in seen_n:
+                seen_n.add(seg)
                 parts_n.append(seg)
         d["notes"] = " ".join(parts_n)
     d["auto_capture"] = bool(d["auto_capture"])
@@ -470,12 +631,17 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
     d["playtime_source"] = str(d.get("playtime_source") or "")
     d["playtime_synced_at"] = str(d.get("playtime_synced_at") or "")
     d["platform_last_played"] = str(d.get("platform_last_played") or "")
-    d["platform_first_played"] = str(d.get("platform_first_played") or "")
     d["sub_platform"] = str(d.get("sub_platform") or "")
-    try:
-        crop = d.get("capture_crop")
-        d["capture_crop"] = json.loads(crop) if isinstance(crop, str) else (crop or {})
-    except Exception:
+    crop = d.get("capture_crop")
+    if isinstance(crop, str):
+        if not crop or crop == "{}":
+            d["capture_crop"] = {}
+        else:
+            try:
+                d["capture_crop"] = json.loads(crop)
+            except Exception:
+                d["capture_crop"] = {}
+    elif not crop:
         d["capture_crop"] = {}
     if stats:
         d.update(stats)
@@ -535,6 +701,8 @@ def _compute_platform_breakdown(
         for e in editions:
             ep = (e.get("platform") or main_p).strip() or main_p
             esub = (e.get("sub_platform") or "").strip()
+            if not esub and ep == main_p and main_sub and ep not in ("模拟器", "掌机实机"):
+                esub = main_sub
             entry = _ensure(ep, esub, e.get("source_label") or e.get("edition_label") or "")
             entry["seconds"] += max(0, int(e.get("playtime_seconds") or 0))
         for sp, ssec in src_map.items():
@@ -607,9 +775,75 @@ def _hydrate_edition(row: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
-def list_games() -> list[dict[str, Any]]:
+def count_games_by_platform(platform: str) -> int:
     with get_db() as conn:
-        rows = conn.execute("SELECT * FROM games ORDER BY updated_at DESC, id DESC").fetchall()
+        row = conn.execute("SELECT COUNT(*) FROM games WHERE platform = ?", (platform,)).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def get_all_game_ids() -> set[int]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT id FROM games").fetchall()
+    return {int(r[0]) for r in rows}
+
+
+def get_steam_appid_names() -> dict[str, str]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT steam_appid, name FROM games WHERE steam_appid != ''").fetchall()
+    return {str(r["steam_appid"]).strip(): str(r["name"] or "") for r in rows if str(r["steam_appid"] or "").strip()}
+
+
+def list_game_identities() -> list[dict[str, Any]]:
+    """Lightweight projection of game identity columns for fast library scan deduplication."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT id, name, en_name, steam_appid, external_id FROM games").fetchall()
+    return [dict(r) for r in rows]
+
+
+def find_game_id_by_name(name: str) -> int | None:
+    target = (name or "").strip().lower()
+    if not target:
+        return None
+    with get_db() as conn:
+        row = conn.execute("SELECT id FROM games WHERE LOWER(TRIM(name)) = ? LIMIT 1", (target,)).fetchone()
+    return int(row["id"]) if row else None
+
+
+def get_smart_organize_stats() -> dict[str, Any]:
+    """Compute library organization statistics in a single lightweight SQL scan."""
+    with get_db() as conn:
+        rows = conn.execute("SELECT tag_source, custom_tags, gc_rarity, aliases, description FROM games").fetchall()
+    by_src: dict[str, int] = {}
+    rated = 0
+    aliased = 0
+    described = 0
+    for r in rows:
+        src = str(r["tag_source"] or "")
+        if not src:
+            ct = str(r["custom_tags"] or "").strip()
+            if ct and ct != "[]":
+                src = "ai"
+        by_src[src or "none"] = by_src.get(src or "none", 0) + 1
+        if r["gc_rarity"]:
+            rated += 1
+        al = str(r["aliases"] or "").strip()
+        if al and al != "[]":
+            aliased += 1
+        if str(r["description"] or "").strip():
+            described += 1
+    return {
+        "total": len(rows),
+        "tags": by_src,
+        "rated": rated,
+        "aliased": aliased,
+        "described": described,
+    }
+
+
+def list_games(slim: bool = False) -> list[dict[str, Any]]:
+    sel_cols = _SLIM_GAME_COLS if slim else "*"
+    with get_db() as conn:
+        rows = conn.execute(f"SELECT {sel_cols} FROM games").fetchall()
         stat_rows = conn.execute(
             """
             SELECT game_id,
@@ -650,8 +884,8 @@ def list_games() -> list[dict[str, Any]]:
             """
         ).fetchall()
 
-        s_map = {r["game_id"]: dict(r) for r in stat_rows}
-        sh_map = {r["game_id"]: dict(r) for r in shot_rows}
+        s_map = {r["game_id"]: (r["session_count"], int(r["total_seconds"] or 0), r["last_played_at"] or "") for r in stat_rows}
+        sh_map = {r["game_id"]: (r["screenshot_count"], r["highlight_count"] or 0, r["fallback_shot_id"]) for r in shot_rows}
         r_map = {r["game_id"]: r["review_count"] for r in rev_rows}
         ed_map: dict[int, list[dict[str, Any]]] = {}
         for er in ed_rows:
@@ -666,15 +900,27 @@ def list_games() -> list[dict[str, Any]]:
         for row in rows:
             gid = row["id"]
             main_plat = str(row["platform"] or "Windows")
+            sp_list = sp_raw.get(gid)
             sp_dict: dict[str, int] = {}
-            for splat, slbl, sfp, ssec in sp_raw.get(gid, []):
-                eff_p = main_plat if (_is_generic_pc_capture_source(slbl, sfp) and main_plat in _PC_HOST_PLATFORMS) else splat
-                sp_dict[eff_p] = sp_dict.get(eff_p, 0) + ssec
+            if sp_list:
+                for splat, slbl, sfp, ssec in sp_list:
+                    eff_p = main_plat if (_is_generic_pc_capture_source(slbl, sfp) and main_plat in _PC_HOST_PLATFORMS) else splat
+                    sp_dict[eff_p] = sp_dict.get(eff_p, 0) + ssec
             editions = ed_map.get(gid, [])
-            rec_sec = int(s_map.get(gid, {}).get("total_seconds", 0) or 0)
+            s_info = s_map.get(gid)
+            if s_info is not None:
+                sess_cnt, rec_sec, local_lp = s_info
+            else:
+                sess_cnt, rec_sec, local_lp = 0, 0, ""
+            sh_info = sh_map.get(gid)
+            if sh_info is not None:
+                sh_cnt, hl_cnt, fb_shot = sh_info
+            else:
+                sh_cnt, hl_cnt, fb_shot = 0, 0, None
             plat_sec = int(row["platform_playtime_seconds"] or 0)
-            ed_sec = sum(int(e["playtime_seconds"] or 0) for e in editions)
+            ed_sec = sum(int(e["playtime_seconds"] or 0) for e in editions) if editions else 0
             use_plat = bool(row["use_platform_playtime"]) if row["use_platform_playtime"] is not None else True
+            row_sub = str(row["sub_platform"] or "")
             breakdown, all_plats, eff_sec = _compute_platform_breakdown(
                 main_platform=main_plat,
                 editions=editions,
@@ -683,30 +929,28 @@ def list_games() -> list[dict[str, Any]]:
                 playtime_source=str(row["playtime_source"] or ""),
                 use_plat=use_plat,
                 src_plat_secs=sp_dict,
-                main_sub_platform=str(row["sub_platform"] or ""),
+                main_sub_platform=row_sub,
             )
-            local_lp = s_map.get(gid, {}).get("last_played_at") or ""
             plat_lp = str(row["platform_last_played"] or "")
-            ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="")
+            ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="") if editions else ""
             best_lp = max((x for x in (local_lp, plat_lp, ed_lp) if x), default="")
 
             sub_plats: list[str] = []
-            if row["sub_platform"]:
-                sub_plats.append(str(row["sub_platform"]))
+            if row_sub:
+                sub_plats.append(row_sub)
             for e in editions:
                 sp = e.get("sub_platform") or ""
                 if sp and sp not in sub_plats:
                     sub_plats.append(sp)
 
-            st = {
-                "session_count": s_map.get(gid, {}).get("session_count", 0),
+            st: dict[str, Any] = {
+                "session_count": sess_cnt,
                 "recorded_seconds": rec_sec,
-                "editions_playtime_seconds": ed_sec,
                 "total_seconds": eff_sec,
                 "last_played_at": best_lp,
-                "screenshot_count": sh_map.get(gid, {}).get("screenshot_count", 0),
-                "highlight_count": sh_map.get(gid, {}).get("highlight_count", 0) or 0,
-                "fallback_shot_id": sh_map.get(gid, {}).get("fallback_shot_id"),
+                "screenshot_count": sh_cnt,
+                "highlight_count": hl_cnt,
+                "fallback_shot_id": fb_shot,
                 "review_count": r_map.get(gid, 0),
                 "editions": editions,
                 "edition_count": len(editions),
@@ -714,7 +958,9 @@ def list_games() -> list[dict[str, Any]]:
                 "all_platforms": all_plats,
                 "platform_breakdown": breakdown,
             }
-            result.append(_hydrate_game(row, st))
+            if not slim:
+                st["editions_playtime_seconds"] = ed_sec
+            result.append(_hydrate_game(row, st, slim=slim))
         result.sort(key=lambda x: (x["last_played_at"] or x["updated_at"]), reverse=True)
         return result
 
@@ -899,9 +1145,6 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
-    existing = get_game(game_id)
-    if not existing:
-        return None
     fields = []
     values = []
     for k in (
@@ -1003,7 +1246,9 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
     values.append(now_iso())
     values.append(game_id)
     with get_db() as conn:
-        conn.execute(f"UPDATE games SET {', '.join(fields)} WHERE id = ?", values)
+        cur = conn.execute(f"UPDATE games SET {', '.join(fields)} WHERE id = ?", values)
+        if cur.rowcount == 0:
+            return None
     return get_game(game_id)
 
 
@@ -1014,9 +1259,9 @@ def _canon_name_key(name: str) -> str:
 
 def _game_platform_family(platform: str, sub_platform: str = "") -> str:
     sub = (sub_platform or "").strip().lower()
-    if sub:
-        return f"emu:{sub}"
     pl = (platform or "").strip().lower()
+    if sub and ("模拟" in pl or "掌机" in pl or not pl):
+        return f"emu:{sub}"
     if not pl or pl == "windows":
         return "pc_generic"
     if "switch" in pl or "ns" in pl:
@@ -1059,23 +1304,34 @@ def find_or_create_game(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     key_c = _canon_name_key(name)
 
     with _LOCK:
+        matched_id: int | None = None
         with get_db() as conn:
-            rows = conn.execute("SELECT id, name, steam_appid, platform, sub_platform FROM games").fetchall()
-            for r in rows:
-                if appid and r["steam_appid"] and str(r["steam_appid"]).strip() == appid:
-                    return get_game(r["id"]), False  # type: ignore
-                row_fam = _game_platform_family(str(r["platform"] or ""), str(r["sub_platform"] or ""))
-                same_plat = (row_fam == req_fam) or (
-                    (req_fam == "pc_generic" and row_fam in _PC_STORE_FAMILIES)
-                    or (row_fam == "pc_generic" and req_fam in _PC_STORE_FAMILIES)
-                )
-                if not same_plat:
-                    continue
-                rn = (r["name"] or "").strip()
-                if rn.lower() == key_l:
-                    return get_game(r["id"]), False  # type: ignore
-                if key_c and _canon_name_key(rn) == key_c:
-                    return get_game(r["id"]), False  # type: ignore
+            if appid:
+                app_hit = conn.execute("SELECT id FROM games WHERE steam_appid = ? LIMIT 1", (appid,)).fetchone()
+                if app_hit:
+                    matched_id = int(app_hit["id"])
+            if matched_id is None:
+                rows = conn.execute("SELECT id, name, steam_appid, platform, sub_platform FROM games").fetchall()
+                for r in rows:
+                    if appid and r["steam_appid"] and str(r["steam_appid"]).strip() == appid:
+                        matched_id = int(r["id"])
+                        break
+                    row_fam = _game_platform_family(str(r["platform"] or ""), str(r["sub_platform"] or ""))
+                    same_plat = (row_fam == req_fam) or (
+                        (req_fam == "pc_generic" and row_fam in _PC_STORE_FAMILIES)
+                        or (row_fam == "pc_generic" and req_fam in _PC_STORE_FAMILIES)
+                    )
+                    if not same_plat:
+                        continue
+                    rn = (r["name"] or "").strip()
+                    if rn.lower() == key_l:
+                        matched_id = int(r["id"])
+                        break
+                    if key_c and _canon_name_key(rn) == key_c:
+                        matched_id = int(r["id"])
+                        break
+        if matched_id is not None:
+            return get_game(matched_id), False  # type: ignore
         return create_game(data), True
 
 
@@ -1288,13 +1544,15 @@ def split_game_edition(edition_id: int) -> dict[str, Any]:
                 """,
                 (ed["playtime_seconds"], ed["source_label"] or ed["edition_label"], ed["last_played"], new_gid),
             )
-        # Reassign any sessions explicitly linked to this edition
-        s_rows = conn.execute("SELECT id FROM sessions WHERE edition_id = ?", (edition_id,)).fetchall()
-        sids = [int(r["id"]) for r in s_rows]
-        if sids:
-            ph = ",".join("?" for _ in sids)
-            conn.execute(f"UPDATE sessions SET game_id = ?, edition_id = NULL WHERE id IN ({ph})", [new_gid, *sids])
-            conn.execute(f"UPDATE screenshots SET game_id = ? WHERE session_id IN ({ph})", [new_gid, *sids])
+        # Reassign any sessions explicitly linked to this edition (subquery avoids SQLite 999 variable limit)
+        conn.execute(
+            "UPDATE screenshots SET game_id = ? WHERE session_id IN (SELECT id FROM sessions WHERE edition_id = ?)",
+            (new_gid, edition_id),
+        )
+        conn.execute(
+            "UPDATE sessions SET game_id = ?, edition_id = NULL WHERE edition_id = ?",
+            (new_gid, edition_id),
+        )
         # Keep the edition metadata attached if it had a ROM path/save path
         if ed["rom_path"] or ed["save_path"]:
             conn.execute("UPDATE game_editions SET game_id = ? WHERE id = ?", (new_gid, edition_id))
@@ -2478,6 +2736,26 @@ def create_review(
     return d
 
 
+def get_review(review_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        r = conn.execute(
+            """
+            SELECT r.*, g.name AS game_name, g.cover_path AS game_cover
+            FROM reviews r JOIN games g ON g.id = r.game_id
+            WHERE r.id = ?
+            """,
+            (review_id,),
+        ).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    try:
+        d["highlight_ids"] = json.loads(d["highlight_ids"])
+    except Exception:
+        d["highlight_ids"] = []
+    return d
+
+
 def list_reviews(game_id: int | None = None) -> list[dict[str, Any]]:
     with get_db() as conn:
         if game_id is not None:
@@ -2516,13 +2794,17 @@ def delete_review(review_id: int) -> bool:
 
 
 def delete_reviews_batch(review_ids: list[int]) -> int:
-    clean_ids = sorted({int(x) for x in review_ids if str(x).isdigit() or isinstance(x, int)})
+    clean_ids = sorted({int(x) for x in review_ids if not isinstance(x, bool) and (isinstance(x, int) or str(x).isdigit())})
     if not clean_ids:
         return 0
-    ph = ",".join("?" for _ in clean_ids)
+    total = 0
     with get_db() as conn:
-        cur = conn.execute(f"DELETE FROM reviews WHERE id IN ({ph})", clean_ids)
-        return int(cur.rowcount or 0)
+        for i in range(0, len(clean_ids), 400):
+            chunk = clean_ids[i:i + 400]
+            ph = ",".join("?" for _ in chunk)
+            cur = conn.execute(f"DELETE FROM reviews WHERE id IN ({ph})", chunk)
+            total += int(cur.rowcount or 0)
+    return total
 
 
 def _unlink_poster_file(poster_path: str) -> None:
@@ -2638,6 +2920,19 @@ def deduplicate_recaps() -> dict[str, Any]:
     return {"ok": True, "removed": len(removed_ids)}
 
 
+def get_recap(recap_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        r = conn.execute("SELECT * FROM recaps WHERE id = ?", (recap_id,)).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    try:
+        d["stats"] = json.loads(d.pop("stats_json"))
+    except Exception:
+        d["stats"] = {}
+    return d
+
+
 def list_recaps(limit: int = 30) -> list[dict[str, Any]]:
     with get_db() as conn:
         rows = conn.execute("SELECT * FROM recaps ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
@@ -2674,10 +2969,15 @@ def list_screenshot_sources() -> list[dict[str, Any]]:
             ORDER BY src.is_builtin DESC, src.id ASC
             """
         ).fetchall()
-        # Refresh builtin count & per-source image/video breakdown live
-        builtin_cnt = conn.execute("SELECT COUNT(*) FROM screenshots WHERE source_id IS NULL").fetchone()[0]
-        img_rows = conn.execute(
-            "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL AND capture_type = 'folder' GROUP BY source_id"
+        # Refresh builtin count & per-source image/video breakdown live in a single grouped scan
+        shot_agg_rows = conn.execute(
+            """
+            SELECT source_id,
+                   COUNT(*) AS cnt,
+                   SUM(CASE WHEN capture_type = 'folder' THEN 1 ELSE 0 END) AS folder_cnt
+            FROM screenshots
+            GROUP BY source_id
+            """
         ).fetchall()
         vid_rows = conn.execute(
             """
@@ -2686,10 +2986,16 @@ def list_screenshot_sources() -> list[dict[str, Any]]:
             WHERE source_id IS NOT NULL AND (video_path != '' OR (videos_json != '' AND videos_json != '[]'))
             """
         ).fetchall()
-        shot_rows = conn.execute(
-            "SELECT source_id, COUNT(*) AS cnt FROM screenshots WHERE source_id IS NOT NULL GROUP BY source_id"
-        ).fetchall()
-    img_map = {r["source_id"]: int(r["cnt"]) for r in img_rows}
+    builtin_cnt = 0
+    img_map: dict[int, int] = {}
+    tot_map: dict[int, int] = {}
+    for r in shot_agg_rows:
+        sid_r = r["source_id"]
+        if sid_r is None:
+            builtin_cnt = int(r["cnt"] or 0)
+        else:
+            img_map[sid_r] = int(r["folder_cnt"] or 0)
+            tot_map[sid_r] = int(r["cnt"] or 0)
     vid_map: dict[int, int] = {}
     for r in vid_rows:
         sid = r["source_id"]
@@ -2703,7 +3009,6 @@ def list_screenshot_sources() -> list[dict[str, Any]]:
         if cnt == 0 and r["video_path"]:
             cnt = 1
         vid_map[sid] = vid_map.get(sid, 0) + cnt
-    tot_map = {r["source_id"]: int(r["cnt"]) for r in shot_rows}
     out = []
     active_sc = str(get_active_screenshots_dir())
     for r in rows:
@@ -2884,11 +3189,22 @@ def get_recap_ai_cache_all_tones(
     end_date: str,
     source_ids: list[int],
 ) -> dict[str, dict[str, Any]]:
+    tones = ("warm", "roast", "chuuni", "magazine")
+    key_to_tone = {
+        _recap_cache_key(period_type, start_date, end_date, source_ids, tone=t)[0]: t
+        for t in tones
+    }
+    keys = list(key_to_tone.keys())
+    ph = ",".join("?" for _ in keys)
+    with get_db() as conn:
+        rows = conn.execute(f"SELECT * FROM recap_ai_cache WHERE cache_key IN ({ph})", keys).fetchall()
     out: dict[str, dict[str, Any]] = {}
-    for t in ("warm", "roast", "chuuni", "magazine"):
-        hit = get_recap_ai_cache(period_type, start_date, end_date, source_ids, tone=t)
-        if hit:
-            out[t] = hit
+    for r in rows:
+        hydrated = _hydrate_recap_ai_row(r)
+        if hydrated:
+            t = key_to_tone.get(str(r["cache_key"]))
+            if t:
+                out[t] = hydrated
     return out
 
 
@@ -3330,8 +3646,10 @@ def cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, Any]:
             # All other 0-screenshot sessions (auto / manual_track / folder / video / import) are empty ghosts -> remove
             to_delete.append(int(r["id"]))
         if to_delete:
-            ph = ",".join("?" for _ in to_delete)
-            conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", to_delete)
+            for i in range(0, len(to_delete), 400):
+                chunk = to_delete[i:i + 400]
+                ph = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
     return {"ok": True, "removed": len(to_delete), "session_ids": to_delete}
 
 
@@ -3816,10 +4134,18 @@ def _row_to_arcade_track(row: sqlite3.Row, include_score: bool = False) -> dict[
     return d
 
 
+_ARCADE_TRACK_META_COLS = (
+    "id, title, artist, kind, is_instrumental, lead_instrument, bpm, musical_key, "
+    "duration, producer_style, voice_id, notes_count, play_count, best_score, "
+    "favorite, created_at, updated_at"
+)
+
+
 def list_arcade_tracks(include_score: bool = False) -> list[dict[str, Any]]:
+    cols = "*" if include_score else _ARCADE_TRACK_META_COLS
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM arcade_tracks ORDER BY favorite DESC, updated_at DESC, id DESC LIMIT 200"
+            f"SELECT {cols} FROM arcade_tracks ORDER BY favorite DESC, updated_at DESC, id DESC LIMIT 200"
         ).fetchall()
     return [_row_to_arcade_track(r, include_score=include_score) for r in rows]
 

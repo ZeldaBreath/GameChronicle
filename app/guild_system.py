@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import zlib
 from collections import defaultdict
 from datetime import date
 from typing import Any
@@ -346,10 +347,10 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_br_max_clear", "⚡", "极速反射神经", "在「封面打砖块」最高难度（球速 ≥ 2.8x 极速）下通关 1 面封面", "秘密街机厅", "SSR", 450, ("interaction", "breakout_max_clears", 1)),
     ("ach_br_max_flawless", "👑", "光速零失误神手", "在「封面打砖块」最高难度（球速 ≥ 3.0x）且全程不掉命通关", "秘密街机厅", "UR", 750, ("interaction", "breakout_max_flawless", 1)),
     ("ach_rh_clear1", "🎵", "初登音游舞台", "在「音游节拍抓拍手」完整演奏通关任意 1 首曲目", "秘密街机厅", "R", 100, ("interaction", "rhythm_clears", 1)),
-    ("ach_rh_vocal1", "🎤", "零原唱调教师", "使用「纯初音重编 (零原唱)」完整演奏 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
-    ("ach_rh_full1", "🎼", "全曲制霸演奏家", "完整演奏通关 1 首免费完整 MIDI 或 AI 完整扒谱曲目", "秘密街机厅", "SR", 260, ("interaction", "rhythm_full_clears", 1)),
+    ("ach_rh_vocal1", "🎹", "纯器乐演奏者", "使用纯器乐模式（免费 MIDI / 内置创作 / 曲库）完整演奏通关 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
+    ("ach_rh_full1", "🎼", "全曲制霸演奏家", "完整演奏通关 1 首免费完整 MIDI 库或本地完整音频/MIDI 曲目", "秘密街机厅", "SR", 260, ("interaction", "rhythm_full_clears", 1)),
     ("ach_rh_combo100", "⚡", "百连音符狂想", "在音游单局达成 100+ MAX COMBO", "秘密街机厅", "SR", 260, ("interaction", "rhythm_best_combo", 100)),
-    ("ach_rh_producers3", "✨", "传奇 P 主巡礼", "累计使用 ≥ 3 种不同 P 主调教风格完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
+    ("ach_rh_producers3", "🎻", "百变乐器大师", "累计使用 ≥ 3 种不同乐器音色（原曲多乐器/钢琴/吉他/小提琴/八音盒/合成器）完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
     ("ach_rh_fc", "🌈", "精密全连 FULL COMBO", "音游单局 0 MISS 全连通关（谱面 ≥ 40 音符）", "秘密街机厅", "SSR", 420, ("interaction", "rhythm_fc_clears", 1)),
     ("ach_rh_hard_clear", "🔥", "困难谱面征服者", "在最高难度（🔥 困难）下完整通关音游且准确率 ≥ 85%", "秘密街机厅", "SR", 320, ("interaction", "rhythm_hard_clears", 1)),
     ("ach_rh_hard_s", "👑", "困难 S 级演奏大师", "在最高难度（🔥 困难）下达成 S 或 SS 评级（≥ 95% 且 0 MISS）", "秘密街机厅", "SSR", 520, ("interaction", "rhythm_hard_s", 1)),
@@ -365,6 +366,12 @@ BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
 ]
 
+_FRANCHISE_RX: dict[str, re.Pattern[str]] = {
+    item["rule"][1]: re.compile(item["rule"][1], re.I)
+    for item in (*BUILTIN_TITLES, *BUILTIN_ACHIEVEMENTS)
+    if item["rule"][0] in ("franchise_hours", "franchise_games")
+}
+
 
 def _infer_era_decade(g: dict[str, Any]) -> int:
     yr = int(g.get("release_year") or 0)
@@ -377,8 +384,10 @@ def _infer_era_decade(g: dict[str, Any]) -> int:
         return 1990
     if sub in ("PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII"):
         return 2000
-    if sub in ("3DS", "WII U", "PSV", "PS3"):
+    if sub in ("3DS", "WII U", "PSV", "PS3", "PS4", "XBOX ONE", "XBOX 360"):
         return 2010
+    if sub in ("PS5", "XSX", "NS2", "SWITCH", "PC XGP"):
+        return 2020
     if g.get("platform") == "Switch / NS2":
         return 2020
     return 0
@@ -397,6 +406,7 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     plat_games: dict[str, int] = defaultdict(int)
     sub_sec: dict[str, int] = defaultdict(int)
     sub_games: dict[str, int] = defaultdict(int)
+    emu_sub_set: set[str] = set()
     genre_sec: dict[str, int] = defaultdict(int)
     era_games: dict[int, int] = defaultdict(int)
     emu_games = 0
@@ -408,9 +418,11 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     screenshots = 0
     highlights = 0
     sessions_cnt = 0
+    game_name_secs: list[tuple[str, int]] = []
 
     for g in vis_games:
         sec = int(g.get("total_seconds") or 0)
+        game_name_secs.append((str(g.get("name") or ""), sec))
         total_sec += sec
         if sec > max_single_sec:
             max_single_sec = sec
@@ -428,8 +440,10 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
         p = str(g.get("platform") or "Windows")
         sub = str(g.get("sub_platform") or "")
-        if p in ("模拟器", "掌机实机") or sub:
+        if p in ("模拟器", "掌机实机"):
             emu_games += 1
+            if sub:
+                emu_sub_set.add(sub)
 
         bd = g.get("platform_breakdown") or [{"platform": p, "sub_platform": sub, "seconds": sec}]
         seen_p: set[str] = set()
@@ -447,6 +461,8 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
                 if bs not in seen_s:
                     seen_s.add(bs)
                     sub_games[bs] += 1
+                if bp in ("模拟器", "掌机实机"):
+                    emu_sub_set.add(bs)
 
         for gn in (g.get("genres") or []):
             genre_sec[str(gn)] += sec
@@ -494,7 +510,15 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     hof = settings.get("hall_of_fame_ids") or []
     valid_ids = {int(g["id"]) for g in vis_games}
-    hof_filled = sum(1 for x in (hof if isinstance(hof, list) else []) if x and int(x) in valid_ids)
+    hof_filled = 0
+    for x in (hof if isinstance(hof, list) else []):
+        if x is None or isinstance(x, bool):
+            continue
+        try:
+            if int(x) in valid_ids:
+                hof_filled += 1
+        except (TypeError, ValueError):
+            continue
     inter = settings.get("gc_interaction_stats") or {}
     if not isinstance(inter, dict):
         inter = {}
@@ -509,7 +533,7 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "sub_hours": {k: v / 3600.0 for k, v in sub_sec.items()},
         "sub_games": dict(sub_games),
         "emu_games": emu_games,
-        "emu_subs": len(sub_games),
+        "emu_subs": len(emu_sub_set),
         "genre_hours": {k: v / 3600.0 for k, v in genre_sec.items()},
         "era_games": dict(era_games),
         "all_5_eras": 1 if all(era_games.get(d, 0) > 0 for d in (1980, 1990, 2000, 2010, 2020)) else 0,
@@ -531,6 +555,7 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "interactions": inter,
         "ai_exclusions": excl_cnt,
         "vis_games": vis_games,
+        "game_name_secs": game_name_secs,
     }
     return metrics, vis_games
 
@@ -572,13 +597,13 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
         tgt = float(rule[2])
         return cur >= tgt, cur, tgt
     if kind == "franchise_hours":
-        rx = re.compile(rule[1], re.I)
-        cur = sum(int(g.get("total_seconds") or 0) for g in m["vis_games"] if rx.search(str(g.get("name") or ""))) / 3600.0
+        rx = _FRANCHISE_RX.get(rule[1]) or re.compile(rule[1], re.I)
+        cur = sum(sec for nm, sec in m["game_name_secs"] if rx.search(nm)) / 3600.0
         tgt = float(rule[2])
         return cur >= tgt, cur, tgt
     if kind == "franchise_games":
-        rx = re.compile(rule[1], re.I)
-        cur = float(sum(1 for g in m["vis_games"] if rx.search(str(g.get("name") or ""))))
+        rx = _FRANCHISE_RX.get(rule[1]) or re.compile(rule[1], re.I)
+        cur = float(sum(1 for nm, _ in m["game_name_secs"] if rx.search(nm)))
         tgt = float(rule[2])
         return cur >= tgt, cur, tgt
     if kind == "interaction":
@@ -757,9 +782,9 @@ def generate_ai_guild_titles(style_hint: str = "") -> dict[str, Any]:
     """Use configured AI model to invent 6 bespoke player titles strictly deduplicated against all 200 built-in titles."""
     settings = db.get_all_settings()
     cfg = ai_service._resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = ai_service._resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再生成 AI 专属称号。")
 
     metrics, vis_games = _collect_metrics()
@@ -814,45 +839,63 @@ def generate_ai_guild_titles(style_hint: str = "") -> dict[str, Any]:
         temperature=0.85,
     )
     txt = str(res.get("text") or "").strip()
-    m = re.search(r"\{[\s\S]*\}", txt)
-    parsed = json.loads(m.group(0)) if m else json.loads(txt)
+    parsed = ai_service._extract_json(txt)
+    if parsed is None:
+        m = re.search(r"\{[\s\S]*\}", txt)
+        parsed = json.loads(m.group(0)) if m else json.loads(txt)
     raw_list = parsed.get("titles") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
 
-    added: list[dict[str, Any]] = []
-    skipped_dups = 0
-    now_str = db.now_iso()
-    for it in raw_list or []:
-        if not isinstance(it, dict):
-            continue
-        lbl = str(it.get("label") or "").strip()
-        core = normalize_title_core(lbl)
-        if not lbl or len(core) < 3:
-            continue
-        # STRICT HARD DEDUP against ALL 200 built-in titles + existing AI/custom titles!
-        if core in forbidden_cores:
-            skipped_dups += 1
-            continue
-        forbidden_cores.add(core)
-        rar = str(it.get("rarity") or "SSR").upper()
-        if rar not in ("R", "SR", "SSR", "UR"):
-            rar = "SSR"
-        added.append(
-            {
-                "id": f"ai_{abs(hash(core)) % 10000000}",
-                "label": lbl,
-                "rarity": rar,
-                "tip": str(it.get("reason") or "AI 根据你的真实游戏履历专属定制").strip(),
-                "created_at": now_str,
-                "source": "ai",
-            }
-        )
-        if len(added) >= 6:
-            break
+    # Re-read latest saved titles under lock so concurrent title edits during the LLM call are never overwritten
+    with _GUILD_LOCK:
+        latest_settings = db.get_all_settings()
+        latest_ai = latest_settings.get("guild_ai_titles") or []
+        if not isinstance(latest_ai, list):
+            latest_ai = []
+        latest_custom = latest_settings.get("guild_custom_titles") or []
+        if not isinstance(latest_custom, list):
+            latest_custom = []
+        live_forbidden: set[str] = set(BUILTIN_TITLE_CORES)
+        for item in latest_ai + latest_custom:
+            lbl_e = item.get("label") if isinstance(item, dict) else str(item)
+            c_e = normalize_title_core(lbl_e)
+            if c_e:
+                live_forbidden.add(c_e)
 
-    merged_ai = added + existing_ai
-    # Cap saved AI titles to latest 60
-    db.update_settings({"guild_ai_titles": merged_ai[:60]})
-    guild_state = record_interaction_event("ai_title_gens", 1)
+        added: list[dict[str, Any]] = []
+        skipped_dups = 0
+        now_str = db.now_iso()
+        for it in raw_list or []:
+            if not isinstance(it, dict):
+                continue
+            lbl = str(it.get("label") or "").strip()
+            core = normalize_title_core(lbl)
+            if not lbl or len(core) < 3:
+                continue
+            # STRICT HARD DEDUP against ALL 200 built-in titles + latest AI/custom titles!
+            if core in live_forbidden:
+                skipped_dups += 1
+                continue
+            live_forbidden.add(core)
+            rar = str(it.get("rarity") or "SSR").upper()
+            if rar not in ("R", "SR", "SSR", "UR"):
+                rar = "SSR"
+            added.append(
+                {
+                    "id": f"ai_{zlib.crc32(core.encode('utf-8')) % 10000000}",
+                    "label": lbl,
+                    "rarity": rar,
+                    "tip": str(it.get("reason") or "AI 根据你的真实游戏履历专属定制").strip(),
+                    "created_at": now_str,
+                    "source": "ai",
+                }
+            )
+            if len(added) >= 6:
+                break
+
+        merged_ai = added + latest_ai
+        # Cap saved AI titles to latest 60
+        db.update_settings({"guild_ai_titles": merged_ai[:60]})
+        guild_state = record_interaction_event("ai_title_gens", 1)
     return {
         "ok": True,
         "added": added,
@@ -869,23 +912,25 @@ def add_custom_guild_title(label: str) -> dict[str, Any]:
         raise ValueError("请输入有效的称号名称（至少 2 个字）")
     if len(lbl) > 26:
         raise ValueError("称号长度请控制在 26 字以内")
-    settings = db.get_all_settings()
-    customs = settings.get("guild_custom_titles") or []
-    if not isinstance(customs, list):
-        customs = []
-    if not any(normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) == core for x in customs):
-        customs.insert(0, {"id": f"usr_{abs(hash(core)) % 10000000}", "label": lbl, "rarity": "SSR", "tip": "用户自定义专属称号", "source": "custom"})
-    db.update_settings({"guild_custom_titles": customs[:40], "guild_title": lbl})
-    return {"ok": True, "label": lbl, "guild": evaluate_guild_state()}
+    with _GUILD_LOCK:
+        settings = db.get_all_settings()
+        customs = settings.get("guild_custom_titles") or []
+        if not isinstance(customs, list):
+            customs = []
+        if not any(normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) == core for x in customs):
+            customs.insert(0, {"id": f"usr_{zlib.crc32(core.encode('utf-8')) % 10000000}", "label": lbl, "rarity": "SSR", "tip": "用户自定义专属称号", "source": "custom"})
+        db.update_settings({"guild_custom_titles": customs[:40], "guild_title": lbl})
+        return {"ok": True, "label": lbl, "guild": _evaluate_guild_state_locked()}
 
 
 def delete_guild_title(label: str) -> dict[str, Any]:
     core = normalize_title_core(label)
-    settings = db.get_all_settings()
-    ai_t = [x for x in (settings.get("guild_ai_titles") or []) if normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) != core]
-    cu_t = [x for x in (settings.get("guild_custom_titles") or []) if normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) != core]
-    patch: dict[str, Any] = {"guild_ai_titles": ai_t, "guild_custom_titles": cu_t}
-    if normalize_title_core(settings.get("guild_title") or "") == core:
-        patch["guild_title"] = ""
-    db.update_settings(patch)
-    return {"ok": True, "guild": evaluate_guild_state()}
+    with _GUILD_LOCK:
+        settings = db.get_all_settings()
+        ai_t = [x for x in (settings.get("guild_ai_titles") or []) if normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) != core]
+        cu_t = [x for x in (settings.get("guild_custom_titles") or []) if normalize_title_core(x.get("label") if isinstance(x, dict) else str(x)) != core]
+        patch: dict[str, Any] = {"guild_ai_titles": ai_t, "guild_custom_titles": cu_t}
+        if normalize_title_core(settings.get("guild_title") or "") == core:
+            patch["guild_title"] = ""
+        db.update_settings(patch)
+        return {"ok": True, "guild": _evaluate_guild_state_locked()}

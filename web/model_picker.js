@@ -9,6 +9,7 @@
   const mp = {
     providers: {},
     cache: { vision: null, writer: null },
+    fetchSeq: { vision: 0, writer: 0 },
     openTier: null,
     filter: { vision: "all", writer: "all" },
     query: { vision: "", writer: "" },
@@ -49,6 +50,57 @@
     return new Set(Object.values(mp.providers).map((p) => String(p.default_base_url || "").replace(/\/+$/, "").toLowerCase()).filter(Boolean));
   }
 
+  const KEY_PORTAL_FALLBACK = {
+    gemini:      { url: "https://aistudio.google.com/app/apikey", label: "Google AI Studio 获取 Key" },
+    openai:      { url: "https://platform.openai.com/api-keys", label: "OpenAI 控制台获取 Key" },
+    anthropic:   { url: "https://console.anthropic.com/settings/keys", label: "Anthropic 控制台获取 Key" },
+    deepseek:    { url: "https://platform.deepseek.com/api_keys", label: "DeepSeek 开放平台获取 Key" },
+    qwen:        { url: "https://bailian.console.aliyun.com/?apiKey=1#/api-key", label: "阿里云百炼获取 Key" },
+    moonshot:    { url: "https://platform.moonshot.cn/console/api-keys", label: "Kimi 开放平台获取 Key" },
+    zhipu:       { url: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys", label: "智谱 BigModel 获取 Key" },
+    doubao:      { url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", label: "火山方舟获取 Key" },
+    siliconflow: { url: "https://cloud.siliconflow.cn/account/ak", label: "硅基流动获取 Key" },
+    openrouter:  { url: "https://openrouter.ai/settings/keys", label: "OpenRouter 获取 Key" },
+    xai:         { url: "https://console.x.ai/", label: "xAI 控制台获取 Key" },
+    ollama:      { url: "https://ollama.com/download", label: "本地免 Key · 下载 Ollama" },
+    openai_compat: { url: "", label: "" },
+  };
+
+  function _updateKeyLink(tier) {
+    const isWriter = tier === "writer";
+    const sel = document.getElementById(isWriter ? "setWriterProvider" : "setAiProvider");
+    const link = document.getElementById(isWriter ? "writerKeyGetLink" : "aiKeyGetLink");
+    const hint = document.getElementById(isWriter ? "writerKeyGetHint" : "aiKeyGetHint");
+    if (!sel || !link) return;
+    const pKey = sel.value || "";
+    if (isWriter && !pKey) {
+      link.style.display = "none";
+      if (hint) {
+        hint.textContent = "留空沿用主模型 Key";
+        hint.style.display = "";
+      }
+      return;
+    }
+    const effKey = pKey || "gemini";
+    const meta = mp.providers[effKey] || {};
+    const fb = KEY_PORTAL_FALLBACK[effKey] || {};
+    const url = String(meta.api_key_url ?? fb.url ?? "").trim();
+    const label = String(meta.api_key_label ?? fb.label ?? "").trim();
+    if (url && /^https?:\/\//i.test(url)) {
+      link.href = url;
+      link.rel = "noopener noreferrer";
+      link.textContent = `🔑 ${label || "获取 API Key"} ↗`;
+      link.style.display = "";
+      if (hint) hint.style.display = "none";
+    } else {
+      link.style.display = "none";
+      if (hint) {
+        hint.textContent = effKey === "openai_compat" ? "请前往你使用的中转站控制台获取" : "";
+        hint.style.display = hint.textContent ? "" : "none";
+      }
+    }
+  }
+
   function _updateProviderHint() {
     const hint = document.getElementById("aiProviderHint");
     if (!hint) return;
@@ -66,6 +118,12 @@
       hint.style.display = "none";
     }
   }
+
+  window.refreshAiProviderUi = () => {
+    _updateProviderHint();
+    _updateKeyLink("vision");
+    _updateKeyLink("writer");
+  };
 
   function _closeAllPopovers() {
     mp.openTier = null;
@@ -130,33 +188,48 @@
         }).join("") + (filtered.length > 120 ? `<div class="gc-mp-more">还有 ${filtered.length - 120} 个模型，请输入关键词缩小搜索范围</div>` : "")
       : `<div class="gc-mp-empty">没有匹配「${_e(q)}」的模型，也可直接在上方输入框手动填写任意模型 ID</div>`;
 
+    const existingSearch = pop.querySelector(`.gc-mp-search[data-mp-search="${tier}"]`);
+    const pillsHtml = `
+        <button type="button" class="gc-mp-pill ${flt === "all" ? "active" : ""}" data-mp-flt="all" data-mp-tier="${tier}">全部 (${models.length})</button>
+        ${visCnt ? `<button type="button" class="gc-mp-pill ${flt === "vision" ? "active" : ""}" data-mp-flt="vision" data-mp-tier="${tier}">👁 支持看图 (${visCnt})</button>` : ""}
+        ${reasCnt ? `<button type="button" class="gc-mp-pill ${flt === "reasoning" ? "active" : ""}" data-mp-flt="reasoning" data-mp-tier="${tier}">🧠 推理 (${reasCnt})</button>` : ""}`;
+
+    if (existingSearch) {
+      if (existingSearch.value !== (mp.query[tier] || "")) existingSearch.value = mp.query[tier] || "";
+      const badgeEl = pop.querySelector(".gc-mp-badge-slot");
+      if (badgeEl) badgeEl.innerHTML = srcBadge;
+      const pillsEl = pop.querySelector(".gc-mp-pills");
+      if (pillsEl) pillsEl.innerHTML = pillsHtml;
+      const noticeSlot = pop.querySelector(".gc-mp-notice-slot");
+      if (noticeSlot) noticeSlot.innerHTML = noticeHtml;
+      const listEl = pop.querySelector(".gc-mp-list");
+      if (listEl) listEl.innerHTML = rowsHtml;
+      pop._mpFirstId = filtered.length ? filtered[0].id : "";
+      return;
+    }
+
     pop.innerHTML = `
       <div class="gc-mp-head">
         <input type="text" class="input input-sm gc-mp-search" data-mp-search="${tier}" value="${_e(mp.query[tier] || "")}" placeholder="🔍 搜索模型 ID 或名称（如 deepseek / claude / gpt / gemini）..." />
-        ${srcBadge}
+        <span class="gc-mp-badge-slot">${srcBadge}</span>
         <button type="button" class="btn btn-sm btn-ghost gc-mp-refresh" data-mp-fetch="${tier}" title="重新在线拉取该服务商的全部可用模型">↻</button>
       </div>
-      <div class="gc-mp-pills">
-        <button type="button" class="gc-mp-pill ${flt === "all" ? "active" : ""}" data-mp-flt="all" data-mp-tier="${tier}">全部 (${models.length})</button>
-        ${visCnt ? `<button type="button" class="gc-mp-pill ${flt === "vision" ? "active" : ""}" data-mp-flt="vision" data-mp-tier="${tier}">👁 支持看图 (${visCnt})</button>` : ""}
-        ${reasCnt ? `<button type="button" class="gc-mp-pill ${flt === "reasoning" ? "active" : ""}" data-mp-flt="reasoning" data-mp-tier="${tier}">🧠 推理 (${reasCnt})</button>` : ""}
-      </div>
-      ${noticeHtml}
+      <div class="gc-mp-pills">${pillsHtml}</div>
+      <div class="gc-mp-notice-slot">${noticeHtml}</div>
       <div class="gc-mp-list">${rowsHtml}</div>`;
+    pop._mpFirstId = filtered.length ? filtered[0].id : "";
 
     const sInp = pop.querySelector(".gc-mp-search");
-    if (sInp && mp.openTier === tier) {
+    if (sInp) {
       sInp.addEventListener("input", () => {
         mp.query[tier] = sInp.value;
         _renderPopover(tier);
-        const again = pop.querySelector(".gc-mp-search");
-        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
       });
       sInp.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") _closeAllPopovers();
-        else if (ev.key === "Enter" && filtered.length) {
+        else if (ev.key === "Enter" && pop._mpFirstId) {
           ev.preventDefault();
-          _pickModel(tier, filtered[0].id);
+          _pickModel(tier, pop._mpFirstId);
         }
       });
     }
@@ -172,27 +245,39 @@
     _closeAllPopovers();
   }
 
-  window.fetchAiModelsFor = async (tier = "vision", openAfter = true) => {
+  window.fetchAiModelsFor = async (tier = "vision", openAfter = true, opts = {}) => {
+    const reqSeq = ++mp.fetchSeq[tier];
+    const reqKey = _cacheKey(tier);
+    const autoTriggered = Boolean(opts && opts.autoTriggered);
     const btn = document.getElementById(tier === "vision" ? "btnFetchVisionModels" : "btnFetchWriterModels");
-    const oldTxt = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "拉取中..."; }
+    if (btn) {
+      if (!btn.dataset.origTxt) btn.dataset.origTxt = btn.textContent || "↻ 拉取列表";
+      btn.disabled = true;
+      btn.textContent = "拉取中...";
+    }
     try {
       const res = await api(`/api/settings/ai-models?tier=${encodeURIComponent(tier)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(_collectForm()),
       });
-      mp.cache[tier] = { ...res, key: _cacheKey(tier) };
-      if (openAfter) {
-        _closeAllPopovers();
-        mp.openTier = tier;
-        mp.query[tier] = "";
+      if (reqSeq !== mp.fetchSeq[tier] || reqKey !== _cacheKey(tier)) return;
+      mp.cache[tier] = { ...res, key: reqKey };
+      const shouldRenderOpen = openAfter && (!autoTriggered || mp.openTier === tier);
+      if (shouldRenderOpen) {
+        if (mp.openTier !== tier) {
+          _closeAllPopovers();
+          mp.openTier = tier;
+          mp.query[tier] = "";
+        }
         const pop = document.getElementById(tier === "vision" ? "visionModelPop" : "writerModelPop");
         if (pop) {
           pop.style.display = "block";
           _renderPopover(tier);
-          const sInp = pop.querySelector(".gc-mp-search");
-          if (sInp) setTimeout(() => sInp.focus(), 30);
+          if (!autoTriggered) {
+            const sInp = pop.querySelector(".gc-mp-search");
+            if (sInp) setTimeout(() => sInp.focus(), 30);
+          }
         }
       }
       if (typeof toast === "function") {
@@ -200,9 +285,13 @@
         else if (res.notice) toast(res.notice);
       }
     } catch (e) {
+      if (reqSeq !== mp.fetchSeq[tier]) return;
       if (typeof toast === "function") toast("拉取模型列表失败：" + e.message, true);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = oldTxt || "↻ 拉取列表"; }
+      if (btn && reqSeq === mp.fetchSeq[tier]) {
+        btn.disabled = false;
+        btn.textContent = btn.dataset.origTxt || "↻ 拉取列表";
+      }
     }
   };
 
@@ -228,7 +317,7 @@
     const prov = _effectiveProvider(tier);
     const hasKey = prov === "ollama" || Boolean(tier === "writer" ? (f.ai_writer_api_key || f.ai_api_key) : f.ai_api_key);
     if (hasKey && (!mp.cache[tier] || mp.cache[tier].key !== curKey)) {
-      window.fetchAiModelsFor(tier, true);
+      window.fetchAiModelsFor(tier, true, { autoTriggered: true });
     }
   };
 
@@ -239,7 +328,16 @@
     if (!sel) return;
     const pKey = sel.value;
     mp.cache[tier] = null;
-    if (tier === "vision") _updateProviderHint();
+    mp.fetchSeq[tier] += 1;
+    if (tier === "vision") {
+      _updateProviderHint();
+      if (!(document.getElementById("setWriterProvider")?.value || "")) {
+        mp.cache.writer = null;
+        mp.fetchSeq.writer += 1;
+      }
+    }
+    _updateKeyLink(tier);
+    if (tier === "vision") _updateKeyLink("writer");
     if (!pKey) {
       if (urlInp) urlInp.placeholder = "留空则沿用上方 Base URL";
       return;
@@ -278,32 +376,39 @@
   }
 
   document.addEventListener("click", (e) => {
-    const pick = e.target.closest("[data-mp-pick]");
+    const tgt = e.target;
+    if (!tgt || !tgt.closest) return;
+    const pick = tgt.closest("[data-mp-pick]");
     if (pick) {
       _pickModel(pick.dataset.mpTier, pick.dataset.mpPick);
       return;
     }
-    const flt = e.target.closest("[data-mp-flt]");
+    const flt = tgt.closest("[data-mp-flt]");
     if (flt) {
       const t = flt.dataset.mpTier;
       mp.filter[t] = flt.dataset.mpFlt;
       _renderPopover(t);
       return;
     }
-    const ref = e.target.closest("[data-mp-fetch]");
+    const ref = tgt.closest("[data-mp-fetch]");
     if (ref) {
       window.fetchAiModelsFor(ref.dataset.mpFetch, true);
       return;
     }
-    if (!e.target.closest(".gc-mp-wrap")) _closeAllPopovers();
+    if (!tgt.closest(".gc-mp-wrap")) _closeAllPopovers();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && mp.openTier) _closeAllPopovers();
   });
 
   document.addEventListener("DOMContentLoaded", async () => {
+    window.refreshAiProviderUi();
     try {
       const res = await api("/api/settings/ai-providers");
       if (res && res.providers) mp.providers = res.providers;
     } catch { }
-    _updateProviderHint();
+    window.refreshAiProviderUi();
 
     const pSel = document.getElementById("setAiProvider");
     if (pSel) pSel.addEventListener("change", () => _onProviderChange("vision"));

@@ -77,6 +77,7 @@
       g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
       osc.connect(g);
       g.connect(_saAudioCtx.destination);
+      osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch { } };
       osc.start(now);
       osc.stop(now + dur + 0.02);
     } catch { }
@@ -87,13 +88,18 @@
     activeTab: "quiz",
     gamesPool: [],
     cleanups: [],
+    mountSeq: 0,
   };
 
   function addCleanup(fn) { rt.cleanups.push(fn); }
   function stopActiveGame() {
+    rt.mountSeq += 1;
     while (rt.cleanups.length) {
       const fn = rt.cleanups.pop();
       try { fn(); } catch { }
+    }
+    if (!isArcadeOpen() && _saAudioCtx && _saAudioCtx.state === "running") {
+      try { _saAudioCtx.suspend(); } catch { }
     }
   }
 
@@ -128,16 +134,20 @@
   window.revealSecretArcadeEntry = revealMascotShortcut;
 
   function isTypingInField() {
-    const tag = (document.activeElement && document.activeElement.tagName) || "";
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName || "";
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
   }
 
   let _saAchOpen = false;
   async function refreshArcadeAchPanel() {
+    if (!isArcadeOpen()) return;
     const btn = document.getElementById("saAchToggleBtn");
     const box = document.getElementById("saAchDrawer");
     try {
       const data = await api("/api/guild/state");
+      if (!isArcadeOpen()) return;
       const list = ((data && data.achievements) || []).filter((a) => a.category === "秘密街机厅");
       const unlocked = list.filter((a) => a.unlocked).length;
       if (btn) btn.textContent = `🏆 街机成就 (${unlocked}/${list.length})`;
@@ -195,7 +205,9 @@
   async function mountQuizGame() {
     const stage = document.getElementById("saStage");
     if (!stage) return;
+    const myMountSeq = rt.mountSeq;
     const pool = await ensureGamesPool();
+    if (myMountSeq !== rt.mountSeq || !isArcadeOpen() || rt.activeTab !== "quiz") return;
     const withCover = pool.filter((g) => Boolean(_gameCover(g)) && g.name);
     const withHours = pool.filter((g) => Number(g.total_seconds || 0) >= 600 && g.name);
 
@@ -395,14 +407,14 @@
       box.innerHTML = `
         <div class="sa-duel-grid">
           <div class="sa-duel-card">
-            ${_gameCover(duelLeft) ? `<img src="${_gameCover(duelLeft)}" alt=""/>` : `<div style="width:148px;height:196px;border-radius:10px;background:#1e293b;display:grid;place-items:center;font-weight:900">${_esc(duelLeft.name.slice(0, 2))}</div>`}
+            ${_gameCover(duelLeft) ? `<img src="${_esc(_gameCover(duelLeft))}" loading="lazy" decoding="async" alt=""/>` : `<div style="width:148px;height:196px;border-radius:10px;background:#1e293b;display:grid;place-items:center;font-weight:900">${_esc(String(duelLeft.name || "").slice(0, 2))}</div>`}
             <div style="font-weight:800;font-size:14.5px">${_esc(duelLeft.name)}</div>
             <div style="font-size:11.5px;color:#94a3b8">${_esc(duelLeft.sub_platform || duelLeft.platform)}</div>
             <div style="font-size:26px;font-weight:900;color:#38bdf8">${lH} h</div>
           </div>
           <div class="sa-duel-vs">VS</div>
           <div class="sa-duel-card">
-            ${_gameCover(duelRight) ? `<img src="${_gameCover(duelRight)}" alt=""/>` : `<div style="width:148px;height:196px;border-radius:10px;background:#1e293b;display:grid;place-items:center;font-weight:900">${_esc(duelRight.name.slice(0, 2))}</div>`}
+            ${_gameCover(duelRight) ? `<img src="${_esc(_gameCover(duelRight))}" loading="lazy" decoding="async" alt=""/>` : `<div style="width:148px;height:196px;border-radius:10px;background:#1e293b;display:grid;place-items:center;font-weight:900">${_esc(String(duelRight.name || "").slice(0, 2))}</div>`}
             <div style="font-weight:800;font-size:14.5px">${_esc(duelRight.name)}</div>
             <div style="font-size:11.5px;color:#94a3b8">${_esc(duelRight.sub_platform || duelRight.platform)}</div>
             <div id="saDuelRightVal" style="font-size:26px;font-weight:900;color:#fbbf24">??? h</div>
@@ -643,6 +655,7 @@
 
     const onKey = (e) => {
       if (!isArcadeOpen() || rt.activeTab !== "snake" || isTypingInField()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = (e.key || "").toLowerCase();
       const c = e.code || "";
       const isUp = k === "arrowup" || k === "w" || c === "ArrowUp" || c === "KeyW";
@@ -667,8 +680,16 @@
       else if (isLeft) queueDir(-1, 0);
       else if (isRight) queueDir(1, 0);
     };
+    const onVisChange = () => {
+      if (document.hidden && running && !gameOver) paused = true;
+    };
     window.addEventListener("keydown", onKey);
-    addCleanup(() => { window.removeEventListener("keydown", onKey); cancelAnimationFrame(rafId); });
+    document.addEventListener("visibilitychange", onVisChange);
+    addCleanup(() => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onVisChange);
+      cancelAnimationFrame(rafId);
+    });
 
     document.getElementById("saSnStart").addEventListener("click", (ev) => { ev.currentTarget.blur(); resetGame(); });
     document.getElementById("saSnPause").addEventListener("click", (ev) => { ev.currentTarget.blur(); if (running) paused = !paused; });
@@ -695,7 +716,9 @@
   async function mountBreakoutGame() {
     const stage = document.getElementById("saStage");
     if (!stage) return;
+    const myMountSeq = rt.mountSeq;
     const pool = await ensureGamesPool();
+    if (myMountSeq !== rt.mountSeq || !isArcadeOpen() || rt.activeTab !== "breakout") return;
     const covPool = pool.filter((g) => Boolean(_gameCover(g)) && g.name);
 
     const W = 560, H = 410;
@@ -961,6 +984,7 @@
 
     const onMove = (e) => {
       const rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
       const cx = ((e.clientX - rect.left) / rect.width) * W;
       paddle.x = Math.max(8, Math.min(W - paddle.w - 8, cx - paddle.w / 2));
     };
@@ -970,6 +994,7 @@
     };
     const onKeyDown = (e) => {
       if (!isArcadeOpen() || rt.activeTab !== "breakout" || isTypingInField()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === "arrowleft" || k === "a") { e.preventDefault(); keys.left = true; }
       if (k === "arrowright" || k === "d") { e.preventDefault(); keys.right = true; }
@@ -984,11 +1009,18 @@
       if (k === "arrowleft" || k === "a") keys.left = false;
       if (k === "arrowright" || k === "d") keys.right = false;
     };
+    const onBlur = () => { keys.left = false; keys.right = false; };
+    const onVisChange = () => {
+      if (document.hidden) { keys.left = false; keys.right = false; }
+      else { lastFrameTs = performance.now(); }
+    };
 
     canvas.addEventListener("pointermove", onMove);
     canvas.addEventListener("click", onClick);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisChange);
     document.getElementById("saBrRestart").addEventListener("click", () => initStage(true));
     const spdInp = document.getElementById("saBrSpeed");
     const spdTag = document.getElementById("saBrSpeedTag");
@@ -1014,6 +1046,8 @@
       canvas.removeEventListener("click", onClick);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisChange);
       cancelAnimationFrame(rafId);
     });
 
@@ -1108,18 +1142,14 @@
     const GCV = window.GCVocaloid || {};
     let trackIdx = 0;
     let sourceMode = "synth"; // "synth" | "library" | "search" | "midi" | "local"
-    let synthStyle = localStorage.getItem("gc_sa_rhythm_vstyle") || "vocal"; // "rhythm" | "vocal"
-    let voiceId = localStorage.getItem("gc_sa_rhythm_voice") || "miku_classic";
     let producerId = localStorage.getItem("gc_sa_rhythm_producer") || "mitchie_m";
-    let leadInstId = localStorage.getItem("gc_sa_rhythm_lead_inst") || "piano";
-    let arrangeMode = "auto"; // "auto" | "vocal" | "instrumental"
+    let leadInstId = localStorage.getItem("gc_sa_rhythm_midi_inst") || "auto";
     let difficulty = localStorage.getItem("gc_sa_rhythm_diff") || "normal"; // "easy" | "normal" | "hard"
     let customSong = null; // { title, artist, cover, coverImg, buffer, pureScore, duration, bpm, noteCount, isPureOnly, libraryId }
     let libraryItems = [];
     let libFilter = "";
     let libFavOnly = false;
     let editingLibId = null;
-    let rearrangeLibId = null;
     let activeLibraryTrackId = null;
     let openDrawer = ""; // "" | "library" | "vocal"
     let activeLibTab = "library"; // "library" | "search" | "midi" | "builtin"
@@ -1141,10 +1171,11 @@
     let audioOffsetMs = Math.max(-150, Math.min(150, Number(localStorage.getItem("gc_sa_rhythm_offset_ms") || 0)));
     let scrollMul = Math.max(0.7, Math.min(2.2, Number(localStorage.getItem("gc_sa_rhythm_hispeed") || 1.0)));
     let schedTimer = 0, nextStepIdx = 0, nextCountInBeat = 0;
-    let masterGain = null, bgmGain = null, sfxGain = null, vocalBus = null, analyser = null, freqData = null, noiseBuf = null;
+    let masterGain = null, bgmGain = null, runBgmGain = null, sfxGain = null, compNode = null, analyser = null, freqData = null, noiseBuf = null;
     let activeAudioSrc = null;
     let activePureScore = null;
-    let prevVocalMidi = 0;
+    let isMounted = true, loadSeq = 0, playSeq = 0, searchSeq = 0, midiSearchSeq = 0, savingToLib = false;
+    let lastFrameTs = 0, pausedByHidden = false;
     let genSongSeq = 0;
     let muted = false;
     let volume = Math.max(0, Math.min(1, Number(localStorage.getItem("gc_sa_rhythm_vol") || "0.75") || 0.75));
@@ -1152,41 +1183,30 @@
     const QUICK_SONG_QUERIES = ["晴天", "七里香", "灰色と青", "千本桜", "卡农 Canon in D", "天空之城", "YOASOBI", "Persona 5", "Bad Apple", "原神"];
     const QUICK_MIDI_QUERIES = ["Zelda", "Final Fantasy", "Persona", "Castlevania", "Pokemon", "Chrono Trigger", "Mario", "Sonic", "Metal Gear"];
     const LEAD_INST_PROFILES = {
+      auto: { name: "🎼 原曲多乐器（推荐）", short: "原曲多乐器" },
       piano: { name: "🎹 钢琴主奏", short: "钢琴" },
       guitar: { name: "🎸 吉他主奏", short: "吉他" },
       violin: { name: "🎻 小提琴主奏", short: "小提琴" },
       musicbox: { name: "🎵 八音盒", short: "八音盒" },
       synth: { name: "✨ 动漫合成器", short: "合成器" },
     };
-    if (!LEAD_INST_PROFILES[leadInstId]) leadInstId = "piano";
+    if (!LEAD_INST_PROFILES[leadInstId]) leadInstId = "auto";
     const DIFF_PRESETS = {
       easy:   { label: "🌱 简单", threshMul: 1.48, minGap: 0.28, laneGap: 0.34, speed: 270, chordMul: 99, maxNotesPerSec: 2.3 },
       normal: { label: "⚡ 标准", threshMul: 0.94, minGap: 0.155, laneGap: 0.22, speed: 340, chordMul: 2.35, maxNotesPerSec: 4.2 },
       hard:   { label: "🔥 困难", threshMul: 0.56, minGap: 0.095, laneGap: 0.15, speed: 410, chordMul: 1.75, maxNotesPerSec: 6.5 },
     };
 
-    const VOCAL_PROFILES = GCV.VOICES || {
-      miku_classic: { name: "初音 · Classic (V2/V3)", short: "初音 Classic", formant: 1.24, oct: 0, vibRate: 5.8, vibDepth: 11, breath: 0.045, bright: 1.18, color: "#39c5bb" },
-    };
     const PRODUCER_PROFILES = GCV.PRODUCERS || {
-      mitchie_m: { name: "🌟 Mitchie M · 拟真神调教", short: "Mitchie M 调教", desc: "自然起音滑音 + 真实换气动态 + 流行钢琴电音" },
+      mitchie_m: { name: "🎹 流行钢琴电音", short: "流行钢琴", desc: "明亮饱满流行钢琴和弦 + 轻快跳跃鼓组与贝斯" },
     };
-    if (!VOCAL_PROFILES[voiceId]) voiceId = "miku_classic";
     if (!PRODUCER_PROFILES[producerId]) producerId = "mitchie_m";
-
-    const SING_SYLLABLES = GCV.SING_SYLLABLES || [
-      { v: "i", txt: "ミ" }, { v: "u", txt: "ク" }, { v: "a", txt: "ラ" }, { v: "o", txt: "ノ" },
-    ];
-    function getStepSyllable(tr, mod64) {
-      if (tr.lyrics && tr.lyrics[mod64]) return tr.lyrics[mod64];
-      return SING_SYLLABLES[mod64 % SING_SYLLABLES.length];
-    }
 
     function generateRandomAnimeTrack() {
       genSongSeq += 1;
       const themes = [
         { tag: "🌸 星光物语", bpmMin: 122, bpmMax: 134, drum: "soft",  leadType: "triangle", shimmer: true,  progs: [[60,64,67],[62,65,69],[64,67,71],[57,60,64],[65,69,72],[67,71,74],[64,67,71],[60,64,67]], scale: [72,74,76,79,81,84,86,88], bass: [48,50,52,45,53,55,52,48] },
-        { tag: "💚 电子歌姬电波", bpmMin: 136, bpmMax: 152, drum: "cyber", leadType: "sawtooth", shimmer: true,  progs: [[65,69,72],[67,71,74],[64,67,71],[57,60,64],[62,65,69],[67,71,74],[60,64,67],[60,64,67]], scale: [72,74,76,79,81,84,86,88], bass: [53,55,52,45,50,55,48,48] },
+        { tag: "💚 赛博电音节拍", bpmMin: 136, bpmMax: 152, drum: "cyber", leadType: "sawtooth", shimmer: true,  progs: [[65,69,72],[67,71,74],[64,67,71],[57,60,64],[62,65,69],[67,71,74],[60,64,67],[60,64,67]], scale: [72,74,76,79,81,84,86,88], bass: [53,55,52,45,50,55,48,48] },
         { tag: "⚡ 疾走夜空巡礼", bpmMin: 144, bpmMax: 162, drum: "boss",  leadType: "sawtooth", shimmer: false, progs: [[57,60,64],[53,57,60],[60,64,67],[55,59,62],[57,60,64],[53,57,60],[50,53,57],[52,56,59]], scale: [69,72,74,76,79,81,84,88], bass: [45,41,48,43,45,41,50,40] },
         { tag: "☁ 樱色微风幻想", bpmMin: 114, bpmMax: 128, drum: "soft",  leadType: "triangle", shimmer: true,  progs: [[65,69,72],[64,67,71],[62,65,69],[60,64,67],[65,69,72],[67,71,74],[57,60,64],[67,71,74]], scale: [72,74,76,77,79,81,84,86], bass: [53,52,50,48,53,55,45,55] },
       ];
@@ -1198,7 +1218,6 @@
       const scale = tpl.scale.map((n) => n + transpose);
       // Compose a structured 8-bar melody (A - A' - B - Resolve) so it actually sounds catchy!
       const lead = new Array(64).fill(0);
-      const lyrics = new Array(64).fill(null);
       const makeMotif = (bars) => {
         const arr = new Array(bars * 8).fill(0);
         let idx = 2 + Math.floor(Math.random() * 3);
@@ -1222,16 +1241,6 @@
         lead[32 + i] = motifB[i];
         lead[48 + i] = i < 12 ? motifA[i] : (i === 12 ? scale[5] : (i === 14 ? scale[0] + 12 : 0));
       }
-      const phrases = [
-        [{ v:"i",txt:"ミ" },{ v:"u",txt:"ク" },{ v:"o",txt:"ノ" },{ v:"e",txt:"セ" },{ v:"a",txt:"カ" },{ v:"i",txt:"イ" },{ v:"a",txt:"ラ" },{ v:"a",txt:"〜" }],
-        [{ v:"i",txt:"ヒ" },{ v:"a",txt:"カ" },{ v:"i",txt:"リ" },{ v:"o",txt:"ソ" },{ v:"a",txt:"ラ" },{ v:"e",txt:"ヘ" },{ v:"u",txt:"ユ" },{ v:"e",txt:"メ" }],
-        [{ v:"a",txt:"ラ" },{ v:"a",txt:"ラ" },{ v:"i",txt:"キ" },{ v:"i",txt:"ミ" },{ v:"o",txt:"ト" },{ v:"u",txt:"ウ" },{ v:"a",txt:"タ" },{ v:"o",txt:"オ" }],
-      ];
-      const ph = phrases[Math.floor(Math.random() * phrases.length)];
-      let sylPtr = 0;
-      for (let i = 0; i < 64; i++) {
-        if (lead[i]) { lyrics[i] = ph[sylPtr % ph.length]; sylPtr += 1; }
-      }
       return {
         id: `gen_${genSongSeq}`,
         name: `🎲 ${tpl.tag} #${genSongSeq} (${bpm} BPM)`,
@@ -1242,7 +1251,6 @@
         leadType: tpl.leadType,
         shimmer: tpl.shimmer,
         lead,
-        lyrics,
         chords,
         bass,
         drumStyle: tpl.drum,
@@ -1295,88 +1303,70 @@
           <span class="sa-rh-deck-meta">内置合成器</span>
         </div>
         <div class="sa-rh-deck-actions">
-          <button type="button" class="sa-rh-toggle-btn" id="saRhSaveCurrentBtn" style="display:none;border-color:rgba(74,222,128,0.5);color:#86efac" title="将当前曲谱永久保存到「我的生成曲库」">💾 存曲库</button>
-          <button type="button" class="sa-rh-toggle-btn" id="saRhToggleLib" title="展开/收起我的生成曲库、搜歌与 AI 精准扒谱、MIDI 曲库">📚 选歌 / 曲库 (<span id="saRhLibCount">0</span>)</button>
-          <button type="button" class="sa-rh-toggle-btn" id="saRhToggleVocal" title="展开/收起初音声线、P主调教与纯器乐主奏设置">🎛 声线 & 调音</button>
+          <button type="button" class="sa-rh-toggle-btn" id="saRhSaveCurrentBtn" style="display:none;border-color:rgba(74,222,128,0.5);color:#86efac" title="将当前曲谱永久保存到「我的曲库」">💾 存曲库</button>
+          <button type="button" class="sa-rh-toggle-btn" id="saRhToggleLib" title="展开/收起我的曲库、免费完整 MIDI 曲库、在线试听与本地导入">📚 选歌 / 曲库 (<span id="saRhLibCount">0</span>)</button>
+          <button type="button" class="sa-rh-toggle-btn" id="saRhToggleVocal" title="展开/收起 MIDI 与纯器乐演奏音色设置">🎹 乐器音色</button>
         </div>
       </div>
       <input type="file" id="saRhLocalFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac,.mid,.midi" style="display:none" />
 
-      <!-- Collapsible Drawer A: Voicebank / P-Producer / Pure Instrumental Lead -->
+      <!-- Collapsible Drawer A: Pure Instrumental / MIDI Instrument Selector -->
       <div class="sa-rh-drawer" id="saRhVocalDrawer" style="display:none">
         <div class="sa-rh-vocal-bar">
           <div class="sa-rh-drawer-head">
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-              <div class="sa-mode-switch" id="saRhSynthStyleSwitch">
-                <button type="button" class="${synthStyle === "rhythm" ? "active" : ""}" data-vstyle="rhythm" id="saRhStyleBtnRhythm">🎹 纯器乐演奏</button>
-                <button type="button" class="${synthStyle === "vocal" ? "active" : ""}" data-vstyle="vocal" id="saRhStyleBtnVocal">🎤 纯初音原词演唱</button>
-              </div>
-              <div id="saRhVoiceControls" class="row-inline" style="gap:6px;flex-wrap:wrap;${synthStyle === "vocal" ? "" : "display:none"}">
-                <select id="saRhVoice" class="input input-sm" title="选择虚拟歌姬声线（默认初音 Classic，含初音多版本声线与开源 UTAU 风格）">
-                  ${Object.entries(VOCAL_PROFILES).map(([k, v]) => `<option value="${k}" ${voiceId === k ? "selected" : ""}>${v.name}</option>`).join("")}
-                </select>
-                <select id="saRhProducer" class="input input-sm" title="选择传奇 P 主调教与编曲风格">
-                  ${Object.entries(PRODUCER_PROFILES).map(([k, v]) => `<option value="${k}" ${producerId === k ? "selected" : ""}>${v.name}</option>`).join("")}
-                </select>
-                <button type="button" class="sa-btn" id="saRhPreviewVoice" style="padding:4px 10px;font-size:12px" title="试听当前歌姬声线 + P 主调教效果">♪ 试听调教</button>
-              </div>
               <div id="saRhInstControls" class="row-inline" style="gap:6px;flex-wrap:wrap">
-                <span style="font-size:11.5px;color:#94a3b8">纯器乐/前奏主奏:</span>
-                <select id="saRhLeadInst" class="input input-sm" title="纯音乐曲目或人声曲前奏/间奏使用的主奏乐器">
+                <span style="font-size:11.5px;color:#94a3b8">MIDI / 演奏音色:</span>
+                <select id="saRhLeadInst" class="input input-sm" title="免费完整 MIDI 默认按原曲多乐器+鼓组全音轨复调还原，也可切换单乐器独奏重演">
                   ${Object.entries(LEAD_INST_PROFILES).map(([k, v]) => `<option value="${k}" ${leadInstId === k ? "selected" : ""}>${v.name}</option>`).join("")}
                 </select>
+                <button type="button" class="sa-btn" id="saRhPreviewVoice" style="padding:4px 10px;font-size:12px" title="试听当前乐器音色">♪ 试听乐器</button>
               </div>
             </div>
             <button type="button" class="sa-rh-ico-btn" id="saRhCloseVocal" title="收起抽屉">✕</button>
           </div>
           <span class="sa-rh-vocal-tip" id="saRhVocalTip">
-            ✨ 有人声的曲目默认由初音按原版歌词与唱法演绎（前奏/间奏自动切纯器乐）；纯音乐曲目自动用主奏乐器演奏，不强加人声。
+            ✨ 免费完整 MIDI 库与本地 .mid 默认启用「原曲多乐器」全音轨复调还原（保留全部乐器声部与原版鼓组）；在线试听与本地音频直接播放原曲。
           </span>
         </div>
       </div>
 
-      <!-- Collapsible Drawer B: Unified Song Library / AI Transcription / MIDI / Built-in -->
+      <!-- Collapsible Drawer B: Unified Song Library / Free MIDI / Preview Search / Built-in -->
       <div class="sa-rh-drawer" id="saRhLibraryDrawer" style="display:none">
         <div class="sa-rh-drawer-head">
           <div class="sa-mode-switch" id="saRhLibTabs">
-            <button type="button" class="active" data-ltab="library">🗂 我的生成曲库 (<span id="saRhLibTabCount">0</span>)</button>
-            <button type="button" data-ltab="search">🔍 搜歌 / AI精准扒谱</button>
+            <button type="button" class="active" data-ltab="library">🗂 我的曲库 (<span id="saRhLibTabCount">0</span>)</button>
             <button type="button" data-ltab="midi">🎼 免费完整MIDI库</button>
+            <button type="button" data-ltab="search">🔍 在线搜试听</button>
             <button type="button" data-ltab="builtin">🎹 内置 & 创作</button>
             <button type="button" data-ltab="local">📂 本地音频/MIDI</button>
           </div>
           <button type="button" class="sa-rh-ico-btn" id="saRhCloseLib" title="收起曲库抽屉">✕ 收起</button>
         </div>
 
-        <!-- Tab 1: Persisted My Generated Music Library -->
+        <!-- Tab 1: Persisted My Music Library -->
         <div id="saRhPanelLibrary" class="sa-rh-search-box">
           <div class="sa-rh-lib-toolbar">
             <input type="text" id="saRhLibSearch" class="input input-sm" style="flex:1;min-width:170px" placeholder="筛选我的曲库（歌名 / 歌手 / 调性）..." />
             <button type="button" class="sa-rh-ico-btn" id="saRhLibFavOnly" title="仅显示收藏曲目">☆ 仅看收藏</button>
             <button type="button" class="sa-rh-ico-btn" id="saRhLibRefresh" title="刷新曲库列表">↻ 刷新</button>
-            <button type="button" class="sa-btn" id="saRhLibGoAi" style="padding:4px 10px;font-size:12px;border-color:rgba(57,197,187,0.55);color:#5eead4">+ ✨ AI 精准扒一首</button>
+            <button type="button" class="sa-btn" id="saRhLibGoMidi" style="padding:4px 10px;font-size:12px;border-color:rgba(57,197,187,0.55);color:#5eead4">+ 🎼 逛免费 MIDI 库</button>
           </div>
           <div class="sa-rh-lib-list" id="saRhLibList">
-            <div class="sa-rh-empty">正在加载我的生成曲库...</div>
+            <div class="sa-rh-empty">正在加载我的曲库...</div>
           </div>
         </div>
 
-        <!-- Tab 2: Online Search + Grounded Accurate AI Transcription -->
+        <!-- Tab 2: Online 30s Original Audio Preview Search -->
         <div id="saRhPanelSearch" class="sa-rh-search-box" style="display:none">
           <div class="sa-rh-search-row">
-            <input type="text" id="saRhSongQuery" class="input input-sm" style="flex:1;min-width:170px" placeholder="输入歌名（如：晴天、七里香、灰色と青、卡农 Canon in D）..." />
-            <select id="saRhArrangeMode" class="input input-sm" title="AI 扒谱演绎模式（默认自动判断：纯音乐不加人声，人声曲初音原词翻唱）">
-              <option value="auto" selected>🎯 自动识别(推荐)</option>
-              <option value="vocal">🎤 强制初音原词</option>
-              <option value="instrumental">🎹 强制纯器乐</option>
-            </select>
-            <button type="button" class="sa-btn" id="saRhSearchBtn">🔍 搜试听</button>
-            <button type="button" class="sa-btn primary" id="saRhAiArrangeBtn" title="走后台任务（右下角浮窗显示进度+支持撤销），联网核对原曲调性/和弦/主旋律/原版歌词并自动存入「我的生成曲库」！">✨ AI 精准扒谱完整版</button>
+            <input type="text" id="saRhSongQuery" class="input input-sm" style="flex:1;min-width:170px" placeholder="输入歌名搜索 30s 原曲试听（如：晴天、七里香、YOASOBI、Persona 5）..." />
+            <button type="button" class="sa-btn primary" id="saRhSearchBtn">🔍 搜试听</button>
           </div>
           <div class="sa-rh-chips">
             ${QUICK_SONG_QUERIES.map((q) => `<button type="button" class="sa-rh-chip" data-sq="${_esc(q)}">${_esc(q)}</button>`).join("")}
           </div>
-          <div id="saRhSearchStatus" style="font-size:12px;color:#94a3b8">「✨ AI 精准扒谱完整版」将在后台任务浮窗执行，自动联网核对原曲真实调性/和弦/旋律/歌词，纯音乐自动切主奏乐器，完成后自动收入「🗂 我的生成曲库」！</div>
+          <div id="saRhSearchStatus" style="font-size:12px;color:#94a3b8">点击搜索结果即可直接播放 30s 原唱原曲并自动踩点打谱；如需完整全曲可切到「🎼 免费完整MIDI库」或导入「📂 本地音频/MIDI」。</div>
           <div class="sa-rh-results" id="saRhResults"></div>
         </div>
 
@@ -1389,14 +1379,14 @@
           <div class="sa-rh-chips">
             ${QUICK_MIDI_QUERIES.map((q) => `<button type="button" class="sa-rh-chip sa-rh-midi-chip" data-mq="${_esc(q)}">${_esc(q)}</button>`).join("")}
           </div>
-          <div id="saRhMidiStatus" style="font-size:12px;color:#94a3b8">免费公开全曲 MIDI 曲谱库（完整 2~5 分钟多音轨，加载后可点「💾 存曲库」永久收藏；游戏 BGM 自动识别为纯器乐模式，也可随时切初音）。</div>
+          <div id="saRhMidiStatus" style="font-size:12px;color:#94a3b8">免费公开全曲 MIDI 曲谱库（完整 2~5 分钟全音轨复调原曲还原，含原版多乐器与鼓组，加载后可点「💾 存曲库」永久收藏）。</div>
           <div class="sa-rh-results" id="saRhMidiResults"></div>
         </div>
 
         <!-- Tab 4: Built-in & Random Anime Composer -->
         <div id="saRhPanelBuiltin" class="sa-rh-search-box" style="display:none">
           <div class="sa-rh-lib-toolbar" style="justify-content:space-between">
-            <span style="font-size:12px;color:#94a3b8">内置原创节拍曲 & 随机动漫旋律生成器（支持切换初音演唱或纯器乐，也可存入「我的生成曲库」）</span>
+            <span style="font-size:12px;color:#94a3b8">内置原创纯器乐节拍曲 & 随机动漫旋律生成器（可存入「我的曲库」）</span>
             <button type="button" class="sa-btn primary" id="saRhGenTrack">🎲 随机创作新曲</button>
           </div>
           <div class="sa-rh-results" id="saRhBuiltinList"></div>
@@ -1426,6 +1416,7 @@
         comp.threshold.value = -14;
         comp.knee.value = 18;
         comp.ratio.value = 4;
+        compNode = comp;
         masterGain = _saAudioCtx.createGain();
         bgmGain = _saAudioCtx.createGain();
         sfxGain = _saAudioCtx.createGain();
@@ -1440,26 +1431,6 @@
         sfxGain.connect(comp);
         comp.connect(masterGain);
         masterGain.connect(_saAudioCtx.destination);
-
-        // Vocal hall sheen bus (dry + gentle stereo-like slapback echo into bgmGain)
-        vocalBus = _saAudioCtx.createGain();
-        vocalBus.gain.value = 1.0;
-        const vDelay = _saAudioCtx.createDelay(0.4);
-        vDelay.delayTime.value = 0.145;
-        const vFb = _saAudioCtx.createGain();
-        vFb.gain.value = 0.24;
-        const vLp = _saAudioCtx.createBiquadFilter();
-        vLp.type = "lowpass";
-        vLp.frequency.value = 3400;
-        const vWet = _saAudioCtx.createGain();
-        vWet.gain.value = 0.30;
-        vocalBus.connect(bgmGain);
-        vocalBus.connect(vDelay);
-        vDelay.connect(vLp);
-        vLp.connect(vWet);
-        vWet.connect(bgmGain);
-        vLp.connect(vFb);
-        vFb.connect(vDelay);
 
         // Pre-build 0.25s filtered white noise buffer for snare & hi-hat percussion
         const sr = _saAudioCtx.sampleRate;
@@ -1761,37 +1732,19 @@
       }
     }
 
-    function syncSynthStyleUi(nextStyle, persist = true) {
-      synthStyle = nextStyle === "vocal" ? "vocal" : "rhythm";
-      if (persist) {
-        try { localStorage.setItem("gc_sa_rhythm_vstyle", synthStyle); } catch { }
-      }
-      const sw = document.getElementById("saRhSynthStyleSwitch");
-      if (sw) sw.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.vstyle === synthStyle));
-      const vc = document.getElementById("saRhVoiceControls");
-      if (vc) vc.style.display = synthStyle === "vocal" ? "inline-flex" : "none";
-      refreshVocalBarLabels();
-    }
-
     function refreshVocalBarLabels() {
-      const btnR = document.getElementById("saRhStyleBtnRhythm");
-      const btnV = document.getElementById("saRhStyleBtnVocal");
       const tip = document.getElementById("saRhVocalTip");
-      const pp = PRODUCER_PROFILES[producerId] || PRODUCER_PROFILES.mitchie_m;
-      const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.piano;
+      const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.auto;
       const hasRawAudio = Boolean(customSong && customSong.buffer && !customSong.isPureOnly && (sourceMode === "search" || sourceMode === "local"));
-      if (btnR) {
-        btnR.style.display = "";
-        btnR.textContent = hasRawAudio ? "🎧 原唱原曲" : "🎹 纯器乐演奏";
-      }
-      if (btnV) btnV.textContent = "🎤 纯初音原词演唱";
       if (tip) {
-        if (synthStyle === "vocal") {
-          tip.textContent = `✨ 初音按原版歌词与唱法演绎（前奏/间奏自动用${instInfo.short}主奏）· ${pp.desc || ""}`;
-        } else if (hasRawAudio) {
-          tip.textContent = "当前为原唱原曲模式；切「🎤 纯初音原词演唱」可提取主旋律并由初音零原唱翻唱";
+        if (hasRawAudio) {
+          tip.textContent = "🎧 当前正在播放原曲音频并实时踩点；切到「免费完整 MIDI 库」或本地 .mid 时，可在上方选择「原曲多乐器」或单乐器独奏重演。";
+        } else if (sourceMode === "synth" || !customSong) {
+          tip.textContent = "🎹 当前为内置合成器曲目（自带独立编曲与鼓组）；切到「免费完整 MIDI 库」或本地 .mid 时，上方「MIDI / 演奏音色」将即时生效。";
+        } else if (leadInstId === "auto") {
+          tip.textContent = "🎼 当前启用「原曲多乐器」全音轨复调还原：保留 MIDI 原曲全部乐器声部、和声与原版鼓组。";
         } else {
-          tip.textContent = `✨ 纯器乐模式：全程由「${instInfo.name}」演奏主旋律，零人声干扰（纯音乐/游戏 BGM 推荐）`;
+          tip.textContent = `✨ 当前已切换为「${instInfo.name}」独奏重演（保留原曲节奏与鼓组，选回「原曲多乐器」即可恢复原配多声部）。`;
         }
       }
     }
@@ -1812,15 +1765,11 @@
         if (saveBtn) saveBtn.style.display = "none";
         return;
       }
-      const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
-      const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.piano;
+      const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.auto;
 
       if (sourceMode === "synth" || !customSong) {
         const tr = TRACKS[trackIdx] || TRACKS[0];
-        const isVocal = synthStyle === "vocal";
-        const badge = isVocal
-          ? `<span class="sa-rh-deck-badge">🎤 ${_esc(vp.short)}</span>`
-          : `<span class="sa-rh-deck-badge inst">🎹 纯器乐</span>`;
+        const badge = `<span class="sa-rh-deck-badge inst">🎹 纯器乐</span>`;
         bar.innerHTML = `
           <span class="sa-rh-deck-title" title="${_esc(tr.name)}">🎵 ${_esc(tr.name)}</span>
           ${badge}
@@ -1830,33 +1779,25 @@
       } else {
         const pScore = customSong.pureScore || null;
         const hasRawAudio = Boolean(customSong.buffer && !customSong.isPureOnly);
-        let badge = "";
-        if (synthStyle === "vocal") {
-          badge = `<span class="sa-rh-deck-badge">🎤 ${_esc(vp.short)}原词</span>`;
-        } else if (hasRawAudio) {
-          badge = `<span class="sa-rh-deck-badge orig">🎧 原唱试听</span>`;
-        } else {
-          badge = `<span class="sa-rh-deck-badge inst">${_esc(instInfo.name)}</span>`;
-        }
+        const isPoly = Boolean(pScore && pScore.is_poly_midi && pScore.midi_events && pScore.midi_events.length);
+        const badge = hasRawAudio
+          ? `<span class="sa-rh-deck-badge orig">🎧 ${sourceMode === "local" ? "本地原曲" : "原曲试听"}</span>`
+          : (isPoly && leadInstId === "auto"
+            ? `<span class="sa-rh-deck-badge inst">🎼 全轨 MIDI (${pScore.track_count || 1}轨)</span>`
+            : `<span class="sa-rh-deck-badge inst">${_esc(instInfo.name)}</span>`);
         const keyTxt = (pScore && pScore.key) ? ` · ${pScore.key}` : "";
         const metaTxt = `${customSong.bpm} BPM${keyTxt} · ${customSong.noteCount} 音符 · ${fmtDurSec(customSong.duration)}`;
-        const aiQuick = (hasRawAudio && customSong.duration <= 35)
-          ? `<button type="button" class="sa-rh-chip" id="saRhNowAiFull" style="padding:1px 8px;font-size:11px;border-color:rgba(57,197,187,0.55);color:#5eead4" title="提交后台 AI 精准扒谱完整版（右下角浮窗显示进度）">✨ AI 精准扒完整版</button>`
-          : "";
         bar.innerHTML = `
           <span class="sa-rh-deck-title" title="${_esc(customSong.title)}${customSong.artist ? ` · ${_esc(customSong.artist)}` : ""}">
             🎵 ${_esc(customSong.title)}${customSong.artist ? ` · ${_esc(customSong.artist)}` : ""}
           </span>
           ${badge}
           <span class="sa-rh-deck-meta">${_esc(metaTxt)}</span>
-          ${aiQuick}
         `;
         if (saveBtn) {
           const canSave = !activeLibraryTrackId && Boolean(customSong.pureScore || customSong.buffer);
           saveBtn.style.display = canSave ? "inline-flex" : "none";
         }
-        const aif = document.getElementById("saRhNowAiFull");
-        if (aif) aif.addEventListener("click", () => runAiFullArrange(customSong.title, customSong.artist || ""));
       }
     }
 
@@ -1891,6 +1832,7 @@
           if (idx >= 3 && idx < TRACKS.length) {
             if (sourceMode === "synth" && trackIdx === idx) stopTrack();
             TRACKS.splice(idx, 1);
+            if (idx < trackIdx) trackIdx -= 1;
             trackIdx = Math.max(0, Math.min(TRACKS.length - 1, trackIdx));
             renderBuiltinList();
             updateNowBar();
@@ -1899,10 +1841,11 @@
       });
       box.querySelectorAll(".sa-rh-song-card").forEach((card) => {
         card.addEventListener("click", () => {
+          loadSeq += 1;
+          decodingMsg = "";
           trackIdx = Number(card.dataset.bidx || 0);
           sourceMode = "synth";
           activeLibraryTrackId = null;
-          prevVocalMidi = 0;
           setDrawer("");
           refreshVocalBarLabels();
           updateNowBar();
@@ -1925,25 +1868,22 @@
         box.innerHTML = libraryItems.length
           ? `<div class="sa-rh-empty">没有匹配「${_esc(libFilter || "收藏")}」的曲目</div>`
           : `<div class="sa-rh-empty">
-              <div>我的生成曲库还是空的 ✨</div>
+              <div>我的曲库还是空的 ✨</div>
               <div style="margin-top:8px">
-                <button type="button" class="sa-btn primary" id="saRhEmptyGoAi" style="padding:5px 12px;font-size:12px">🔍 去 AI 精准扒谱第一首歌</button>
+                <button type="button" class="sa-btn primary" id="saRhEmptyGoMidi" style="padding:5px 12px;font-size:12px">🎼 去免费完整 MIDI 库选第一首歌</button>
               </div>
             </div>`;
-        const go = document.getElementById("saRhEmptyGoAi");
-        if (go) go.addEventListener("click", () => switchLibTab("search"));
+        const go = document.getElementById("saRhEmptyGoMidi");
+        if (go) go.addEventListener("click", () => switchLibTab("midi"));
         return;
       }
 
-      const KIND_LABEL = { ai_arrange: "✨ AI扒谱", midi: "🎼 MIDI", generated: "🎲 创作", audio_pure: "🎵 音频扒谱" };
+      const KIND_LABEL = { midi: "🎼 MIDI", generated: "🎲 创作", audio_pure: "🎵 音频", ai_arrange: "🎹 曲谱" };
       box.innerHTML = filtered.map((it) => {
         const isAct = activeLibraryTrackId === it.id && sourceMode === "library";
         const isEditing = editingLibId === it.id;
-        const isRearranging = rearrangeLibId === it.id;
-        const instLabel = (LEAD_INST_PROFILES[it.lead_instrument] && LEAD_INST_PROFILES[it.lead_instrument].short) || "钢琴";
-        const modeTag = it.is_instrumental
-          ? `<span class="sa-rh-lib-tag inst">🎹 纯器乐·${_esc(instLabel)}</span>`
-          : `<span class="sa-rh-lib-tag vocal">🎤 初音原词</span>`;
+        const instLabel = (LEAD_INST_PROFILES[it.lead_instrument] && LEAD_INST_PROFILES[it.lead_instrument].short) || "原曲多乐器";
+        const modeTag = `<span class="sa-rh-lib-tag inst">🎹 ${_esc(instLabel)}</span>`;
         const kindTag = `<span class="sa-rh-lib-tag">${_esc(KIND_LABEL[it.kind] || it.kind)}</span>`;
         const subParts = [
           it.artist || "",
@@ -1962,18 +1902,8 @@
              </div>`
           : `<div class="sa-rh-lib-title"><span>${_esc(it.title)}</span>${kindTag}${modeTag}</div>`;
 
-        const rearrangeHtml = isRearranging
-          ? `<div class="sa-rh-rearrange-bar">
-               <span class="sa-rh-rearrange-lbl">✨ 重新扒曲（原地替换乐谱，保留收藏与战绩）：</span>
-               <button type="button" class="sa-rh-ico-btn sa-rh-re-go" data-lid="${it.id}" data-mode="auto" title="AI 重新联网核对并自动判断人声/纯器乐">✨ 自动识别</button>
-               <button type="button" class="sa-rh-ico-btn ${it.is_instrumental ? "re-rec" : ""} sa-rh-re-go" data-lid="${it.id}" data-mode="vocal" title="强制按初音原词人声重新扒曲">🎤 初音原词</button>
-               <button type="button" class="sa-rh-ico-btn ${!it.is_instrumental ? "re-rec" : ""} sa-rh-re-go" data-lid="${it.id}" data-mode="instrumental" title="强制按纯器乐版重新扒曲">🎹 纯器乐</button>
-               <button type="button" class="sa-rh-ico-btn sa-rh-re-cancel">取消</button>
-             </div>`
-          : "";
-
         return `
-          <div class="sa-rh-lib-row ${isAct ? "active" : ""} ${isRearranging ? "rearranging" : ""}" data-lid="${it.id}">
+          <div class="sa-rh-lib-row ${isAct ? "active" : ""}" data-lid="${it.id}">
             <div class="sa-rh-lib-top">
               <div class="sa-rh-lib-main">
                 <button type="button" class="sa-rh-ico-btn ${it.is_favorite ? "fav" : ""} sa-rh-lib-fav" data-lid="${it.id}" title="${it.is_favorite ? "取消收藏" : "收藏此曲"}">${it.is_favorite ? "★" : "☆"}</button>
@@ -1984,13 +1914,10 @@
               </div>
               <div class="sa-rh-lib-ops">
                 <button type="button" class="sa-rh-ico-btn play sa-rh-lib-play" data-lid="${it.id}" title="加载并开始演奏">▶ 演奏</button>
-                <button type="button" class="sa-rh-ico-btn ${isRearranging ? "active" : ""} sa-rh-lib-rearrange" data-lid="${it.id}" title="AI 重新精准扒曲（可指定初音原词 / 纯器乐并原地更新）">↻ 重扒</button>
-                <button type="button" class="sa-rh-ico-btn sa-rh-lib-mode" data-lid="${it.id}" title="切换「🎤 初音原词 / 🎹 纯器乐」模式">${it.is_instrumental ? "🎹→🎤" : "🎤→🎹"}</button>
                 <button type="button" class="sa-rh-ico-btn sa-rh-lib-edit" data-lid="${it.id}" title="重命名">✎</button>
-                <button type="button" class="sa-rh-ico-btn danger sa-rh-lib-del" data-lid="${it.id}" title="从我的生成曲库删除">🗑</button>
+                <button type="button" class="sa-rh-ico-btn danger sa-rh-lib-del" data-lid="${it.id}" title="从我的曲库删除">🗑</button>
               </div>
             </div>
-            ${rearrangeHtml}
           </div>
         `;
       }).join("");
@@ -1998,65 +1925,22 @@
       box.querySelectorAll(".sa-rh-lib-play").forEach((b) => {
         b.addEventListener("click", () => loadLibraryTrack(Number(b.dataset.lid), true));
       });
-      box.querySelectorAll(".sa-rh-lib-rearrange").forEach((b) => {
-        b.addEventListener("click", () => {
-          const id = Number(b.dataset.lid);
-          rearrangeLibId = (rearrangeLibId === id) ? null : id;
-          editingLibId = null;
-          renderLibraryList();
-        });
-      });
-      box.querySelectorAll(".sa-rh-re-cancel").forEach((b) => {
-        b.addEventListener("click", () => { rearrangeLibId = null; renderLibraryList(); });
-      });
-      box.querySelectorAll(".sa-rh-re-go").forEach((b) => {
-        b.addEventListener("click", () => {
-          const id = Number(b.dataset.lid);
-          const mode = b.dataset.mode || "auto";
-          const cur = libraryItems.find((x) => x.id === id);
-          rearrangeLibId = null;
-          renderLibraryList();
-          if (cur) {
-            runAiFullArrange(cur.title, cur.artist || "", { forceMode: mode, replaceTrackId: cur.id });
-          }
-        });
-      });
       box.querySelectorAll(".sa-rh-lib-fav").forEach((b) => {
         b.addEventListener("click", async () => {
+          if (b.disabled) return;
           const id = Number(b.dataset.lid);
           const cur = libraryItems.find((x) => x.id === id);
           if (!cur) return;
+          b.disabled = true;
           try {
             await api(`/api/arcade/music/library/${id}`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ is_favorite: !cur.is_favorite }),
             });
-            await refreshMusicLibrary();
+            if (isMounted) await refreshMusicLibrary();
           } catch (e) { if (typeof toast === "function") toast("更新收藏失败：" + e.message, true); }
-        });
-      });
-      box.querySelectorAll(".sa-rh-lib-mode").forEach((b) => {
-        b.addEventListener("click", async () => {
-          const id = Number(b.dataset.lid);
-          const cur = libraryItems.find((x) => x.id === id);
-          if (!cur) return;
-          const nextInst = !cur.is_instrumental;
-          try {
-            await api(`/api/arcade/music/library/${id}`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ is_instrumental: nextInst }),
-            });
-            if (activeLibraryTrackId === id && customSong && customSong.pureScore) {
-              customSong.pureScore.is_instrumental = nextInst;
-              syncSynthStyleUi(nextInst ? "rhythm" : "vocal", false);
-              updateNowBar();
-              if (started && !finished) startTrack();
-            }
-            await refreshMusicLibrary();
-            if (typeof toast === "function") toast(`《${cur.title}》已切换为${nextInst ? "🎹 纯器乐演奏" : "🎤 初音原词演唱"}`);
-          } catch (e) { if (typeof toast === "function") toast("切换模式失败：" + e.message, true); }
+          finally { b.disabled = false; }
         });
       });
       box.querySelectorAll(".sa-rh-lib-edit").forEach((b) => {
@@ -2100,11 +1984,15 @@
       });
       box.querySelectorAll(".sa-rh-lib-del").forEach((b) => {
         b.addEventListener("click", async () => {
+          if (b.disabled) return;
           const id = Number(b.dataset.lid);
           const cur = libraryItems.find((x) => x.id === id);
+          b.disabled = true;
           try {
             await api(`/api/arcade/music/library/${id}`, { method: "DELETE" });
+            if (!isMounted) return;
             if (activeLibraryTrackId === id) {
+              loadSeq += 1;
               stopTrack();
               activeLibraryTrackId = null;
               customSong = null;
@@ -2113,7 +2001,10 @@
             }
             await refreshMusicLibrary();
             if (typeof toast === "function") toast(`已删除曲目：${(cur && cur.title) || id}`);
-          } catch (e) { if (typeof toast === "function") toast("删除失败：" + e.message, true); }
+          } catch (e) {
+            b.disabled = false;
+            if (typeof toast === "function") toast("删除失败：" + e.message, true);
+          }
         });
       });
     }
@@ -2121,6 +2012,7 @@
     async function refreshMusicLibrary(autoSelectTrackId = null) {
       try {
         const res = await api("/api/arcade/music/library");
+        if (!isMounted) return;
         libraryItems = (res && res.items) || [];
         updateLibCountBadges();
         renderLibraryList();
@@ -2128,23 +2020,24 @@
           const found = libraryItems.find((x) => x.id === Number(autoSelectTrackId));
           if (found && (!started || finished)) {
             await loadLibraryTrack(found.id, false);
-            if (typeof toast === "function") {
-              const modeStr = found.is_instrumental ? "🎹 纯器乐版" : "🎤 初音原词版";
-              toast(`🎵 《${found.title}》（${modeStr}）已自动装填，点击「▶ 开始演奏」即可开玩！`);
+            if (isMounted && typeof toast === "function") {
+              toast(`🎵 《${found.title}》（🎹 纯器乐版）已自动装填，点击「▶ 开始演奏」即可开玩！`);
             }
           }
         }
       } catch {
-        updateLibCountBadges();
+        if (isMounted) updateLibCountBadges();
       }
     }
 
     async function loadLibraryTrack(trackId, autoStart = true) {
+      const myLoadSeq = ++loadSeq;
       stopTrack();
-      decodingMsg = "正在从「我的生成曲库」加载曲谱...";
+      decodingMsg = "正在从「我的曲库」加载曲谱...";
       updateNowBar();
       try {
         const res = await api(`/api/arcade/music/library/${trackId}`);
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const tr = res && res.track;
         if (!tr || !tr.score) throw new Error("曲谱数据为空");
         const pScore = {
@@ -2154,7 +2047,7 @@
           bpm: Number(tr.bpm || (tr.score && tr.score.bpm) || 120),
           key: tr.musical_key || (tr.score && tr.score.key) || "",
           duration: Number(tr.duration || (tr.score && tr.score.duration) || 60),
-          is_instrumental: Boolean(tr.is_instrumental),
+          is_instrumental: true,
           lead_instrument: tr.lead_instrument || (tr.score && tr.score.lead_instrument) || "piano",
           source_kind: tr.kind || "ai_arrange",
         };
@@ -2179,13 +2072,13 @@
         activeLibraryTrackId = tr.id;
         sourceMode = "library";
         decodingMsg = "";
-        // Respect the track's own vocal vs pure-instrumental flag!
-        syncSynthStyleUi(pScore.is_instrumental ? "rhythm" : "vocal", false);
         setDrawer("");
+        refreshVocalBarLabels();
         updateNowBar();
         renderLibraryList();
         if (autoStart) startTrack();
       } catch (e) {
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         decodingMsg = "";
         updateNowBar();
         if (typeof toast === "function") toast("加载曲库曲目失败：" + e.message, true);
@@ -2193,6 +2086,10 @@
     }
 
     async function saveCurrentTrackToLibrary() {
+      if (savingToLib) return;
+      savingToLib = true;
+      const saveBtn = document.getElementById("saRhSaveCurrentBtn");
+      if (saveBtn) saveBtn.disabled = true;
       try {
         let payload = null;
         if (sourceMode === "synth" && TRACKS[trackIdx] && TRACKS[trackIdx].removable) {
@@ -2206,31 +2103,29 @@
           for (let i = 0; i < 64; i++) {
             const m = tr.lead[i];
             if (!m) continue;
-            const syl = getStepSyllable(tr, i);
-            vNotes.push({ time: Number((i * stepSec).toFixed(3)), dur: Number((stepSec * 0.94).toFixed(3)), midi: m, v: syl.v || "a", txt: syl.txt || "♪", section: i < 32 ? "主歌" : "副歌", art: "legato" });
+            vNotes.push({ time: Number((i * stepSec).toFixed(3)), dur: Number((stepSec * 0.94).toFixed(3)), midi: m, txt: "♪", section: i < 32 ? "主歌" : "副歌", art: "inst" });
           }
-          const scoreObj = { title: tr.name, artist: "随机创作", bpm: tr.bpm, duration: tr.duration, bar_count: 8, is_instrumental: synthStyle !== "vocal", lead_instrument: leadInstId, vocal_notes: vNotes, chord_bars: cBars, source_kind: "generated" };
-          payload = { title: tr.name, artist: "随机创作", kind: "generated", is_instrumental: synthStyle !== "vocal", lead_instrument: leadInstId, bpm: tr.bpm, musical_key: "", duration: tr.duration, producer_style: producerId, voice_id: voiceId, notes_count: vNotes.length, score: scoreObj };
+          const scoreObj = { title: tr.name, artist: "随机创作", bpm: tr.bpm, duration: tr.duration, bar_count: 8, is_instrumental: true, lead_instrument: leadInstId, vocal_notes: vNotes, chord_bars: cBars, source_kind: "generated" };
+          payload = { title: tr.name, artist: "随机创作", kind: "generated", is_instrumental: true, lead_instrument: leadInstId, bpm: tr.bpm, musical_key: "", duration: tr.duration, producer_style: producerId, voice_id: "", notes_count: vNotes.length, score: scoreObj };
         } else if (customSong) {
           const pScore = customSong.pureScore || ensureCustomPureScorePrepared();
           if (!pScore) {
             if (typeof toast === "function") toast("当前曲目无可保存的乐谱数据", true);
             return;
           }
-          const isInst = Boolean(synthStyle !== "vocal");
-          pScore.is_instrumental = isInst;
+          pScore.is_instrumental = true;
           pScore.lead_instrument = leadInstId;
           payload = {
             title: customSong.title || pScore.title || "未命名曲目",
             artist: customSong.artist || pScore.artist || "",
             kind: pScore.source_kind || (sourceMode === "midi" ? "midi" : "audio_pure"),
-            is_instrumental: isInst,
+            is_instrumental: true,
             lead_instrument: leadInstId,
             bpm: Math.round(pScore.bpm || customSong.bpm || 120),
             musical_key: pScore.key || "",
             duration: Number(pScore.duration || customSong.duration || 60),
             producer_style: producerId,
-            voice_id: voiceId,
+            voice_id: "",
             notes_count: (pScore.vocal_notes || []).length,
             score: pScore,
           };
@@ -2241,15 +2136,20 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        if (!isMounted) return;
         if (res && res.track) {
           activeLibraryTrackId = res.track.id;
           if (customSong) customSong.libraryId = res.track.id;
           await refreshMusicLibrary();
           updateNowBar();
-          if (typeof toast === "function") toast(`💾 《${res.track.title}》已存入「我的生成曲库」！`);
+          if (typeof toast === "function") toast(`💾 《${res.track.title}》已存入「我的曲库」！`);
         }
       } catch (e) {
         if (typeof toast === "function") toast("保存到曲库失败：" + e.message, true);
+      } finally {
+        savingToLib = false;
+        const curSaveBtn = document.getElementById("saRhSaveCurrentBtn");
+        if (curSaveBtn) curSaveBtn.disabled = false;
       }
     }
 
@@ -2264,19 +2164,11 @@
             ${s.cover ? `<img class="sa-rh-song-cov" src="${_esc(s.cover)}" referrerpolicy="no-referrer" alt="" />` : `<div class="sa-rh-song-cov" style="display:grid;place-items:center">🎵</div>`}
             <div class="sa-rh-song-meta">
               <div class="sa-rh-song-title">${_esc(s.title)}</div>
-              <div class="sa-rh-song-sub">${_esc(s.artist || "未知歌手")} · 30s 试听</div>
-              <button type="button" class="sa-rh-chip sa-rh-card-ai" data-ai-idx="${idx}" style="margin-top:4px;padding:1px 7px;font-size:10.5px;border-color:rgba(57,197,187,0.5);color:#5eead4">✨ AI 精准扒完整版</button>
+              <div class="sa-rh-song-sub">${_esc(s.artist || "未知歌手")} · 30s 原曲试听</div>
             </div>
           </div>
         `;
       }).join("");
-      box.querySelectorAll(".sa-rh-card-ai").forEach((b) => {
-        b.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const item = searchResults[Number(b.dataset.aiIdx)];
-          if (item) runAiFullArrange(item.title, item.artist || "");
-        });
-      });
       box.querySelectorAll(".sa-rh-song-card").forEach((card) => {
         card.addEventListener("click", () => {
           const item = searchResults[Number(card.dataset.sidx)];
@@ -2312,37 +2204,41 @@
       const q = (qOverride != null ? qOverride : (inp ? inp.value : "")).trim();
       if (!q) return;
       if (inp && qOverride != null) inp.value = q;
-      if (midiSearching) return;
+      const mySeq = ++midiSearchSeq;
       midiSearching = true;
       if (st) st.textContent = `🎼 正在检索免费完整版 MIDI 曲谱「${q}」（首次加载游戏曲谱库需数秒）...`;
       try {
         const res = await api(`/api/arcade/music/midi-search?q=${encodeURIComponent(q)}&limit=18`);
+        if (!isMounted || mySeq !== midiSearchSeq) return;
         midiResults = (res && res.items) || [];
         if (st) {
           st.textContent = midiResults.length
-            ? `找到 ${midiResults.length} 首完整版免费 MIDI 曲谱，点击即可加载演奏（点顶部「💾 存曲库」可永久收藏）！`
-            : `免费 MIDI 库未收录「${q}」—— 可切到「🔍 搜歌 / AI精准扒谱」使用后台 AI 精准扒谱，或导入本地 .mid 文件。`;
+            ? `找到 ${midiResults.length} 首完整版免费 MIDI 曲谱，点击即可全音轨复调演奏（点顶部「💾 存曲库」可永久收藏）！`
+            : `免费 MIDI 库未收录「${q}」—— 可换英文关键词重试，或点击「📂 本地音频/MIDI」导入本地文件。`;
         }
         renderMidiResults();
       } catch (e) {
-        if (st) st.textContent = "检索曲谱失败：" + e.message;
+        if (isMounted && mySeq === midiSearchSeq && st) st.textContent = "检索曲谱失败：" + e.message;
       } finally {
-        midiSearching = false;
+        if (mySeq === midiSearchSeq) midiSearching = false;
       }
     }
 
     async function loadAndPlayMidiUrl(item) {
+      const myLoadSeq = ++loadSeq;
       stopTrack();
       decodingMsg = `正在下载完整版 MIDI《${item.title}》...`;
       updateNowBar();
       try {
         const resp = await fetch(`/api/arcade/music/midi-file?url=${encodeURIComponent(item.url)}`);
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         if (!resp.ok) {
           let errTxt = `MIDI 下载失败 (${resp.status})`;
           try { const j = await resp.json(); if (j.detail) errTxt = j.detail; } catch { }
           throw new Error(errTxt);
         }
         const buf = await resp.arrayBuffer();
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const pScore = GCV.parseMidiToScore(buf, item.title, item.artist || "");
         const chart = GCV.buildChartFromScore(pScore, difficulty);
         customSong = {
@@ -2359,59 +2255,15 @@
         activeLibraryTrackId = null;
         sourceMode = "midi";
         decodingMsg = "";
-        syncSynthStyleUi(pScore.is_instrumental ? "rhythm" : "vocal", false);
         setDrawer("");
+        refreshVocalBarLabels();
         updateNowBar();
         startTrack();
       } catch (e) {
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         decodingMsg = "";
         updateNowBar();
         if (typeof toast === "function") toast("加载 MIDI 失败：" + e.message, true);
-      }
-    }
-
-    async function runAiFullArrange(titleOverride, artistOverride = "", opts = {}) {
-      const inp = document.getElementById("saRhSongQuery");
-      const modeSel = document.getElementById("saRhArrangeMode");
-      const st = document.getElementById("saRhSearchStatus");
-      const title = (titleOverride != null ? titleOverride : (inp ? inp.value : "")).trim();
-      if (!title) {
-        if (typeof toast === "function") toast("请先输入想扒谱的歌名（如：晴天、灰色と青、卡农 Canon in D）", true);
-        return;
-      }
-      const fMode = opts.forceMode || (modeSel && modeSel.value) || arrangeMode || "auto";
-      const replaceTrackId = opts.replaceTrackId ? Number(opts.replaceTrackId) : null;
-      const cleanArtist = (artistOverride && artistOverride !== "AI 精准扒谱") ? artistOverride : "";
-      try {
-        const res = await api("/api/arcade/music/ai-arrange", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title,
-            artist: cleanArtist,
-            producer_style: producerId,
-            voice_id: voiceId,
-            force_mode: fMode,
-            replace_track_id: replaceTrackId,
-            async_mode: true,
-          }),
-        });
-        if (res && res.task) {
-          if (typeof window.attachSubmittedTask === "function") {
-            window.attachSubmittedTask(res.task, true);
-          }
-          const actionTxt = replaceTrackId ? "重新扒曲" : "AI 精准扒谱";
-          if (st) {
-            st.textContent = `🚀 已提交后台任务《${res.task.title}》！可在右下角任务浮窗查看实时进度或随时撤销，完成后将自动更新到「🗂 我的生成曲库」。`;
-          }
-          if (!res.deduplicated && typeof toast === "function") {
-            toast(`🚀 已在后台启动《${title}》${actionTxt}，右下角可看进度与撤销`);
-          }
-          return;
-        }
-      } catch (e) {
-        if (st) st.textContent = "提交 AI 精准扒谱失败：" + e.message;
-        if (typeof toast === "function") toast("AI 精准扒谱失败：" + e.message, true);
       }
     }
 
@@ -2421,41 +2273,47 @@
       const q = (qOverride != null ? qOverride : (inp ? inp.value : "")).trim();
       if (!q) return;
       if (inp && qOverride != null) inp.value = q;
-      if (searching) return;
+      const mySeq = ++searchSeq;
       searching = true;
       if (st) st.textContent = `🔍 正在全网搜索「${q}」...`;
       try {
         const res = await api(`/api/arcade/music/search?q=${encodeURIComponent(q)}&limit=12`);
+        if (!isMounted || mySeq !== searchSeq) return;
         searchResults = (res && res.items) || [];
         if (st) {
           st.textContent = searchResults.length
-            ? `找到 ${searchResults.length} 首（点卡片试听 30s；点「✨ AI 精准扒完整版」提交后台精准扒谱并入库！）`
-            : `未找到「${q}」的试听片段 —— 可直接点右侧「✨ AI 精准扒谱完整版」或切到「🎼 免费完整MIDI库」。`;
+            ? `找到 ${searchResults.length} 首，点击任意卡片即可直接播放 30s 原曲并开始打谱！`
+            : `未找到「${q}」的试听片段 —— 可切到「🎼 免费完整MIDI库」或导入「📂 本地音频/MIDI」。`;
         }
         renderSearchResults();
       } catch (e) {
-        if (st) st.textContent = "搜索失败：" + e.message;
+        if (isMounted && mySeq === searchSeq && st) st.textContent = "搜索失败：" + e.message;
       } finally {
-        searching = false;
+        if (mySeq === searchSeq) searching = false;
       }
     }
 
     async function loadAndPlayOnlineSong(item) {
+      const myLoadSeq = ++loadSeq;
       stopTrack();
       decodingMsg = `正在下载并分析《${item.title}》节拍生成谱面...`;
       updateNowBar();
       try {
         const ac = await ensureRhythmAudio();
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const resp = await fetch(`/api/arcade/music/audio?url=${encodeURIComponent(item.preview_url)}`);
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         if (!resp.ok) throw new Error(`音频拉取失败 (${resp.status})`);
         const arrBuf = await resp.arrayBuffer();
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const audioBuf = await ac.decodeAudioData(arrBuf.slice(0));
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const chart = analyzeAudioAndBuildChart(audioBuf, difficulty);
         let coverImg = null;
         if (item.cover) {
           const im = new Image();
           im.crossOrigin = "anonymous";
-          im.onload = () => { if (customSong && customSong.previewUrl === item.preview_url) customSong.coverImg = im; };
+          im.onload = () => { if (isMounted && customSong && customSong.previewUrl === item.preview_url) customSong.coverImg = im; };
           im.src = item.cover;
           coverImg = im;
         }
@@ -2481,6 +2339,7 @@
         updateNowBar();
         startTrack();
       } catch (e) {
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         decodingMsg = "";
         updateNowBar();
         if (typeof toast === "function") toast("加载歌曲失败：" + e.message, true);
@@ -2489,6 +2348,7 @@
 
     async function loadLocalAudioFile(file) {
       if (!file) return;
+      const myLoadSeq = ++loadSeq;
       stopTrack();
       const baseTitle = file.name.replace(/\.[^.]+$/, "");
       const isMidiFile = /\.midi?$/i.test(file.name);
@@ -2498,6 +2358,7 @@
       updateNowBar();
       try {
         const arrBuf = await file.arrayBuffer();
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         if (isMidiFile) {
           const pScore = GCV.parseMidiToScore(arrBuf, baseTitle, "本地完整 MIDI");
           const chart = GCV.buildChartFromScore(pScore, difficulty);
@@ -2515,14 +2376,16 @@
           activeLibraryTrackId = null;
           sourceMode = "local";
           decodingMsg = "";
-          syncSynthStyleUi(pScore.is_instrumental ? "rhythm" : "vocal", false);
           setDrawer("");
+          refreshVocalBarLabels();
           updateNowBar();
           startTrack();
           return;
         }
         const ac = await ensureRhythmAudio();
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const audioBuf = await ac.decodeAudioData(arrBuf.slice(0));
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         const chart = analyzeAudioAndBuildChart(audioBuf, difficulty);
         customSong = {
           title: baseTitle,
@@ -2545,6 +2408,7 @@
         updateNowBar();
         startTrack();
       } catch (e) {
+        if (!isMounted || myLoadSeq !== loadSeq) return;
         decodingMsg = "";
         updateNowBar();
         if (typeof toast === "function") toast("解析本地文件失败：" + e.message, true);
@@ -2568,41 +2432,47 @@
       if (eq) eq.classList.toggle("playing", Boolean(on && !muted && volume > 0.01));
     }
 
-    /* ---------- P-Producer Tuned Vocal Synthesizer (Delegated to GCVocaloid) ---------- */
-    function schedVocalNote(ac, at, midi, dur, profileKey, vowelKey = "a", glideFromMidi = 0, opts = {}) {
-      if (!vocalBus || !midi || !GCV.schedVocalNote) return;
-      GCV.schedVocalNote(ac, vocalBus, noiseBuf, at, midi, dur, profileKey, producerId, vowelKey, glideFromMidi, opts);
-    }
-
-    async function previewSelectedVoice() {
+    /* ---------- Pure Instrumental Preview ---------- */
+    async function previewSelectedInstrument() {
       const ac = await ensureRhythmAudio();
       if (!ac) return;
       const now = ac.currentTime + 0.04;
-      // Play a musical 1-bar vocal + P-Producer backing phrase so the tuning style difference is unmistakable!
       const phrase = [
-        [74, "i", 0.24, true, false, 2600],
-        [76, "u", 0.24, false, false, 3400],
-        [79, "a", 0.26, false, false, 2200],
-        [81, "e", 0.24, false, false, 5000],
-        [86, "a", 0.56, false, true, 2200],
+        [74, 0.24],
+        [76, 0.24],
+        [79, 0.26],
+        [81, 0.24],
+        [86, 0.56],
       ];
-      if (GCV.schedProducerBackingStep) {
-        const st = 0.22;
-        for (let i = 0; i < 8; i++) {
-          GCV.schedProducerBackingStep(ac, bgmGain, noiseBuf, now + i * st, st, i, [62, 66, 69], 50, producerId);
+      let t = now;
+      const previewKind = (leadInstId && leadInstId !== "auto") ? leadInstId : "piano";
+      // Subtle soft chord underneath so the audition sounds musical
+      if (GCV.schedLeadInstrumentNote) {
+        for (const cm of [50, 57, 62, 66]) {
+          GCV.schedLeadInstrumentNote(ac, bgmGain, now, cm, 1.35, leadInstId === "auto" ? "piano" : previewKind);
         }
       }
-      let t = now, prev = 0;
-      for (const [m, v, d, ps, pe, chz] of phrase) {
-        schedVocalNote(ac, t, m, d, voiceId, v, prev, { phraseStart: ps, phraseEnd: pe, consHz: chz });
-        prev = m;
+      for (const [m, d] of phrase) {
+        if (GCV.schedLeadInstrumentNote) {
+          GCV.schedLeadInstrumentNote(ac, bgmGain, t, m, d, leadInstId === "auto" ? "violin" : previewKind);
+        }
         t += d * 0.94;
       }
     }
 
     /* ---------- Real-time Multi-Instrument Web Audio Synthesizers ---------- */
+    const _dc = (src, ...nodes) => {
+      if (!src) return;
+      src.onended = () => {
+        for (const n of nodes) { try { if (n) n.disconnect(); } catch { } }
+        try { src.disconnect(); } catch { }
+      };
+    };
+    const _activeBgmDest = () => runBgmGain || bgmGain;
+
     function schedLead(ac, at, midi, dur, tr) {
-      if (!bgmGain || !midi) return;
+      const dest = _activeBgmDest();
+      if (!dest || !midi) return;
       const freq = midiToHz(midi);
       const osc = ac.createOscillator();
       const flt = ac.createBiquadFilter();
@@ -2616,7 +2486,8 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(peak, at + 0.012);
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.connect(flt); flt.connect(g); g.connect(dest);
+      _dc(osc, flt, g);
       osc.start(at); osc.stop(at + dur + 0.03);
 
       if (tr.shimmer) {
@@ -2627,13 +2498,15 @@
         sg.gain.setValueAtTime(0.0001, at);
         sg.gain.linearRampToValueAtTime(0.055, at + 0.008);
         sg.gain.exponentialRampToValueAtTime(0.0001, at + dur * 0.72);
-        sh.connect(sg); sg.connect(bgmGain);
+        sh.connect(sg); sg.connect(dest);
+        _dc(sh, sg);
         sh.start(at); sh.stop(at + dur * 0.75 + 0.02);
       }
     }
 
     function schedArp(ac, at, midi, dur, tr) {
-      if (!bgmGain || !midi) return;
+      const dest = _activeBgmDest();
+      if (!dest || !midi) return;
       const osc = ac.createOscillator();
       const flt = ac.createBiquadFilter();
       const g = ac.createGain();
@@ -2644,12 +2517,14 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(tr.id === "waltz" ? 0.085 : 0.095, at + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.connect(flt); flt.connect(g); g.connect(dest);
+      _dc(osc, flt, g);
       osc.start(at); osc.stop(at + dur + 0.02);
     }
 
     function schedBass(ac, at, midi, dur, punchy) {
-      if (!bgmGain || !midi) return;
+      const dest = _activeBgmDest();
+      if (!dest || !midi) return;
       const osc = ac.createOscillator();
       const flt = ac.createBiquadFilter();
       const g = ac.createGain();
@@ -2660,12 +2535,14 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(punchy ? 0.19 : 0.22, at + 0.012);
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.connect(flt); flt.connect(g); g.connect(dest);
+      _dc(osc, flt, g);
       osc.start(at); osc.stop(at + dur + 0.02);
     }
 
     function schedKick(ac, at, gainPeak = 0.34) {
-      if (!bgmGain) return;
+      const dest = _activeBgmDest();
+      if (!dest) return;
       const osc = ac.createOscillator();
       const g = ac.createGain();
       osc.type = "sine";
@@ -2674,12 +2551,14 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(gainPeak, at + 0.005);
       g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
-      osc.connect(g); g.connect(bgmGain);
+      osc.connect(g); g.connect(dest);
+      _dc(osc, g);
       osc.start(at); osc.stop(at + 0.18);
     }
 
     function schedSnare(ac, at, gainPeak = 0.16) {
-      if (!bgmGain || !noiseBuf) return;
+      const dest = _activeBgmDest();
+      if (!dest || !noiseBuf) return;
       const src = ac.createBufferSource();
       src.buffer = noiseBuf;
       const hp = ac.createBiquadFilter();
@@ -2689,12 +2568,14 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(gainPeak, at + 0.004);
       g.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
-      src.connect(hp); hp.connect(g); g.connect(bgmGain);
+      src.connect(hp); hp.connect(g); g.connect(dest);
+      _dc(src, hp, g);
       src.start(at); src.stop(at + 0.13);
     }
 
     function schedHat(ac, at, open = false, gainPeak = 0.07) {
-      if (!bgmGain || !noiseBuf) return;
+      const dest = _activeBgmDest();
+      if (!dest || !noiseBuf) return;
       const src = ac.createBufferSource();
       src.buffer = noiseBuf;
       const hp = ac.createBiquadFilter();
@@ -2705,7 +2586,8 @@
       g.gain.setValueAtTime(0.0001, at);
       g.gain.linearRampToValueAtTime(gainPeak, at + 0.002);
       g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-      src.connect(hp); hp.connect(g); g.connect(bgmGain);
+      src.connect(hp); hp.connect(g); g.connect(dest);
+      _dc(src, hp, g);
       src.start(at); src.stop(at + dur + 0.02);
     }
 
@@ -2734,6 +2616,7 @@
         g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
       }
       osc.connect(g); g.connect(sfxGain);
+      _dc(osc, g);
       osc.start(now); osc.stop(now + 0.09);
     }
 
@@ -2745,29 +2628,12 @@
       const chord = tr.chords[bar];
       const bassMidi = tr.bass[bar];
 
-      // 1. Melody lead (Instrumental Synth OR Pure P-Producer Virtual Singer Mode!)
+      // 1. Pure Instrumental Melody Lead
       const leadMidi = tr.lead[mod64];
       if (leadMidi) {
         const nextRest = tr.lead[(mod64 + 1) % 64] === 0;
-        const prevRest = tr.lead[(mod64 + 63) % 64] === 0;
         const noteDur = nextRest ? stepSec * 1.88 : stepSec * 0.94;
-        if (synthStyle === "vocal") {
-          const syl = getStepSyllable(tr, mod64);
-          schedVocalNote(ac, at, leadMidi, noteDur, voiceId, syl.v, prevVocalMidi, {
-            phraseStart: prevRest,
-            phraseEnd: nextRest,
-            consHz: syl.cons || 3100,
-          });
-          prevVocalMidi = leadMidi;
-        } else {
-          schedLead(ac, at, leadMidi, noteDur, tr);
-        }
-      }
-
-      // When singing in Vocal Mode, use the chosen P-Producer's signature multi-instrument backing!
-      if (synthStyle === "vocal" && GCV.schedProducerBackingStep) {
-        GCV.schedProducerBackingStep(ac, bgmGain, noiseBuf, at, stepSec, inBar, chord, bassMidi, producerId);
-        return;
+        schedLead(ac, at, leadMidi, noteDur, tr);
       }
 
       // 2. Chord arpeggio
@@ -2813,32 +2679,53 @@
         try { activeAudioSrc.stop(); activeAudioSrc.disconnect(); } catch { }
         activeAudioSrc = null;
       }
+      if (runBgmGain) {
+        const dying = runBgmGain;
+        runBgmGain = null;
+        try {
+          if (_saAudioCtx) {
+            const tNow = _saAudioCtx.currentTime;
+            dying.gain.cancelScheduledValues(tNow);
+            dying.gain.setValueAtTime(Math.max(0.0001, dying.gain.value), tNow);
+            dying.gain.exponentialRampToValueAtTime(0.0001, tNow + 0.015);
+            setTimeout(() => { try { dying.disconnect(); } catch { } }, 28);
+          } else {
+            dying.disconnect();
+          }
+        } catch {
+          try { dying.disconnect(); } catch { }
+        }
+      }
+      pausedByHidden = false;
       setEqPlaying(false);
     }
 
     function runAudioScheduler() {
-      if (!started || finished || !_saAudioCtx) return;
+      if (!started || finished || !_saAudioCtx || document.hidden || _saAudioCtx.state !== "running") return;
       const tr = TRACKS[trackIdx];
       const beatSec = 60 / tr.bpm;
       const stepSec = beatSec / 2;
       const lookahead = 0.14;
       const now = _saAudioCtx.currentTime;
+      const dest = _activeBgmDest();
 
       // Schedule 4-beat count-in clicks before bar 0
       while (nextCountInBeat < 4) {
         const at = songStartAudioTime - (4 - nextCountInBeat) * beatSec;
         if (at > now + lookahead) break;
-        if (at >= now - 0.04) {
-          schedHat(_saAudioCtx, Math.max(now, at), nextCountInBeat === 3, 0.11);
+        if (at >= now - 0.04 && dest) {
+          const tAt = Math.max(now, at);
+          schedHat(_saAudioCtx, tAt, nextCountInBeat === 3, 0.11);
           const osc = _saAudioCtx.createOscillator();
           const g = _saAudioCtx.createGain();
           osc.type = "triangle";
-          osc.frequency.setValueAtTime(nextCountInBeat === 3 ? 1046.5 : 698.46, Math.max(now, at));
-          g.gain.setValueAtTime(0.0001, Math.max(now, at));
-          g.gain.linearRampToValueAtTime(0.10, Math.max(now, at) + 0.005);
-          g.gain.exponentialRampToValueAtTime(0.0001, Math.max(now, at) + 0.06);
-          osc.connect(g); g.connect(bgmGain);
-          osc.start(Math.max(now, at)); osc.stop(Math.max(now, at) + 0.08);
+          osc.frequency.setValueAtTime(nextCountInBeat === 3 ? 1046.5 : 698.46, tAt);
+          g.gain.setValueAtTime(0.0001, tAt);
+          g.gain.linearRampToValueAtTime(0.10, tAt + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, tAt + 0.06);
+          osc.connect(g); g.connect(dest);
+          _dc(osc, g);
+          osc.start(tAt); osc.stop(tAt + 0.08);
         }
         nextCountInBeat += 1;
       }
@@ -2935,20 +2822,68 @@
 
     function startPureScoreScheduler(ac, pScore) {
       activePureScore = pScore;
+      const bpm = Math.max(58, Math.min(210, pScore.bpm || 120));
+      const beatSec = 60 / bpm;
+      const isPolyMidi = Boolean(pScore.is_poly_midi && Array.isArray(pScore.midi_events) && pScore.midi_events.length && GCV.schedMidiEvent);
+      let countInBeat = 0;
+
+      if (isPolyMidi) {
+        // True Full-Polyphony Multi-Track MIDI Scheduler (original instruments + original Channel 9 drums + exact tempo map!)
+        const events = pScore.midi_events;
+        const gainScale = Number(pScore.poly_gain_scale || 0.72);
+        const overrideInst = leadInstId || "auto";
+        let nextEvIdx = 0;
+
+        const tickPoly = () => {
+          if (!started || finished || !_saAudioCtx || document.hidden || _saAudioCtx.state !== "running") return;
+          const dest = _activeBgmDest();
+          if (!dest) return;
+          const now = _saAudioCtx.currentTime;
+          const lookahead = 0.22;
+
+          // 4-beat count-in clicks
+          while (countInBeat < 4) {
+            const at = songStartAudioTime - (4 - countInBeat) * beatSec;
+            if (at > now + lookahead) break;
+            if (at >= now - 0.04) {
+              schedHat(_saAudioCtx, Math.max(now, at), countInBeat === 3, 0.10);
+            }
+            countInBeat += 1;
+          }
+
+          // Schedule all polyphonic MIDI note & drum events at exact original timestamps
+          let burst = 0;
+          while (nextEvIdx < events.length) {
+            const ev = events[nextEvIdx];
+            const at = songStartAudioTime + ev.t;
+            if (at > now + lookahead) break;
+            if (at >= now - 0.06 && burst < 48) {
+              GCV.schedMidiEvent(_saAudioCtx, dest, noiseBuf, Math.max(now, at), ev, {
+                gainScale,
+                overrideInst,
+              });
+              burst += 1;
+            }
+            nextEvIdx += 1;
+          }
+        };
+        tickPoly();
+        schedTimer = setInterval(tickPoly, 25);
+        return;
+      }
+
       const vNotes = pScore.vocal_notes || [];
       const cBars = pScore.chord_bars || [];
-      const bpm = Math.max(58, Math.min(204, pScore.bpm || 120));
-      const beatSec = 60 / bpm;
       const stepSec = beatSec / 2;
-      const trackIsInst = Boolean(synthStyle !== "vocal");
-      const instKind = leadInstId || pScore.lead_instrument || "piano";
+      const instKind = (leadInstId && leadInstId !== "auto") ? leadInstId : (pScore.lead_instrument && pScore.lead_instrument !== "auto" ? pScore.lead_instrument : "piano");
       let nextVIdx = 0;
       let nextBackStep = 0;
-      let countInBeat = 0;
 
       const totalBackSteps = Math.max(8, Math.floor((pScore.duration || 40) / stepSec));
       const tick = () => {
-        if (!started || finished || !_saAudioCtx) return;
+        if (!started || finished || !_saAudioCtx || document.hidden || _saAudioCtx.state !== "running") return;
+        const dest = _activeBgmDest();
+        if (!dest) return;
         const now = _saAudioCtx.currentTime;
         const lookahead = 0.20;
 
@@ -2962,7 +2897,7 @@
           countInBeat += 1;
         }
 
-        // Schedule P-Producer re-arranged multi-instrument backing (ZERO original audio!)
+        // Schedule multi-instrument backing arrangement (only for legacy/generated single-track scores)
         if (GCV.schedProducerBackingStep && cBars.length) {
           while (nextBackStep < totalBackSteps) {
             const tRel = nextBackStep * stepSec;
@@ -2972,7 +2907,7 @@
               const barIdx = Math.min(cBars.length - 1, Math.floor(nextBackStep / 8));
               const cb = cBars[barIdx] || cBars[0];
               GCV.schedProducerBackingStep(
-                _saAudioCtx, bgmGain, noiseBuf, Math.max(now, at),
+                _saAudioCtx, dest, noiseBuf, Math.max(now, at),
                 stepSec, nextBackStep % 8, cb.chord, cb.bass, producerId
               );
             }
@@ -2980,40 +2915,16 @@
           }
         }
 
-        // Schedule Pure Lead Instrument (for pure instrumental tracks or guitar/piano intros) OR Hatsune Miku Original-Lyrics Vocal!
+        // Schedule Pure Lead Instrument melody notes
         while (nextVIdx < vNotes.length) {
           const vn = vNotes[nextVIdx];
           const at = songStartAudioTime + vn.time;
           if (at > now + lookahead) break;
-          if (at >= now - 0.05) {
-            const isInstNote = trackIsInst || vn.art === "inst";
-            if (isInstNote && GCV.schedLeadInstrumentNote) {
-              GCV.schedLeadInstrumentNote(
-                _saAudioCtx, bgmGain, Math.max(now, at),
-                vn.midi, Math.max(0.11, vn.dur), instKind
-              );
-              prevVocalMidi = 0;
-            } else {
-              const prevN = nextVIdx > 0 ? vNotes[nextVIdx - 1] : null;
-              const nextN = nextVIdx + 1 < vNotes.length ? vNotes[nextVIdx + 1] : null;
-              const prevWasInst = Boolean(prevN && (trackIsInst || prevN.art === "inst"));
-              const nextIsInst = Boolean(nextN && (trackIsInst || nextN.art === "inst"));
-              const pStart = !prevN || prevWasInst || (vn.time - (prevN.time + prevN.dur)) > 0.28;
-              const pEnd = !nextN || nextIsInst || (nextN.time - (vn.time + vn.dur)) > 0.28;
-              schedVocalNote(
-                _saAudioCtx, Math.max(now, at), vn.midi, Math.max(0.09, vn.dur),
-                voiceId, vn.v || "a", pStart ? 0 : prevVocalMidi,
-                {
-                  phraseStart: pStart,
-                  phraseEnd: pEnd,
-                  consHz: vn.consHz || 3100,
-                  consMs: vn.consMs || 0.024,
-                  v2: vn.v2 || "",
-                  art: vn.art || "legato",
-                }
-              );
-              prevVocalMidi = vn.midi;
-            }
+          if (at >= now - 0.05 && GCV.schedLeadInstrumentNote) {
+            GCV.schedLeadInstrumentNote(
+              _saAudioCtx, dest, Math.max(now, at),
+              vn.midi, Math.max(0.11, vn.dur), instKind
+            );
           }
           nextVIdx += 1;
         }
@@ -3023,11 +2934,17 @@
     }
 
     async function startTrack() {
+      const myPlaySeq = ++playSeq;
       stopScheduler();
       activePureScore = null;
       const ac = await ensureRhythmAudio();
+      if (!isMounted || myPlaySeq !== playSeq || !isArcadeOpen() || rt.activeTab !== "rhythm") return;
+      if (ac && bgmGain) {
+        runBgmGain = ac.createGain();
+        runBgmGain.gain.value = 1.0;
+        runBgmGain.connect(bgmGain);
+      }
       score = 0; combo = 0; maxCombo = 0; fever = 0;
-      prevVocalMidi = 0;
       hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
       hitErrors = [];
       errSumMs = 0; errCount = 0;
@@ -3050,11 +2967,11 @@
         updateNowBar();
         startPureScoreScheduler(ac, pScore);
       } else if ((sourceMode === "library" || sourceMode === "midi" || sourceMode === "search" || sourceMode === "local") && customSong && ac) {
-        const usePureEngine = Boolean(customSong.isPureOnly || synthStyle === "vocal");
+        const usePureEngine = Boolean(customSong.isPureOnly || !customSong.buffer);
         if (usePureEngine) {
-          // Pure Score Engine: either Pure Instrumental Lead OR Pure Hatsune Miku Original-Lyrics Vocal (ZERO original audio!)
+          // Pure Instrumental Score Engine (MIDI / AI Arrangement / Saved Library)
           const pScore = ensureCustomPureScorePrepared();
-          if (pScore && pScore.vocal_notes && pScore.vocal_notes.length) {
+          if (pScore && ((pScore.vocal_notes && pScore.vocal_notes.length) || (pScore.midi_events && pScore.midi_events.length))) {
             const chart = GCV.buildChartFromScore(pScore, difficulty);
             customSong.bpm = pScore.bpm || chart.bpm;
             customSong.noteCount = chart.notes.length;
@@ -3072,7 +2989,7 @@
             const chart = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
             notes = chart.notes; activeBpm = chart.bpm; activeSpeed = chart.speed; activePhaseOffset = chart.phaseOffset || 0; activeDuration = customSong.duration;
             countInSec = 1.5; songStartAudioTime = ac.currentTime + 1.5;
-            const src = ac.createBufferSource(); src.buffer = customSong.buffer; src.connect(bgmGain); src.start(songStartAudioTime);
+            const src = ac.createBufferSource(); src.buffer = customSong.buffer; src.connect(_activeBgmDest()); src.start(songStartAudioTime);
             activeAudioSrc = src; updateNowBar();
           }
         } else if (customSong.buffer) {
@@ -3090,7 +3007,7 @@
           songStartAudioTime = ac.currentTime + leadIn;
           const src = ac.createBufferSource();
           src.buffer = customSong.buffer;
-          src.connect(bgmGain);
+          src.connect(_activeBgmDest());
           src.start(songStartAudioTime);
           activeAudioSrc = src;
           updateNowBar();
@@ -3114,6 +3031,7 @@
         schedTimer = setInterval(runAudioScheduler, 25);
       }
 
+      notes.sort((a, b) => a.time - b.time);
       updateHud();
       setEqPlaying(true);
       const startBtn = document.getElementById("saRhStart");
@@ -3123,6 +3041,7 @@
     }
 
     function stopTrack() {
+      playSeq += 1;
       stopScheduler();
       started = false;
       finished = false;
@@ -3228,9 +3147,12 @@
       updateHud();
     }
 
-    function frame() {
-      if (!isArcadeOpen() || rt.activeTab !== "rhythm") return;
+    function frame(now) {
+      if (!isMounted || !isArcadeOpen() || rt.activeTab !== "rhythm") return;
       rafId = requestAnimationFrame(frame);
+      const ts = typeof now === "number" ? now : performance.now();
+      const dtScale = lastFrameTs ? Math.max(0.25, Math.min(3.0, (ts - lastFrameTs) / (1000 / 60))) : 1;
+      lastFrameTs = ts;
       const beatSec = 60 / Math.max(60, activeBpm || 120);
       const laneW = W / LANES;
 
@@ -3282,7 +3204,7 @@
           ctx.globalAlpha = laneFlash[i] * 0.28;
           ctx.fillRect(i * laneW, 0, laneW, H);
           ctx.globalAlpha = 1;
-          laneFlash[i] = Math.max(0, laneFlash[i] - 0.08);
+          laneFlash[i] = Math.max(0, laneFlash[i] - 0.08 * dtScale);
         }
         ctx.strokeStyle = "rgba(148,163,184,0.14)";
         ctx.beginPath(); ctx.moveTo(i * laneW, 0); ctx.lineTo(i * laneW, H); ctx.stroke();
@@ -3344,7 +3266,7 @@
           ctx.globalAlpha = Math.max(0.18, he.life);
           ctx.fillStyle = he.color;
           ctx.fillRect(tx - 1, barY - 5, 2.2, barH + 10);
-          he.life = Math.max(0.18, he.life - 0.005);
+          he.life = Math.max(0.18, he.life - 0.005 * dtScale);
         }
         // Moving average error marker + labels
         if (errCount > 0) {
@@ -3371,21 +3293,15 @@
 
       if (started && !finished) {
         // Time progress bar
-        ctx.fillStyle = synthStyle === "vocal"
-          ? ((VOCAL_PROFILES[voiceId] && VOCAL_PROFILES[voiceId].color) || "#39c5bb")
-          : "#f472b6";
+        ctx.fillStyle = activePureScore ? "#c084fc" : "#f472b6";
         ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / Math.max(1, activeDuration))), 4);
 
-        // Live Synced Lyric / Pure-Instrumental Section Banner
-        if ((synthStyle === "vocal" || activePureScore) && elapsed >= 0) {
-          const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
-          const pp = PRODUCER_PROFILES[producerId] || PRODUCER_PROFILES.mitchie_m;
-          const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.piano;
-          let isInstMoment = synthStyle !== "vocal";
+        // Live Pure-Instrumental / Poly-MIDI Section Banner
+        if (activePureScore && elapsed >= 0) {
+          const instInfo = LEAD_INST_PROFILES[leadInstId] || LEAD_INST_PROFILES.auto;
+          const isPoly = Boolean(activePureScore.is_poly_midi && activePureScore.midi_events && activePureScore.midi_events.length);
           let activeSec = "";
-          let bannerText = "";
-
-          if (activePureScore && activePureScore.vocal_notes && activePureScore.vocal_notes.length) {
+          if (!isPoly && activePureScore.vocal_notes && activePureScore.vocal_notes.length) {
             const vlist = activePureScore.vocal_notes;
             let curIdx = -1;
             for (let vi = 0; vi < vlist.length; vi++) {
@@ -3394,52 +3310,28 @@
               if (vn.time > elapsed) { curIdx = Math.max(0, vi - 1); break; }
             }
             const curVn = curIdx >= 0 ? vlist[curIdx] : null;
-            if (curVn) {
-              activeSec = curVn.section || "";
-              if (curVn.art === "inst") isInstMoment = true;
-            }
-            const secPrefix = activeSec ? `[${activeSec}] ` : "";
-            if (isInstMoment) {
-              bannerText = `${instInfo.name} · ${secPrefix}纯器乐演奏 ♪`;
-            } else if (curVn && curVn.txt && curVn.txt !== "♪") {
-              // Build rolling original-lyric phrase around the currently sung character!
-              let line = "";
-              const startI = Math.max(0, curIdx - 3);
-              const endI = Math.min(vlist.length - 1, curIdx + 5);
-              for (let k = startI; k <= endI; k++) {
-                const kn = vlist[k];
-                if (!kn || kn.art === "inst" || !kn.txt || kn.txt === "♪") continue;
-                if (activeSec && kn.section && kn.section !== activeSec) continue;
-                line += (k === curIdx) ? `「${kn.txt}」` : kn.txt;
-              }
-              bannerText = `🎤 ${secPrefix}${vp.short} · ${line || `「${curVn.txt}」`}`;
-            } else {
-              bannerText = `🎤 ${secPrefix}${vp.short} · ${pp.short} ♪`;
-            }
-          } else if (sourceMode === "synth" && TRACKS[trackIdx] && TRACKS[trackIdx].lead) {
-            const tr = TRACKS[trackIdx];
-            const stepSec = 60 / tr.bpm / 2;
-            const curStep = Math.floor(elapsed / stepSec);
-            const mod64 = ((curStep % 64) + 64) % 64;
-            const sylTxt = tr.lead[mod64] ? getStepSyllable(tr, mod64).txt : "♪";
-            bannerText = isInstMoment ? `${instInfo.name} · 纯器乐演奏 ♪` : `🎤 ${vp.short} · ${pp.short} 「 ${sylTxt} 」`;
+            if (curVn) activeSec = curVn.section || "";
           }
-          if (bannerText) {
-            ctx.save();
-            ctx.fillStyle = "rgba(6, 13, 28, 0.82)";
-            const accentCol = isInstMoment ? "#c084fc" : (vp.color || "#39c5bb");
-            ctx.strokeStyle = accentCol;
-            ctx.lineWidth = 1.4;
-            const bwPill = Math.min(W - 20, Math.max(250, bannerText.length * 10.5 + 36));
-            ctx.beginPath();
-            ctx.roundRect ? ctx.roundRect(W / 2 - bwPill / 2, 10, bwPill, 28, 14) : ctx.fillRect(W / 2 - bwPill / 2, 10, bwPill, 28);
-            ctx.fill(); ctx.stroke();
-            ctx.textAlign = "center"; ctx.textBaseline = "middle";
-            ctx.fillStyle = accentCol;
-            ctx.font = "800 12.5px 'Microsoft YaHei', sans-serif";
-            ctx.fillText(bannerText, W / 2, 24);
-            ctx.restore();
-          }
+          const secPrefix = activeSec ? `[${activeSec}] ` : "";
+          const bannerText = isPoly
+            ? (leadInstId === "auto"
+              ? `🎼 全音轨复调 MIDI（${activePureScore.track_count || 1} 声部${activePureScore.drum_count ? " · 含原版鼓组" : ""}）♪`
+              : `${instInfo.name} · 全音轨复调重演（${activePureScore.track_count || 1} 声部）♪`)
+            : `${instInfo.name} · ${secPrefix}纯器乐演奏 ♪`;
+          ctx.save();
+          ctx.fillStyle = "rgba(6, 13, 28, 0.82)";
+          const accentCol = isPoly ? "#38bdf8" : "#c084fc";
+          ctx.strokeStyle = accentCol;
+          ctx.lineWidth = 1.4;
+          const bwPill = Math.min(W - 20, Math.max(250, bannerText.length * 10.5 + 36));
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(W / 2 - bwPill / 2, 10, bwPill, 28, 14) : ctx.fillRect(W / 2 - bwPill / 2, 10, bwPill, 28);
+          ctx.fill(); ctx.stroke();
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = accentCol;
+          ctx.font = "800 12.5px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(bannerText, W / 2, 24);
+          ctx.restore();
         }
 
         // Count-in indicator ("READY · 3 · 2 · 1")
@@ -3484,11 +3376,13 @@
           const stopBtn = document.getElementById("saRhStop");
           if (stopBtn) stopBtn.style.display = "none";
           best = saveBestScore("rhythm", score);
-          // Evaluate & persist all Rhythm Game achievements (normal, pure-vocal, full-length & max-difficulty!)
+          // Evaluate & persist Rhythm Game achievements
           const finAcc = computeOsuAccuracy();
-          const isVocalRun = Boolean(synthStyle === "vocal");
+          const isInstrumentalRun = Boolean(sourceMode === "synth" || activePureScore);
           const isFullScoreRun = Boolean(
-            activePureScore && (activePureScore.source_kind === "midi" || activePureScore.source_kind === "ai_arrange")
+            sourceMode === "midi"
+            || sourceMode === "local"
+            || (activePureScore && activePureScore.source_kind === "midi")
           );
           if (activeLibraryTrackId) {
             api(`/api/arcade/music/library/${activeLibraryTrackId}`, {
@@ -3500,12 +3394,12 @@
           if (window.gcRecordEvent) {
             window.gcRecordEvent("rhythm_clears", 1);
             if (maxCombo > 0) window.gcRecordEvent("rhythm_best_combo", maxCombo);
-            if (isVocalRun) {
+            if (isInstrumentalRun) {
               window.gcRecordEvent("rhythm_vocal_clears", 1);
               try {
-                const used = new Set(JSON.parse(localStorage.getItem("gc_sa_rh_producers") || "[]"));
-                used.add(producerId);
-                localStorage.setItem("gc_sa_rh_producers", JSON.stringify([...used]));
+                const used = new Set(JSON.parse(localStorage.getItem("gc_sa_rh_instruments") || "[]"));
+                used.add(leadInstId || "auto");
+                localStorage.setItem("gc_sa_rh_instruments", JSON.stringify([...used]));
                 window.gcRecordEvent("rhythm_producers_count", used.size);
               } catch { }
             }
@@ -3539,7 +3433,7 @@
           ctx.fillText(p.sub, px, py + 14);
         }
         ctx.globalAlpha = 1;
-        p.life -= 0.04;
+        p.life -= 0.04 * dtScale;
         if (p.life <= 0) popups.splice(i, 1);
       }
 
@@ -3573,7 +3467,7 @@
           ctx.fillText("🎵 深夜四轨打歌房 · 准备开演！", W / 2, H / 2 - 30);
           ctx.fillStyle = "#cbd5e1";
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("挑一首心头好，和虚拟歌姬一起踩着鼓点狂飙连击吧 ✨", W / 2, H / 2 + 6);
+          ctx.fillText("挑一首心头好，跟着纯器乐与原曲鼓点狂飙连击吧 ✨", W / 2, H / 2 + 6);
           ctx.fillStyle = "#94a3b8";
           ctx.font = "600 12.5px 'Microsoft YaHei', sans-serif";
           ctx.fillText("左手 D · F，右手 J · K — 开着中文输入法也能丝滑起飞", W / 2, H / 2 + 32);
@@ -3584,18 +3478,42 @@
     const LANE_CODES = ["KeyD", "KeyF", "KeyJ", "KeyK"];
     const onKeyDown = (e) => {
       if (!isArcadeOpen() || rt.activeTab !== "rhythm" || isTypingInField()) return;
-      if (e.repeat) return;
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       let idx = LANE_CODES.indexOf(e.code);
       if (idx < 0) idx = LANE_KEYS.indexOf((e.key || "").toLowerCase());
       if (idx >= 0) { e.preventDefault(); hitLane(idx); }
     };
+    const onVisChange = () => {
+      if (!isMounted || !_saAudioCtx) return;
+      if (document.hidden) {
+        if (started && !finished && _saAudioCtx.state === "running") {
+          pausedByHidden = true;
+          try { _saAudioCtx.suspend(); } catch { }
+        }
+      } else {
+        lastFrameTs = performance.now();
+        if (pausedByHidden && started && !finished && isArcadeOpen() && rt.activeTab === "rhythm") {
+          pausedByHidden = false;
+          try { _saAudioCtx.resume(); } catch { }
+        }
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
+    document.addEventListener("visibilitychange", onVisChange);
     window.saRefreshMusicLibrary = (autoSelectTrackId) => {
       refreshMusicLibrary(autoSelectTrackId);
     };
     addCleanup(() => {
+      isMounted = false;
+      loadSeq += 1;
+      playSeq += 1;
       stopScheduler();
+      for (const n of [bgmGain, sfxGain, analyser, compNode, masterGain]) {
+        if (n) { try { n.disconnect(); } catch { } }
+      }
+      bgmGain = sfxGain = analyser = compNode = masterGain = freqData = noiseBuf = null;
       window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisChange);
       cancelAnimationFrame(rafId);
       window.saRefreshMusicLibrary = null;
     });
@@ -3630,11 +3548,8 @@
     }
     const libRefBtn = document.getElementById("saRhLibRefresh");
     if (libRefBtn) libRefBtn.addEventListener("click", () => refreshMusicLibrary());
-    const libGoAiBtn = document.getElementById("saRhLibGoAi");
-    if (libGoAiBtn) libGoAiBtn.addEventListener("click", () => switchLibTab("search"));
-
-    const arrModeSel = document.getElementById("saRhArrangeMode");
-    if (arrModeSel) arrModeSel.addEventListener("change", (e) => { arrangeMode = e.target.value || "auto"; arrModeSel.blur(); });
+    const libGoMidiBtn = document.getElementById("saRhLibGoMidi");
+    if (libGoMidiBtn) libGoMidiBtn.addEventListener("click", () => switchLibTab("midi"));
 
     const genBtn = document.getElementById("saRhGenTrack");
     if (genBtn) genBtn.addEventListener("click", () => {
@@ -3643,70 +3558,35 @@
       trackIdx = TRACKS.length - 1;
       sourceMode = "synth";
       activeLibraryTrackId = null;
-      prevVocalMidi = 0;
       renderBuiltinList();
       setDrawer("");
       refreshVocalBarLabels();
       updateNowBar();
       startTrack();
       if (typeof toast === "function") {
-        const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
-        toast(`已随机创作新曲：${fresh.name}${synthStyle === "vocal" ? `（${vp.short} 演唱）` : ""}，可点「💾 存曲库」永久保存`);
+        toast(`已随机创作新曲：${fresh.name}，可点「💾 存曲库」永久保存`);
       }
     });
 
-    const vStyleSw = document.getElementById("saRhSynthStyleSwitch");
-    if (vStyleSw) {
-      vStyleSw.querySelectorAll("button[data-vstyle]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          syncSynthStyleUi(btn.dataset.vstyle, true);
-          if (activeLibraryTrackId && customSong && customSong.pureScore) {
-            customSong.pureScore.is_instrumental = (synthStyle !== "vocal");
-          }
-          updateNowBar();
-          if (started && !finished && customSong) {
-            startTrack();
-          } else if (synthStyle === "vocal" && !started) {
-            previewSelectedVoice();
-          }
-        });
-      });
-    }
-    const vSel = document.getElementById("saRhVoice");
-    if (vSel) vSel.addEventListener("change", (e) => {
-      voiceId = VOCAL_PROFILES[e.target.value] ? e.target.value : "miku_classic";
-      try { localStorage.setItem("gc_sa_rhythm_voice", voiceId); } catch { }
-      vSel.blur();
-      updateNowBar();
-      if (!started) previewSelectedVoice();
-    });
-    const pSel = document.getElementById("saRhProducer");
-    if (pSel) pSel.addEventListener("change", (e) => {
-      producerId = PRODUCER_PROFILES[e.target.value] ? e.target.value : "mitchie_m";
-      try { localStorage.setItem("gc_sa_rhythm_producer", producerId); } catch { }
-      pSel.blur();
-      refreshVocalBarLabels();
-      updateNowBar();
-      if (!started) previewSelectedVoice();
-    });
     const liSel = document.getElementById("saRhLeadInst");
     if (liSel) liSel.addEventListener("change", (e) => {
-      leadInstId = LEAD_INST_PROFILES[e.target.value] ? e.target.value : "piano";
-      try { localStorage.setItem("gc_sa_rhythm_lead_inst", leadInstId); } catch { }
+      leadInstId = LEAD_INST_PROFILES[e.target.value] ? e.target.value : "auto";
+      try { localStorage.setItem("gc_sa_rhythm_midi_inst", leadInstId); } catch { }
       liSel.blur();
       refreshVocalBarLabels();
       updateNowBar();
       if (started && !finished && activePureScore) startTrack();
+      else if (!started) previewSelectedInstrument();
     });
     const vPrevBtn = document.getElementById("saRhPreviewVoice");
-    if (vPrevBtn) vPrevBtn.addEventListener("click", () => previewSelectedVoice());
+    if (vPrevBtn) vPrevBtn.addEventListener("click", () => previewSelectedInstrument());
     const diffSel = document.getElementById("saRhDiff");
     if (diffSel) diffSel.addEventListener("change", (e) => {
       difficulty = e.target.value || "normal";
       try { localStorage.setItem("gc_sa_rhythm_diff", difficulty); } catch { }
       diffSel.blur();
       if (customSong && sourceMode !== "synth") {
-        const usePure = Boolean(customSong.isPureOnly || synthStyle === "vocal");
+        const usePure = Boolean(customSong.isPureOnly || !customSong.buffer);
         if (usePure && customSong.pureScore && GCV.buildChartFromScore) {
           const ch = GCV.buildChartFromScore(customSong.pureScore, difficulty);
           customSong.noteCount = ch.notes.length;
@@ -3732,25 +3612,21 @@
     const offDec = document.getElementById("saRhOffDec");
     const offInc = document.getElementById("saRhOffInc");
     const offVal = document.getElementById("saRhOffVal");
-    if (offDec) offDec.addEventListener("click", () => { audioOffsetMs = Math.max(-150, audioOffsetMs - 5); updateOffsetUi(); });
-    if (offInc) offInc.addEventListener("click", () => { audioOffsetMs = Math.min(150, audioOffsetMs + 5); updateOffsetUi(); });
-    if (offVal) offVal.addEventListener("click", () => { audioOffsetMs = 0; updateOffsetUi(); });
+    if (offDec) offDec.addEventListener("click", (ev) => { ev.currentTarget.blur(); audioOffsetMs = Math.max(-150, audioOffsetMs - 5); updateOffsetUi(); });
+    if (offInc) offInc.addEventListener("click", (ev) => { ev.currentTarget.blur(); audioOffsetMs = Math.min(150, audioOffsetMs + 5); updateOffsetUi(); });
+    if (offVal) offVal.addEventListener("click", (ev) => { ev.currentTarget.blur(); audioOffsetMs = 0; updateOffsetUi(); });
 
     const localFileInp = document.getElementById("saRhLocalFile");
     if (localFileInp) {
       localFileInp.addEventListener("change", () => {
         const f = localFileInp.files && localFileInp.files[0];
         if (!f) return;
-        sourceMode = "local";
-        refreshVocalBarLabels();
         loadLocalAudioFile(f);
       });
     }
     const qInp = document.getElementById("saRhSongQuery");
     const qBtn = document.getElementById("saRhSearchBtn");
-    const aiArrBtn = document.getElementById("saRhAiArrangeBtn");
     if (qBtn) qBtn.addEventListener("click", () => runSongSearch());
-    if (aiArrBtn) aiArrBtn.addEventListener("click", () => runAiFullArrange());
     if (qInp) qInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runSongSearch(); } });
     stage.querySelectorAll(".sa-rh-chip:not(.sa-rh-midi-chip)").forEach((c) => {
       c.addEventListener("click", () => runSongSearch(c.dataset.sq || ""));
@@ -3772,13 +3648,14 @@
       setEqPlaying(started && !finished);
     });
     const muteBtn = document.getElementById("saRhMute");
-    if (muteBtn) muteBtn.addEventListener("click", () => {
+    if (muteBtn) muteBtn.addEventListener("click", (ev) => {
+      ev.currentTarget.blur();
       muted = !muted;
       applyVolume();
       setEqPlaying(started && !finished);
     });
-    document.getElementById("saRhStart").addEventListener("click", () => startTrack());
-    document.getElementById("saRhStop").addEventListener("click", () => stopTrack());
+    document.getElementById("saRhStart").addEventListener("click", (ev) => { ev.currentTarget.blur(); startTrack(); });
+    document.getElementById("saRhStop").addEventListener("click", (ev) => { ev.currentTarget.blur(); stopTrack(); });
     stage.querySelectorAll(".sa-rhythm-key").forEach((b) => {
       b.addEventListener("pointerdown", () => hitLane(Number(b.dataset.lane)));
     });
@@ -3831,10 +3708,8 @@
     const KONAMI = ["arrowup", "arrowup", "arrowdown", "arrowdown", "arrowleft", "arrowright", "arrowleft", "arrowright", "b", "a"];
     let kPos = 0;
     document.addEventListener("keydown", (e) => {
-      if (isArcadeOpen()) return;
-      const tag = (document.activeElement && document.activeElement.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      const k = e.key.toLowerCase();
+      if (isArcadeOpen() || isTypingInField() || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = (e.key || "").toLowerCase();
       if (k === KONAMI[kPos]) {
         kPos += 1;
         if (kPos === KONAMI.length) {
