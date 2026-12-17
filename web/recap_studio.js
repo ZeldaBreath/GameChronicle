@@ -375,12 +375,17 @@
     const buckets = data.buckets || [];
     if (!buckets.length) return "";
     const maxSec = Math.max(...buckets.map((b) => b.seconds || 0), 1);
+    const unattrH = Number(data.buckets_unattributed_hours || 0);
+    const placedH = Number(data.buckets_placed_hours || 0);
+    const calSub = unattrH > 0
+      ? `已精确归年 ${placedH}h（另有 ${unattrH}h 为跨多年或 Steam 等未提供分年明细的历史累计时长，计入总时长但不强行分摊）`
+      : "每个时段投入时间最多的主打作品 · 点击封面直达游戏详情";
     return `
       <div class="rs-card">
         <div class="rs-card-head">
           <div>
             <h4 class="rs-card-title">📅 ${_esc(data.bucket_title || "每月本命封面墙")}</h4>
-            <div class="rs-card-sub">每个时段投入时间最多的主打作品 · 点击封面直达游戏详情</div>
+            <div class="rs-card-sub">${_esc(calSub)}</div>
           </div>
           ${data.peak_bucket && data.peak_bucket.seconds > 0 ? `<span class="rs-tag">🔥 ${_esc(data.peak_bucket.label)} 最燃 (${data.peak_bucket.hours}h)</span>` : ""}
         </div>
@@ -388,8 +393,9 @@
           ${buckets.map((b) => {
             const u = _bucketImg(b);
             const hasGame = Boolean(b.top_game_name && b.seconds > 0);
+            const tip = `${b.label}: ${b.hours}h${hasGame ? ` · 主打《${b.top_game_name}》${b.top_game_hours ? ` (${b.top_game_hours}h)` : ""}` : ""}`;
             return `
-              <div class="rs-cal-cell ${b.is_peak ? "is-peak" : ""}" ${b.top_game_id ? `onclick="openGameDetail(${b.top_game_id})"` : ""} title="${_esc(b.label)}: ${b.hours}h ${hasGame ? `· 主打《${b.top_game_name}》` : ""}">
+              <div class="rs-cal-cell ${b.is_peak ? "is-peak" : ""}" ${b.top_game_id ? `onclick="openGameDetail(${b.top_game_id})"` : ""} title="${_esc(tip)}">
                 ${hasGame && u ? `<img src="${u}" loading="lazy" alt="${_esc(b.top_game_name)}"/>` : ""}
                 ${hasGame ? `<div class="rs-cal-scrim"></div>` : ""}
                 <div class="rs-cal-top">

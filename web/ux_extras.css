@@ -1,14 +1,3 @@
-/* ===== 封面自适应：完整显示 + 同图模糊铺底 ===== */
-.cov-blur { isolation: isolate; overflow: hidden; }
-.cov-blur::before {
-  content: ""; position: absolute; inset: -12%; z-index: -1;
-  background: var(--cov-bg) center / cover no-repeat;
-  filter: blur(18px) saturate(1.25) brightness(0.72);
-  transform: scale(1.08);
-}
-html[data-theme-mode="light"] .cov-blur::before { filter: blur(18px) saturate(1.2) brightness(0.95); opacity: 0.85; }
-img.cov-fit { object-fit: contain !important; }
-
 /* ===== 智能整理弹窗 ===== */
 .gc-menu-item-hero { font-weight: 800; color: var(--accent) !important; }
 .so-body { display: flex; flex-direction: column; gap: 10px; }

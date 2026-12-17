@@ -80,17 +80,47 @@ def resolve_period_bounds(
         )
 
     if pt == "all":
+        today_iso = today.isoformat()
+        cands_mn: list[str] = []
+        cands_mx: list[str] = []
         with db.get_db() as conn:
             row = conn.execute(
                 f"SELECT MIN(started_at) AS mn, MAX(started_at) AS mx FROM sessions WHERE {src_where}",
                 src_params or [],
             ).fetchone()
-        mn = (row["mn"] or today.isoformat())[:10]
-        mx = (row["mx"] or today.isoformat())[:10]
+            for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
+                v = str(row[col] or "")[:10]
+                if len(v) == 10 and "2000-01-01" <= v <= today_iso:
+                    bag.append(v)
+            pdp_r = conn.execute(
+                "SELECT MIN(play_date) AS mn, MAX(play_date) AS mx FROM platform_daily_plays WHERE seconds > 0"
+            ).fetchone()
+            for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
+                v = str(pdp_r[col] or "")[:10]
+                if len(v) == 10 and "2000-01-01" <= v <= today_iso:
+                    bag.append(v)
+            # Include real multi-platform first/last played dates (Switch / PlayStation / Steam / Xbox)
+            gm_r = conn.execute(
+                """
+                SELECT MIN(CASE WHEN length(platform_first_played) >= 10 AND substr(platform_first_played,1,10) >= '2000-01-01' THEN substr(platform_first_played,1,10) END) AS fp_mn,
+                       MIN(CASE WHEN length(platform_last_played)  >= 10 AND substr(platform_last_played,1,10)  >= '2000-01-01' THEN substr(platform_last_played,1,10)  END) AS lp_mn,
+                       MAX(CASE WHEN length(platform_last_played)  >= 10 AND substr(platform_last_played,1,10)  <= ?            THEN substr(platform_last_played,1,10)  END) AS lp_mx
+                FROM games
+                WHERE platform_playtime_seconds >= 60
+                """,
+                (today_iso,),
+            ).fetchone()
+            for v in (gm_r["fp_mn"], gm_r["lp_mn"]):
+                if v and "2000-01-01" <= v <= today_iso:
+                    cands_mn.append(v)
+            if gm_r["lp_mx"] and "2000-01-01" <= gm_r["lp_mx"] <= today_iso:
+                cands_mx.append(gm_r["lp_mx"])
+        mn = min(cands_mn) if cands_mn else today_iso
+        mx = max(cands_mx) if cands_mx else today_iso
         return (
             "all",
             mn,
-            max(mx, today.isoformat()),
+            max(mx, today_iso),
             "全历程游戏回顾",
             f"{mn} 至今",
         )
@@ -243,7 +273,12 @@ def _build_time_buckets(
             bucket_secs[k] += dur
             bucket_game_secs[k][gid] += dur
 
-    total_bucket_secs = sum(bucket_secs.values())
+    # Trim empty leading years in multi-year mode so we start at the first year with recorded playtime
+    if mode == "year":
+        while len(keys) > 1 and bucket_secs[keys[0]] == 0:
+            keys.pop(0)
+
+    total_bucket_secs = sum(bucket_secs[k] for k in keys)
     buckets: list[dict[str, Any]] = []
     for k in keys:
         sec = bucket_secs[k]
@@ -634,6 +669,7 @@ def compute_recap(
     # 2. Multi-platform calibration for all-time ('all') and 100%-period-contained games (exact first_played..last_played)
     cross_period_active_gids: set[int] = set()
     first_in_period_gids: set[int] = set()
+    unattributed_bucket_sec = 0
     start_year = int(s_str[:4])
 
     for g in all_games:
@@ -644,15 +680,6 @@ def compute_recap(
         if eff_tot < 60:
             continue
 
-        if pt == "all":
-            if eff_tot > per_game_sec[gid]:
-                per_game_sec[gid] = eff_tot
-            continue
-
-        lp_date = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
-        if not (len(lp_date) == 10 and s_str <= lp_date <= e_str):
-            continue
-
         # Gather earliest known first_played across game & editions
         fp_candidates = [str(g.get("platform_first_played") or "")[:10]]
         for ed in (g.get("editions") or []):
@@ -661,8 +688,37 @@ def compute_recap(
                 fp_candidates.append(efp)
         fp_candidates = [x for x in fp_candidates if len(x) == 10]
         fp_date = min(fp_candidates) if fp_candidates else ""
-
+        lp_date = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
         ry = g.get("release_year")
+
+        if pt == "all":
+            existing_sec = per_game_sec[gid]
+            if eff_tot > existing_sec:
+                delta = eff_tot - existing_sec
+                per_game_sec[gid] = eff_tot
+                # Place into yearly buckets ONLY when the timeframe is genuinely localized
+                # (same-year fp..lp, short cross-year span <= 180d, or release_year == last_played year).
+                # Long multi-year games & Steam lifetime totals without first_played stay in total_hours
+                # without fabricating fake single-year spikes!
+                placed = False
+                if len(fp_date) == 10 and len(lp_date) == 10:
+                    try:
+                        d1, d2 = date.fromisoformat(fp_date), date.fromisoformat(lp_date)
+                        if fp_date[:4] == lp_date[:4] or abs((d2 - d1).days) <= 180:
+                            bucket_events.extend(_spread_period_events(gid, delta, fp_date, lp_date, s_str, e_str))
+                            placed = True
+                    except Exception:
+                        pass
+                elif len(lp_date) == 10 and isinstance(ry, int) and str(ry) == lp_date[:4]:
+                    bucket_events.append({"game_id": gid, "started_at": f"{lp_date} 12:00:00", "duration_seconds": delta})
+                    placed = True
+                if not placed:
+                    unattributed_bucket_sec += delta
+            continue
+
+        if not (len(lp_date) == 10 and s_str <= lp_date <= e_str):
+            continue
+
         released_in_window = isinstance(ry, int) and ry >= start_year and pt in ("year", "custom")
 
         if (fp_date and s_str <= fp_date <= e_str) or (not fp_date and released_in_window):
@@ -1323,6 +1379,8 @@ def compute_recap(
         "release_eras": release_eras,
         "bucket_title": bucket_title,
         "buckets": buckets,
+        "buckets_placed_hours": round(sum(b["seconds"] for b in buckets) / 3600.0, 1),
+        "buckets_unattributed_hours": round(unattributed_bucket_sec / 3600.0, 1),
         "peak_bucket": peak_bucket,
         "highlight_shots": [dict(s) for s in top_shots],
         "active_source_ids": active_src_ids,
