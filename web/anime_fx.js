@@ -840,6 +840,9 @@
 
   function _checkRinneSecretUnlockFromGuild(data) {
     if (!data || !data.ok) return;
+    if (Array.isArray(data.achievements) && data.achievements.some((a) => a.id === "ach_secret_arcade" && a.unlocked)) {
+      if (typeof window.revealSecretArcadeEntry === "function") window.revealSecretArcadeEntry();
+    }
     if (data.rinne_trial_met && !data.rinne_unlocked && !window.__rinneUnlockTriggered) {
       window.__rinneUnlockTriggered = true;
       if (typeof window.unlockAndAwakenRinne === "function") {

@@ -194,8 +194,9 @@ let rinneUnlocked = false;
 let rinneEnabled = true;
 let voiceEnabled = true;
 let voiceLang = "zh";
-let voicePreset = "rinne_gentle_wife";
+let voicePreset = "rinne_cool_muse_clone";
 let voicePresetsMeta = null;
+let bakedDynamicPool = [];
 let auditioningPresetId = "";
 let aiMode = false;
 let hasAiKey = false;
@@ -844,8 +845,15 @@ function pickNextLine(preferredCat = "") {
     if (catPool.length) pool = catPool;
   } else {
     // 2. Smart natural weighting (~32%) toward dynamic personalized game recommendations & library observations!
+    // Prefer ALREADY-BAKED dynamic lines (0ms instant locked voice!) when available!
     const hasRichLib = (libContext && libContext.count >= 5);
     if (hasRichLib && Math.random() < 0.32) {
+      const freshBaked = bakedDynamicPool.filter((x) => !usedLineIds.has(x.id));
+      if (freshBaked.length) {
+        const chosenB = freshBaked[Math.floor(Math.random() * freshBaked.length)];
+        usedLineIds.add(chosenB.id);
+        return chosenB;
+      }
       const dynPool = allLines.filter((x) => x.cat === "recommend" || x.cat === "library");
       if (dynPool.length) pool = dynPool;
     } else {
@@ -913,7 +921,7 @@ function ensureAudioElementAndAnalyser() {
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => { });
 }
 
-async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false) {
+async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, isAudition = false) {
   stopCurrentVoice();
   if ((!voiceEnabled && !forcePlay) || !lineObj) return;
   const lang = voiceLang === "ja" ? "ja" : "zh";
@@ -922,7 +930,7 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false) {
   const effPreset = presetOverride || voicePreset;
   if (!text.trim()) return;
 
-  const cacheKey = `${effPreset}|${lang}|${mood}|${text}`;
+  const cacheKey = `${effPreset}|${lang}|${lineObj.id || ""}|${isAudition ? "aud" : "dlg"}|${text}`;
   const ctrl = new AbortController();
   audioFetchCtrl = ctrl;
   if (presetOverride) {
@@ -936,7 +944,14 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false) {
       const resp = await fetch("/api/rinne/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, lang, mood, preset: effPreset }),
+        body: JSON.stringify({
+          text,
+          lang,
+          mood,
+          preset: effPreset,
+          line_id: lineObj.id ?? null,
+          audition: Boolean(isAudition),
+        }),
         signal: ctrl.signal,
       });
       if (ctrl.signal.aborted || resp.status !== 200) {
@@ -1056,6 +1071,16 @@ async function ensurePersonaDataLoaded() {
   if (aiMode && aiLineQueue.length === 0) {
     setTimeout(() => prefetchSilentAiLines(), 2400);
   }
+  refreshBakedDynamicPool();
+}
+
+async function refreshBakedDynamicPool() {
+  try {
+    const res = await fetch(`/api/rinne/dynamic-pool?lang=${encodeURIComponent(voiceLang)}`).then((r) => r.json());
+    if (res && Array.isArray(res.lines)) {
+      bakedDynamicPool = res.lines;
+    }
+  } catch { }
 }
 
 async function loadVoicePresetsList() {
@@ -1113,7 +1138,7 @@ function renderVoicePresetsDrawer() {
         mood: "warm",
       };
       showSubtitle(sample);
-      speakLineVoice(sample, pid, true);
+      speakLineVoice(sample, pid, true, true);
     });
   });
 
@@ -1132,10 +1157,108 @@ function renderVoicePresetsDrawer() {
         mood: "warm",
       };
       showSubtitle(sample);
-      speakLineVoice(sample, pid, true);
+      speakLineVoice(sample, pid, true, true);
     });
   });
   _updateAuditionBtnStates();
+  renderVoicePackPanel();
+}
+
+function renderVoicePackPanel() {
+  const panel = document.getElementById("s3dVoicePackPanel");
+  if (!panel || !voicePresetsMeta || !voicePresetsMeta.voice_pack) return;
+  const vp = voicePresetsMeta.voice_pack;
+  const hw = vp.hardware || {};
+  const pk = vp.pack || {};
+  const wk = vp.worker || {};
+  const ready = Boolean(hw.ready);
+  const idleOn = vp.idle_bake_enabled !== false;
+
+  const badge = ready
+    ? `🟢 ${_esc(hw.tier_label || "本地声线克隆就绪")}`
+    : `🔒 ${_esc(hw.tier_label || "仅静态音声库模式（宁缺勿滥）")}`;
+
+  const statTxt = `静态库：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}`
+    + (ready ? ` ｜ 动态已烤：中 ${pk.dynamic_zh_baked || 0} · 日 ${pk.dynamic_ja_baked || 0}` : " ｜ 动态台词保持静音");
+
+  const vramTxt = (ready && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${wk.vram_mb} MB` : "";
+
+  panel.innerHTML = `
+    <div class="s3d-vp-head">${badge}${vramTxt}</div>
+    <div class="s3d-vp-stat">${statTxt}</div>
+    ${ready ? `
+      <div class="s3d-vp-ops">
+        ${!hw.model_downloaded ? `<button type="button" class="s3d-ico active" id="s3dBtnDlModel" title="从 ModelScope 6 路并发高速下载本地声线克隆模型（右下角实时进度条）">⬇ 下载模型 (${_esc(hw.tier)})</button>` : ""}
+        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeStatic" title="后台分批预烘焙全部 1,000 句静态双语音声（玩游戏自动暂停释显存，支持断点续烤）">🎙 预烘焙静态库</button>
+        <button type="button" class="s3d-ico" id="s3dBtnBakeDyn" title="立刻按当前游戏库异步渲染一批动态推荐语音">⚡ 烤动态池</button>
+        ${wk.loaded ? `<button type="button" class="s3d-ico" id="s3dBtnUnloadVram" title="立刻释放本地语音占用的显卡显存">🧹 释显存</button>` : ""}
+      </div>
+      <div class="s3d-set-row" style="margin-top:4px">
+        <span class="s3d-set-desc">电脑空闲时自动后台渲染游戏库动态台词（玩游戏自动停）</span>
+        <button type="button" class="s3d-switch ${idleOn ? "on" : ""}" id="s3dSwitchIdleBake" role="switch" aria-checked="${idleOn ? "true" : "false"}"></button>
+      </div>
+    ` : ""}
+  `;
+
+  panel.querySelector("#s3dBtnDlModel")?.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/rinne/voice-pack/download-model", { method: "POST" });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || "启动失败");
+      if (typeof window.toast === "function") window.toast("已开始 6 路并发下载声线模型，可在右下角进度栏查看网速与剩余时间");
+      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message || "下载失败", true);
+    }
+  });
+
+  panel.querySelector("#s3dBtnBakeStatic")?.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/rinne/voice-pack/bake-static", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ langs: ["zh", "ja"] }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || "启动失败");
+      if (typeof window.toast === "function") window.toast("已提交后台预烘焙任务，可在右下角进度栏查看或随时取消（玩游戏会自动暂停释显存）");
+      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
+    }
+  });
+
+  panel.querySelector("#s3dBtnBakeDyn")?.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/rinne/voice-pack/bake-dynamic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ langs: [voiceLang], max_new: 16 }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || "启动失败");
+      if (typeof window.toast === "function") window.toast("已开始异步渲染游戏库动态音声，完成后自动生效");
+      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
+    }
+  });
+
+  panel.querySelector("#s3dBtnUnloadVram")?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/rinne/voice-pack/unload", { method: "POST" });
+      if (typeof window.toast === "function") window.toast("已释放本地语音显存");
+      loadVoicePresetsList();
+    } catch { }
+  });
+
+  panel.querySelector("#s3dSwitchIdleBake")?.addEventListener("click", async (ev) => {
+    const sw = ev.currentTarget;
+    const next = !sw.classList.contains("on");
+    sw.classList.toggle("on", next);
+    sw.setAttribute("aria-checked", next ? "true" : "false");
+    await persistRinneSetting({ idle_bake_enabled: next });
+  });
 }
 
 async function persistRinneSetting(patch) {
@@ -1695,6 +1818,7 @@ function ensureDockDom() {
         <span class="s3d-set-desc">点击行切换声线，点右侧「试听」即时听取中/日语效果</span>
       </div>
       <div class="s3d-voice-list" id="s3dVoiceList"></div>
+      <div class="s3d-vp-panel" id="s3dVoicePackPanel"></div>
       <div class="s3d-divider"></div>
       <div class="s3d-set-row">
         <span class="s3d-set-title">外观与形象</span>
@@ -1789,9 +1913,10 @@ function ensureDockDom() {
     voiceLang = voiceLang === "ja" ? "zh" : "ja";
     syncTopBarControls();
     persistRinneSetting({ voice_lang: voiceLang });
+    refreshBakedDynamicPool();
     const greet = voiceLang === "ja"
       ? { zh: "好呀，接下来就用日语陪你聊吧。", ja: "うん、ここからは日本語でお話ししようね。", mood: "warm" }
-      : { zh: "切回普通话啦，听起来温柔吗？", ja: "中国語に戻したよ、こっちのほうが馴染むかな？", mood: "warm" };
+      : { zh: "切回普通话了，这样听起来还习惯吗？", ja: "中国語に戻したよ、こっちのほうが馴染むかな？", mood: "warm" };
     triggerDialogue(greet);
   });
 

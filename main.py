@@ -101,6 +101,12 @@ def main() -> None:
 
     db.init_db()
     tracker.start()
+    try:
+        from app import rinne_voice_baker
+        rinne_voice_baker.baker.attach_game_running_check(lambda: bool(tracker.status().get("tracking")))
+        rinne_voice_baker.baker.start_idle_daemon()
+    except Exception:
+        pass
 
     config = uvicorn.Config(
         app=app,
@@ -118,6 +124,11 @@ def main() -> None:
     if args.headless:
         def _restart_headless() -> None:
             tracker.stop()
+            try:
+                from app import rinne_voice_baker
+                rinne_voice_baker.baker.stop()
+            except Exception:
+                pass
             server.should_exit = True
             try:
                 _spawn_restarted_self(args.port, headless=True)
@@ -132,6 +143,11 @@ def main() -> None:
             server.run()
         finally:
             tracker.stop()
+            try:
+                from app import rinne_voice_baker
+                rinne_voice_baker.baker.stop()
+            except Exception:
+                pass
     else:
         srv_thread = threading.Thread(target=server.run, name="UvicornServer", daemon=True)
         srv_thread.start()
@@ -141,6 +157,11 @@ def main() -> None:
 
         def _shutdown() -> None:
             tracker.stop()
+            try:
+                from app import rinne_voice_baker
+                rinne_voice_baker.baker.stop()
+            except Exception:
+                pass
             server.should_exit = True
 
         def _request_restart() -> None:

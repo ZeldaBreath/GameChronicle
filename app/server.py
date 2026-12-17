@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_persona, rinne_voice, steam_import, updater, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_persona, rinne_voice, rinne_voice_baker, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -3567,6 +3567,7 @@ class RinneSettingsReq(BaseModel):
     voice_preset: str | None = None
     ai_mode: bool | None = None
     use_voicevox: bool | None = None
+    idle_bake_enabled: bool | None = None
 
 
 class RinneTtsReq(BaseModel):
@@ -3574,6 +3575,17 @@ class RinneTtsReq(BaseModel):
     lang: str = "zh"
     mood: str = "smirk"
     preset: str = ""
+    line_id: int | str | None = None
+    audition: bool = False
+
+
+class RinneBakeStaticReq(BaseModel):
+    langs: list[str] = Field(default_factory=lambda: ["zh", "ja"])
+
+
+class RinneBakeDynamicReq(BaseModel):
+    langs: list[str] = Field(default_factory=lambda: ["zh", "ja"])
+    max_new: int = 18
 
 
 @app.get("/api/rinne/state")
@@ -3627,6 +3639,8 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
         patch["rinne_ai_mode"] = bool(body.ai_mode)
     if body.use_voicevox is not None:
         patch["rinne_use_voicevox"] = bool(body.use_voicevox)
+    if body.idle_bake_enabled is not None:
+        patch["rinne_idle_bake_enabled"] = bool(body.idle_bake_enabled)
     if patch:
         db.update_settings(patch)
     s = db.get_all_settings()
@@ -3639,6 +3653,7 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
         "voice_preset": str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET),
         "ai_mode": bool(s.get("rinne_ai_mode", False)),
         "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
+        "idle_bake_enabled": bool(s.get("rinne_idle_bake_enabled", True)),
     }
 
 
@@ -3664,24 +3679,129 @@ async def api_rinne_ai_lines() -> dict[str, Any]:
     import asyncio
     try:
         lines = await asyncio.to_thread(rinne_persona.fetch_ephemeral_ai_lines, 6)
+        if lines:
+            rinne_voice_baker.baker.enqueue_ai_lines(lines)
     except Exception:
         lines = []
     return {"ok": True, "lines": lines}
 
 
+@app.get("/api/rinne/dynamic-pool")
+def api_rinne_dynamic_pool(lang: str = "zh") -> dict[str, Any]:
+    """Return personalized library/AI lines that ALREADY have baked locked-timbre audio on disk."""
+    items = rinne_voice_baker.baker.get_ready_dynamic_pool(lang)
+    return {"ok": True, "lang": lang, "lines": items}
+
+
+@app.get("/api/rinne/voice-pack/status")
+def api_rinne_voice_pack_status() -> dict[str, Any]:
+    return rinne_voice_baker.baker.status()
+
+
+@app.post("/api/rinne/voice-pack/download-model")
+def api_rinne_download_model() -> dict[str, Any]:
+    hw = rinne_voice_baker.detect_hardware_tier(force=True)
+    if not hw["can_local_clone"]:
+        raise HTTPException(status_code=400, detail="当前设备未检测到 ≥ 4 GB NVIDIA 显卡（宁缺勿滥：仅使用静态音声库）")
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return rinne_voice_baker.download_local_model(
+            model_id=hw["model_id"],
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="rinne_model_dl",
+        title=f"下载本地声线克隆模型 ({hw['tier']})",
+        fn=_run,
+        detail="正在从 ModelScope 6 路并发下载模型权重...",
+        indeterminate=False,
+        refresh_hint="",
+        dedup_key="rinne_model_download",
+    )
+    return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-pack/bake-static")
+def api_rinne_bake_static(body: RinneBakeStaticReq) -> dict[str, Any]:
+    hw = rinne_voice_baker.detect_hardware_tier(force=True)
+    if not hw["ready"]:
+        raise HTTPException(status_code=400, detail="当前设备未检测到 ≥ 4 GB NVIDIA 显卡或本地克隆环境尚未就绪")
+    langs = [l for l in (body.langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return rinne_voice_baker.baker.bake_static_voice_pack(
+            langs=langs,
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="rinne_voice_bake",
+        title="预烘焙凛音 1,000 句固定音声库",
+        fn=_run,
+        detail=f"启动 {hw['tier']} 本地声线克隆引擎（玩游戏自动暂停释显存，支持断点续烤）...",
+        indeterminate=False,
+        refresh_hint="",
+        dedup_key="rinne_static_voice_bake",
+    )
+    return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-pack/bake-dynamic")
+def api_rinne_bake_dynamic(body: RinneBakeDynamicReq) -> dict[str, Any]:
+    hw = rinne_voice_baker.detect_hardware_tier(force=True)
+    if not hw["ready"]:
+        raise HTTPException(status_code=400, detail="当前设备未启用本地克隆引擎（宁缺勿滥：需 ≥ 4 GB N 卡）")
+    langs = [l for l in (body.langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
+    mx = max(4, min(60, int(body.max_new or 18)))
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return rinne_voice_baker.baker.bake_dynamic_pool_batch(
+            langs=langs,
+            max_new=mx,
+            require_idle=False,
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="rinne_dynamic_bake",
+        title="异步渲染游戏库专属动态音声",
+        fn=_run,
+        detail="正在按你的游戏库档案离线渲染个性化推荐语音...",
+        indeterminate=False,
+        refresh_hint="",
+        dedup_key="rinne_dynamic_voice_bake",
+    )
+    return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-pack/unload")
+def api_rinne_voice_unload() -> dict[str, Any]:
+    rinne_voice_baker.unload_worker_vram()
+    return rinne_voice_baker.baker.status()
+
+
 @app.post("/api/rinne/tts")
 async def api_rinne_tts(body: RinneTtsReq) -> Response:
-    """Synthesize anime-styled Mandarin or Japanese speech; fails silently (204) if offline."""
+    """Resolve pre-baked locked-timbre speech or audition clip; returns 204 cleanly under '宁缺勿滥' silence rule."""
     text = (body.text or "").strip()
     if not text:
         return Response(status_code=204)
     try:
-        audio_bytes, mime = await rinne_voice.synthesize_rinne_speech(
+        res = await rinne_voice.synthesize_rinne_speech(
             text=text,
             lang=body.lang,
             mood=body.mood,
             preset_override=body.preset,
+            line_id=body.line_id,
+            audition=bool(body.audition),
         )
+        if not res:
+            return Response(status_code=204)
+        audio_bytes, mime = res
         return Response(
             content=audio_bytes,
             media_type=mime,

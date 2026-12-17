@@ -595,6 +595,13 @@ class GameTracker:
             except Exception:
                 self._lol_collector = None
 
+        # Yield GPU VRAM immediately to the running game (pauses idle voice baker & unloads local TTS)
+        try:
+            from app import rinne_voice_baker
+            rinne_voice_baker.baker.notify_game_started()
+        except Exception:
+            pass
+
     def _finalize_active_session_locked(self, trigger_ai: bool = True, force_discard: bool = False) -> None:
         sid = self._active_session_id
         game = self._active_game
@@ -635,6 +642,12 @@ class GameTracker:
         self._manual_bound_title = ""
         self._last_matched_hwnd = 0
         self._last_matched_pid = 0
+
+        try:
+            from app import rinne_voice_baker
+            rinne_voice_baker.baker.notify_game_ended()
+        except Exception:
+            pass
 
         sess_now = db.get_session(sid)
         actual_shots = len((sess_now or {}).get("screenshots") or [])

@@ -1,17 +1,21 @@
-"""Anime-grade bilingual (Mandarin & Japanese) voice acting engine for Rinne.
+"""Strict-Consistency Bilingual (Mandarin & Japanese) Voice Engine for Rinne.
 
-Core design principles:
-1. STRICT TIMBRE CONSISTENCY: Every voice preset locks ONE single speaker per engine
-   across all moods (never switching speakers between lines!).
-2. PRIMARY ENGINE — Gemini 2.5 Flash Expressive Seiyuu TTS (`gemini-2.5-flash-preview-tts`):
-   Uses real natural-language anime voice-acting direction so Mandarin & Japanese sound
-   genuinely like expressive anime seiyuu (soft breathing, gentle warmth, natural endings,
-   zero robotic broadcast/newsreader cadence!).
-3. 6 CURATED AUDITIONABLE VOICE PRESETS (default: 🌸 温柔人妻 · 慵懒宠溺) so the user
-   can live-audition every voice right inside Rinne's settings drawer and choose their favorite!
-4. ZERO-KEY FALLBACK — Fixed-speaker gentle-tuned `edge-tts` (`XiaoxiaoNeural` / `NanamiNeural`)
-   when Gemini API key is unavailable, plus optional local VOICEVOX (`127.0.0.1:50021`).
-5. Local disk cache in gitignored `data/tts_cache/` (WAV/MP3, auto-trimmed at 600 clips).
+Core design — "宁缺勿滥" (Quality-First, Zero Voice Drift):
+1. PRIMARY MODE (`rinne_cool_muse_clone`, DEFAULT):
+   - Locks BOTH Mandarin & Japanese to ONE exact anime voice (the 8.1s cool-intellectual
+     Japanese reference clip `web/mascots/rinne_cool_muse_ref.wav`) cloned via local
+     hardware-adaptive `Qwen3-TTS` (`1.7B-Base` on >= 8 GB NVIDIA GPU, `0.6B-Base` on 4-7.9 GB).
+   - ZERO real-time blocking during casual dialogue:
+       * Instantly serves pre-baked audio from the 1,000-line fixed static voice pack
+         OR the idle-baked personalized dynamic library/AI pool (0 ms latency, 0 GPU wake-up!).
+       * On machines without >= 4 GB NVIDIA GPU (`static_only`), ONLY the 1,000 static lines
+         speak; unbaked dynamic/AI lines stay gracefully silent (NEVER falling back to
+         robotic or mismatched speakers!).
+       * Even on GPU machines, unbaked casual lines stay silent rather than switching to a
+         different voice, while quietly queuing themselves for idle background rendering.
+2. OPTIONAL CLOUD PRESETS:
+   - Retained only if the user explicitly selects a cloud preset; prompt drift removed so
+     each cloud preset stays as steady as possible.
 """
 from __future__ import annotations
 
@@ -25,125 +29,73 @@ from typing import Any
 
 import httpx
 
-from app import ai_service, db
-from app.config import DATA_DIR
+from app import ai_service, db, rinne_voice_baker
+from app.config import DATA_DIR, WEB_DIR
 
 TTS_CACHE_DIR = DATA_DIR / "tts_cache"
 TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-DEFAULT_VOICE_PRESET = "rinne_gentle_wife"
+DEFAULT_VOICE_PRESET = "rinne_cool_muse_clone"
 
-# 6 Curated Consistent Anime Voice Presets (strictly 1 fixed speaker per preset!)
+AUDITION_ZH_TEXT = "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。"
+AUDITION_JA_TEXT = "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。"
+
+# Audition bundled clips (0ms playback on every PC once generated!)
+AUDITION_ZH_BUNDLED = WEB_DIR / "mascots" / "rinne_cool_muse_audition_zh.ogg"
+AUDITION_ZH_BUNDLED_WAV = WEB_DIR / "mascots" / "rinne_cool_muse_audition_zh.wav"
+
 VOICE_PRESETS: list[dict[str, Any]] = [
     {
-        "id": "rinne_gentle_wife",
-        "label": "🌸 温柔人妻 · 慵懒宠溺",
-        "tag": "推荐",
-        "desc": "柔和微暖、略带慵懒笑意与温柔包容感的成熟动漫大姐姐声线",
-        "engine": "gemini",
-        "gemini_voice": "Vindemiatrix",
-        "style_zh": "请用温柔成熟、柔和微暖、带着淡淡慵懒笑意与人妻般宠溺包容气息的二次元动漫女声轻声自然地说出下面的台词；语速舒缓有呼吸感，尾音轻柔带笑，绝不要播音腔或新闻腔。",
-        "style_ja": "優しく包容力のある、少し大人っぽくてお姉さん・お嫁さん風のアニメ女性声優の声で、吐息まじりに柔らかく囁くように自然なイントネーションで次のセリフを演じてください。アナウンサー口調は禁止。",
-        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-10%", "-3Hz"),
-        "edge_ja": ("ja-JP-NanamiNeural", "-10%", "-2Hz"),
-    },
-    {
-        "id": "rinne_warm_oneesan",
-        "label": "🍷 治愈御姐 · 醇厚低柔",
-        "tag": "成熟",
-        "desc": "声线更醇厚低沉、从容优雅的治愈系成熟御姐风",
-        "engine": "gemini",
-        "gemini_voice": "Sulafat",
-        "style_zh": "请用声线醇厚低柔、从容优雅、极具安抚感的日系动漫成熟御姐声线温柔演绎下面这句台词，像冬夜窗边的贴心伴侣轻声细语，绝不要播音腔。",
-        "style_ja": "落ち着いて艶のある、優しくて包み込むような成熟したアニメのお姉さん声で、ゆったりと温かい口調で次のセリフを演じてください。",
-        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-13%", "-5Hz"),
-        "edge_ja": ("ja-JP-NanamiNeural", "-13%", "-4Hz"),
-    },
-    {
-        "id": "rinne_cool_muse",
-        "label": "❄️ 清冷知性 · 淡淡笑意",
-        "tag": "清冷",
-        "desc": "丝滑清冷、优雅知性却藏着一抹狡黠温柔的声线",
-        "engine": "gemini",
-        "gemini_voice": "Despina",
-        "style_zh": "请用清冷丝滑、优雅知性又带着一丝淡淡笑意与温柔反差感的二次元动漫女声轻声念出下面这句台词，节奏克制自然，绝不要播音腔。",
-        "style_ja": "涼やかで知的、クールな中にふっと優しい微笑みが滲むアニメのヒロイン声優の声で、落ち着いたテンポで次のセリフを演じてください。",
+        "id": "rinne_cool_muse_clone",
+        "label": "❄️ 清冷知性 · 中日同声锁频",
+        "tag": "本音",
+        "desc": "以清冷知性日语原声为母版，中/日双语锁死同一声色（静态音声库 + 闲时异步渲染）",
+        "engine": "local_clone",
+        "gemini_voice": "",
+        "style_zh": "",
+        "style_ja": "",
         "edge_zh": ("zh-CN-XiaoxiaoNeural", "-8%", "-2Hz"),
         "edge_ja": ("ja-JP-NanamiNeural", "-8%", "-1Hz"),
     },
     {
-        "id": "rinne_sweet_whisper",
-        "label": "🌙 软语轻喃 · 贴耳娇柔",
-        "tag": "软糯",
-        "desc": "细腻轻软、略带害羞与撒娇气息的贴耳治愈声线",
+        "id": "rinne_cool_muse",
+        "label": "☁️ 清冷知性 · 云端在线",
+        "tag": "云端",
+        "desc": "在线调用 Gemini 语音（无本地音声库时的云端可选声线）",
         "engine": "gemini",
-        "gemini_voice": "Leda",
-        "style_zh": "请用细腻柔软、轻声贴耳、略带一点害羞与温柔撒娇气息的日系动漫治愈女声说出下面的台词，语气温柔绵软有呼吸感，绝不要播音腔。",
-        "style_ja": "繊細で甘く、少し照れたような柔らかいアニメ女性声優のウィスパーボイスで、耳元で優しく語りかけるように次のセリフを演じてください。",
-        "edge_zh": ("zh-TW-HsiaoChenNeural", "-10%", "+1Hz"),
-        "edge_ja": ("ja-JP-NanamiNeural", "-11%", "+2Hz"),
+        "gemini_voice": "Despina",
+        "style_zh": "请用固定、平稳、清冷丝滑、优雅知性又带着一丝淡淡温柔笑意的二次元动漫女声念出下面的台词，不要改变声色，绝不要播音腔。",
+        "style_ja": "一定の落ち着いた声色で、涼やかで知的、クールな中にふっと優しい微笑みが滲むアニメのヒロイン声優の声で次のセリフを演じてください。",
+        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-8%", "-2Hz"),
+        "edge_ja": ("ja-JP-NanamiNeural", "-8%", "-1Hz"),
     },
     {
-        "id": "rinne_lively_tease",
-        "label": "✨ 灵动俏皮 · 傲娇元气",
-        "tag": "俏皮",
-        "desc": "清亮灵动、适合调皮吐槽与轻快互动的动漫少女声线",
+        "id": "rinne_gentle_wife",
+        "label": "🌸 温柔御姐 · 云端在线",
+        "tag": "云端",
+        "desc": "柔和微暖、略带慵懒笑意的成熟动漫女声（云端在线）",
         "engine": "gemini",
-        "gemini_voice": "Aoede",
-        "style_zh": "请用清亮灵动、略带调皮吐槽与温柔傲娇感的二次元动漫少女声线自然演绎下面这句台词，尾音灵动俏皮，绝不要播音腔。",
-        "style_ja": "透明感がありつつ少し小悪魔的で可愛らしいアニメ少女声優の声で、軽やかにからかうようなニュアンスで次のセリフを演じてください。",
-        "edge_zh": ("zh-CN-XiaoyiNeural", "-4%", "+3Hz"),
-        "edge_ja": ("ja-JP-NanamiNeural", "-3%", "+6Hz"),
+        "gemini_voice": "Vindemiatrix",
+        "style_zh": "请用固定平稳的温柔成熟、柔和微暖、带着淡淡慵懒笑意的二次元动漫女声轻声念出下面的台词，不要改变声色，绝不要播音腔。",
+        "style_ja": "一定の声色で、優しく包容力のある大人っぽいアニメ女性声優の声で柔らかく次のセリフを演じてください。",
+        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-10%", "-3Hz"),
+        "edge_ja": ("ja-JP-NanamiNeural", "-10%", "-2Hz"),
     },
     {
         "id": "edge_fast_gentle",
-        "label": "⚡ 极速轻量 · 免 Key 温柔声",
+        "label": "⚡ 极速轻量 · 免 Key 固定声",
         "tag": "极速",
-        "desc": "无需 AI Key、低延迟极速响应的单一固定温柔女声",
+        "desc": "无需显卡与 AI Key、低延迟单一固定声线",
         "engine": "edge",
         "gemini_voice": "",
         "style_zh": "",
         "style_ja": "",
-        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-11%", "-3Hz"),
-        "edge_ja": ("ja-JP-NanamiNeural", "-11%", "-2Hz"),
+        "edge_zh": ("zh-CN-XiaoxiaoNeural", "-10%", "-2Hz"),
+        "edge_ja": ("ja-JP-NanamiNeural", "-10%", "-1Hz"),
     },
 ]
 
 _PRESET_MAP: dict[str, dict[str, Any]] = {p["id"]: p for p in VOICE_PRESETS}
-
-# Subtle acting cues ONLY (NEVER changing speaker identity!)
-_MOOD_ACTING_ZH: dict[str, str] = {
-    "smirk":     "带一点点心照不宣的轻笑与温柔打趣",
-    "tease":     "带着宠溺又调皮的轻快笑意",
-    "smile":     "温柔含笑、松弛暖心",
-    "warm":      "格外轻柔温暖、满含安抚与体贴",
-    "wink":      "带一点灵动俏皮的眨眼笑意",
-    "laugh":     "发自内心的轻柔欢笑感",
-    "shy":       "微微害羞、语速略轻略顿、耳尖发热般柔声",
-    "curious":   "带着清澈好奇与轻柔上扬的尾音",
-    "surprised": "轻微惊喜的柔和感叹",
-    "sleepy":    "慵懒微困、慢半拍的轻声低语",
-    "pout":      "带着一点点可爱的轻嗔与娇俏鼓脸感",
-    "cool":      "淡定从容、温柔中透着一丝清冷",
-    "serious":   "平静认真却依然柔和",
-}
-
-_MOOD_ACTING_JA: dict[str, str] = {
-    "smirk":     "少し含み笑いを浮かべて優しくからかうように",
-    "tease":     "甘く可愛くからかうように",
-    "smile":     "穏やかに微笑みながら優しく",
-    "warm":      "包み込むように温かく穏やかに",
-    "wink":      "いたずらっぽくウインクする感じで軽やかに",
-    "laugh":     "くすっと楽しそうに笑いを含ませて",
-    "shy":       "少し照れて恥ずかしそうに、小さな声で",
-    "curious":   "興味津々で可愛らしく語尾を少し上げて",
-    "surprised": "ふわっと驚いた感じで柔らかく",
-    "sleepy":    "少し眠そうにゆったりと甘く囁くように",
-    "pout":      "ちょっと拗ねて可愛くむくれながら",
-    "cool":      "落ち着いて涼やかに、でも優しく",
-    "serious":   "真剣でありながら柔らかな声で",
-}
-
 _CLEAN_SPOKEN_RE = re.compile(r"[✦✨❄♪♡☆★🕹🎮🎬🎵📷⏹▶🖐🤖…~～💢✿☾]+")
 
 
@@ -170,7 +122,7 @@ def _pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
 def _trim_cache_if_needed(max_files: int = 600) -> None:
     try:
         files = sorted(
-            [p for p in TTS_CACHE_DIR.iterdir() if p.suffix in (".mp3", ".wav")],
+            [p for p in TTS_CACHE_DIR.iterdir() if p.suffix in (".mp3", ".wav", ".ogg")],
             key=lambda p: p.stat().st_mtime,
         )
         if len(files) > max_files:
@@ -190,12 +142,14 @@ def list_voice_presets() -> dict[str, Any]:
     cur = str(s.get("rinne_voice_preset") or DEFAULT_VOICE_PRESET).strip()
     if cur not in _PRESET_MAP:
         cur = DEFAULT_VOICE_PRESET
+    vp_status = rinne_voice_baker.baker.status()
     return {
         "ok": True,
         "current": cur,
         "has_gemini_tts": has_gemini,
-        "audition_zh": "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。",
-        "audition_ja": "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。",
+        "audition_zh": AUDITION_ZH_TEXT,
+        "audition_ja": AUDITION_JA_TEXT,
+        "voice_pack": vp_status,
         "presets": [
             {
                 "id": p["id"],
@@ -209,29 +163,9 @@ def list_voice_presets() -> dict[str, Any]:
     }
 
 
-async def _try_local_voicevox(text: str, speaker_id: int = 23) -> bytes | None:
-    base = "http://127.0.0.1:50021"
-    try:
-        async with httpx.AsyncClient(timeout=4.5) as cli:
-            q = await cli.post(f"{base}/audio_query", params={"text": text, "speaker": speaker_id})
-            if q.status_code != 200:
-                return None
-            qjson = q.json()
-            qjson["speedScale"] = 0.93
-            qjson["pitchScale"] = -0.01
-            qjson["intonationScale"] = 1.10
-            syn = await cli.post(f"{base}/synthesis", params={"speaker": speaker_id}, json=qjson)
-            if syn.status_code == 200 and len(syn.content) > 1000:
-                return syn.content
-    except Exception:
-        return None
-    return None
-
-
 async def _synthesize_gemini_tts(
     spoken: str,
     lang: str,
-    mood: str,
     preset: dict[str, Any],
     settings: dict[str, Any],
 ) -> tuple[bytes, str] | None:
@@ -239,13 +173,10 @@ async def _synthesize_gemini_tts(
     if cfg.get("protocol") != "gemini" or not cfg.get("api_key"):
         return None
 
-    voice_name = str(preset.get("gemini_voice") or "Vindemiatrix")
+    voice_name = str(preset.get("gemini_voice") or "Despina")
+    # Strict constant prompt (no per-line mood variation!) to minimize timbre drift
     base_dir = preset["style_ja"] if lang == "ja" else preset["style_zh"]
-    mood_cue = (_MOOD_ACTING_JA if lang == "ja" else _MOOD_ACTING_ZH).get(mood, "")
-    if lang == "ja":
-        prompt_text = f"{base_dir}（演技ニュアンス：{mood_cue}）\nセリフ：{spoken}"
-    else:
-        prompt_text = f"{base_dir}（情绪语气：{mood_cue}）\n台词：{spoken}"
+    prompt_text = f"{base_dir}\nセリフ：{spoken}" if lang == "ja" else f"{base_dir}\n台词：{spoken}"
 
     base_url = cfg["base_url"].rstrip("/")
     if base_url.endswith("/v1beta") or base_url.endswith("/v1"):
@@ -298,48 +229,77 @@ async def synthesize_rinne_speech(
     lang: str = "zh",
     mood: str = "smirk",
     preset_override: str = "",
-) -> tuple[bytes, str]:
-    """Synthesize consistent anime-acted speech bytes + MIME type."""
-    lang_k = "ja" if str(lang or "").strip().lower().startswith("ja") else "zh"
-    mood_k = str(mood or "smirk").strip().lower()
-    if mood_k not in _MOOD_ACTING_ZH:
-        mood_k = "smirk"
+    line_id: int | str | None = None,
+    audition: bool = False,
+) -> tuple[bytes, str] | None:
+    """Resolve or synthesize Rinne's speech. Returns `None` cleanly under strict '宁缺勿滥' silence rule."""
+    import asyncio
 
-    spoken = _clean_for_speech(text, lang_k)
-    if not spoken:
-        raise ValueError("空台词无法合成语音")
+    lang_k = "ja" if str(lang or "").strip().lower().startswith("ja") else "zh"
+    raw_text = (text or "").strip()
+    if not raw_text:
+        return None
 
     settings = db.get_all_settings()
     preset_id = (preset_override or str(settings.get("rinne_voice_preset") or DEFAULT_VOICE_PRESET)).strip()
     preset = _PRESET_MAP.get(preset_id) or _PRESET_MAP[DEFAULT_VOICE_PRESET]
 
-    # Optional local VOICEVOX for Japanese if explicitly enabled
-    if lang_k == "ja" and bool(settings.get("rinne_use_voicevox", False)):
-        spk = int(settings.get("rinne_voicevox_speaker", 23) or 23)
-        wav = await _try_local_voicevox(spoken, speaker_id=spk)
-        if wav:
-            return wav, "audio/wav"
+    # === 1. STRICT LOCKED-TIMBRE LOCAL VOICE-PACK ENGINE (`rinne_cool_muse_clone`) ===
+    if preset.get("engine") == "local_clone":
+        # 1a. Audition clips: JA plays the exact golden master WAV; ZH plays its cloned counterpart!
+        if audition:
+            if lang_k == "ja":
+                ref = rinne_voice_baker.get_reference_audio_path()
+                if ref.is_file():
+                    return ref.read_bytes(), "audio/wav"
+            else:
+                for p, mime in ((AUDITION_ZH_BUNDLED, "audio/ogg"), (AUDITION_ZH_BUNDLED_WAV, "audio/wav")):
+                    if p.is_file() and p.stat().st_size > 1000:
+                        return p.read_bytes(), mime
 
-    # Check disk cache (keyed strictly by preset + lang + mood + spoken text)
-    cache_key = hashlib.sha1(f"v4|{preset['id']}|{lang_k}|{mood_k}|{spoken}".encode("utf-8")).hexdigest()
+        # 1b. Instant 0ms lookup in 1,000-line fixed static pack OR idle-baked dynamic/AI pool!
+        hit = rinne_voice_baker.find_baked_audio(raw_text, lang_k, line_id=line_id)
+        if hit is not None:
+            return hit
+
+        # 1c. For explicit audition ONLY (when ZH audition isn't bundled yet and local >= 0.6B GPU is ready):
+        if audition and rinne_voice_baker.detect_hardware_tier()["ready"]:
+            wav = await asyncio.to_thread(rinne_voice_baker.synthesize_via_local_clone, raw_text, lang_k)
+            if wav:
+                comp, ext = await asyncio.to_thread(rinne_voice_baker._wav_bytes_to_ogg_opus, wav)
+                target = AUDITION_ZH_BUNDLED if ext == ".ogg" else AUDITION_ZH_BUNDLED_WAV
+                try:
+                    target.write_bytes(comp)
+                except Exception:
+                    pass
+                return comp, ("audio/ogg" if ext == ".ogg" else "audio/wav")
+
+        # 1d. STRICT "宁缺勿滥" RULE:
+        #     - NEVER fall back to mismatched Gemini/Edge voices!
+        #     - NEVER block the UI for real-time synthesis during casual dialogue!
+        #     - On >= 4 GB NVIDIA GPU, quietly queue unbaked dynamic text for next idle baking cycle.
+        #     - On < 4 GB / no-GPU machines (`static_only`), stay permanently silent for non-static lines.
+        if rinne_voice_baker.detect_hardware_tier()["ready"]:
+            rinne_voice_baker.baker.enqueue_ai_lines([
+                {"id": f"q_{rinne_voice_baker.text_audio_hash(raw_text, lang_k)}", "zh": raw_text if lang_k == "zh" else "", "ja": raw_text if lang_k == "ja" else "", "mood": mood, "cat": "dynamic"}
+            ])
+        return None
+
+    # === 2. OPTIONAL CLOUD PRESETS (only when user explicitly chooses a cloud preset) ===
+    spoken = _clean_for_speech(raw_text, lang_k)
+    if not spoken:
+        return None
+
+    cache_key = hashlib.sha1(f"v5|{preset['id']}|{lang_k}|{spoken}".encode("utf-8")).hexdigest()
     wav_cache = TTS_CACHE_DIR / f"{cache_key}.wav"
     mp3_cache = TTS_CACHE_DIR / f"{cache_key}.mp3"
     if wav_cache.exists() and wav_cache.stat().st_size > 1024:
-        try:
-            wav_cache.touch()
-        except Exception:
-            pass
         return wav_cache.read_bytes(), "audio/wav"
     if mp3_cache.exists() and mp3_cache.stat().st_size > 512:
-        try:
-            mp3_cache.touch()
-        except Exception:
-            pass
         return mp3_cache.read_bytes(), "audio/mpeg"
 
-    # 1. Primary expressive anime voice acting via Gemini 2.5 Flash TTS
     if preset.get("engine") == "gemini":
-        gem = await _synthesize_gemini_tts(spoken, lang_k, mood_k, preset, settings)
+        gem = await _synthesize_gemini_tts(spoken, lang_k, preset, settings)
         if gem:
             data, mime = gem
             target_p = wav_cache if "wav" in mime else mp3_cache
@@ -349,8 +309,8 @@ async def synthesize_rinne_speech(
             except Exception:
                 pass
             return data, mime
+        return None
 
-    # 2. Consistent single-speaker fallback via edge-tts (NEVER swaps speakers across moods!)
     import edge_tts
 
     voice, rate, pitch = preset["edge_ja"] if lang_k == "ja" else preset["edge_zh"]
@@ -364,10 +324,8 @@ async def synthesize_rinne_speech(
     async for chunk in comm.stream():
         if chunk.get("type") == "audio":
             buf.extend(chunk["data"])
-
     if len(buf) < 400:
-        raise RuntimeError("语音合成返回为空")
-
+        return None
     data = bytes(buf)
     try:
         mp3_cache.write_bytes(data)
