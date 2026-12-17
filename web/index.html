@@ -7,6 +7,8 @@
   <title>GameChronicle · 游戏历程记录与 AI 评测</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/anime_fx.css" />
+  <link rel="stylesheet" href="/static/recap_studio.css" />
+  <link rel="stylesheet" href="/static/secret_arcade.css" />
 </head>
 
 <body>
@@ -369,47 +371,77 @@
           <div class="sources-list" id="recapSourcesList" style="margin-top:12px"></div>
         </div>
 
-        <div class="panel recap-controls">
-          <div class="period-pills" id="periodPills">
-            <button class="pill" data-period="week">近 7 天</button>
-            <button class="pill" data-period="month">本月</button>
-            <button class="pill" data-period="quarter">本季度</button>
-            <button class="pill active" data-period="year">今年</button>
-            <button class="pill" data-period="all">全部历程</button>
-            <button class="pill" data-period="custom">自定义日期</button>
+        <div class="panel recap-controls rs-toolbar">
+          <div class="rs-toolbar-row">
+            <div class="period-pills" id="periodPills">
+              <button class="pill" data-period="week">近 7 天</button>
+              <button class="pill" data-period="month">本月</button>
+              <button class="pill" data-period="quarter">本季度</button>
+              <button class="pill active" data-period="year">今年</button>
+              <button class="pill" data-period="all">全部历程</button>
+              <button class="pill" data-period="custom">自定义日期</button>
+            </div>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-outline" id="btnToggleRecapExports">📦 已导出海报 (<span id="rsExportCountBadge">0</span>)</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnRecapExportConfig" title="自定义导出包含的模块或使用经典引擎">⚙ 导出配置</button>
+            </div>
           </div>
+
           <div class="custom-dates" id="customDatesBox" style="display:none">
             <input type="date" id="recapStart" class="input input-sm" />
             <span class="muted">至</span>
             <input type="date" id="recapEnd" class="input input-sm" />
             <button class="btn btn-sm btn-accent" id="btnApplyCustom">应用区间</button>
           </div>
-          <div class="recap-actions">
-            <input type="text" id="recapQuoteInput" class="input" placeholder="顶部金句（可手动改写，或点右侧让 AI 自动生成）" />
-            <button class="btn btn-outline" id="btnGenRecapAI">✦ AI 生成金句与总结</button>
-            <button class="btn btn-accent" id="btnExportPoster">🖼 导出高清回顾长图 (PNG)</button>
+
+          <div class="rs-toolbar-row">
+            <div class="rs-seg-group" id="rsLayoutBar" role="group" aria-label="布局模式">
+              <span class="rs-seg-label">布局</span>
+              <button type="button" class="rs-seg-btn active" data-layout="bento">🍱 Bento 看板</button>
+              <button type="button" class="rs-seg-btn" data-layout="story">🎬 故事模式</button>
+              <button type="button" class="rs-seg-btn" data-layout="magazine">📰 杂志特刊</button>
+              <button type="button" class="rs-seg-btn" data-layout="strip">📱 经典长图</button>
+            </div>
+            <div class="rs-seg-group" id="rsStyleBar" role="group" aria-label="视觉风格">
+              <span class="rs-seg-label">风格</span>
+              <button type="button" class="rs-seg-btn active" data-style="theme">🎨 跟随主题</button>
+              <button type="button" class="rs-seg-btn" data-style="journal">🌸 二次元手账</button>
+              <button type="button" class="rs-seg-btn" data-style="receipt">🧾 时光小票</button>
+              <button type="button" class="rs-seg-btn" data-style="cyber">⚡ 赛博街机</button>
+              <button type="button" class="rs-seg-btn" data-style="magazine">📖 杂志特刊</button>
+            </div>
+          </div>
+
+          <div class="rs-toolbar-row">
+            <div class="rs-tone-bar" id="rsToneBar" role="group" aria-label="AI 锐评风格">
+              <span class="rs-seg-label" style="padding-left:0">AI 口吻</span>
+              <button type="button" class="rs-tone-pill active" data-tone="warm">🌸 温暖手账</button>
+              <button type="button" class="rs-tone-pill" data-tone="roast">🔥 毒舌锐评</button>
+              <button type="button" class="rs-tone-pill" data-tone="chuuni">⚔️ 中二旁白</button>
+              <button type="button" class="rs-tone-pill" data-tone="magazine">📰 编辑部总评</button>
+            </div>
+          </div>
+
+          <div class="rs-action-row">
+            <input type="text" id="recapQuoteInput" class="input" placeholder="顶部金句（可手动改写，或点右侧让 AI 按选定口吻生成）" />
+            <button class="btn btn-outline" id="btnGenRecapAI">✦ AI 生成 (温暖手账)</button>
+            <button class="btn btn-accent" id="btnExportPoster">🖼 导出高清风格海报 (PNG)</button>
+          </div>
+
+          <!-- Collapsible Exported Posters Drawer -->
+          <div class="rs-exports-drawer hidden" id="rsExportsDrawer">
+            <div class="panel-head" style="margin-bottom:4px">
+              <div>
+                <h4 style="margin:0">📦 已导出的回顾海报</h4>
+                <span class="muted" style="font-size:12px">同风格同时间段自动保留最新一份，支持一键查看或清理</span>
+              </div>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="rsToggleExportsDrawer()">收起</button>
+            </div>
+            <div id="exportedPostersList" class="rs-exports-grid"></div>
           </div>
         </div>
 
-        <div class="recap-layout">
-          <div class="replay-strip-stage" id="replayStripStage"></div>
-          <div class="recap-side">
-            <div class="panel" id="recapAiSummaryPanel" style="display:none">
-              <div class="panel-head" style="margin-bottom:8px">
-                <div>
-                  <h3>AI 阶段总结</h3>
-                  <span class="muted" id="recapAiMeta"></span>
-                </div>
-                <button class="btn btn-sm btn-ghost" id="btnClearRecapAI" title="清空当前时间段的 AI 总结缓存">清空</button>
-              </div>
-              <div id="recapAiSummaryText" class="prose"></div>
-            </div>
-            <div class="panel">
-              <h3>已导出的回顾海报</h3>
-              <div id="exportedPostersList" class="export-list"></div>
-            </div>
-          </div>
-        </div>
+        <div id="recapStudioRoot"></div>
       </section>
 
       <!-- VIEW 4: ALL REVIEWS -->
@@ -1947,6 +1979,45 @@
     </div>
   </div>
 
+  <!-- MODAL: RECAP EXPORT MODULE CONFIG -->
+  <div class="modal-backdrop" id="recapExportModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>⚙ 回顾海报导出配置</h3>
+        <button class="icon-btn" data-close="recapExportModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted" id="rsExportStyleHint" style="margin-bottom:10px">选择需要包含在导出 PNG 中的内容模块</div>
+        <div class="rs-export-mod-grid" id="rsExportModulesList"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="exportClassicBackendPoster()">经典 Steam 竖图引擎</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close="recapExportModal">取消</button>
+        <button type="button" class="btn btn-accent" onclick="closeModal('recapExportModal'); exportStyledRecapPoster()">🖼 立即导出当前风格 PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SECRET MINI-GAMES ARCADE HALL (Hidden Easter Egg!) -->
+  <div class="modal-backdrop" id="secretArcadeModal">
+    <div class="modal modal-xl sa-modal">
+      <div class="modal-head sa-modal-head">
+        <div>
+          <h3 style="margin:0">🕹️ 秘密街机厅 · SECRET ARCADE</h3>
+          <span class="muted" id="saHeaderSub" style="font-size:12px">你发现了藏在 GameChronicle 里的神秘游戏房间！</span>
+        </div>
+        <button class="icon-btn" data-close="secretArcadeModal">✕</button>
+      </div>
+      <div class="modal-body sa-modal-body" id="secretArcadeBody"></div>
+      <div class="modal-foot sa-modal-foot">
+        <span class="muted" id="saFooterTip" style="font-size:12px">键盘操控：方向键 / WASD / D·F·J·K（仅在本房间开启时生效）</span>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close="secretArcadeModal">离开街机厅</button>
+      </div>
+    </div>
+  </div>
+
   <!-- COLLAPSIBLE ANIME MASCOT COMPANION DOCK -->
   <aside id="gcMascotDock" class="gc-mascot-dock" style="display:none" aria-label="二次元看板娘小助手">
     <div class="gc-mascot-bubble" id="gcMascotBubble" style="display:none">
@@ -1958,6 +2029,7 @@
       <div class="gc-mascot-bubble-actions">
         <button type="button" onclick="openGachaModal()">🎰 扭蛋</button>
         <button type="button" onclick="openGuildCardModal()">🪪 公会卡</button>
+        <button type="button" id="btnMascotSecretArcade" style="display:none" onclick="openSecretArcade()">🕹 秘密街机</button>
         <button type="button" onclick="pokeMascot()">💬 换一句</button>
         <button type="button" onclick="toggleMascotCollapse()" title="收成迷你小圆标">缩起</button>
       </div>
@@ -1973,6 +2045,8 @@
 
   <script src="/static/app.js"></script>
   <script src="/static/anime_fx.js"></script>
+  <script src="/static/recap_studio.js"></script>
+  <script src="/static/secret_arcade.js"></script>
 </body>
 
 </html>

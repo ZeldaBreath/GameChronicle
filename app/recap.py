@@ -121,14 +121,38 @@ def _prev_bounds(period_type: str, s_str: str, e_str: str) -> tuple[str, str] | 
     return (ps.isoformat(), pe.isoformat())
 
 
+def _resolve_game_cover(
+    g: dict[str, Any] | None,
+    fb: dict[str, Any] | None,
+    cov_prio: list[str],
+) -> tuple[str, int | None]:
+    """Resolve cover path & optional fallback screenshot ID honoring manual override + cover_priority."""
+    if not g:
+        return ("", None)
+    if g.get("cover_source") == "manual" and g.get("cover_path"):
+        return (str(g["cover_path"]), None)
+    for slot in cov_prio:
+        if slot == "local" and g.get("cover_path") and g.get("cover_source") != "online":
+            return (str(g["cover_path"]), None)
+        if slot == "online" and g.get("online_cover_path"):
+            return (str(g["online_cover_path"]), None)
+        if slot == "screenshot" and fb:
+            return (str(db.resolve_screenshot_path(fb)), int(fb["id"]))
+    return ("", None)
+
+
 def _build_time_buckets(
     period_type: str,
     start_str: str,
     end_str: str,
     sessions: list[dict[str, Any]],
     game_map: dict[int, dict[str, Any]],
+    fallback_shot_map: dict[int, dict[str, Any]] | None = None,
+    cov_prio: list[str] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Build bar chart buckets + favorite game per bucket."""
+    """Build bar chart buckets + favorite game & cover per bucket."""
+    fb_map = fallback_shot_map or {}
+    prio = cov_prio or ["local", "online", "screenshot"]
     s_dt = date.fromisoformat(start_str)
     e_dt = date.fromisoformat(end_str)
     span_days = (e_dt - s_dt).days + 1
@@ -225,12 +249,22 @@ def _build_time_buckets(
         sec = bucket_secs[k]
         hours = round(sec / 3600.0, 1)
         share_pct = round((sec / total_bucket_secs * 100.0), 1) if total_bucket_secs > 0 else 0.0
+        top_game_id: int | None = None
         top_game_name = ""
+        top_game_platform = ""
+        top_game_hours = 0.0
         top_game_share = 0.0
+        top_cov_path = ""
+        top_cov_shot_id: int | None = None
         if bucket_game_secs[k]:
             top_gid, top_sec = max(bucket_game_secs[k].items(), key=lambda kv: kv[1])
-            top_game_name = game_map.get(top_gid, {}).get("name", "")
+            tg = game_map.get(top_gid, {})
+            top_game_id = int(top_gid)
+            top_game_name = tg.get("name", "")
+            top_game_platform = tg.get("sub_platform") or tg.get("platform") or ""
+            top_game_hours = round(top_sec / 3600.0, 1)
             top_game_share = round((top_sec / sec * 100.0), 1) if sec > 0 else 0.0
+            top_cov_path, top_cov_shot_id = _resolve_game_cover(tg, fb_map.get(top_gid), prio)
         buckets.append(
             {
                 "key": k,
@@ -238,8 +272,13 @@ def _build_time_buckets(
                 "seconds": sec,
                 "hours": hours,
                 "share_pct": share_pct,
+                "top_game_id": top_game_id,
                 "top_game_name": top_game_name,
+                "top_game_platform": top_game_platform,
+                "top_game_hours": top_game_hours,
                 "top_game_share": top_game_share,
+                "top_game_cover_path": top_cov_path,
+                "top_game_cover_shot_id": top_cov_shot_id,
                 "is_peak": False,
             }
         )
@@ -392,10 +431,22 @@ def compute_recap(
             FROM screenshots sc JOIN games g ON g.id = sc.game_id
             WHERE sc.captured_at >= ? AND sc.captured_at <= ? AND {sc_where}
             ORDER BY sc.is_highlight DESC, sc.is_ai_picked DESC, sc.captured_at DESC
-            LIMIT 12
+            LIMIT 18
             """,
             [start_ts, end_ts, *sc_params],
         ).fetchall()
+
+        # Screenshot count per game in period (for Champion Spotlight & Most Photogenic award)
+        shot_per_game_rows = conn.execute(
+            f"""
+            SELECT sc.game_id, COUNT(*) AS cnt
+            FROM screenshots sc
+            WHERE sc.captured_at >= ? AND sc.captured_at <= ? AND {sc_where}
+            GROUP BY sc.game_id
+            """,
+            [start_ts, end_ts, *sc_params],
+        ).fetchall()
+        shots_per_game: dict[int, int] = {int(r["game_id"]): int(r["cnt"] or 0) for r in shot_per_game_rows}
 
         # Best fallback screenshot per game (so games from historical folders also show real covers!)
         game_shot_rows = conn.execute(
@@ -412,25 +463,70 @@ def compute_recap(
             if r["game_id"] not in fallback_shot_map:
                 fallback_shot_map[r["game_id"]] = dict(r)
 
-        rev_count = conn.execute(
-            "SELECT COUNT(*) FROM reviews WHERE created_at >= ? AND created_at <= ?",
+        period_rev_rows = conn.execute(
+            """
+            SELECT r.id, r.game_id, r.style, r.title, r.content, r.rating_suggested, r.created_at,
+                   g.name AS game_name
+            FROM reviews r JOIN games g ON g.id = r.game_id
+            WHERE r.created_at >= ? AND r.created_at <= ?
+            ORDER BY r.created_at DESC
+            """,
             (start_ts, end_ts),
-        ).fetchone()[0]
+        ).fetchall()
+        rev_count = len(period_rev_rows)
 
-        # Previous period delta
+        # Previous period delta (sessions + platform_daily_plays + screenshots + top game)
         prev = _prev_bounds(pt, s_str, e_str)
         prev_games_count = 0
         prev_hours = 0.0
+        prev_sessions_count = 0
+        prev_shots_count = 0
+        prev_top_game = ""
         if prev:
-            p_row = conn.execute(
+            p_start_ts = f"{prev[0]} 00:00:00"
+            p_end_ts = f"{prev[1]} 23:59:59"
+            p_sess_rows = conn.execute(
                 f"""
-                SELECT COUNT(DISTINCT game_id) AS gc, COALESCE(SUM(duration_seconds), 0) AS sec
+                SELECT game_id, substr(started_at, 1, 10) AS d, COALESCE(SUM(duration_seconds), 0) AS sec, COUNT(*) AS cnt
                 FROM sessions WHERE started_at >= ? AND started_at <= ? AND {src_where}
+                GROUP BY game_id, d
                 """,
-                [f"{prev[0]} 00:00:00", f"{prev[1]} 23:59:59", *src_params],
+                [p_start_ts, p_end_ts, *src_params],
+            ).fetchall()
+            prev_game_sec: dict[int, int] = defaultdict(int)
+            prev_day_sec: dict[tuple[int, str], int] = defaultdict(int)
+            for pr in p_sess_rows:
+                pgid = int(pr["game_id"])
+                psec = int(pr["sec"] or 0)
+                prev_game_sec[pgid] += psec
+                prev_day_sec[(pgid, str(pr["d"] or ""))] += psec
+                prev_sessions_count += int(pr["cnt"] or 0)
+            p_pdp_rows = conn.execute(
+                """
+                SELECT game_id, play_date, COALESCE(SUM(seconds), 0) AS sec
+                FROM platform_daily_plays
+                WHERE play_date >= ? AND play_date <= ?
+                GROUP BY game_id, play_date
+                """,
+                (prev[0], prev[1]),
+            ).fetchall()
+            for pr in p_pdp_rows:
+                pgid = int(pr["game_id"])
+                if pgid not in game_map:
+                    continue
+                extra_p = max(0, int(pr["sec"] or 0) - prev_day_sec.get((pgid, str(pr["play_date"] or "")[:10]), 0))
+                if extra_p > 0:
+                    prev_game_sec[pgid] += extra_p
+            prev_games_count = len([gid for gid, sec in prev_game_sec.items() if sec > 0])
+            prev_hours = round(sum(prev_game_sec.values()) / 3600.0, 1)
+            if prev_game_sec:
+                best_pgid = max(prev_game_sec.items(), key=lambda kv: kv[1])[0]
+                prev_top_game = str(game_map.get(best_pgid, {}).get("name") or "")
+            p_shot_row = conn.execute(
+                f"SELECT COUNT(*) FROM screenshots WHERE captured_at >= ? AND captured_at <= ? AND {src_where}",
+                [p_start_ts, p_end_ts, *src_params],
             ).fetchone()
-            prev_games_count = int(p_row["gc"] or 0)
-            prev_hours = round((p_row["sec"] or 0) / 3600.0, 1)
+            prev_shots_count = int(p_shot_row[0] or 0)
 
     # Per-game aggregation: local sessions + authentic daily platform logs + 100%-contained multi-platform games
     per_game_sec: dict[int, int] = defaultdict(int)
@@ -547,23 +643,7 @@ def compute_recap(
         g = game_map.get(gid)
         if not g:
             continue
-        fb = fallback_shot_map.get(gid)
-        cov_path = ""
-        cov_shot_id = None
-        if g.get("cover_source") == "manual" and g.get("cover_path"):
-            cov_path = g["cover_path"]
-        else:
-            for slot in cov_prio:
-                if slot == "local" and g.get("cover_path") and g.get("cover_source") != "online":
-                    cov_path = g["cover_path"]
-                    break
-                if slot == "online" and g.get("online_cover_path"):
-                    cov_path = g["online_cover_path"]
-                    break
-                if slot == "screenshot" and fb:
-                    cov_shot_id = fb["id"]
-                    cov_path = str(db.resolve_screenshot_path(fb))
-                    break
+        cov_path, cov_shot_id = _resolve_game_cover(g, fallback_shot_map.get(gid), cov_prio)
         top_games.append(
             {
                 "id": gid,
@@ -571,6 +651,7 @@ def compute_recap(
                 "cover_path": cov_path,
                 "cover_shot_id": cov_shot_id,
                 "platform": g["platform"],
+                "sub_platform": g.get("sub_platform") or "",
                 "genres": g["genres"],
                 "status": g["status"],
                 "release_year": g["release_year"],
@@ -578,6 +659,7 @@ def compute_recap(
                 "seconds": sec,
                 "hours": round(sec / 3600.0, 1),
                 "sessions": per_game_sess[gid],
+                "screenshots": shots_per_game.get(gid, 0),
                 "share_pct": round((sec / total_seconds * 100.0), 1) if total_seconds > 0 else 0.0,
                 "is_first_time": gid in first_in_period_gids or (first_play_map.get(gid, "") >= start_ts and gid not in cross_period_active_gids),
             }
@@ -671,9 +753,443 @@ def compute_recap(
         "ref_year": ref_year,
     }
 
-    # Time buckets (months / weeks / days)
-    bucket_title, buckets = _build_time_buckets(pt, s_str, e_str, bucket_events, game_map)
+    # Time buckets (months / weeks / days) with top game cover per bucket
+    bucket_title, buckets = _build_time_buckets(
+        pt, s_str, e_str, bucket_events, game_map,
+        fallback_shot_map=fallback_shot_map, cov_prio=cov_prio,
+    )
     peak_bucket = next((b for b in buckets if b["is_peak"]), None)
+
+    # --- 1. Champion Spotlight (Top #1 Game Deep Card) ---
+    champion: dict[str, Any] | None = None
+    if top_games:
+        c0 = top_games[0]
+        cg = game_map.get(c0["id"], {})
+        c_sess_dates = [
+            str(s.get("started_at") or "")[:10]
+            for s in sessions
+            if int(s["game_id"]) == c0["id"] and len(str(s.get("started_at") or "")) >= 10
+        ]
+        fp_cands = [
+            str(cg.get("platform_first_played") or "")[:10],
+            *(str(ed.get("first_played") or "")[:10] for ed in (cg.get("editions") or [])),
+            *(c_sess_dates[:1]),
+        ]
+        fp_cands = [x for x in fp_cands if len(x) == 10]
+        lp_cands = [
+            str(cg.get("platform_last_played") or "")[:10],
+            str(cg.get("last_played_at") or "")[:10],
+            *(c_sess_dates[-1:]),
+        ]
+        lp_cands = [x for x in lp_cands if len(x) == 10]
+        champion = {
+            **c0,
+            "first_played": min(fp_cands) if fp_cands else "",
+            "last_played": max(lp_cands) if lp_cands else "",
+            "achievements_unlocked": int(cg.get("achievements_unlocked") or 0),
+            "achievements_total": int(cg.get("achievements_total") or 0),
+            "notes": str(cg.get("notes") or "")[:120],
+        }
+
+    # --- 2. Period Awards Ceremony (up to 6 data-backed fun awards) ---
+    awards: list[dict[str, Any]] = []
+    if top_games:
+        c0 = top_games[0]
+        awards.append(
+            {
+                "id": "most_played",
+                "badge": "👑 年度肝帝王",
+                "title": "时间黑洞本命作",
+                "game_id": c0["id"],
+                "game_name": c0["name"],
+                "metric": f"{c0['hours']}h · 占 {c0['share_pct']}%",
+                "subtitle": f"本阶段投入最深的游戏（{c0['sub_platform'] or c0['platform']}）",
+                "cover_path": c0["cover_path"],
+                "cover_shot_id": c0["cover_shot_id"],
+                "accent": "#f59e0b",
+            }
+        )
+
+    # Peak Day (combining real local sessions + authentic daily platform logs)
+    day_totals: dict[str, int] = defaultdict(int)
+    day_game_sec: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for (gid, d_str), sec in local_day_sec.items():
+        if sec > 0:
+            day_totals[d_str] += sec
+            day_game_sec[d_str][gid] += sec
+    for (gid, d_str), d_sec in daily_agg.items():
+        extra = max(0, d_sec - local_day_sec.get((gid, d_str), 0))
+        if extra > 0:
+            day_totals[d_str] += extra
+            day_game_sec[d_str][gid] += extra
+    if day_totals:
+        best_day, best_day_sec = max(day_totals.items(), key=lambda kv: kv[1])
+        if best_day_sec >= 600:
+            bd_gid = max(day_game_sec[best_day].items(), key=lambda kv: kv[1])[0]
+            bd_g = game_map.get(bd_gid, {})
+            bd_cov, bd_sid = _resolve_game_cover(bd_g, fallback_shot_map.get(bd_gid), cov_prio)
+            awards.append(
+                {
+                    "id": "peak_day",
+                    "badge": "🔥 最燃爆肝日",
+                    "title": f"{best_day} 狂飙纪录",
+                    "game_id": bd_gid,
+                    "game_name": bd_g.get("name", ""),
+                    "metric": f"{round(best_day_sec / 3600.0, 1)}h 单日峰值",
+                    "subtitle": f"当天主打《{bd_g.get('name', '未知游戏')}》",
+                    "cover_path": bd_cov,
+                    "cover_shot_id": bd_sid,
+                    "accent": "#ef4444",
+                }
+            )
+
+    # Night Owl (23:00–04:59 local sessions) OR Marathon Longest Session
+    night_game_sec: dict[int, int] = defaultdict(int)
+    night_game_cnt: dict[int, int] = defaultdict(int)
+    longest_sess_obj: dict[str, Any] | None = None
+    for s in sessions:
+        dur = int(s.get("duration_seconds") or 0)
+        if longest_sess_obj is None or dur > int(longest_sess_obj.get("duration_seconds") or 0):
+            longest_sess_obj = s
+        st = str(s.get("started_at") or "")
+        if len(st) >= 13 and st[11:13].isdigit():
+            hr = int(st[11:13])
+            if hr >= 23 or hr < 5:
+                gid = int(s["game_id"])
+                night_game_sec[gid] += max(dur, 60)
+                night_game_cnt[gid] += 1
+    if night_game_sec:
+        no_gid, no_sec = max(night_game_sec.items(), key=lambda kv: kv[1])
+        no_g = game_map.get(no_gid, {})
+        no_cov, no_sid = _resolve_game_cover(no_g, fallback_shot_map.get(no_gid), cov_prio)
+        awards.append(
+            {
+                "id": "night_owl",
+                "badge": "🌙 深夜修仙奖",
+                "title": "凌晨两点还在肝",
+                "game_id": no_gid,
+                "game_name": no_g.get("name", ""),
+                "metric": f"{night_game_cnt[no_gid]} 次深夜 · {round(no_sec / 3600.0, 1)}h",
+                "subtitle": "23:00-05:00 陪伴你最久的灵魂搭档",
+                "cover_path": no_cov,
+                "cover_shot_id": no_sid,
+                "accent": "#8b5cf6",
+            }
+        )
+    elif longest_sess_obj and int(longest_sess_obj.get("duration_seconds") or 0) >= 1800:
+        ls_gid = int(longest_sess_obj["game_id"])
+        ls_g = game_map.get(ls_gid, {})
+        ls_cov, ls_sid = _resolve_game_cover(ls_g, fallback_shot_map.get(ls_gid), cov_prio)
+        awards.append(
+            {
+                "id": "marathon",
+                "badge": "⏱ 马拉松耐力王",
+                "title": "一口气沉浸最长",
+                "game_id": ls_gid,
+                "game_name": ls_g.get("name", ""),
+                "metric": f"单次 {round(int(longest_sess_obj['duration_seconds']) / 3600.0, 1)}h",
+                "subtitle": f"记录于 {str(longest_sess_obj.get('started_at') or '')[:10]}",
+                "cover_path": ls_cov,
+                "cover_shot_id": ls_sid,
+                "accent": "#8b5cf6",
+            }
+        )
+
+    # Biggest New Pit (First-time game with most hours, preferring distinct from #1 if possible)
+    new_candidates = [g for g in top_games if g.get("is_first_time") and g["hours"] > 0]
+    if new_candidates:
+        pick_new = next((g for g in new_candidates if not top_games or g["id"] != top_games[0]["id"]), new_candidates[0])
+        awards.append(
+            {
+                "id": "biggest_new",
+                "badge": "🌱 最佳入坑黑马",
+                "title": "本阶段最上头新坑",
+                "game_id": pick_new["id"],
+                "game_name": pick_new["name"],
+                "metric": f"{pick_new['hours']}h · 首次相遇",
+                "subtitle": f"一开坑便停不下来（{pick_new['sub_platform'] or pick_new['platform']}）",
+                "cover_path": pick_new["cover_path"],
+                "cover_shot_id": pick_new["cover_shot_id"],
+                "accent": "#10b981",
+            }
+        )
+
+    # Nostalgic Return / Classic Archaeology (oldest release_year played in period)
+    dated_played = [
+        g for g in top_games
+        if isinstance(g.get("release_year"), int) and 1975 <= g["release_year"] <= ref_year - 5
+    ]
+    if dated_played:
+        oldest_g = min(dated_played, key=lambda x: (x["release_year"], -x["seconds"]))
+        age = max(1, ref_year - int(oldest_g["release_year"]))
+        awards.append(
+            {
+                "id": "nostalgic_return",
+                "badge": "🕰 时光考古之星",
+                "title": f"跨越 {age} 年的经典",
+                "game_id": oldest_g["id"],
+                "game_name": oldest_g["name"],
+                "metric": f"{oldest_g['release_year']} 年发售 · {oldest_g['hours']}h",
+                "subtitle": "好游戏永不过时，经典依然耐玩",
+                "cover_path": oldest_g["cover_path"],
+                "cover_shot_id": oldest_g["cover_shot_id"],
+                "accent": "#06b6d4",
+            }
+        )
+
+    # Most Photogenic Game (most screenshots in period)
+    if shots_per_game:
+        ph_gid, ph_cnt = max(shots_per_game.items(), key=lambda kv: kv[1])
+        ph_g = game_map.get(ph_gid)
+        if ph_g and ph_cnt >= 2:
+            ph_cov, ph_sid = _resolve_game_cover(ph_g, fallback_shot_map.get(ph_gid), cov_prio)
+            awards.append(
+                {
+                    "id": "most_photogenic",
+                    "badge": "📸 最佳摄影奖",
+                    "title": "快门按到停不下来",
+                    "game_id": ph_gid,
+                    "game_name": ph_g["name"],
+                    "metric": f"{ph_cnt} 张珍藏瞬间",
+                    "subtitle": "本阶段贡献最多精美画面的作品",
+                    "cover_path": ph_cov,
+                    "cover_shot_id": ph_sid,
+                    "accent": "#ec4899",
+                }
+            )
+
+    # --- 3. 24-Hour Chronotype & Weekday Rhythm ---
+    hourly_sec = [0] * 24
+    weekday_sec = [0] * 7  # 0=Mon .. 6=Sun
+    chrono_samples = 0
+    for s in sessions:
+        st = str(s.get("started_at") or "")
+        dur = max(60, int(s.get("duration_seconds") or 0))
+        if len(st) >= 13 and st[11:13].isdigit():
+            hr = int(st[11:13])
+            if 0 <= hr <= 23:
+                hourly_sec[hr] += dur
+                chrono_samples += 1
+        if len(st) >= 10:
+            try:
+                wd = date.fromisoformat(st[:10]).weekday()
+                weekday_sec[wd] += dur
+            except Exception:
+                pass
+    # Also incorporate authentic daily platform play dates into weekday distribution
+    for (gid, d_str), d_sec in daily_agg.items():
+        extra = max(0, d_sec - local_day_sec.get((gid, d_str), 0))
+        if extra > 0:
+            try:
+                weekday_sec[date.fromisoformat(d_str).weekday()] += extra
+            except Exception:
+                pass
+
+    band_defs = [
+        ("morning", "晨光早鸟", "06:00-11:59", "🌅", range(6, 12)),
+        ("afternoon", "午后漫游", "12:00-17:59", "☀️", range(12, 18)),
+        ("evening", "黄金晚间", "18:00-22:59", "🌆", range(18, 23)),
+        ("night", "深夜修仙", "23:00-05:59", "🌙", [23, 0, 1, 2, 3, 4, 5]),
+    ]
+    tot_hr_sec = sum(hourly_sec)
+    bands = []
+    for bid, blbl, brng, bico, hrs in band_defs:
+        bsec = sum(hourly_sec[h] for h in hrs)
+        bands.append(
+            {
+                "id": bid,
+                "label": blbl,
+                "range": brng,
+                "icon": bico,
+                "hours": round(bsec / 3600.0, 1),
+                "pct": round(bsec / tot_hr_sec * 100.0, 1) if tot_hr_sec > 0 else 0.0,
+            }
+        )
+    top_band = max(bands, key=lambda b: b["pct"]) if tot_hr_sec > 0 else None
+    chrono_titles = {
+        "morning": ("晨光早鸟型玩家", "趁世界还没醒来，先推两关开启元气一天"),
+        "afternoon": ("午后漫游型玩家", "阳光正好，泡杯饮品慢慢探索游戏世界"),
+        "evening": ("黄金晚间档玩家", "忙完一天后的快乐时光，全都留给了屏幕"),
+        "night": ("深夜修仙型玩家", "夜深人静才是手感巅峰，再来一局就睡！"),
+    }
+    if top_band:
+        c_title, c_sum = chrono_titles[top_band["id"]]
+        c_icon = top_band["icon"]
+    else:
+        c_title, c_sum, c_icon = "全天候自由玩家", "本阶段以云端跨平台同步记录为主，暂无本地精确时段分布", "🎮"
+
+    wd_names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    tot_wd_sec = sum(weekday_sec)
+    max_wd_sec = max(weekday_sec) if tot_wd_sec > 0 else 0
+    weekdays = [
+        {
+            "day": i,
+            "label": wd_names[i],
+            "hours": round(weekday_sec[i] / 3600.0, 1),
+            "pct": round(weekday_sec[i] / tot_wd_sec * 100.0, 1) if tot_wd_sec > 0 else 0.0,
+            "is_peak": tot_wd_sec > 0 and weekday_sec[i] == max_wd_sec,
+        }
+        for i in range(7)
+    ]
+    weekend_pct = round((weekday_sec[5] + weekday_sec[6]) / tot_wd_sec * 100.0, 1) if tot_wd_sec > 0 else 0.0
+    chronotype = {
+        "label": c_title,
+        "icon": c_icon,
+        "summary": c_sum,
+        "bands": bands,
+        "hourly": [round(x / 3600.0, 2) for x in hourly_sec],
+        "weekdays": weekdays,
+        "weekend_pct": weekend_pct,
+        "sample_sessions": chrono_samples,
+    }
+
+    # --- 4. Cross-Platform Camp Breakdown ---
+    camp_meta = {
+        "steam": ("Steam", "💨", "#1a9fff"),
+        "nintendo": ("任天堂阵营", "🔴", "#ef4444"),
+        "playstation": ("PlayStation", "🔷", "#2563eb"),
+        "xbox": ("Xbox / XGP", "🟢", "#16a34a"),
+        "retro": ("复古模拟器", "👾", "#9333ea"),
+        "pc_other": ("其它 PC / 平台", "🖥️", "#f59e0b"),
+    }
+    camp_sec: dict[str, int] = defaultdict(int)
+    camp_games: dict[str, set[int]] = defaultdict(set)
+    for gid, sec in per_game_sec.items():
+        if sec <= 0:
+            continue
+        g = game_map.get(gid) or {}
+        p_low = str(g.get("platform") or "Windows").lower()
+        if "steam" in p_low:
+            ck = "steam"
+        elif any(k in p_low for k in ("switch", "ns", "nintendo", "3ds", "nds", "wii", "gba", "gb")):
+            ck = "nintendo"
+        elif any(k in p_low for k in ("playstation", "ps5", "ps4", "ps3", "ps2", "ps1", "psp", "psv")):
+            ck = "playstation"
+        elif "xbox" in p_low or "xgp" in p_low:
+            ck = "xbox"
+        elif "模拟" in p_low or "emu" in p_low or "retro" in p_low:
+            ck = "retro"
+        else:
+            ck = "pc_other"
+        camp_sec[ck] += sec
+        camp_games[ck].add(gid)
+
+    camp_breakdown = []
+    for ck, sec in sorted(camp_sec.items(), key=lambda kv: kv[1], reverse=True):
+        cname, cico, ccol = camp_meta[ck]
+        camp_breakdown.append(
+            {
+                "id": ck,
+                "name": cname,
+                "icon": cico,
+                "color": ccol,
+                "hours": round(sec / 3600.0, 1),
+                "games": len(camp_games[ck]),
+                "share_pct": round(sec / total_seconds * 100.0, 1) if total_seconds > 0 else 0.0,
+            }
+        )
+
+    # --- 5. Period Reviews & AI Adventure Logs Highlights ---
+    period_reviews = []
+    for rr in period_rev_rows[:6]:
+        rg = game_map.get(int(rr["game_id"]), {})
+        rcov, rsid = _resolve_game_cover(rg, fallback_shot_map.get(int(rr["game_id"])), cov_prio)
+        plain = " ".join(str(rr["content"] or "").replace("#", "").replace("*", "").split())
+        period_reviews.append(
+            {
+                "id": int(rr["id"]),
+                "game_id": int(rr["game_id"]),
+                "game_name": rr["game_name"],
+                "style": rr["style"],
+                "title": rr["title"] or f"《{rr['game_name']}》评测",
+                "excerpt": plain[:140] + ("…" if len(plain) > 140 else ""),
+                "rating": rr["rating_suggested"],
+                "created_at": str(rr["created_at"] or "")[:10],
+                "cover_path": rcov,
+                "cover_shot_id": rsid,
+            }
+        )
+
+    period_ai_logs = []
+    for s in sorted(sessions, key=lambda x: str(x.get("started_at") or ""), reverse=True):
+        if s.get("ai_status") == "done" and (s.get("ai_summary") or "").strip():
+            gid = int(s["game_id"])
+            lg = game_map.get(gid, {})
+            lcov, lsid = _resolve_game_cover(lg, fallback_shot_map.get(gid), cov_prio)
+            txt = " ".join(str(s["ai_summary"]).replace("#", "").replace("*", "").split())
+            period_ai_logs.append(
+                {
+                    "id": int(s["id"]),
+                    "game_id": gid,
+                    "game_name": lg.get("name", "未知游戏"),
+                    "started_at": str(s.get("started_at") or "")[:16],
+                    "hours": round(int(s.get("duration_seconds") or 0) / 3600.0, 1),
+                    "ai_title": str(s.get("ai_title") or "").strip() or f"《{lg.get('name', '')}》冒险记录",
+                    "excerpt": txt[:130] + ("…" if len(txt) > 130 else ""),
+                    "cover_path": lcov,
+                    "cover_shot_id": lsid,
+                }
+            )
+            if len(period_ai_logs) >= 6:
+                break
+
+    # --- 6. YoY / Previous Period Deep Comparison ---
+    shots_now = int(shot_stats["total_shots"] or 0)
+    hours_delta = round(total_hours - prev_hours, 1) if prev else 0.0
+    hours_pct_change = (
+        round(((total_hours - prev_hours) / prev_hours) * 100.0, 1)
+        if (prev and prev_hours > 0)
+        else None
+    )
+    yoy_comparison = {
+        "available": prev is not None,
+        "prev_range": f"{prev[0]} 至 {prev[1]}" if prev else "",
+        "hours_now": total_hours,
+        "hours_prev": prev_hours,
+        "hours_delta": hours_delta,
+        "hours_pct_change": hours_pct_change,
+        "games_now": games_played,
+        "games_prev": prev_games_count,
+        "games_delta": games_played - prev_games_count if prev else 0,
+        "shots_now": shots_now,
+        "shots_prev": prev_shots_count,
+        "shots_delta": shots_now - prev_shots_count if prev else 0,
+        "sessions_now": total_sessions,
+        "sessions_prev": prev_sessions_count,
+        "sessions_delta": total_sessions - prev_sessions_count if prev else 0,
+        "prev_top_game": prev_top_game,
+    }
+
+    # --- 7. Default Data-Driven Keywords & Persona Title (used before AI generation) ---
+    default_keywords: list[str] = []
+    if camp_breakdown:
+        default_keywords.append(f"{camp_breakdown[0]['name']}主力")
+    if genre_radar and genre_radar[0]["hours"] > 0:
+        default_keywords.append(f"{genre_radar[0]['genre']}控")
+    if release_eras["classic_pct"] >= 35:
+        default_keywords.append("复古考古派")
+    elif release_eras["new_pct"] >= 40:
+        default_keywords.append("新作尝鲜党")
+    elif perfect_count >= 1:
+        default_keywords.append("白金猎人")
+    elif top_band and top_band["id"] == "night":
+        default_keywords.append("深夜修仙党")
+    else:
+        default_keywords.append("多世界旅人")
+    if games_played >= 30 and len(default_keywords) < 3:
+        default_keywords.append("百游收藏家")
+    default_keywords = default_keywords[:3]
+
+    if len(camp_breakdown) >= 4:
+        default_persona = "全世代次元旅人"
+    elif top_games and top_games[0]["share_pct"] >= 40:
+        default_persona = "极致力作专精者"
+    elif release_eras["classic_pct"] >= 40:
+        default_persona = "时光考古鉴赏家"
+    elif perfect_count >= 2:
+        default_persona = "白金奖杯收割机"
+    else:
+        default_persona = "跨界冒险收藏家"
 
     result = {
         "period_type": pt,
@@ -689,20 +1205,29 @@ def compute_recap(
         "games_played": games_played,
         "cross_period_active_count": len(cross_period_active_gids - set(per_game_sec.keys())),
         "games_delta": games_played - prev_games_count if prev else 0,
-        "hours_delta": round(total_hours - prev_hours, 1) if prev else 0.0,
+        "hours_delta": hours_delta,
         "has_prev": prev is not None,
         "first_time_games": first_time_games,
         "completed_count": completed_count,
         "perfect_count": perfect_count,
         "achievements_unlocked": achievements_unlocked,
         "rare_achievements": rare_achievements,
-        "screenshots_count": int(shot_stats["total_shots"] or 0),
+        "screenshots_count": shots_now,
         "highlights_count": int(shot_stats["total_highlights"] or 0),
         "ai_picked_count": int(shot_stats["total_ai_picked"] or 0),
         "ai_logs_count": ai_logs_count,
         "reviews_count": int(rev_count or 0),
         "longest_session_hours": round(longest_session_sec / 3600.0, 1),
-        "top_games": top_games[:10],
+        "top_games": top_games[:12],
+        "champion": champion,
+        "awards": awards,
+        "chronotype": chronotype,
+        "camp_breakdown": camp_breakdown,
+        "period_reviews": period_reviews,
+        "period_ai_logs": period_ai_logs,
+        "yoy_comparison": yoy_comparison,
+        "default_keywords": default_keywords,
+        "default_persona": default_persona,
         "platforms": platforms,
         "genre_radar": genre_radar,
         "release_eras": release_eras,

@@ -4805,27 +4805,37 @@ function applyRecapAiCacheUI(cached, defaultQuote) {
   const metaEl = $("#recapAiMeta");
   const genBtn = $("#btnGenRecapAI");
 
-  quoteInput.placeholder = defaultQuote || "顶部个性金句（可手动改写，或点右侧让 AI 自动生成）";
+  if (quoteInput) quoteInput.placeholder = defaultQuote || "顶部个性金句（可手动改写，或点右侧让 AI 自动生成）";
   if (cached && (cached.ai_quote || cached.ai_summary)) {
-    quoteInput.value = cached.ai_quote || "";
+    if (quoteInput) {
+      quoteInput.value = cached.ai_quote || "";
+      delete quoteInput.dataset.userEdited;
+    }
     state.recapAiSummary = cached.ai_summary || "";
-    if (cached.ai_summary) {
-      panel.style.display = "block";
-      textEl.innerHTML = renderMarkdown(cached.ai_summary);
-      metaEl.textContent = `已缓存 · ${(cached.updated_at || "").slice(0, 16)}${cached.model_used ? ` · ${cached.model_used}` : ""}`;
-    } else {
+    if (panel && textEl && metaEl) {
+      if (cached.ai_summary) {
+        panel.style.display = "block";
+        textEl.innerHTML = renderMarkdown(cached.ai_summary);
+        metaEl.textContent = `已缓存 · ${(cached.updated_at || "").slice(0, 16)}${cached.model_used ? ` · ${cached.model_used}` : ""}`;
+      } else {
+        panel.style.display = "none";
+        textEl.innerHTML = "";
+        metaEl.textContent = "";
+      }
+    }
+    if (genBtn && !window.renderRecapStudio) genBtn.textContent = "↻ 重新生成 AI 金句与总结";
+  } else {
+    if (quoteInput) {
+      quoteInput.value = "";
+      delete quoteInput.dataset.userEdited;
+    }
+    state.recapAiSummary = "";
+    if (panel && textEl && metaEl) {
       panel.style.display = "none";
       textEl.innerHTML = "";
       metaEl.textContent = "";
     }
-    genBtn.textContent = "↻ 重新生成 AI 金句与总结";
-  } else {
-    quoteInput.value = "";
-    state.recapAiSummary = "";
-    panel.style.display = "none";
-    textEl.innerHTML = "";
-    metaEl.textContent = "";
-    genBtn.textContent = "✦ AI 生成金句与总结";
+    if (genBtn && !window.renderRecapStudio) genBtn.textContent = "✦ AI 生成金句与总结";
   }
 }
 
@@ -4835,7 +4845,10 @@ async function loadRecap() {
     state.sources = sources;
     renderSources();
 
-    const params = new URLSearchParams({ period_type: state.recapPeriod });
+    const params = new URLSearchParams({
+      period_type: state.recapPeriod,
+      tone: window.getRecapTone ? window.getRecapTone() : "warm",
+    });
     if (state.recapPeriod === "custom" && state.recapStart && state.recapEnd) {
       params.set("start_date", state.recapStart);
       params.set("end_date", state.recapEnd);
@@ -4849,24 +4862,28 @@ async function loadRecap() {
     ]);
     state.recapData = data;
     applyRecapAiCacheUI(data.cached_ai, data.default_quote);
-    renderReplayStrip(data);
+    if (window.renderRecapStudio) window.renderRecapStudio(data);
+    else if ($("#replayStripStage")) renderReplayStrip(data);
     renderExportedPosters(saved);
   } catch (e) { toast(e.message, true); }
 }
 
 function renderExportedPosters(list) {
+  const badge = $("#rsExportCountBadge");
+  if (badge) badge.textContent = String((list || []).length);
   const box = $("#exportedPostersList");
-  if (!list.length) {
-    box.innerHTML = `<div class="muted">点击「导出高清回顾长图 (PNG)」即可生成可分享的高清回顾长图。</div>`;
+  if (!box) return;
+  if (!list || !list.length) {
+    box.innerHTML = `<div class="muted" style="grid-column:1/-1">点击「导出高清风格海报 (PNG)」即可生成并自动归档当前风格的纪念海报。</div>`;
     return;
   }
   box.innerHTML = list.map((r) => `
     <div class="export-item">
-      <div>
-        <div style="font-weight:700;font-size:13px">${esc(r.label)}</div>
+      <div style="min-width:0">
+        <div style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(r.label)}">${esc(r.label)}</div>
         <div class="muted">${esc((r.created_at || "").slice(0, 16))}</div>
       </div>
-      <div class="row-inline" style="gap:6px">
+      <div class="row-inline" style="gap:6px;flex-shrink:0">
         ${r.poster_path ? `<a class="btn btn-sm btn-outline" href="/api/media/export/${r.id}" target="_blank">查看 / 保存</a>` : ""}
         <button type="button" class="btn btn-sm btn-danger" onclick="deleteRecapPoster(${r.id})" title="删除此导出的海报文件">删除</button>
       </div>
@@ -6907,16 +6924,22 @@ function bindEvents() {
     loadRecap();
   });
 
-  $("#recapQuoteInput").addEventListener("input", () => {
-    if (state.recapData) renderReplayStrip(state.recapData);
-  });
+  if ($("#recapQuoteInput")) {
+    $("#recapQuoteInput").addEventListener("input", () => {
+      if (state.recapData) {
+        if (window.renderRecapStudio) window.renderRecapStudio(state.recapData);
+        else if ($("#replayStripStage")) renderReplayStrip(state.recapData);
+      }
+    });
+  }
 
-  $("#btnGenRecapAI").addEventListener("click", async () => {
+  if ($("#btnGenRecapAI")) $("#btnGenRecapAI").addEventListener("click", async () => {
     const btn = $("#btnGenRecapAI");
     const old = btn.textContent;
     btn.disabled = true;
     btn.textContent = "提交中...";
     try {
+      const tone = window.getRecapTone ? window.getRecapTone() : "warm";
       const res = await api("/api/recap/ai-quote?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -6925,6 +6948,7 @@ function bindEvents() {
           start_date: state.recapStart || null,
           end_date: state.recapEnd || null,
           source_ids: getEnabledSourceIds(),
+          tone,
         }),
       });
       if (res && res.async && res.task) {
@@ -6939,7 +6963,8 @@ function bindEvents() {
     }
   });
 
-  $("#btnClearRecapAI").addEventListener("click", async () => {
+  if ($("#btnClearRecapAI")) $("#btnClearRecapAI").addEventListener("click", async () => {
+    if (window.rsClearCurrentAi) { window.rsClearCurrentAi(); return; }
     const ok = await showConfirm("确定清空当前时间段的 AI 金句与阶段总结缓存吗？", {
       title: "清空 AI 阶段总结缓存",
       okText: "确认清空",
@@ -6955,16 +6980,21 @@ function bindEvents() {
           start_date: state.recapStart || null,
           end_date: state.recapEnd || null,
           source_ids: getEnabledSourceIds(),
+          tone: window.getRecapTone ? window.getRecapTone() : "warm",
         }),
       });
       if (state.recapData) state.recapData.cached_ai = null;
       applyRecapAiCacheUI(null, state.recapData && state.recapData.default_quote);
-      if (state.recapData) renderReplayStrip(state.recapData);
+      if (state.recapData && window.renderRecapStudio) window.renderRecapStudio(state.recapData);
       toast("已清空当前时间段的 AI 总结缓存");
     } catch (e) { toast(e.message, true); }
   });
 
-  $("#btnExportPoster").addEventListener("click", async () => {
+  if ($("#btnExportPoster")) $("#btnExportPoster").addEventListener("click", async () => {
+    if (window.exportStyledRecapPoster) {
+      await window.exportStyledRecapPoster();
+      return;
+    }
     const btn = $("#btnExportPoster");
     const old = btn.textContent;
     btn.disabled = true;

@@ -249,6 +249,9 @@ def init_db() -> None:
             ("games", "platform_last_played", "TEXT NOT NULL DEFAULT ''"),
             ("games", "platform_first_played", "TEXT NOT NULL DEFAULT ''"),
             ("game_editions", "first_played", "TEXT NOT NULL DEFAULT ''"),
+            ("recap_ai_cache", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("recap_ai_cache", "persona_title", "TEXT NOT NULL DEFAULT ''"),
+            ("recap_ai_cache", "tone", "TEXT NOT NULL DEFAULT 'warm'"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -2357,11 +2360,38 @@ def delete_screenshot_source(source_id: int) -> bool:
         return cur.rowcount > 0
 
 
-# --- Recap AI Commentary Persistent Cache (per period tab + date range + selected sources) ---
+# --- Recap AI Commentary Persistent Cache (per period tab + date range + selected sources + tone) ---
 
-def _recap_cache_key(period_type: str, start_date: str, end_date: str, source_ids: list[int]) -> tuple[str, str]:
+def _norm_recap_tone(tone: str | None) -> str:
+    t = (tone or "warm").strip().lower()
+    return t if t in ("warm", "roast", "chuuni", "magazine") else "warm"
+
+
+def _recap_cache_key(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    source_ids: list[int],
+    tone: str = "warm",
+) -> tuple[str, str]:
     src_key = ",".join(str(x) for x in sorted({int(i) for i in (source_ids or [])}))
-    return (f"{period_type}|{start_date}|{end_date}|{src_key}", src_key)
+    t = _norm_recap_tone(tone)
+    base = f"{period_type}|{start_date}|{end_date}|{src_key}"
+    return (base if t == "warm" else f"{base}|{t}", src_key)
+
+
+def _hydrate_recap_ai_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        kw = json.loads(d.pop("keywords_json", "[]") or "[]")
+        d["keywords"] = [str(x).strip() for x in kw if str(x).strip()][:5] if isinstance(kw, list) else []
+    except Exception:
+        d["keywords"] = []
+    d["persona_title"] = str(d.get("persona_title") or "").strip()
+    d["tone"] = _norm_recap_tone(d.get("tone"))
+    return d
 
 
 def get_recap_ai_cache(
@@ -2369,11 +2399,26 @@ def get_recap_ai_cache(
     start_date: str,
     end_date: str,
     source_ids: list[int],
+    tone: str = "warm",
 ) -> dict[str, Any] | None:
-    ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids, tone=tone)
     with get_db() as conn:
         row = conn.execute("SELECT * FROM recap_ai_cache WHERE cache_key = ?", (ckey,)).fetchone()
-    return dict(row) if row else None
+    return _hydrate_recap_ai_row(row)
+
+
+def get_recap_ai_cache_all_tones(
+    period_type: str,
+    start_date: str,
+    end_date: str,
+    source_ids: list[int],
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for t in ("warm", "roast", "chuuni", "magazine"):
+        hit = get_recap_ai_cache(period_type, start_date, end_date, source_ids, tone=t)
+        if hit:
+            out[t] = hit
+    return out
 
 
 def set_recap_ai_cache(
@@ -2384,26 +2429,47 @@ def set_recap_ai_cache(
     ai_quote: str,
     ai_summary: str,
     model_used: str = "",
+    tone: str = "warm",
+    keywords: list[str] | None = None,
+    persona_title: str = "",
 ) -> dict[str, Any]:
-    ckey, src_key = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    t = _norm_recap_tone(tone)
+    ckey, src_key = _recap_cache_key(period_type, start_date, end_date, source_ids, tone=t)
     ts = now_iso()
+    kw_list = [str(x).strip().lstrip("#") for x in (keywords or []) if str(x).strip()][:5]
     with get_db() as conn:
         conn.execute(
             """
             INSERT INTO recap_ai_cache (
                 cache_key, period_type, start_date, end_date, source_key,
-                ai_quote, ai_summary, model_used, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_quote, ai_summary, model_used, updated_at, keywords_json, persona_title, tone
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cache_key) DO UPDATE SET
                 ai_quote = excluded.ai_quote,
                 ai_summary = excluded.ai_summary,
                 model_used = excluded.model_used,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                keywords_json = excluded.keywords_json,
+                persona_title = excluded.persona_title,
+                tone = excluded.tone
             """,
-            (ckey, period_type, start_date, end_date, src_key, ai_quote, ai_summary, model_used, ts),
+            (
+                ckey,
+                period_type,
+                start_date,
+                end_date,
+                src_key,
+                ai_quote,
+                ai_summary,
+                model_used,
+                ts,
+                json.dumps(kw_list, ensure_ascii=False),
+                (persona_title or "").strip(),
+                t,
+            ),
         )
         row = conn.execute("SELECT * FROM recap_ai_cache WHERE cache_key = ?", (ckey,)).fetchone()
-    return dict(row)
+    return _hydrate_recap_ai_row(row)  # type: ignore
 
 
 def delete_recap_ai_cache(
@@ -2411,10 +2477,18 @@ def delete_recap_ai_cache(
     start_date: str,
     end_date: str,
     source_ids: list[int],
+    tone: str | None = None,
 ) -> bool:
-    ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids)
+    if tone:
+        ckey, _ = _recap_cache_key(period_type, start_date, end_date, source_ids, tone=tone)
+        with get_db() as conn:
+            cur = conn.execute("DELETE FROM recap_ai_cache WHERE cache_key = ?", (ckey,))
+            return cur.rowcount > 0
+    # Clear all tones for this period/source window
+    keys = [_recap_cache_key(period_type, start_date, end_date, source_ids, tone=t)[0] for t in ("warm", "roast", "chuuni", "magazine")]
+    ph = ",".join("?" for _ in keys)
     with get_db() as conn:
-        cur = conn.execute("DELETE FROM recap_ai_cache WHERE cache_key = ?", (ckey,))
+        cur = conn.execute(f"DELETE FROM recap_ai_cache WHERE cache_key IN ({ph})", keys)
         return cur.rowcount > 0
 
 

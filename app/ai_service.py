@@ -1369,10 +1369,34 @@ def generate_review_from_folder(
     }
 
 
-def generate_recap_commentary(recap_stats: dict[str, Any]) -> dict[str, Any]:
-    """Generate a Steam-Replay-Strip-style punchy banner quote + narrative period summary."""
+RECAP_TONE_PROMPTS: dict[str, tuple[str, str]] = {
+    "warm": (
+        "温暖手账风",
+        "语气温柔治愈、细腻有画面感，像翻开一本贴满拍立得截图的私人游戏手账，既有温度又能精准戳中玩家的珍贵记忆。",
+    ),
+    "roast": (
+        "毒舌锐评风",
+        "语气辛辣吐槽、幽默有梗、拒绝端水，像熟识十年的核心游戏损友，精准调侃玩家的囤游执念、深夜熬夜或偏科口味，但骨子里充满对游戏的热爱。",
+    ),
+    "chuuni": (
+        "中二史诗旁白风",
+        "语气采用日式轻小说 / JRPG 剧场版终章旁白口吻，把玩家的游玩数据化作「穿越次元的冒险编年史」，热血中二又不失俏皮趣味。",
+    ),
+    "magazine": (
+        "编辑部特刊总评风",
+        "语气采用 Fami通 / 游研社年度特刊主笔口吻，专业犀利地剖析本阶段的游戏重心、跨平台口味演化与发行年代纵深，行文凝练高级。",
+    ),
+}
+
+
+def generate_recap_commentary(recap_stats: dict[str, Any], tone: str = "warm") -> dict[str, Any]:
+    """Generate a multi-tone recap banner quote, narrative summary, 3 keywords, and persona title."""
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="writer")
+    tone_key = (tone or "warm").strip().lower()
+    if tone_key not in RECAP_TONE_PROMPTS:
+        tone_key = "warm"
+    tone_name, tone_guide = RECAP_TONE_PROMPTS[tone_key]
 
     top_games = recap_stats.get("top_games") or []
     top_lines = [
@@ -1382,31 +1406,46 @@ def generate_recap_commentary(recap_stats: dict[str, Any]) -> dict[str, Any]:
     radar_lines = [f"{r['genre']}({r['score']})" for r in (recap_stats.get("genre_radar") or [])]
     era = recap_stats.get("release_eras") or {}
     peak = recap_stats.get("peak_bucket") or {}
+    chrono = recap_stats.get("chronotype") or {}
+    camps = recap_stats.get("camp_breakdown") or []
+    camp_lines = [f"{c['name']} {c['hours']}h ({c['share_pct']}%)" for c in camps[:5]]
+    award_lines = [f"{a['badge']}《{a['game_name']}》({a['metric']})" for a in (recap_stats.get("awards") or [])[:5]]
+    yoy = recap_stats.get("yoy_comparison") or {}
+    yoy_txt = (
+        f"上期 {yoy.get('hours_prev', 0)}h / {yoy.get('games_prev', 0)}款 -> 本期 {yoy.get('hours_now', 0)}h / {yoy.get('games_now', 0)}款"
+        if yoy.get("available")
+        else "全历程汇总"
+    )
 
     prompt = (
-        f"请根据玩家在【{recap_stats.get('label', '本阶段')}】（{recap_stats.get('start_date')} 至 {recap_stats.get('end_date')}）"
-        f"的游戏历程数据，生成类似 Steam 年度回顾海报的「个性金句」与「阶段总结」。\n\n"
+        f"请以【{tone_name}】根据玩家在【{recap_stats.get('label', '本阶段')}】（{recap_stats.get('start_date')} 至 {recap_stats.get('end_date')}）"
+        f"的游戏历程数据，生成阶段回顾的「个性金句」「阶段总结」「3 个年度关键词」与「阶段人设称号」。\n"
+        f"【风格要求】{tone_guide}\n\n"
         f"【核心数据】\n"
         f"- 总时长：约 {recap_stats.get('total_hours', 0)} 小时 / {recap_stats.get('total_sessions', 0)} 次游戏会话\n"
         f"- 玩过的游戏：{recap_stats.get('games_played', 0)} 款（其中 {recap_stats.get('first_time_games', 0)} 款首次游玩，"
         f"{recap_stats.get('completed_count', 0)} 款已通关，{recap_stats.get('perfect_count', 0)} 款全成就）\n"
+        f"- 对比上期：{yoy_txt}\n"
+        f"- 阵营分布：{', '.join(camp_lines) or '综合平台'}\n"
+        f"- 玩家生物钟：{chrono.get('label', '全天候玩家')}（周末占比 {chrono.get('weekend_pct', 0)}%）\n"
         f"- 截图与高光：{recap_stats.get('screenshots_count', 0)} 张截图 / {recap_stats.get('highlights_count', 0)} 个高光瞬间 / "
         f"{recap_stats.get('reviews_count', 0)} 篇评测\n"
         f"- 最活跃时段：{peak.get('label', '-')}（占 {peak.get('share_pct', 0)}%）\n"
         f"- 偏好类型：{', '.join(radar_lines) or '综合玩家'}\n"
         f"- 发行年代分布：新品 {era.get('new_pct', 0)}% / 近年作品 {era.get('recent_pct', 0)}% / 经典之作 {era.get('classic_pct', 0)}%\n"
+        f"- 本期趣味奖项：{'; '.join(award_lines) or '暂无'}\n"
         f"- 最爱游戏 TOP：\n" + ("\n".join(top_lines) or "  暂无数据") + "\n\n"
         "请返回严格 JSON：\n"
         "{\n"
-        '  "ai_quote": "1~2句超级有梗、精准戳中玩家口味的海报顶部金句（总计22~44个汉字，类似：别人看片尾就走，我还得把成就点亮，这个季度一口气肝通了3部大作。）",\n'
-        '  "ai_summary": "250~450字的阶段游戏历程回顾短文，分2~3段，回顾玩家这一阶段的游戏重心、风格演化与难忘记忆。"\n'
+        f'  "ai_quote": "1~2句符合【{tone_name}】、超级有梗且戳中玩家口味的海报顶部金句（总计20~44个汉字）",\n'
+        f'  "ai_summary": "240~420字的【{tone_name}】阶段游戏历程回顾短文，分2~3段，回顾游戏重心、口味演化与高光记忆。",\n'
+        '  "keywords": ["关键词1", "关键词2", "关键词3"],\n'
+        '  "persona_title": "4~8个汉字的阶段玩家人设名片称号（不要带书名号或标点）"\n'
         "}"
     )
 
     prompt_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
 
-    # Also attach up to 12 representative screenshots (packed into up to 3 2x2 sheets)
-    # so AI can directly see moments from both built-in & custom historical screenshot folders!
     hl_shots = recap_stats.get("highlight_shots") or []
     if hl_shots:
         sheet_items = []
@@ -1431,15 +1470,32 @@ def generate_recap_commentary(recap_stats: dict[str, Any]) -> dict[str, Any]:
             for jpg_bytes, _used in sheets[:3]:
                 prompt_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
 
-    res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.85)
+    res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.88)
     parsed = _extract_json(res["text"]) or {}
     quote = str(parsed.get("ai_quote") or "").strip()
     summary = str(parsed.get("ai_summary") or "").strip() or res["text"].strip()
+    raw_kw = parsed.get("keywords")
+    keywords: list[str] = []
+    if isinstance(raw_kw, list):
+        for item in raw_kw:
+            s = str(item or "").strip().lstrip("#").strip()
+            if s and s not in keywords:
+                keywords.append(s[:12])
+    if len(keywords) < 3:
+        for fk in (recap_stats.get("default_keywords") or []):
+            if fk not in keywords:
+                keywords.append(fk)
+            if len(keywords) >= 3:
+                break
+    persona_title = str(parsed.get("persona_title") or "").strip()[:16] or str(recap_stats.get("default_persona") or "次元冒险家")
     if not quote:
         quote = _fallback_quote(recap_stats)
     return {
         "ai_quote": quote,
         "ai_summary": summary,
+        "keywords": keywords[:3],
+        "persona_title": persona_title,
+        "tone": tone_key,
         "model": res["model"],
         "tokens_in": res["tokens_in"],
         "tokens_out": res["tokens_out"],

@@ -266,6 +266,7 @@ class RecapQuoteReq(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     source_ids: list[int] | None = None
+    tone: str = "warm"
 
 
 class RecapExportReq(BaseModel):
@@ -1975,6 +1976,7 @@ def api_get_recap(
     start_date: str | None = None,
     end_date: str | None = None,
     source_ids: str | None = None,
+    tone: str = "warm",
 ) -> dict[str, Any]:
     parsed_ids: list[int] | None = None
     if source_ids is not None:
@@ -1988,12 +1990,17 @@ def api_get_recap(
         end_date=end_date,
         source_ids=parsed_ids,
     )
-    data["cached_ai"] = db.get_recap_ai_cache(
+    all_cached = db.get_recap_ai_cache_all_tones(
         data["period_type"],
         data["start_date"],
         data["end_date"],
         data["active_source_ids"],
     )
+    tone_key = (tone or "warm").strip().lower()
+    if tone_key not in ("warm", "roast", "chuuni", "magazine"):
+        tone_key = "warm"
+    data["cached_ai_by_tone"] = all_cached
+    data["cached_ai"] = all_cached.get(tone_key) or all_cached.get("warm")
     return data
 
 
@@ -2005,11 +2012,15 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
         end_date=body.end_date,
         source_ids=body.source_ids,
     )
+    tone_key = (body.tone or "warm").strip().lower()
+    if tone_key not in ("warm", "roast", "chuuni", "magazine"):
+        tone_key = "warm"
+    tone_labels = {"warm": "温暖手账", "roast": "毒舌锐评", "chuuni": "中二旁白", "magazine": "编辑部总评"}
 
     def _run_quote(rep: TaskReporter | None = None) -> dict[str, Any]:
         if rep:
-            rep.update(detail=f"正在提炼「{stats.get('label', '阶段')}」金句与回顾总结...")
-        res = ai_service.generate_recap_commentary(stats)
+            rep.update(detail=f"正在以「{tone_labels[tone_key]}」风格提炼「{stats.get('label', '阶段')}」金句与总结...")
+        res = ai_service.generate_recap_commentary(stats, tone=tone_key)
         cached = db.set_recap_ai_cache(
             period_type=stats["period_type"],
             start_date=stats["start_date"],
@@ -2018,18 +2029,21 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
             ai_quote=res.get("ai_quote") or "",
             ai_summary=res.get("ai_summary") or "",
             model_used=res.get("model") or "",
+            tone=tone_key,
+            keywords=res.get("keywords") or [],
+            persona_title=res.get("persona_title") or "",
         )
         res["updated_at"] = cached["updated_at"]
-        res["summary_text"] = f"「{stats.get('label', '阶段')}」AI 总结与金句已缓存"
+        res["summary_text"] = f"「{stats.get('label', '阶段')}」{tone_labels[tone_key]} AI 总结已生成并缓存"
         return res
 
     if async_mode:
-        dkey = f"recap_ai:{stats['period_type']}:{stats['start_date']}:{stats['end_date']}"
+        dkey = f"recap_ai:{stats['period_type']}:{stats['start_date']}:{stats['end_date']}:{tone_key}"
         task = task_manager.submit(
             kind="recap_ai",
-            title=f"AI 生成「{stats.get('label', '阶段回顾')}」总结",
+            title=f"AI 生成「{stats.get('label', '阶段回顾')}」({tone_labels[tone_key]})",
             fn=_run_quote,
-            detail="正在调用 AI 提炼回顾金句与总结...",
+            detail=f"正在调用 AI 以「{tone_labels[tone_key]}」口吻生成金句、关键词与总结...",
             indeterminate=True,
             refresh_hint="recap",
             dedup_key=dkey,
@@ -2049,13 +2063,73 @@ def api_clear_recap_ai_cache(body: RecapQuoteReq) -> dict[str, Any]:
         end_date=body.end_date,
         source_ids=body.source_ids,
     )
+    tone_key = (body.tone or "").strip().lower() or None
     db.delete_recap_ai_cache(
         stats["period_type"],
         stats["start_date"],
         stats["end_date"],
         stats["active_source_ids"],
+        tone=tone_key if tone_key in ("warm", "roast", "chuuni", "magazine") else None,
     )
     return {"ok": True}
+
+
+@app.post("/api/recap/upload-poster")
+async def api_recap_upload_poster(
+    file: UploadFile = File(...),
+    period_type: str = Form("year"),
+    start_date: str = Form(""),
+    end_date: str = Form(""),
+    label: str = Form(""),
+    style: str = Form("theme"),
+    ai_quote: str = Form(""),
+    ai_summary: str = Form(""),
+) -> dict[str, Any]:
+    """Save a client-rendered multi-style HD PNG poster into exports dir & recaps history."""
+    raw = await file.read()
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="海报图片无效或超过 25MB 上限")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="上传的文件不是有效的 PNG/图片")
+
+    safe_style = "".join(c for c in (style or "theme").lower() if c.isalnum() or c in ("-", "_"))[:24] or "theme"
+    safe_pt = "".join(c for c in (period_type or "year").lower() if c.isalnum() or c in ("-", "_"))[:16] or "year"
+    style_names = {
+        "theme": "主题看板",
+        "journal": "二次元手账",
+        "receipt": "时光小票",
+        "cyber": "赛博街机",
+        "magazine": "杂志特刊",
+    }
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = db.get_active_exports_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"recap_{safe_pt}_{safe_style}_{ts}.png"
+    out_path.write_bytes(raw)
+
+    base_lbl = (label or f"{safe_pt} 回顾").strip()[:80]
+    style_tag = style_names.get(safe_style, safe_style)
+    full_label = base_lbl if style_tag in base_lbl else f"{base_lbl} · {style_tag}"
+    saved = db.save_recap(
+        period_type=safe_pt,
+        start_date=(start_date or "")[:10],
+        end_date=(end_date or "")[:10],
+        label=full_label,
+        ai_quote=(ai_quote or "").strip()[:300],
+        ai_summary=(ai_summary or "").strip()[:4000],
+        stats={"style": safe_style, "period_type": safe_pt, "start_date": start_date, "end_date": end_date},
+        poster_path=str(out_path),
+    )
+    return {
+        "ok": True,
+        "recap_id": saved["id"],
+        "filename": out_path.name,
+        "poster_url": f"/api/media/export/{saved['id']}",
+        "file_path": str(out_path),
+    }
 
 
 @app.post("/api/recap/export-poster")
@@ -2335,18 +2409,19 @@ def serve_index() -> HTMLResponse:
     if not idx.exists():
         raise HTTPException(status_code=404, detail="Web UI not found")
     html = idx.read_text(encoding="utf-8")
-    css_f = WEB_DIR / "styles.css"
-    js_f = WEB_DIR / "app.js"
-    fx_css_f = WEB_DIR / "anime_fx.css"
-    fx_js_f = WEB_DIR / "anime_fx.js"
-    css_v = int(css_f.stat().st_mtime) if css_f.exists() else 1
-    js_v = int(js_f.stat().st_mtime) if js_f.exists() else 1
-    fx_css_v = int(fx_css_f.stat().st_mtime) if fx_css_f.exists() else 1
-    fx_js_v = int(fx_js_f.stat().st_mtime) if fx_js_f.exists() else 1
-    html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
-    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
-    html = html.replace('href="/static/anime_fx.css"', f'href="/static/anime_fx.css?v={fx_css_v}"')
-    html = html.replace('src="/static/anime_fx.js"', f'src="/static/anime_fx.js?v={fx_js_v}"')
+    for attr, fname in (
+        ("href", "styles.css"),
+        ("href", "anime_fx.css"),
+        ("href", "recap_studio.css"),
+        ("href", "secret_arcade.css"),
+        ("src", "app.js"),
+        ("src", "anime_fx.js"),
+        ("src", "recap_studio.js"),
+        ("src", "secret_arcade.js"),
+    ):
+        fpath = WEB_DIR / fname
+        ver = int(fpath.stat().st_mtime) if fpath.exists() else 1
+        html = html.replace(f'{attr}="/static/{fname}"', f'{attr}="/static/{fname}?v={ver}"')
     return HTMLResponse(
         content=html,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},

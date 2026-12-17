@@ -1,0 +1,1477 @@
+/* ============================================================================
+   GameChronicle Recap Studio — 4 Layouts × 5 Visual Styles × 9 Rich Modules
+   ============================================================================ */
+
+/* --- Top Studio Toolbar --- */
+.rs-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rs-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rs-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.1));
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.rs-seg-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 0 8px 0 6px;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.rs-seg-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.rs-seg-btn:hover {
+  color: var(--text);
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.rs-seg-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.rs-tone-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rs-tone-pill {
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--bg-soft));
+  color: var(--text-muted);
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rs-tone-pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.rs-tone-pill.active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.rs-tone-pill .rs-tone-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.rs-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rs-action-row #recapQuoteInput {
+  flex: 1;
+  min-width: 240px;
+}
+
+/* --- Collapsible Exported Posters Drawer --- */
+.rs-exports-drawer {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm, 0 4px 18px rgba(0, 0, 0, 0.06));
+}
+
+.rs-exports-drawer.hidden {
+  display: none;
+}
+
+.rs-exports-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+/* ============================================================================
+   5 Visual Theme Tokens on .rs-stage[data-style="..."]
+   Guaranteed crisp readability regardless of outer dark/light app skin!
+   ============================================================================ */
+.rs-stage {
+  --rs-bg: var(--surface);
+  --rs-bg-elev: var(--surface-2, var(--bg-soft));
+  --rs-card: var(--surface);
+  --rs-card-soft: var(--bg-soft, rgba(127, 127, 127, 0.07));
+  --rs-border: var(--border);
+  --rs-text: var(--text);
+  --rs-muted: var(--text-muted);
+  --rs-dim: var(--text-dim, var(--text-muted));
+  --rs-accent: var(--accent);
+  --rs-accent-2: var(--cyan, #38bdf8);
+  --rs-accent-ink: var(--accent-ink, #ffffff);
+  --rs-radius: 16px;
+  --rs-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+  --rs-font-body: inherit;
+  --rs-font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  position: relative;
+  color: var(--rs-text);
+  font-family: var(--rs-font-body);
+  border-radius: 20px;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+/* Style 2: Anime Scrapbook / Polaroid Journal */
+.rs-stage[data-style="journal"] {
+  --rs-bg: #fffaf2;
+  --rs-bg-elev: #fff3e4;
+  --rs-card: #ffffff;
+  --rs-card-soft: #fdf2f8;
+  --rs-border: rgba(219, 132, 165, 0.34);
+  --rs-text: #2e2032;
+  --rs-muted: #6c546e;
+  --rs-dim: #927a94;
+  --rs-accent: #e11d74;
+  --rs-accent-2: #f59e0b;
+  --rs-accent-ink: #ffffff;
+  --rs-radius: 18px;
+  --rs-shadow: 0 10px 26px rgba(185, 92, 130, 0.12);
+  background-color: #fffaf2;
+  background-image:
+    radial-gradient(rgba(225, 29, 116, 0.14) 1px, transparent 1px),
+    linear-gradient(135deg, rgba(255, 228, 238, 0.45), rgba(255, 248, 224, 0.45));
+  background-size: 20px 20px, 100% 100%;
+  padding: 20px;
+  border: 2px dashed rgba(225, 29, 116, 0.32);
+}
+
+/* Style 3: Receiptify Thermal Receipt */
+.rs-stage[data-style="receipt"] {
+  --rs-bg: #f5f2e8;
+  --rs-bg-elev: #ece7d9;
+  --rs-card: #faf8f1;
+  --rs-card-soft: #efeadd;
+  --rs-border: rgba(34, 34, 34, 0.25);
+  --rs-text: #191919;
+  --rs-muted: #4b4b45;
+  --rs-dim: #6e6d65;
+  --rs-accent: #191919;
+  --rs-accent-2: #c2410c;
+  --rs-accent-ink: #faf8f1;
+  --rs-radius: 6px;
+  --rs-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
+  --rs-font-body: ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  background: transparent;
+  padding: 6px 0;
+}
+
+/* Style 4: Cyber Neon / Retro Arcade CRT */
+.rs-stage[data-style="cyber"] {
+  --rs-bg: #080c18;
+  --rs-bg-elev: #11182c;
+  --rs-card: rgba(14, 21, 40, 0.94);
+  --rs-card-soft: rgba(34, 211, 238, 0.08);
+  --rs-border: rgba(34, 211, 238, 0.32);
+  --rs-text: #f1f5f9;
+  --rs-muted: #94a3b8;
+  --rs-dim: #64748b;
+  --rs-accent: #22d3ee;
+  --rs-accent-2: #f472b6;
+  --rs-accent-ink: #04131c;
+  --rs-radius: 14px;
+  --rs-shadow: 0 0 24px rgba(34, 211, 238, 0.16);
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    radial-gradient(circle at 12% 10%, rgba(244, 114, 182, 0.16), transparent 42%),
+    radial-gradient(circle at 88% 18%, rgba(34, 211, 238, 0.18), transparent 46%),
+    #080c18;
+  padding: 20px;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+}
+
+/* Style 5: Famitsu / Editorial Magazine */
+.rs-stage[data-style="magazine"] {
+  --rs-bg: #fcfbf7;
+  --rs-bg-elev: #f3efe6;
+  --rs-card: #ffffff;
+  --rs-card-soft: #f7f4ec;
+  --rs-border: rgba(24, 24, 27, 0.16);
+  --rs-text: #18181b;
+  --rs-muted: #52525b;
+  --rs-dim: #71717a;
+  --rs-accent: #c81e3a;
+  --rs-accent-2: #0f766e;
+  --rs-accent-ink: #ffffff;
+  --rs-radius: 8px;
+  --rs-shadow: 0 10px 26px rgba(24, 24, 27, 0.09);
+  background: #fcfbf7;
+  padding: 22px;
+  border: 1px solid rgba(24, 24, 27, 0.18);
+  border-top: 6px solid #c81e3a;
+}
+
+/* ============================================================================
+   Base Cards & Grid Layouts
+   ============================================================================ */
+.rs-card {
+  background: var(--rs-card);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius);
+  padding: 16px 18px;
+  box-shadow: var(--rs-shadow);
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.rs-stage[data-style="journal"] .rs-card::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.5deg);
+  width: 62px;
+  height: 15px;
+  background: rgba(244, 114, 182, 0.28);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.rs-stage[data-style="magazine"] .rs-card {
+  border-top: 3px solid #18181b;
+}
+
+.rs-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.rs-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--rs-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rs-card-sub {
+  font-size: 12px;
+  color: var(--rs-muted);
+}
+
+.rs-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--rs-accent) 14%, transparent);
+  color: var(--rs-accent);
+  border: 1px solid color-mix(in srgb, var(--rs-accent) 28%, transparent);
+  white-space: nowrap;
+}
+
+/* --- Bento 12-Col Full-Width Layout --- */
+.rs-bento {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 14px;
+  width: 100%;
+}
+
+.rs-span-12 { grid-column: span 12; }
+.rs-span-8  { grid-column: span 8; }
+.rs-span-7  { grid-column: span 7; }
+.rs-span-6  { grid-column: span 6; }
+.rs-span-5  { grid-column: span 5; }
+.rs-span-4  { grid-column: span 4; }
+
+@media (max-width: 1120px) {
+  .rs-span-8, .rs-span-7, .rs-span-5, .rs-span-4 { grid-column: span 12; }
+  .rs-span-6 { grid-column: span 12; }
+}
+
+/* --- Magazine 2-Col Editorial Layout --- */
+.rs-mag-masthead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  border-bottom: 3px double var(--rs-text);
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rs-mag-brand {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: var(--rs-accent);
+}
+
+.rs-mag-meta {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--rs-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.rs-mag-grid {
+  display: grid;
+  grid-template-columns: 1.18fr 0.82fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1080px) {
+  .rs-mag-grid { grid-template-columns: 1fr; }
+}
+
+.rs-mag-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* --- Classic Vertical Strip Layout (Centered Phone Poster) --- */
+.rs-strip-wrap {
+  max-width: 680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* --- Receiptify Dedicated Layout (when style === "receipt") --- */
+.rs-receipt-paper {
+  max-width: 560px;
+  margin: 0 auto;
+  background: var(--rs-card);
+  color: var(--rs-text);
+  padding: 28px 26px 24px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
+  position: relative;
+  border-left: 1px solid rgba(0, 0, 0, 0.08);
+  border-right: 1px solid rgba(0, 0, 0, 0.08);
+  font-family: var(--rs-font-mono);
+}
+
+.rs-receipt-paper::before,
+.rs-receipt-paper::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 10px;
+  background:
+    linear-gradient(135deg, transparent 33.33%, var(--rs-card) 33.33%, var(--rs-card) 66.66%, transparent 66.66%),
+    linear-gradient(225deg, transparent 33.33%, var(--rs-card) 33.33%, var(--rs-card) 66.66%, transparent 66.66%);
+  background-size: 16px 20px;
+}
+
+.rs-receipt-paper::before {
+  top: -10px;
+  background-position: 0 0;
+}
+
+.rs-receipt-paper::after {
+  bottom: -10px;
+  transform: rotate(180deg);
+}
+
+.rs-rec-head {
+  text-align: center;
+  border-bottom: 2px dashed rgba(25, 25, 25, 0.35);
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+}
+
+.rs-rec-brand {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+.rs-rec-sub {
+  font-size: 12px;
+  color: var(--rs-muted);
+  margin-top: 4px;
+}
+
+.rs-rec-row {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 13px;
+  align-items: baseline;
+}
+
+.rs-rec-row.head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rs-muted);
+  border-bottom: 1px dashed rgba(25, 25, 25, 0.25);
+  padding-bottom: 6px;
+  margin-bottom: 6px;
+}
+
+.rs-rec-div {
+  border-top: 1px dashed rgba(25, 25, 25, 0.32);
+  margin: 12px 0;
+}
+
+.rs-rec-total {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+  font-weight: 900;
+  padding: 4px 0;
+}
+
+.rs-rec-barcode {
+  margin: 16px auto 6px;
+  height: 46px;
+  max-width: 280px;
+  background: repeating-linear-gradient(
+    90deg,
+    #191919 0px, #191919 2px,
+    transparent 2px, transparent 4px,
+    #191919 4px, #191919 7px,
+    transparent 7px, transparent 10px,
+    #191919 10px, #191919 11px,
+    transparent 11px, transparent 14px,
+    #191919 14px, #191919 18px,
+    transparent 18px, transparent 20px
+  );
+}
+
+/* ============================================================================
+   Hero Banner + Keywords + Quote
+   ============================================================================ */
+.rs-hero {
+  position: relative;
+  border-radius: var(--rs-radius);
+  overflow: hidden;
+  border: 1px solid var(--rs-border);
+  min-height: 210px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 22px 24px;
+  color: #ffffff;
+  background: linear-gradient(135deg, #10202e, #1d1536);
+}
+
+.rs-hero-mosaic {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  opacity: 0.42;
+  filter: blur(1px) saturate(1.15);
+  pointer-events: none;
+}
+
+.rs-hero-mosaic img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rs-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(8, 13, 24, 0.42) 0%,
+    rgba(8, 13, 24, 0.78) 58%,
+    rgba(8, 13, 24, 0.94) 100%
+  );
+  pointer-events: none;
+}
+
+.rs-hero-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.rs-hero-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+  margin-bottom: 6px;
+}
+
+.rs-hero-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+}
+
+.rs-hero-avatar-fb {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--rs-accent);
+  color: var(--rs-accent-ink);
+  display: grid;
+  place-items: center;
+  font-weight: 900;
+  font-size: 14px;
+}
+
+.rs-hero-title {
+  margin: 0;
+  font-size: clamp(22px, 2.6vw, 32px);
+  font-weight: 900;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+}
+
+.rs-hero-range {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.8);
+  margin-top: 4px;
+}
+
+.rs-hero-keywords {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.rs-kw-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  backdrop-filter: blur(6px);
+}
+
+.rs-kw-chip.persona {
+  background: var(--rs-accent);
+  color: var(--rs-accent-ink);
+  border-color: transparent;
+}
+
+.rs-hero-kpis {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rs-hero-kpi {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(8px);
+  border-radius: 12px;
+  padding: 10px 14px;
+  min-width: 96px;
+  text-align: center;
+}
+
+.rs-hero-kpi strong {
+  display: block;
+  font-size: 22px;
+  font-weight: 900;
+  line-height: 1.1;
+  color: #ffffff;
+}
+
+.rs-hero-kpi span {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.rs-quote-banner {
+  margin-top: 14px;
+  position: relative;
+  z-index: 2;
+  background: rgba(255, 255, 255, 0.13);
+  border-left: 3px solid var(--rs-accent);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.5;
+  backdrop-filter: blur(8px);
+}
+
+/* ============================================================================
+   Module 1: Champion Spotlight (年度绝对主角)
+   ============================================================================ */
+.rs-champ {
+  display: grid;
+  grid-template-columns: 148px 1fr;
+  gap: 16px;
+  align-items: center;
+}
+
+@media (max-width: 560px) {
+  .rs-champ { grid-template-columns: 1fr; }
+}
+
+.rs-champ-cover {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 2px solid color-mix(in srgb, var(--rs-accent) 45%, transparent);
+  background: var(--rs-bg-elev);
+  cursor: pointer;
+}
+
+.rs-champ-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.rs-champ-crown {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #1f1300;
+  font-size: 11px;
+  font-weight: 900;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.rs-champ-name {
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--rs-text);
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.rs-champ-name:hover {
+  color: var(--rs-accent);
+}
+
+.rs-champ-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.rs-stat-pill {
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.rs-stat-pill strong {
+  display: block;
+  font-size: 17px;
+  font-weight: 900;
+  color: var(--rs-accent);
+}
+
+.rs-stat-pill span {
+  font-size: 11px;
+  color: var(--rs-muted);
+}
+
+/* ============================================================================
+   Module 2: YoY / Previous Period Deep Comparison
+   ============================================================================ */
+.rs-yoy-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rs-yoy-tile {
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  border-radius: 12px;
+  padding: 11px 12px;
+}
+
+.rs-yoy-lbl {
+  font-size: 11.5px;
+  color: var(--rs-muted);
+  font-weight: 600;
+}
+
+.rs-yoy-val {
+  font-size: 22px;
+  font-weight: 900;
+  color: var(--rs-text);
+  margin: 3px 0;
+  line-height: 1.15;
+}
+
+.rs-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.rs-delta.up {
+  background: rgba(16, 185, 129, 0.15);
+  color: #10b981;
+}
+
+.rs-delta.down {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.rs-delta.flat {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--rs-muted);
+}
+
+/* ============================================================================
+   Module 3: 12-Month Cover Calendar Wall (每月本命封面墙)
+   ============================================================================ */
+.rs-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1180px) {
+  .rs-cal-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .rs-cal-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.rs-cal-cell {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-card-soft);
+  aspect-ratio: 4 / 5;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+}
+
+.rs-cal-cell:hover {
+  transform: translateY(-3px);
+  border-color: var(--rs-accent);
+}
+
+.rs-cal-cell.is-peak {
+  border-color: var(--rs-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rs-accent) 30%, transparent);
+}
+
+.rs-cal-cell img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rs-cal-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.25) 0%, rgba(0, 0, 0, 0.08) 42%, rgba(0, 0, 0, 0.88) 100%);
+}
+
+.rs-cal-top {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  z-index: 2;
+}
+
+.rs-cal-month {
+  padding: 2px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(12, 16, 26, 0.78);
+  color: #ffffff;
+}
+
+.rs-cal-cell.is-peak .rs-cal-month {
+  background: var(--rs-accent);
+  color: var(--rs-accent-ink);
+}
+
+.rs-cal-hrs {
+  padding: 2px 6px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(12, 16, 26, 0.72);
+  color: #e2e8f0;
+}
+
+.rs-cal-bot {
+  position: relative;
+  z-index: 2;
+  padding: 7px 8px;
+  color: #ffffff;
+}
+
+.rs-cal-gname {
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rs-cal-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--rs-dim);
+  font-size: 11.5px;
+  text-align: center;
+  padding: 8px;
+}
+
+/* ============================================================================
+   Module 4: 6 Awards Ceremony (本阶段之最颁奖典礼)
+   ============================================================================ */
+.rs-awards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 11px;
+}
+
+.rs-award-card {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 11px;
+  align-items: center;
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  border-left: 4px solid var(--aw-color, var(--rs-accent));
+  border-radius: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+
+.rs-award-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--aw-color, var(--rs-accent));
+}
+
+.rs-award-thumb {
+  width: 58px;
+  height: 74px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--rs-bg-elev);
+}
+
+.rs-award-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--aw-color, var(--rs-accent));
+  margin-bottom: 2px;
+}
+
+.rs-award-gname {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--rs-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rs-award-metric {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rs-text);
+  margin-top: 3px;
+}
+
+.rs-award-sub {
+  font-size: 11px;
+  color: var(--rs-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   Module 5: Top Games Podium + Ranked List
+   ============================================================================ */
+.rs-top3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 640px) {
+  .rs-top3-grid { grid-template-columns: 1fr; }
+}
+
+.rs-t3-card {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  aspect-ratio: 3 / 4;
+  background: var(--rs-bg-elev);
+  cursor: pointer;
+  border: 1px solid var(--rs-border);
+}
+
+.rs-t3-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rs-t3-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.2) 0%, transparent 45%, rgba(0, 0, 0, 0.9) 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 10px;
+  color: #ffffff;
+}
+
+.rs-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rs-rank-row {
+  display: grid;
+  grid-template-columns: 26px 36px 1fr auto auto;
+  gap: 9px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--rs-card-soft);
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.rs-rank-row:hover {
+  background: color-mix(in srgb, var(--rs-accent) 12%, var(--rs-card-soft));
+}
+
+.rs-rank-num {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--rs-muted);
+  text-align: center;
+}
+
+.rs-rank-thumb {
+  width: 36px;
+  height: 46px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--rs-bg-elev);
+}
+
+/* ============================================================================
+   Module 6: Cross-Platform Camp Bar + Platform Table
+   ============================================================================ */
+.rs-camp-bar {
+  display: flex;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--rs-bg-elev);
+  margin-bottom: 12px;
+  gap: 2px;
+}
+
+.rs-camp-seg {
+  height: 100%;
+  transition: width 0.35s ease;
+  min-width: 6px;
+}
+
+.rs-camp-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.rs-camp-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+}
+
+.rs-camp-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+   Module 7: 24h Chronotype & Weekday Distribution
+   ============================================================================ */
+.rs-chrono-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  margin-bottom: 12px;
+}
+
+.rs-chrono-icon {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.rs-bands-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 640px) {
+  .rs-bands-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.rs-band-box {
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  text-align: center;
+}
+
+.rs-band-box strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 900;
+  color: var(--rs-accent);
+  margin-top: 2px;
+}
+
+.rs-wd-bars {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  align-items: end;
+  height: 82px;
+  padding-top: 8px;
+}
+
+.rs-wd-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  justify-content: flex-end;
+}
+
+.rs-wd-bar {
+  width: 100%;
+  max-width: 28px;
+  border-radius: 6px 6px 2px 2px;
+  background: color-mix(in srgb, var(--rs-accent) 45%, var(--rs-bg-elev));
+  min-height: 4px;
+  transition: height 0.25s ease;
+}
+
+.rs-wd-bar.peak {
+  background: var(--rs-accent);
+}
+
+.rs-wd-lbl {
+  font-size: 11px;
+  color: var(--rs-muted);
+  font-weight: 600;
+}
+
+/* ============================================================================
+   Module 8: Highlight Polaroid Photo Wall (with Export Picker Checkboxes!)
+   ============================================================================ */
+.rs-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 11px;
+}
+
+.rs-photo-card {
+  position: relative;
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--rs-card-soft);
+  border: 2px solid transparent;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+  cursor: pointer;
+}
+
+.rs-stage[data-style="journal"] .rs-photo-card {
+  background: #ffffff;
+  padding: 6px 6px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.1);
+}
+
+.rs-photo-card:hover {
+  transform: translateY(-2px);
+}
+
+.rs-photo-card.picked {
+  border-color: var(--rs-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rs-accent) 26%, transparent);
+}
+
+.rs-photo-card img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+  border-radius: 6px;
+}
+
+.rs-photo-pick {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 3;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: rgba(12, 16, 26, 0.65);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.rs-photo-card.picked .rs-photo-pick {
+  background: var(--rs-accent);
+  color: var(--rs-accent-ink);
+}
+
+.rs-photo-meta {
+  padding: 6px 8px;
+  font-size: 11.5px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--rs-text);
+}
+
+/* ============================================================================
+   Module 9: Period Reviews, AI Logs & Multi-Tone AI Commentary Card
+   ============================================================================ */
+.rs-editorial-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.rs-editorial-card {
+  background: var(--rs-card-soft);
+  border: 1px solid var(--rs-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.rs-editorial-card:hover {
+  border-color: var(--rs-accent);
+  transform: translateY(-2px);
+}
+
+.rs-editorial-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--rs-text);
+  margin-bottom: 5px;
+}
+
+.rs-editorial-excerpt {
+  font-size: 12px;
+  color: var(--rs-muted);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rs-ai-prose {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--rs-text);
+}
+
+.rs-ai-prose p {
+  margin: 0 0 10px;
+}
+
+/* --- SVG Charts Contrast Adaption --- */
+.rs-svg-label {
+  fill: var(--rs-text);
+}
+
+/* ============================================================================
+   Story Mode Deck (Spotify Wrapped / Nintendo Year in Review Interactive Player)
+   ============================================================================ */
+.rs-story-shell {
+  max-width: 760px;
+  margin: 0 auto;
+  border-radius: 22px;
+  overflow: hidden;
+  background: linear-gradient(155deg, #101932 0%, #1c1338 48%, #0d2134 100%);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
+  position: relative;
+  min-height: 540px;
+  display: flex;
+  flex-direction: column;
+}
+
+.rs-story-progress {
+  display: grid;
+  gap: 6px;
+  padding: 14px 18px 8px;
+  z-index: 3;
+}
+
+.rs-story-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.rs-story-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: #ffffff;
+  border-radius: 999px;
+  transition: width 0.28s ease;
+}
+
+.rs-story-bar.done .rs-story-bar-fill { width: 100%; }
+.rs-story-bar.active .rs-story-bar-fill { width: 100%; background: var(--rs-accent, #38bdf8); }
+
+.rs-story-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 18px 10px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+  z-index: 3;
+}
+
+.rs-story-slide {
+  flex: 1;
+  padding: 14px 28px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  animation: rsSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes rsSlideIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.rs-story-kicker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+}
+
+.rs-story-big {
+  font-size: clamp(26px, 3.8vw, 42px);
+  font-weight: 900;
+  line-height: 1.15;
+  color: #ffffff;
+  margin: 0;
+}
+
+.rs-story-desc {
+  font-size: 14.5px;
+  color: rgba(241, 245, 249, 0.86);
+  line-height: 1.6;
+}
+
+.rs-story-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.22);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rs-story-nav-btn {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  padding: 7px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.rs-story-nav-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.rs-story-nav-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+/* --- Export Module Config Modal Checklist --- */
+.rs-export-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+@media (max-width: 520px) {
+  .rs-export-mod-grid { grid-template-columns: 1fr; }
+}
+
+.rs-export-mod-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}

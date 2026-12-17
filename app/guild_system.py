@@ -332,9 +332,12 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_night", "🌙", "深夜修仙党", "在凌晨 0:00–5:00 留下过游玩记录", "二次元互动", "SR", 150, ("late_night", 1)),
     ("ach_streak7", "⚡", "七日连肝", "单年内连续 7 天保持游玩活跃", "二次元互动", "SSR", 320, ("streak_days", 7)),
     ("ach_aimerge", "🤖", "秩序整理师", "使用过 AI 多平台合并分析或防误合并规则", "二次元互动", "R", 120, ("ai_exclusions", 1)),
+    ("ach_secret_arcade", "🕹", "里世界访客", "通过隐藏彩蛋发现并进入「秘密街机厅」", "二次元互动", "SR", 200, ("interaction", "arcade_plays", 1)),
+    ("ach_arcade_master", "🏅", "街机厅高分王", "在秘密街机厅任意小游戏中单局得分达到 1,000 分", "二次元互动", "SSR", 350, ("interaction", "arcade_best_score", 1000)),
+    ("ach_quiz_god", "🧠", "游戏库活字典", "在秘密街机厅「封面 / 时长猜想」达成 5 连击", "二次元互动", "SSR", 350, ("interaction", "quiz_best_streak", 5)),
 ]
 
-assert len(_RAW_ACHIEVEMENTS) == 42
+assert len(_RAW_ACHIEVEMENTS) == 45
 BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     {"id": aid, "icon": ico, "name": nm, "desc": desc, "category": cat, "rarity": rar, "exp": exp, "rule": rule}
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
@@ -666,15 +669,19 @@ def evaluate_guild_state(silent_init: bool = False) -> dict[str, Any]:
 
 
 def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
-    """Increment an interactive counter (gacha_pulls, gacha_ssr, exports, mascot_pokes, theme_switches, ai_title_gens) and evaluate achievements."""
-    allowed = {"gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens"}
-    if event_key not in allowed:
+    """Record interactive counters or high-score peaks and evaluate achievements."""
+    additive = {"gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens", "arcade_plays"}
+    max_keys = {"arcade_best_score", "quiz_best_streak"}
+    if event_key not in additive and event_key not in max_keys:
         return evaluate_guild_state()
     settings = db.get_all_settings()
     inter = settings.get("gc_interaction_stats") or {}
     if not isinstance(inter, dict):
         inter = {}
-    inter[event_key] = int(inter.get(event_key) or 0) + max(1, int(inc))
+    if event_key in max_keys:
+        inter[event_key] = max(int(inter.get(event_key) or 0), max(0, int(inc)))
+    else:
+        inter[event_key] = int(inter.get(event_key) or 0) + max(1, int(inc))
     db.update_settings({"gc_interaction_stats": inter})
     return evaluate_guild_state()
 
