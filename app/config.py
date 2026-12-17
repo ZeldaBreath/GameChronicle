@@ -108,6 +108,12 @@ DEFAULT_SETTINGS = {
     "fx_mascot_name": "星璃",
     "fx_mascot_preset": "lapwing_3d",  # "lapwing_3d" | "xingli_3d" | "cozy_3d" | "svg_chibi"
     "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
+    # Rinne (Hidden Winter-Window Companion) Voice & Silent Grounded AI Mode
+    "rinne_voice_enabled": True,
+    "rinne_voice_lang": "zh",       # "zh" | "ja"
+    "rinne_ai_mode": False,         # Optional silent low-frequency grounded AI dialogue
+    "rinne_use_voicevox": False,
+    "rinne_voicevox_speaker": 23,
     "hall_of_fame_ids": [],         # Up to 9 game IDs for 3x3 Hall of Fame grid
     "guild_title": "",              # User-selected Adventurer Guild Card badge title
     "guild_ai_titles": [],          # AI-generated exclusive titles (strictly deduped vs 200 built-ins)

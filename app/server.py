@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_persona, rinne_voice, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -3507,9 +3507,101 @@ def api_list_3d_models() -> dict[str, Any]:
     return {
         "ok": True,
         "active_model": active,
-        "builtin_name": "雪窗少女 · 凛音（100% 原创三渲二）",
+        "builtin_name": "凛音 · 雪窗",
         "models": items,
     }
+
+
+class RinneSettingsReq(BaseModel):
+    voice_enabled: bool | None = None
+    voice_lang: str | None = None
+    ai_mode: bool | None = None
+    use_voicevox: bool | None = None
+
+
+class RinneTtsReq(BaseModel):
+    text: str = ""
+    lang: str = "zh"
+    mood: str = "smirk"
+
+
+@app.get("/api/rinne/state")
+def api_rinne_state() -> dict[str, Any]:
+    s = db.get_all_settings()
+    prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
+    has_ai = prov == "ollama" or bool((s.get("ai_api_key") or "").strip())
+    lines = rinne_persona.get_all_lines()
+    return {
+        "ok": True,
+        "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
+        "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
+        "ai_mode": bool(s.get("rinne_ai_mode", False)),
+        "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
+        "has_ai_key": has_ai,
+        "line_count": len(lines),
+        "context": rinne_persona.get_library_context(),
+    }
+
+
+@app.get("/api/rinne/lines")
+def api_rinne_lines() -> dict[str, Any]:
+    lines = rinne_persona.get_all_lines()
+    return {"ok": True, "total": len(lines), "lines": lines}
+
+
+@app.post("/api/rinne/settings")
+def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
+    patch: dict[str, Any] = {}
+    if body.voice_enabled is not None:
+        patch["rinne_voice_enabled"] = bool(body.voice_enabled)
+    if body.voice_lang is not None:
+        patch["rinne_voice_lang"] = "ja" if str(body.voice_lang).strip().lower() == "ja" else "zh"
+    if body.ai_mode is not None:
+        patch["rinne_ai_mode"] = bool(body.ai_mode)
+    if body.use_voicevox is not None:
+        patch["rinne_use_voicevox"] = bool(body.use_voicevox)
+    if patch:
+        db.update_settings(patch)
+    s = db.get_all_settings()
+    return {
+        "ok": True,
+        "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
+        "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
+        "ai_mode": bool(s.get("rinne_ai_mode", False)),
+        "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
+    }
+
+
+@app.post("/api/rinne/ai-lines")
+async def api_rinne_ai_lines() -> dict[str, Any]:
+    """Low-frequency grounded ephemeral lines. Silently returns [] on any failure so UI is never disturbed."""
+    import asyncio
+    try:
+        lines = await asyncio.to_thread(rinne_persona.fetch_ephemeral_ai_lines, 6)
+    except Exception:
+        lines = []
+    return {"ok": True, "lines": lines}
+
+
+@app.post("/api/rinne/tts")
+async def api_rinne_tts(body: RinneTtsReq) -> Response:
+    """Synthesize anime-styled Mandarin or Japanese speech; fails silently (204) if offline."""
+    text = (body.text or "").strip()
+    if not text:
+        return Response(status_code=204)
+    try:
+        audio_bytes, mime = await rinne_voice.synthesize_rinne_speech(
+            text=text,
+            lang=body.lang,
+            mood=body.mood,
+        )
+        return Response(
+            content=audio_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    except Exception:
+        return Response(status_code=204)
 
 
 @app.post("/api/mascot/models/upload")
