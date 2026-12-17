@@ -161,13 +161,26 @@ class _VoiceEngine:
         self.idle_unload_sec = max(60, int(idle_unload_sec))
         self._lock = threading.RLock()
         self._model: Any = None
-        self._prompt_cache: dict[tuple[str, int, str], Any] = {}
+        self._prompt_cache: dict[tuple[str, int, str, bool, str], Any] = {}
         self._device: str = "cpu"
         self._gpu_name: str = ""
         self._last_used: float = 0.0
         self._busy: bool = False
         self._load_error: str = ""
+        self._cached_vram_mb: int = 0
         self._detect_device()
+
+    def _refresh_vram_cache_locked(self) -> None:
+        """Read CUDA memory_allocated ONLY at safe non-inference boundaries (never during /health while GPU is busy)."""
+        if self._model is None or not self._device.startswith("cuda"):
+            self._cached_vram_mb = 0
+            return
+        try:
+            import torch
+            if torch.cuda.is_available():
+                self._cached_vram_mb = int(torch.cuda.memory_allocated(0) / (1024 * 1024))
+        except Exception:
+            pass
 
     def _detect_device(self) -> None:
         try:
@@ -205,6 +218,7 @@ class _VoiceEngine:
             self._model = Qwen3TTSModel.from_pretrained(str(local_dir), **kwargs)
             self._load_error = ""
             self._last_used = time.monotonic()
+            self._refresh_vram_cache_locked()
             return self._model
 
         last_exc: Exception | None = None
@@ -215,6 +229,7 @@ class _VoiceEngine:
                 self._model = Qwen3TTSModel.from_pretrained(self.model_id, **kwargs)
                 self._load_error = ""
                 self._last_used = time.monotonic()
+                self._refresh_vram_cache_locked()
                 return self._model
             except Exception as exc:
                 last_exc = exc
@@ -357,6 +372,7 @@ class _VoiceEngine:
                 del wavs
                 if len(texts) > 1 and torch.cuda.is_available():
                     torch.cuda.empty_cache()
+                self._refresh_vram_cache_locked()
                 return out_bytes
             finally:
                 self._busy = False
@@ -370,6 +386,7 @@ class _VoiceEngine:
                 if ref_path.is_file() and ref_text:
                     self._get_prompt_locked(model, ref_path, ref_text)
                 self._last_used = time.monotonic()
+                self._refresh_vram_cache_locked()
                 return self.status()
             finally:
                 self._busy = False
@@ -382,6 +399,7 @@ class _VoiceEngine:
                 return True
             self._prompt_cache.clear()
             self._model = None
+            self._cached_vram_mb = 0
             gc.collect()
             try:
                 import torch
@@ -395,26 +413,27 @@ class _VoiceEngine:
     def maybe_idle_unload(self) -> None:
         if self._model is None or self._busy or self._last_used <= 0:
             return
-        if (time.monotonic() - self._last_used) >= self.idle_unload_sec:
-            self.unload()
+        if (time.monotonic() - self._last_used) < self.idle_unload_sec:
+            return
+        with self._lock:
+            if self._model is None or self._busy or self._last_used <= 0:
+                return
+            if (time.monotonic() - self._last_used) >= self.idle_unload_sec:
+                self.unload()
 
     def status(self) -> dict[str, Any]:
-        vram_mb = 0
-        try:
-            import torch
-            if torch.cuda.is_available():
-                vram_mb = int(torch.cuda.memory_allocated(0) / (1024 * 1024))
-        except Exception:
-            pass
-        idle_s = int(max(0.0, time.monotonic() - self._last_used)) if (self._model is not None and self._last_used > 0) else 0
+        # Strictly non-blocking & lock-free: returns cached VRAM so /health responds in <1ms even mid-GPU inference.
+        loaded = self._model is not None
+        last_used = self._last_used
+        idle_s = int(max(0.0, time.monotonic() - last_used)) if (loaded and last_used > 0) else 0
         return {
             "ok": True,
-            "loaded": self._model is not None,
+            "loaded": loaded,
             "busy": self._busy,
             "device": self._device,
             "gpu_name": self._gpu_name,
             "model_id": self.model_id,
-            "vram_mb": vram_mb,
+            "vram_mb": self._cached_vram_mb if loaded else 0,
             "idle_sec": idle_s,
             "idle_unload_sec": self.idle_unload_sec,
             "error": self._load_error,
@@ -450,7 +469,7 @@ def create_app(engine: _VoiceEngine, server_ref: list[Any]) -> FastAPI:
     wapp = FastAPI(title="GameChronicle Local Voice Clone Worker")
 
     @wapp.get("/health")
-    def health() -> dict[str, Any]:
+    async def health() -> dict[str, Any]:
         return engine.status()
 
     @wapp.post("/warmup")
@@ -505,7 +524,7 @@ def create_app(engine: _VoiceEngine, server_ref: list[Any]) -> FastAPI:
     @wapp.post("/unload")
     def unload() -> dict[str, Any]:
         ok = engine.unload()
-        return {"ok": ok, **engine.status()}
+        return {**engine.status(), "ok": ok}
 
     @wapp.post("/shutdown")
     def shutdown() -> dict[str, Any]:

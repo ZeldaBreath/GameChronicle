@@ -275,6 +275,49 @@ class GameTracker:
         self._last_matched_pid: int = 0
         self._perf_collector: perf_monitor.SessionPerfCollector | None = None
         self._lol_collector: Any = None
+        # Lightweight 20s-TTL game list snapshot cache (avoids running 5MB db.list_games() every 2s!)
+        self._games_cache: list[dict[str, Any]] = []
+        self._games_cache_ts: float = 0.0
+        self._last_window_exes: set[str] = set()
+        self._cmdline_cache: dict[int, tuple[float, list[str]]] = {}
+
+    def is_game_running(self) -> bool:
+        """Fast lock-only check (0 DB queries) used by RinneIdleBaker to pause GPU baking while gaming."""
+        with self._lock:
+            return self._active_session_id is not None or self._pending_game is not None
+
+    def invalidate_games_cache(self) -> None:
+        with self._lock:
+            self._games_cache_ts = 0.0
+
+    def _get_cached_games(self, windows: list[dict[str, Any]], now_m: float) -> list[dict[str, Any]]:
+        cur_exes = {(w.get("exe_name") or "").lower() for w in windows if w.get("exe_name")}
+        need_refresh = (
+            not self._games_cache
+            or (now_m - self._games_cache_ts) >= 20.0
+            or bool(cur_exes - self._last_window_exes)
+        )
+        self._last_window_exes = cur_exes
+        if need_refresh:
+            self._games_cache = db.list_games()
+            self._games_cache_ts = now_m
+        return self._games_cache
+
+    def _get_process_cmdline_cached(self, pid: int) -> list[str]:
+        try:
+            proc = psutil.Process(pid)
+            ctime = float(proc.create_time())
+            cached = self._cmdline_cache.get(pid)
+            if cached is not None and cached[0] == ctime:
+                return cached[1]
+            cmd = proc.cmdline()
+            if len(self._cmdline_cache) >= 64:
+                self._cmdline_cache.clear()
+            self._cmdline_cache[pid] = (ctime, cmd)
+            return cmd
+        except Exception:
+            self._cmdline_cache.pop(pid, None)
+            return []
 
     def start(self) -> None:
         with self._lock:
@@ -289,6 +332,9 @@ class GameTracker:
     def stop(self) -> None:
         self._stop_event.set()
         self._stop_hotkey_thread()
+        th = self._thread
+        if th and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=2.5)
         with self._lock:
             if self._active_session_id is not None:
                 self._finalize_active_session_locked(trigger_ai=False)
@@ -494,6 +540,15 @@ class GameTracker:
                     pass
         return self.get_status()
 
+    def start_manual_session(
+        self,
+        game_id: int,
+        hwnd: int | None = None,
+        edition_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Alias for `force_start_session` used by `/api/games/{id}/launch` auto-track attachment."""
+        return self.force_start_session(game_id, hwnd=hwnd, edition_id=edition_id)
+
     def force_stop_session(self, trigger_ai: bool = True, discard: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._active_session_id is not None:
@@ -690,7 +745,15 @@ class GameTracker:
                 pass
         self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟)"
 
-        if trigger_ai and settings.get("auto_summarize_on_exit", True) and settings.get("ai_api_key"):
+        has_ai_ready = bool(settings.get("ai_api_key"))
+        if not has_ai_ready:
+            try:
+                from app import ai_service
+                vcfg = ai_service._resolve_provider(settings, tier="vision")
+                has_ai_ready = (not vcfg.get("requires_key", True)) or bool(vcfg.get("api_key"))
+            except Exception:
+                has_ai_ready = False
+        if trigger_ai and settings.get("auto_summarize_on_exit", True) and has_ai_ready:
             cb = self._on_session_ended
             if cb:
                 threading.Thread(target=cb, args=(sid,), name=f"AISum-{sid}", daemon=True).start()
@@ -859,7 +922,7 @@ class GameTracker:
             try:
                 from app import game_launcher
 
-                cmd_args = psutil.Process(pid).cmdline()
+                cmd_args = self._get_process_cmdline_cached(pid)
                 rom_candidates = [
                     a for a in cmd_args[1:]
                     if a and not a.startswith("-") and (os.sep in a or "/" in a or "." in a)
@@ -948,12 +1011,13 @@ class GameTracker:
                 return True, int(w["hwnd"]), bool(w.get("is_foreground"))
         procs = [p.lower() for p in game.get("process_names") or [] if p]
         kws = [k.lower() for k in game.get("window_keywords") or [] if k]
+        procs_set = set(procs)
         # Never keep an emulator game alive solely by bare emulator exe name when it returned to idle shell!
-        if procs and not kws and not any(config.match_known_emulator_exe(p) is not None for p in procs):
+        if procs_set and not kws and not any(config.match_known_emulator_exe(p) is not None for p in procs_set):
             for proc in psutil.process_iter(["name"]):
                 try:
                     nm = (proc.info.get("name") or "").lower()
-                    if nm in procs:
+                    if nm in procs_set:
                         return True, 0, False
                 except Exception:
                     continue
@@ -982,17 +1046,29 @@ class GameTracker:
 
     def _tick(self) -> None:
         with self._lock:
-            if self._paused:
+            if self._paused or self._stop_event.is_set():
                 return
+            has_active = bool(self._active_game and self._active_session_id is not None)
 
         settings = db.get_all_settings()
         t_mode = self._get_tracking_mode(settings)
-        games = db.list_games()
+        # In Manual Mode with no active session, skip ALL SQLite & Win32 window polling!
+        if not has_active and t_mode == "manual":
+            with self._lock:
+                if self._active_session_id is None:
+                    self._clear_pending_locked()
+                    self._unmatched_emulator = None
+            return
+
         fg = capture.get_foreground_window_info()
         windows = capture.list_running_windows(include_shell=False)
         now_m = time.monotonic()
+        # Only load the full game list when scanning for a new auto-tracked game (20s TTL cache + instant refresh on new exe!)
+        games: list[dict[str, Any]] = [] if has_active else self._get_cached_games(windows, now_m)
 
         with self._lock:
+            if self._stop_event.is_set():
+                return
             # Case 1: Active session exists
             if self._active_game and self._active_session_id is not None:
                 fresh = db.get_game(self._active_game["id"])
@@ -1006,10 +1082,17 @@ class GameTracker:
                     # Prefer explicit user-bound HWND -> matched real game HWND -> non-GameChronicle/non-idle-emulator foreground!
                     hwnd = 0
                     is_fg = False
-                    if self._manual_bound_hwnd and capture.get_window_rect(self._manual_bound_hwnd):
-                        hwnd = self._manual_bound_hwnd
-                        is_fg = bool(fg and fg.get("hwnd") == hwnd)
-                    else:
+                    bound_alive_minimized = False
+                    if self._manual_bound_hwnd:
+                        if capture.get_window_rect(self._manual_bound_hwnd):
+                            hwnd = self._manual_bound_hwnd
+                            is_fg = bool(fg and fg.get("hwnd") == hwnd)
+                        elif capture.is_window_alive(self._manual_bound_hwnd):
+                            # Bound window is merely minimized: pause capture instead of hijacking Discord/Browser!
+                            bound_alive_minimized = True
+                        else:
+                            self._manual_bound_hwnd = 0
+                    if not hwnd and not bound_alive_minimized:
                         alive, m_hwnd, m_fg = self._is_game_process_alive(fresh, windows)
                         if alive and m_hwnd:
                             hwnd, is_fg = m_hwnd, m_fg
@@ -1172,8 +1255,9 @@ class GameTracker:
                     if warmed >= self.WARMUP_SECONDS:
                         self._last_matched_hwnd = hwnd
                         self._last_matched_pid = int(pid_val or 0)
+                        fresh_matched = db.get_game(int(matched["id"])) or matched
                         self._start_session_locked(
-                            matched,
+                            fresh_matched,
                             manual=False,
                             edition_id=self._pending_edition_id,
                             backdate_seconds=int(warmed),

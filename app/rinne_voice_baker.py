@@ -54,9 +54,48 @@ WORKER_HOST = "127.0.0.1"
 WORKER_PORT = 18766
 WORKER_URL = f"http://{WORKER_HOST}:{WORKER_PORT}"
 
+_HW_LOCK = threading.Lock()
 _HW_CACHE: dict[str, Any] | None = None
 _WORKER_LOCK = threading.RLock()
 _WORKER_PROC: subprocess.Popen[bytes] | None = None
+_WORKER_HTTP_LOCK = threading.Lock()
+_WORKER_HTTP_CLIENT: httpx.Client | None = None
+_WORKER_HEALTH_LOCK = threading.Lock()
+_WORKER_HEALTH_CACHE: dict[str, Any] | None = None
+_WORKER_HEALTH_TS: float = 0.0
+_WORKER_HEALTH_TTL: float = 3.0
+_PACK_STATS_LOCK = threading.Lock()
+_PACK_STATS_CACHE: dict[str, Any] | None = None
+_PACK_STATS_TS: float = 0.0
+_PACK_STATS_TTL: float = 5.0
+_FFMPEG_EXE_CACHE: str | None = None
+_ENSURED_DIRS: set[Path] = set()
+
+
+def _get_worker_http_client() -> httpx.Client:
+    """Return a shared local-loopback httpx.Client with trust_env=False (skips Windows registry proxy lookup)."""
+    global _WORKER_HTTP_CLIENT
+    with _WORKER_HTTP_LOCK:
+        if _WORKER_HTTP_CLIENT is None or _WORKER_HTTP_CLIENT.is_closed:
+            _WORKER_HTTP_CLIENT = httpx.Client(
+                trust_env=False,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            )
+        return _WORKER_HTTP_CLIENT
+
+
+def invalidate_voice_pack_stats() -> None:
+    global _PACK_STATS_CACHE, _PACK_STATS_TS
+    with _PACK_STATS_LOCK:
+        _PACK_STATS_CACHE = None
+        _PACK_STATS_TS = 0.0
+
+
+def _invalidate_worker_health_cache() -> None:
+    global _WORKER_HEALTH_CACHE, _WORKER_HEALTH_TS
+    with _WORKER_HEALTH_LOCK:
+        _WORKER_HEALTH_CACHE = None
+        _WORKER_HEALTH_TS = 0.0
 
 
 def get_reference_audio_path() -> Path:
@@ -84,26 +123,33 @@ def get_reference_anchor(lang: str) -> tuple[Path, str, bool]:
 def detect_hardware_tier(force: bool = False) -> dict[str, Any]:
     """Probe NVIDIA GPU & VRAM via nvidia-smi without importing PyTorch in the main lightweight process."""
     global _HW_CACHE
-    if _HW_CACHE is not None and not force:
-        return dict(_HW_CACHE)
+    with _HW_LOCK:
+        if _HW_CACHE is not None and not force:
+            return dict(_HW_CACHE)
+        prev = dict(_HW_CACHE) if _HW_CACHE is not None else None
 
-    gpu_name = ""
-    vram_mb = 0
-    try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            stderr=subprocess.DEVNULL,
-            timeout=3.5,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).decode("utf-8", errors="replace").strip()
-        if out:
-            first_line = out.splitlines()[0]
-            parts = [p.strip() for p in first_line.split(",")]
-            if len(parts) >= 2:
-                gpu_name = parts[0]
-                vram_mb = int(float(parts[1]))
-    except Exception:
-        pass
+    # Physical GPU & VRAM don't hot-swap mid-process; only invoke nvidia-smi if not yet detected
+    if prev is not None and int(prev.get("vram_mb") or 0) > 0:
+        gpu_name = str(prev.get("gpu_name") or "")
+        vram_mb = int(prev.get("vram_mb") or 0)
+    else:
+        gpu_name = ""
+        vram_mb = 0
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                stderr=subprocess.DEVNULL,
+                timeout=3.5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).decode("utf-8", errors="replace").strip()
+            if out:
+                first_line = out.splitlines()[0]
+                parts = [p.strip() for p in first_line.split(",")]
+                if len(parts) >= 2:
+                    gpu_name = parts[0]
+                    vram_mb = int(float(parts[1]))
+        except Exception:
+            pass
 
     vram_gb = round(vram_mb / 1024.0, 1) if vram_mb > 0 else 0.0
     if vram_mb >= 7600:
@@ -129,7 +175,7 @@ def detect_hardware_tier(force: bool = False) -> dict[str, Any]:
         and (LOCAL_TTS_MODELS_DIR / short_name / "model.safetensors").is_file()
         and (LOCAL_TTS_MODELS_DIR / short_name / "speech_tokenizer" / "model.safetensors").is_file()
     )
-    _HW_CACHE = {
+    info = {
         "gpu_name": gpu_name,
         "vram_mb": vram_mb,
         "vram_gb": vram_gb,
@@ -141,7 +187,9 @@ def detect_hardware_tier(force: bool = False) -> dict[str, Any]:
         "ready": bool(can_clone and env_installed),
         "tier_label": tier_label,
     }
-    return dict(_HW_CACHE)
+    with _HW_LOCK:
+        _HW_CACHE = info
+    return dict(info)
 
 
 def download_local_model(
@@ -278,9 +326,13 @@ def _get_windows_idle_seconds() -> float:
 
 
 def _find_ffmpeg_exe() -> str:
-    """Locate system ffmpeg or bundled imageio-ffmpeg binary for transparent 48kbps Opus/OGG compression."""
+    """Locate system ffmpeg or bundled imageio-ffmpeg binary (cached after first lookup)."""
+    global _FFMPEG_EXE_CACHE
+    if _FFMPEG_EXE_CACHE is not None:
+        return _FFMPEG_EXE_CACHE
     p = shutil.which("ffmpeg")
     if p:
+        _FFMPEG_EXE_CACHE = p
         return p
     # Check current interpreter directly first (works under pythonw.exe & preserves CJK paths cleanly)
     try:
@@ -288,6 +340,7 @@ def _find_ffmpeg_exe() -> str:
 
         ff_exe = imageio_ffmpeg.get_ffmpeg_exe()
         if ff_exe and Path(ff_exe).is_file():
+            _FFMPEG_EXE_CACHE = ff_exe
             return ff_exe
     except Exception:
         pass
@@ -310,9 +363,11 @@ def _find_ffmpeg_exe() -> str:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).decode("utf-8", errors="replace").strip()
             if out and Path(out).is_file():
+                _FFMPEG_EXE_CACHE = out
                 return out
         except Exception:
             pass
+    _FFMPEG_EXE_CACHE = ""
     return ""
 
 
@@ -341,17 +396,25 @@ def _wav_bytes_to_ogg_opus(wav_bytes: bytes) -> tuple[bytes, str]:
     return wav_bytes, ".wav"
 
 
-def _static_audio_path(line_id: int, lang: str, ext: str = ".ogg") -> Path:
+def _ensure_dir_once(d: Path) -> None:
+    if d not in _ENSURED_DIRS:
+        d.mkdir(parents=True, exist_ok=True)
+        _ENSURED_DIRS.add(d)
+
+
+def _static_audio_path(line_id: int, lang: str, ext: str = ".ogg", ensure_dir: bool = True) -> Path:
     lang_k = "ja" if str(lang).lower().startswith("ja") else "zh"
     d = VOICE_PACK_DIR / "static" / lang_k
-    d.mkdir(parents=True, exist_ok=True)
+    if ensure_dir:
+        _ensure_dir_once(d)
     return d / f"line_{int(line_id):04d}{ext}"
 
 
-def _dynamic_audio_path(text_key: str, lang: str, ext: str = ".ogg") -> Path:
+def _dynamic_audio_path(text_key: str, lang: str, ext: str = ".ogg", ensure_dir: bool = True) -> Path:
     lang_k = "ja" if str(lang).lower().startswith("ja") else "zh"
     d = VOICE_PACK_DIR / "dynamic" / lang_k
-    d.mkdir(parents=True, exist_ok=True)
+    if ensure_dir:
+        _ensure_dir_once(d)
     return d / f"{text_key}{ext}"
 
 
@@ -434,30 +497,69 @@ def get_dynamic_template_lines() -> list[dict[str, Any]]:
     ]
 
 
-def get_voice_pack_stats() -> dict[str, Any]:
+def get_voice_pack_stats(force: bool = False) -> dict[str, Any]:
+    """Count baked static & dynamic clips via fast single-pass os.scandir(), cached for 5s."""
+    global _PACK_STATS_CACHE, _PACK_STATS_TS
+    now = time.monotonic()
+    if not force:
+        with _PACK_STATS_LOCK:
+            if _PACK_STATS_CACHE is not None and (now - _PACK_STATS_TS) < _PACK_STATS_TTL:
+                return dict(_PACK_STATS_CACHE)
+
     static_lines = get_static_lines()
     total_static = len(static_lines)
-    zh_done = 0
-    ja_done = 0
-    for x in static_lines:
-        lid = int(x["id"])
-        if any(_static_audio_path(lid, "zh", e).is_file() for e in (".ogg", ".wav")):
-            zh_done += 1
-        if any(_static_audio_path(lid, "ja", e).is_file() for e in (".ogg", ".wav")):
-            ja_done += 1
+    static_stems = {f"line_{int(x['id']):04d}" for x in static_lines}
 
-    dyn_zh = len(list((VOICE_PACK_DIR / "dynamic" / "zh").glob("*.*"))) if (VOICE_PACK_DIR / "dynamic" / "zh").exists() else 0
-    dyn_ja = len(list((VOICE_PACK_DIR / "dynamic" / "ja").glob("*.*"))) if (VOICE_PACK_DIR / "dynamic" / "ja").exists() else 0
-    return {
+    def _count_static(lang_k: str) -> int:
+        d = VOICE_PACK_DIR / "static" / lang_k
+        if not d.is_dir():
+            return 0
+        found: set[str] = set()
+        try:
+            with os.scandir(d) as it:
+                for ent in it:
+                    if not ent.is_file():
+                        continue
+                    name = ent.name
+                    if name.endswith(".ogg") or name.endswith(".wav"):
+                        stem = name[:-4]
+                        if stem in static_stems:
+                            found.add(stem)
+        except OSError:
+            pass
+        return len(found)
+
+    def _count_dynamic(lang_k: str) -> int:
+        d = VOICE_PACK_DIR / "dynamic" / lang_k
+        if not d.is_dir():
+            return 0
+        found: set[str] = set()
+        try:
+            with os.scandir(d) as it:
+                for ent in it:
+                    if not ent.is_file():
+                        continue
+                    name = ent.name
+                    if name.endswith(".ogg") or name.endswith(".wav"):
+                        found.add(name[:-4])
+        except OSError:
+            pass
+        return len(found)
+
+    stats = {
         "static_total": total_static,
-        "static_zh_baked": zh_done,
-        "static_ja_baked": ja_done,
-        "dynamic_zh_baked": dyn_zh,
-        "dynamic_ja_baked": dyn_ja,
+        "static_zh_baked": _count_static("zh"),
+        "static_ja_baked": _count_static("ja"),
+        "dynamic_zh_baked": _count_dynamic("zh"),
+        "dynamic_ja_baked": _count_dynamic("ja"),
     }
+    with _PACK_STATS_LOCK:
+        _PACK_STATS_CACHE = stats
+        _PACK_STATS_TS = time.monotonic()
+    return dict(stats)
 
 
-def _is_worker_port_open(timeout: float = 0.4) -> bool:
+def _is_worker_port_open(timeout: float = 0.35) -> bool:
     import socket
     try:
         with socket.create_connection((WORKER_HOST, WORKER_PORT), timeout=timeout):
@@ -466,14 +568,27 @@ def _is_worker_port_open(timeout: float = 0.4) -> bool:
         return False
 
 
-def _worker_health(timeout: float = 2.5) -> dict[str, Any] | None:
+def _worker_health(timeout: float = 0.35, use_cache: bool = False) -> dict[str, Any] | None:
+    """Fast loopback health probe (uses trust_env=False keepalive client + optional 3s cache)."""
+    global _WORKER_HEALTH_CACHE, _WORKER_HEALTH_TS
+    now = time.monotonic()
+    if use_cache:
+        with _WORKER_HEALTH_LOCK:
+            if _WORKER_HEALTH_TS > 0.0 and (now - _WORKER_HEALTH_TS) < _WORKER_HEALTH_TTL:
+                return dict(_WORKER_HEALTH_CACHE) if _WORKER_HEALTH_CACHE is not None else None
+    result: dict[str, Any] | None = None
     try:
-        r = httpx.get(f"{WORKER_URL}/health", timeout=timeout)
+        r = _get_worker_http_client().get(f"{WORKER_URL}/health", timeout=timeout)
         if r.status_code == 200:
-            return r.json()
+            data = r.json()
+            if isinstance(data, dict):
+                result = data
     except Exception:
-        pass
-    return None
+        result = None
+    with _WORKER_HEALTH_LOCK:
+        _WORKER_HEALTH_CACHE = dict(result) if result is not None else None
+        _WORKER_HEALTH_TS = time.monotonic()
+    return result
 
 
 def ensure_worker_started() -> bool:
@@ -538,8 +653,9 @@ def ensure_worker_started() -> bool:
 
 def unload_worker_vram() -> bool:
     """Immediately free 100% of GPU VRAM (called when a PC game starts or user clicks release)."""
+    _invalidate_worker_health_cache()
     try:
-        r = httpx.post(f"{WORKER_URL}/unload", timeout=4.0)
+        r = _get_worker_http_client().post(f"{WORKER_URL}/unload", timeout=4.0)
         return r.status_code == 200
     except Exception:
         return True
@@ -547,8 +663,9 @@ def unload_worker_vram() -> bool:
 
 def shutdown_worker() -> None:
     global _WORKER_PROC
+    _invalidate_worker_health_cache()
     try:
-        httpx.post(f"{WORKER_URL}/shutdown", timeout=2.0)
+        _get_worker_http_client().post(f"{WORKER_URL}/shutdown", timeout=2.0)
     except Exception:
         pass
     with _WORKER_LOCK:
@@ -590,7 +707,7 @@ def synthesize_via_local_clone(text: str, lang: str, seed: int | None = None, ti
     shaped = _shape_natural_speech_text(text, lang_k)
     eff_seed = int(seed) if seed is not None else _organic_seed_for_text(shaped)
     try:
-        r = httpx.post(
+        r = _get_worker_http_client().post(
             f"{WORKER_URL}/synthesize",
             json={
                 "text": shaped,
@@ -630,7 +747,7 @@ def synthesize_batch_via_local_clone(
     shaped_list = [_shape_natural_speech_text(t, lang_k) for t in texts]
     eff_seed = int(seed) if seed is not None else _organic_seed_for_text(shaped_list[0])
     try:
-        r = httpx.post(
+        r = _get_worker_http_client().post(
             f"{WORKER_URL}/synthesize-batch",
             json={
                 "texts": shaped_list,
@@ -708,12 +825,12 @@ class RinneIdleBaker:
         shutdown_worker()
 
     def enqueue_ai_lines(self, lines: list[dict[str, Any]]) -> None:
-        """Queue freshly generated ephemeral AI lines for quiet idle pre-baking (only on GPU >= 0.6B)."""
+        """Queue freshly generated ephemeral AI/dynamic lines for quiet idle pre-baking (only on GPU >= 0.6B)."""
         if not detect_hardware_tier()["ready"]:
             return
         with self._lock:
             for item in lines:
-                if item and item.get("zh"):
+                if item and ((item.get("zh") or "").strip() or (item.get("ja") or "").strip()):
                     self._pending_ai_queue.append(item)
             self._pending_ai_queue = self._pending_ai_queue[-24:]
 
@@ -749,7 +866,15 @@ class RinneIdleBaker:
                 except Exception:
                     cur = []
             zh = (item.get("zh") or "").strip()
-            if not any((x.get("zh") or "").strip() == zh for x in cur):
+            ja = (item.get("ja") or "").strip()
+            if not zh and not ja:
+                return
+            dup = any(
+                (zh and (x.get("zh") or "").strip() == zh)
+                or (not zh and ja and (x.get("ja") or "").strip() == ja)
+                for x in cur
+            )
+            if not dup:
                 cur.append(item)
             # Keep up to 160 personalized baked dynamic lines cleanly
             if len(cur) > 160:
@@ -966,6 +1091,7 @@ class RinneIdleBaker:
         finally:
             self._state["baking_static"] = False
             self._state["paused_reason"] = ""
+            invalidate_voice_pack_stats()
             unload_worker_vram()
 
         return {
@@ -975,7 +1101,7 @@ class RinneIdleBaker:
             "baked_now": baked_now,
             "skipped": skipped,
             "failed": failed,
-            "stats": get_voice_pack_stats(),
+            "stats": get_voice_pack_stats(force=True),
         }
 
     def bake_dynamic_pool_batch(
@@ -1033,10 +1159,11 @@ class RinneIdleBaker:
                     self._save_dynamic_pool_entry(item)
         finally:
             self._state["baking_dynamic"] = False
+            invalidate_voice_pack_stats()
             if require_idle:
                 unload_worker_vram()
 
-        return {"ok": True, "baked_now": baked_now, "stats": get_voice_pack_stats()}
+        return {"ok": True, "baked_now": baked_now, "stats": get_voice_pack_stats(force=True)}
 
     def _idle_loop(self) -> None:
         """Quiet background scheduler: only wakes when Windows is idle (>= 90s), no game running, and GPU >= 0.6B."""
@@ -1065,16 +1192,19 @@ class RinneIdleBaker:
                     return
                 time.sleep(5.0)
 
-    def status(self) -> dict[str, Any]:
+    def status(self, settings: dict[str, Any] | None = None) -> dict[str, Any]:
         hw = detect_hardware_tier()
-        wh = _worker_health(0.6) if hw["ready"] else None
+        wh = _worker_health(timeout=0.35, use_cache=True) if hw["ready"] else None
+        if wh is None and (self._state.get("baking_static") or self._state.get("baking_dynamic")):
+            wh = {"loaded": True, "vram_mb": 0, "busy": True}
+        s = settings if settings is not None else db.get_all_settings()
         return {
             "ok": True,
             "hardware": hw,
             "worker": wh or {"loaded": False, "vram_mb": 0, "busy": False},
             "pack": get_voice_pack_stats(),
             "baker": dict(self._state),
-            "idle_bake_enabled": bool(db.get_all_settings().get("rinne_idle_bake_enabled", True)),
+            "idle_bake_enabled": bool(s.get("rinne_idle_bake_enabled", True)),
         }
 
 

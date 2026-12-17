@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import datetime
 import random
+import threading
+import time
 from collections import defaultdict
 from typing import Any
 
@@ -69,6 +71,18 @@ _DYNAMIC_RECOMMEND_LINES: list[tuple[str, str, str, str]] = [
 ]
 
 _CACHED_LINES: list[dict[str, Any]] | None = None
+_LIB_CTX_LOCK = threading.Lock()
+_LIB_CTX_CACHE: dict[str, Any] | None = None
+_LIB_CTX_TS: float = 0.0
+_LIB_CTX_TTL: float = 45.0
+
+
+def invalidate_library_context() -> None:
+    """Clear the cached library context so the next call refreshes immediately."""
+    global _LIB_CTX_CACHE, _LIB_CTX_TS
+    with _LIB_CTX_LOCK:
+        _LIB_CTX_CACHE = None
+        _LIB_CTX_TS = 0.0
 
 
 def get_all_lines() -> list[dict[str, Any]]:
@@ -97,8 +111,19 @@ def get_all_lines() -> list[dict[str, Any]]:
     return items
 
 
-def get_library_context() -> dict[str, Any]:
-    """Gather rich personalized library intelligence for dynamic game recommendations & AI coaching."""
+def get_library_context(force: bool = False) -> dict[str, Any]:
+    """Gather rich personalized library intelligence for dynamic game recommendations & AI coaching.
+
+    Cached for 45 seconds under a thread lock so `/api/rinne/state` responds in < 5 ms instead of
+    rescanning 1,700+ games from SQLite on every companion open or page reload.
+    """
+    global _LIB_CTX_CACHE, _LIB_CTX_TS
+    now = time.monotonic()
+    if not force:
+        with _LIB_CTX_LOCK:
+            if _LIB_CTX_CACHE is not None and (now - _LIB_CTX_TS) < _LIB_CTX_TTL:
+                return dict(_LIB_CTX_CACHE)
+
     try:
         all_games = db.list_games()
         settings = db.get_all_settings()
@@ -171,7 +196,7 @@ def get_library_context() -> dict[str, Any]:
     top_platforms = [p for p, _ in sorted(plat_hours.items(), key=lambda kv: kv[1], reverse=True)[:6]]
     top_genres = [gn for gn, _ in sorted(genre_hours.items(), key=lambda kv: kv[1], reverse=True)[:5]]
 
-    return {
+    result = {
         "count": count,
         "hours": int(round(total_sec / 3600.0)),
         "recent_games": [x[2] for x in recent_pool[:12]],
@@ -182,6 +207,10 @@ def get_library_context() -> dict[str, Any]:
         "platforms": top_platforms or ["Steam", "Switch", "PlayStation"],
         "top_genres": top_genres or ["角色扮演", "动作冒险"],
     }
+    with _LIB_CTX_LOCK:
+        _LIB_CTX_CACHE = result
+        _LIB_CTX_TS = time.monotonic()
+    return dict(result)
 
 
 def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:

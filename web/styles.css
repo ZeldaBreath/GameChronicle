@@ -594,8 +594,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 5px;
-  background: rgba(6, 12, 9, 0.78);
-  backdrop-filter: blur(4px);
+  background: rgba(6, 12, 9, 0.85);
   color: var(--gold);
   font-weight: 700;
 }
@@ -606,8 +605,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 5px;
-  background: rgba(6, 12, 9, 0.76);
-  backdrop-filter: blur(4px);
+  background: rgba(6, 12, 9, 0.84);
   color: #e6f2ea;
   font-variant-numeric: tabular-nums;
 }
@@ -637,14 +635,13 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(6, 16, 12, 0.74);
+  background: rgba(6, 16, 12, 0.84);
   border: 1.5px solid rgba(var(--cyan-rgb), 0.85);
   color: #fff;
   display: grid;
   place-items: center;
   font-size: 13px;
   padding-left: 2px;
-  backdrop-filter: blur(6px);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
   z-index: 1;
   transition: transform 0.2s ease, background 0.2s ease;
@@ -1706,11 +1703,10 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: rgba(6, 14, 10, 0.85);
+  background: rgba(6, 14, 10, 0.90);
   border: 1px solid rgba(var(--accent-rgb), 0.45);
   display: grid;
   place-items: center;
-  backdrop-filter: blur(4px);
 }
 
 .merge-target-list {
@@ -2013,11 +2009,11 @@ html[data-theme-mode="light"] .task-warn-log {
   gap: 11px;
   padding: 11px 14px;
   border-radius: 14px;
-  background: var(--bg-panel, rgba(20, 24, 38, 0.96));
+  background: var(--bg-elev, rgba(20, 24, 38, 0.96));
   border: 1px solid rgba(var(--accent-rgb, 244, 114, 182), 0.55);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
   backdrop-filter: blur(12px);
-  color: var(--text-primary);
+  color: var(--text);
   animation: gcUpdSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes gcUpdSlideIn {
@@ -2035,7 +2031,7 @@ html[data-theme-mode="light"] .task-warn-log {
 .gc-upd-banner-title {
   font-size: 13px;
   font-weight: 800;
-  color: var(--text-primary);
+  color: var(--text);
   line-height: 1.3;
 }
 .gc-upd-banner-sub {
@@ -2369,20 +2365,24 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 
-/* Smooth 60/120fps scroll performance: skip off-screen layout & paint */
+/* Smooth 60/120fps scroll performance: skip off-screen layout & paint + isolate card reflows */
 .game-card {
+  contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: 230px 340px;
 }
 .game-group-card {
+  contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: auto 210px;
 }
 .session-card {
+  contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: auto 190px;
 }
 .review-card {
+  contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }
@@ -2800,13 +2800,13 @@ html[data-theme="botanical-journal"] {
   --accent-dim: #2a5d41;
   --accent-rgb: 59, 122, 87;
   --accent-ink: #fcfaf3;
-  --cyan: #b8863b;
-  --cyan-rgb: 184, 134, 59;
-  --gold: #9a6b1f;
+  --cyan: #8c6018;
+  --cyan-rgb: 140, 96, 24;
+  --gold: #8a5d14;
   --danger: #c23b3b;
   --text: #1e2c22;
   --text-muted: #4a6050;
-  --text-dim: #687d6e;
+  --text-dim: #586d5e;
   --border: rgba(59, 122, 87, 0.21);
   --border-strong: rgba(59, 122, 87, 0.46);
   --shadow: 0 10px 28px rgba(34, 54, 40, 0.09);
@@ -2855,15 +2855,11 @@ html.has-custom-bg[data-theme-illustrated="1"] body::before {
   background: var(--bg-fallback-grad, var(--bg));
 }
 
-/* Frosted-glass translucency & refined editorial touches for illustrated themes */
+/* Frosted-glass translucency ONLY on low-count chrome surfaces (NEVER on repeating game-card/session-card grids!) */
 html[data-theme-illustrated="1"] .sidebar,
 html[data-theme-illustrated="1"] .panel,
 html[data-theme-illustrated="1"] .live-bar,
 html[data-theme-illustrated="1"] .kpi-card,
-html[data-theme-illustrated="1"] .game-card,
-html[data-theme-illustrated="1"] .game-group-card,
-html[data-theme-illustrated="1"] .session-card,
-html[data-theme-illustrated="1"] .review-card,
 html[data-theme-illustrated="1"] .game-hero,
 html[data-theme-illustrated="1"] .task-dock,
 html[data-theme-illustrated="1"] .lib-pager,
@@ -2871,8 +2867,15 @@ html[data-theme-illustrated="1"] .sidebar-tracker {
   backdrop-filter: blur(8px) saturate(1.08);
   -webkit-backdrop-filter: blur(8px) saturate(1.08);
 }
+/* High-count grid & timeline cards use crisp solid-leaning surfaces (0 GPU blur readbacks -> silky 120fps scroll on 1,700+ games!) */
+html[data-theme-illustrated="1"] .game-card,
+html[data-theme-illustrated="1"] .game-group-card,
+html[data-theme-illustrated="1"] .session-card,
+html[data-theme-illustrated="1"] .review-card {
+  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+}
 html[data-theme-illustrated="1"] .modal {
-  background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 96%, transparent);
   backdrop-filter: blur(14px) saturate(1.1);
   -webkit-backdrop-filter: blur(14px) saturate(1.1);
 }
@@ -3030,7 +3033,10 @@ html[data-theme-mode="light"] .task-dock {
 }
 html[data-theme-mode="light"] .input,
 html[data-theme-mode="light"] select.input,
-html[data-theme-mode="light"] textarea.input {
+html[data-theme-mode="light"] textarea.input,
+html[data-theme-mode="light"] .sselect-input,
+html[data-theme-mode="light"] .ps-trigger,
+html[data-theme-mode="light"] .ps-search {
   background: rgba(255, 255, 255, 0.96);
   color: var(--text);
   border-color: rgba(20, 45, 80, 0.16);
@@ -3317,8 +3323,14 @@ html[data-theme="botanical-journal"] .game-hero,
 html[data-theme="botanical-journal"] .task-dock {
   box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
+html[data-theme="botanical-journal"] .game-card,
+html[data-theme="botanical-journal"] .game-group-card,
+html[data-theme="botanical-journal"] .session-card,
+html[data-theme="botanical-journal"] .review-card {
+  background: rgba(252, 250, 243, 0.92);
+}
 html[data-theme="botanical-journal"] .modal {
-  background: rgba(252, 250, 243, 0.94);
+  background: rgba(252, 250, 243, 0.97);
   border-color: rgba(59, 122, 87, 0.30);
 }
 html[data-theme="botanical-journal"] .modal-backdrop {
@@ -3326,8 +3338,11 @@ html[data-theme="botanical-journal"] .modal-backdrop {
 }
 html[data-theme="botanical-journal"] .input,
 html[data-theme="botanical-journal"] select.input,
-html[data-theme="botanical-journal"] textarea.input {
-  background: rgba(254, 252, 247, 0.92);
+html[data-theme="botanical-journal"] textarea.input,
+html[data-theme="botanical-journal"] .sselect-input,
+html[data-theme="botanical-journal"] .ps-trigger,
+html[data-theme="botanical-journal"] .ps-search {
+  background: rgba(254, 252, 247, 0.96);
   color: var(--text);
   border-color: rgba(59, 122, 87, 0.24);
 }
@@ -3380,9 +3395,13 @@ html[data-theme="botanical-journal"] .session-summary {
 }
 html[data-theme="botanical-journal"] .sselect-menu,
 html[data-theme="botanical-journal"] .sselect-dropdown,
-html[data-theme="botanical-journal"] .ps-menu {
-  background: rgba(252, 250, 243, 0.97);
-  border-color: rgba(59, 122, 87, 0.24);
+html[data-theme="botanical-journal"] .ps-menu,
+html[data-theme="botanical-journal"] .gc-menu-panel,
+html[data-theme="botanical-journal"] .settings-sticky-bar,
+html[data-theme="botanical-journal"] .gco-card,
+html[data-theme="botanical-journal"] .gc-mascot-bubble {
+  background: rgba(252, 250, 243, 0.98);
+  border-color: rgba(59, 122, 87, 0.26);
 }
 html[data-theme="botanical-journal"] .toast {
   background: rgba(252, 250, 243, 0.96);
@@ -4801,4 +4820,53 @@ html[data-theme-mode="light"] .kpi-reset-chip {
 }
 .kpi-reset-chip:hover {
   background: rgba(var(--accent-rgb), 0.24);
+}
+
+/* Smart Organize 6-column stats layout fix + Light/Illustrated Theme Contrast Polish */
+.so-body .so-stats {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@media (max-width: 540px) {
+  .so-body .so-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+html[data-theme-mode="light"] .rt-steam.st-good { color: #1769a3; }
+html[data-theme-mode="light"] .rt-steam.st-mixed { color: #925f00; }
+html[data-theme-mode="light"] .rt-steam.st-bad { color: #b91c1c; }
+html[data-theme-mode="light"] .rt-conf-high,
+html[data-theme-mode="light"] .rt-tag-manual,
+html[data-theme-mode="light"] .rt-src-foot a,
+html[data-theme-mode="light"] .rt-add:hover {
+  color: var(--accent-dim);
+}
+html[data-theme-mode="light"] .rt-tag-ai {
+  color: #0369a1;
+  border-color: rgba(3, 105, 161, 0.42);
+}
+html[data-theme="botanical-journal"] .rt-tag-ai {
+  color: #7c5416;
+  border-color: rgba(140, 96, 24, 0.45);
+}
+html[data-theme="botanical-journal"] .rt-src {
+  background: rgba(252, 250, 243, 0.90);
+  border-color: rgba(59, 122, 87, 0.22);
+}
+html[data-theme="botanical-journal"] .so-opt,
+html[data-theme="botanical-journal"] .so-stats > div {
+  background: rgba(59, 122, 87, 0.065);
+  border-color: rgba(59, 122, 87, 0.20);
+}
+html[data-theme-mode="light"] .hof-slot-edit {
+  background: rgba(15, 23, 42, 0.74);
+  color: #f8fafc;
+}
+html[data-theme-mode="light"] .gc-upd-banner {
+  background: rgba(255, 255, 255, 0.97);
+  color: var(--text);
+  box-shadow: 0 14px 34px rgba(15, 35, 65, 0.16);
+}
+html[data-theme="botanical-journal"] .gc-upd-banner {
+  background: rgba(252, 250, 243, 0.98);
+  border-color: rgba(59, 122, 87, 0.42);
 }

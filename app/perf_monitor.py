@@ -151,29 +151,46 @@ def find_presentmon_exe() -> Path | None:
     return None
 
 
+_ETW_PERM_CACHE: bool | None = None
+_ETW_PERM_LOCK = threading.Lock()
+
+
 def has_etw_permission() -> bool:
-    """True if current process can start Windows ETW trace sessions (Admin OR Performance Log Users)."""
-    if os.name != "nt":
-        return False
-    try:
-        if ctypes.windll.shell32.IsUserAnAdmin():
-            return True
-    except Exception:
-        pass
-    try:
-        out = subprocess.run(
-            ["whoami", "/groups"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=CREATE_NO_WINDOW,
-            timeout=4,
-        ).stdout
-        # Built-in Windows SID S-1-5-32-559 = Performance Log Users
-        return "S-1-5-32-559" in out
-    except Exception:
-        return False
+    """True if current process can start Windows ETW trace sessions (Admin OR Performance Log Users).
+
+    Cached for the process lifetime since Windows token group membership is immutable after launch.
+    """
+    global _ETW_PERM_CACHE
+    if _ETW_PERM_CACHE is not None:
+        return _ETW_PERM_CACHE
+    with _ETW_PERM_LOCK:
+        if _ETW_PERM_CACHE is not None:
+            return _ETW_PERM_CACHE
+        if os.name != "nt":
+            _ETW_PERM_CACHE = False
+            return False
+        try:
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                _ETW_PERM_CACHE = True
+                return True
+        except Exception:
+            pass
+        try:
+            out = subprocess.run(
+                ["whoami", "/groups"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CREATE_NO_WINDOW,
+                timeout=4,
+            ).stdout
+            # Built-in Windows SID S-1-5-32-559 = Performance Log Users
+            _ETW_PERM_CACHE = "S-1-5-32-559" in out
+            return _ETW_PERM_CACHE
+        except Exception:
+            _ETW_PERM_CACHE = False
+            return False
 
 
 def get_perf_capabilities() -> dict[str, Any]:

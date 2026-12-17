@@ -363,7 +363,15 @@ _HOST_FAILS: dict[str, list[float]] = {}  # host -> [consecutive_fail_count, blo
 def _host_blocked(host: str) -> bool:
     with _HOST_LOCK:
         st = _HOST_FAILS.get(host)
-        return bool(st and time.time() < st[1])
+        if not st:
+            return False
+        if time.time() < st[1]:
+            return True
+        # Cooldown expired: reset consecutive failure count so one transient blip doesn't immediately re-ban
+        if st[1] > 0.0:
+            st[0] = 0
+            st[1] = 0.0
+        return False
 
 
 def _host_mark(host: str, ok: bool) -> None:
@@ -371,9 +379,10 @@ def _host_mark(host: str, ok: bool) -> None:
         st = _HOST_FAILS.setdefault(host, [0, 0.0])
         if ok:
             st[0] = 0
+            st[1] = 0.0
         else:
             st[0] += 1
-            if st[0] >= 2:
+            if st[0] >= 3:
                 st[1] = time.time() + 600
 
 
@@ -383,25 +392,38 @@ def _get_json(client: httpx.Client, url: str, retries: int = 1, **kw: Any) -> An
     if _host_blocked(host):
         return None
     last: Exception | None = None
+    transport_failed = False
     for i in range(retries + 1):
         try:
             r = client.get(url, **kw)
             _host_mark(host, True)
             if r.status_code == 200:
-                return r.json()
+                if "steamspy.com" in host:
+                    with _STEAMSPY_LOCK:
+                        _STEAMSPY_GAP[0] = max(0.28, _STEAMSPY_GAP[0] - 0.05)
+                try:
+                    return r.json()
+                except ValueError:
+                    # Malformed JSON / HTML interstitial on HTTP 200 must NOT trip the host network circuit breaker
+                    return None
             if r.status_code in (403, 404):
                 return None
             if r.status_code == 429:
                 if "steamspy.com" in host:
-                    _STEAMSPY_GAP[0] = min(1.2, _STEAMSPY_GAP[0] + 0.3)
+                    with _STEAMSPY_LOCK:
+                        _STEAMSPY_GAP[0] = min(1.2, _STEAMSPY_GAP[0] + 0.3)
                 time.sleep(1.2 * (i + 1))
                 continue
+        except (httpx.TransportError, httpx.TimeoutException) as exc:
+            last = exc
+            transport_failed = True
         except Exception as exc:
             last = exc
         if i < retries:
             time.sleep(0.5 * (i + 1))
     if last:
-        _host_mark(host, False)
+        if transport_failed:
+            _host_mark(host, False)
         raise last
     return None
 
@@ -515,11 +537,14 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
     pos = tot = 0
     steam_tags: dict[str, Any] = {}
     try:  # SteamSpy first: public, stable from CN networks (store.steampowered.com often resets TLS).
+        # Reserve next rate-limit slot under lock, then sleep OUTSIDE lock so other threads don't stall on mutex
         with _STEAMSPY_LOCK:
-            wait = _STEAMSPY_GAP[0] - (time.time() - _STEAMSPY_LAST[0])
-            if wait > 0:
-                time.sleep(wait)
-            _STEAMSPY_LAST[0] = time.time()
+            now_s = time.monotonic()
+            next_slot = max(now_s, _STEAMSPY_LAST[0] + _STEAMSPY_GAP[0])
+            wait = next_slot - now_s
+            _STEAMSPY_LAST[0] = next_slot
+        if wait > 0:
+            time.sleep(wait)
         d = _get_json(client, "https://steamspy.com/api.php", retries=1, params={"request": "appdetails", "appid": appid})
         pos, neg = int((d or {}).get("positive") or 0), int((d or {}).get("negative") or 0)
         tot = pos + neg
@@ -583,10 +608,13 @@ def fetch_mc_bundle(client: httpx.Client, en_name: str) -> list[dict[str, Any]]:
     if base_slug and len(base_slug) >= 4 and base_slug != exact_slug:
         cands.append((base_name, base_slug))
 
+    if _host_blocked("www.metacritic.com"):
+        return []
     for cand_name, slug in cands:
         url = f"https://www.metacritic.com/game/{slug}/"
         try:
             r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+            _host_mark("www.metacritic.com", True)
             if r.status_code != 200:
                 continue
             out: list[dict[str, Any]] = []
@@ -680,6 +708,11 @@ def fetch_mc_bundle(client: httpx.Client, en_name: str) -> list[dict[str, Any]]:
                     pass
             if out:
                 return out
+        except (httpx.TransportError, httpx.TimeoutException):
+            _host_mark("www.metacritic.com", False)
+            if _host_blocked("www.metacritic.com"):
+                return []
+            continue
         except Exception:
             continue
     return []
@@ -770,10 +803,13 @@ def fetch_backloggd(client: httpx.Client, en_name: str) -> dict[str, Any] | None
     if base_slug and len(base_slug) >= 4 and base_slug != exact_slug:
         cands.append((base_name, base_slug))
 
+    if _host_blocked("www.backloggd.com"):
+        return None
     for cand_name, slug in cands:
         url = f"https://www.backloggd.com/games/{slug}/"
         try:
             r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+            _host_mark("www.backloggd.com", True)
             if r.status_code != 200:
                 continue
             m_title = re.search(r"<h1[^>]*class=\"[^\"]*game-title[^\"]*\"[^>]*>(.*?)</h1>", r.text, re.I | re.S)
@@ -801,6 +837,11 @@ def fetch_backloggd(client: httpx.Client, en_name: str) -> dict[str, Any] | None
                 "label": f"{cnt:,} 位玩家",
                 "url": url,
             }
+        except (httpx.TransportError, httpx.TimeoutException):
+            _host_mark("www.backloggd.com", False)
+            if _host_blocked("www.backloggd.com"):
+                return None
+            continue
         except Exception:
             continue
     return None
@@ -1327,6 +1368,7 @@ def refresh_game_ratings(
     client: httpx.Client | None = None,
     settings: dict[str, Any] | None = None,
     parallel_sources: bool | None = None,
+    cancel_event: Any = None,
 ) -> dict[str, Any]:
     g = db.get_game(game_id)
     if not g:
@@ -1351,10 +1393,20 @@ def refresh_game_ratings(
             if rec.get("_aliases"):
                 alias_bag.extend(rec["_aliases"])
             if rec.get("score100") is not None and rec["source"] not in manual:
-                # Prefer official api/scrape over AI if both arrive in the same refresh
+                # Prefer official api/scrape over AI, and preserve richer review count/URL when merging same-source hits
                 cur = found.get(rec["source"])
-                if cur and cur.get("method") in ("api", "scrape") and rec.get("method") == "ai":
-                    return
+                if cur:
+                    if cur.get("method") in ("api", "scrape") and rec.get("method") == "ai":
+                        return
+                    if cur.get("method") in ("api", "scrape") and rec.get("method") in ("api", "scrape"):
+                        cur_cnt = int(cur.get("count") or 0)
+                        new_cnt = int(rec.get("count") or 0)
+                        if cur_cnt > new_cnt:
+                            if not cur.get("url") and rec.get("url"):
+                                cur["url"] = rec["url"]
+                            return
+                        if not rec.get("url") and cur.get("url"):
+                            rec = {**rec, "url": cur["url"]}
                 found[rec["source"]] = rec
 
         appid = str(g.get("steam_appid") or "")
@@ -1402,6 +1454,8 @@ def refresh_game_ratings(
                             put(res)
             else:
                 for fn in jobs:
+                    if cancel_event and cancel_event.is_set():
+                        return
                     try:
                         res = fn()
                     except Exception:
@@ -1448,6 +1502,8 @@ def refresh_game_ratings(
                         put(res)
         else:
             for fn in phase1_jobs:
+                if cancel_event and cancel_event.is_set():
+                    break
                 try:
                     res = fn()
                 except Exception:
@@ -1459,6 +1515,9 @@ def refresh_game_ratings(
                     if res.get("_en_name") and not en_name:
                         bgm_en = str(res["_en_name"])
                     put(res)
+
+        if cancel_event and cancel_event.is_set():
+            return {"ok": False, "game_id": game_id, "fetched": [], "cancelled": True}
 
         # Free English title discovered from Bangumi -> fetch English public sources before AI!
         if bgm_en and not en_name:
@@ -1537,14 +1596,18 @@ def refresh_game_ratings(
             client.close()
 
 
-def _ai_enrich_batch(batch: list[dict[str, Any]], settings: dict[str, Any]) -> dict[int, dict[str, Any]]:
+def _ai_enrich_batch(
+    batch: list[dict[str, Any]],
+    settings: dict[str, Any],
+    cancel_event: Any = None,
+) -> dict[int, dict[str, Any]]:
     """Fast batched AI rating/alias enrichment (15 games per LLM call) for bulk batch_refresh."""
     from app import ai_service
 
     cfg = ai_service._resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = ai_service._resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return {}
     fast_cfg = dict(cfg)
     if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
@@ -1575,17 +1638,32 @@ def _ai_enrich_batch(batch: list[dict[str, Any]], settings: dict[str, Any]) -> d
         '"ps_store": null, "douban": 9.4, "web_score": null, "note": "开放世界魂系巅峰", "adjust": 0}]}'
     )
     for attempt in range(2):
+        if cancel_event and cancel_event.is_set():
+            return {}
         try:
-            res = ai_service._call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15, use_google_search=False)
+            res = ai_service._call_llm(
+                fast_cfg,
+                [{"type": "text", "text": prompt}],
+                expect_json=True,
+                temperature=0.15,
+                use_google_search=False,
+                cancel_event=cancel_event,
+            )
             parsed = ai_service._extract_json(res.get("text") or "") or {}
             out: dict[int, dict[str, Any]] = {}
             for it in (parsed.get("items") or []):
                 if isinstance(it, dict) and str(it.get("id") or "").isdigit():
                     out[int(it["id"])] = it
             return out
-        except Exception:
+        except Exception as exc:
+            if "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                return {}
             if attempt == 0:
-                time.sleep(1.2)
+                if cancel_event is not None and hasattr(cancel_event, "wait"):
+                    if cancel_event.wait(1.2):
+                        return {}
+                else:
+                    time.sleep(1.2)
     return {}
 
 
@@ -1655,7 +1733,14 @@ def batch_refresh(
     def _stage1_worker(gid: int) -> dict[str, Any]:
         if cancel_event and cancel_event.is_set():
             return {}
-        return refresh_game_ratings(gid, use_ai=False, client=_get_cli(), settings=settings, parallel_sources=False)
+        return refresh_game_ratings(
+            gid,
+            use_ai=False,
+            client=_get_cli(),
+            settings=settings,
+            parallel_sources=False,
+            cancel_event=cancel_event,
+        )
 
     done = ok = 0
     stage1_split = 2 if ai_only else (65 if use_ai else 100)
@@ -1682,8 +1767,9 @@ def batch_refresh(
             if not total:
                 return {"ok": True, "total": 0, "updated": 0, "summary_text": "所有待补全游戏均已有权威评分"}
         else:
-            with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings-p1") as ex:
-                futs = {ex.submit(_stage1_worker, int(g["id"])): g for g in pool}
+            ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings-p1")
+            futs = {ex.submit(_stage1_worker, int(g["id"])): g for g in pool}
+            try:
                 for fut in as_completed(futs):
                     g = futs[fut]
                     done += 1
@@ -1711,7 +1797,8 @@ def batch_refresh(
                         pass
                     try:
                         if cancel_event and cancel_event.is_set():
-                            raise RuntimeError("cancelled")
+                            from app.task_manager import TaskCancelledError
+                            raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
                             progress_cb(
                                 int(done / total * stage1_split),
@@ -1722,6 +1809,8 @@ def batch_refresh(
                         for f in futs:
                             f.cancel()
                         break
+            finally:
+                ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
         # -------- Stage 2: Batched AI Enrichment (15 games/call, up to 8-way concurrent) --------
         if abort_exc is None and use_ai and need_ai_list:
@@ -1735,7 +1824,7 @@ def batch_refresh(
                 if cancel_event and cancel_event.is_set():
                     return 0
                 cli = _get_cli()
-                ai_map = _ai_enrich_batch(batch, settings)
+                ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event)
                 hits = 0
                 for g_item in batch:
                     if cancel_event and cancel_event.is_set():
@@ -1763,13 +1852,13 @@ def batch_refresh(
                         for mc_real in fetch_mc_bundle(cli, en):
                             src_k = mc_real.get("source")
                             if src_k and src_k not in manual and mc_real.get("score100") is not None:
-                                db.upsert_game_rating(gid, mc_real)
+                                db.upsert_game_rating(gid, {k: v for k, v in mc_real.items() if not k.startswith("_")})
                                 existing[src_k] = mc_real
                                 got_new = True
                     if en and "backloggd" not in existing and "backloggd" not in manual:
                         bl_real = fetch_backloggd(cli, en)
                         if bl_real and bl_real.get("score100") is not None:
-                            db.upsert_game_rating(gid, bl_real)
+                            db.upsert_game_rating(gid, {k: v for k, v in bl_real.items() if not k.startswith("_")})
                             existing["backloggd"] = bl_real
                             got_new = True
                     is_r_item = str(g_item.get("platform") or "") in ("模拟器", "掌机实机") or bool(g_item.get("sub_platform"))
@@ -1816,8 +1905,9 @@ def batch_refresh(
                 return hits
 
             done_c = 0
-            with ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai") as aex:
-                afuts = {aex.submit(_stage2_chunk, ch): idx for idx, ch in enumerate(chunks, 1)}
+            aex = ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai")
+            afuts = {aex.submit(_stage2_chunk, ch): idx for idx, ch in enumerate(chunks, 1)}
+            try:
                 for fut in as_completed(afuts):
                     done_c += 1
                     try:
@@ -1826,7 +1916,8 @@ def batch_refresh(
                         pass
                     try:
                         if cancel_event and cancel_event.is_set():
-                            raise RuntimeError("cancelled")
+                            from app.task_manager import TaskCancelledError
+                            raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
                             pct = stage1_split + int(done_c / max(1, len(chunks)) * (100 - stage1_split))
                             progress_cb(pct, f"AI 批量补全 ({ai_workers}路并发) [{done_c}/{len(chunks)}批 · 总命中 {ok}/{total}]")
@@ -1835,15 +1926,21 @@ def batch_refresh(
                         for f in afuts:
                             f.cancel()
                         break
+            finally:
+                aex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
     finally:
-        for c in all_clients:
-            try:
-                c.close()
-            except Exception:
-                pass
+        if abort_exc is None:
+            with clients_lock:
+                for c in all_clients:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
-        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        if isinstance(abort_exc, TaskCancelledError) or (cancel_event and cancel_event.is_set()):
+            raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        raise abort_exc
     return {
         "ok": True,
         "total": total,

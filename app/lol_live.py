@@ -130,8 +130,8 @@ class LolLiveCollector:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=4)
-        # One last attempt to capture the final scoreboard right as the game ends
-        self._poll_once()
+        # Fast final attempt to capture the scoreboard right as the game ends (short timeout avoids 2s Windows loopback RST stall)
+        self._poll_once(timeout=0.6)
         with self._lock:
             if self._cur:
                 self._matches.append(self._cur)
@@ -148,11 +148,11 @@ class LolLiveCollector:
         while not self._stop.wait(self.interval):
             self._poll_once()
 
-    def _poll_once(self) -> None:
+    def _poll_once(self, timeout: float = 2.5) -> None:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                with httpx.Client(verify=False, trust_env=False, timeout=2.5) as c:
+                with httpx.Client(verify=False, trust_env=False, timeout=timeout) as c:
                     r = c.get(LIVE_URL)
             if r.status_code != 200:
                 return
@@ -278,7 +278,19 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
                         "spells": spells,
                     }
                     try:
-                        DDRAGON_CACHE_PATH.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                        DDRAGON_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_f = DDRAGON_CACHE_PATH.with_name(
+                            f".{DDRAGON_CACHE_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+                        )
+                        try:
+                            tmp_f.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                            os.replace(tmp_f, DDRAGON_CACHE_PATH)
+                        finally:
+                            if tmp_f.exists():
+                                try:
+                                    tmp_f.unlink()
+                                except Exception:
+                                    pass
                     except Exception:
                         pass
                     _DDRAGON_MEM = {"champions": champions, "items": items, "spells": spells}

@@ -34,6 +34,7 @@ from app.version import (
     get_version_info,
 )
 
+_UPDATE_CACHE_LOCK = threading.Lock()
 _UPDATE_CACHE: dict[str, Any] = {"data": None, "expires": 0.0, "repo": ""}
 _RESTART_HANDLER: Callable[[], None] | None = None
 
@@ -138,7 +139,8 @@ def _sanitize_repo(repo: str) -> str:
 
 def _build_client(timeout: float = 12.0) -> httpx.Client:
     s = db.get_all_settings()
-    proxy = str(s.get("ai_proxy") or "").strip() or None
+    raw_proxy = str(s.get("ai_proxy") or "").strip()
+    proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
     return httpx.Client(
         timeout=timeout,
         proxy=proxy,
@@ -155,7 +157,8 @@ def get_cached_update_status() -> dict[str, Any]:
     v = get_version_info()
     s = db.get_all_settings()
     repo = _sanitize_repo(str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
-    cached = _UPDATE_CACHE["data"] if (_UPDATE_CACHE["repo"] == repo and _UPDATE_CACHE["data"]) else None
+    with _UPDATE_CACHE_LOCK:
+        cached = dict(_UPDATE_CACHE["data"]) if (_UPDATE_CACHE["repo"] == repo and _UPDATE_CACHE["data"]) else None
     return {
         "ok": True,
         "current": v,
@@ -175,8 +178,9 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
     channel = (channel_override or str(s.get("update_channel") or "auto")).strip().lower()
     now = time.time()
 
-    if not force and _UPDATE_CACHE["data"] and _UPDATE_CACHE["repo"] == repo and now < _UPDATE_CACHE["expires"]:
-        return _UPDATE_CACHE["data"]
+    with _UPDATE_CACHE_LOCK:
+        if not force and _UPDATE_CACHE["data"] and _UPDATE_CACHE["repo"] == repo and now < _UPDATE_CACHE["expires"]:
+            return dict(_UPDATE_CACHE["data"])
 
     cur = get_version_info()
     result: dict[str, Any] = {
@@ -285,9 +289,10 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
             "error": f"检查更新失败：{exc}（若无法直连 GitHub，请在上方配置 HTTP 代理后重试）",
         }
 
-    _UPDATE_CACHE["data"] = result
-    _UPDATE_CACHE["repo"] = repo
-    _UPDATE_CACHE["expires"] = now + 1800.0
+    with _UPDATE_CACHE_LOCK:
+        _UPDATE_CACHE["data"] = dict(result)
+        _UPDATE_CACHE["repo"] = repo
+        _UPDATE_CACHE["expires"] = now + 1800.0
     return result
 
 
@@ -299,13 +304,17 @@ def backup_database(tag_label: str = "pre_update") -> str:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = backups_dir / f"chronicle_{safe_lbl}_{ts}.db"
     if DB_PATH.exists():
-        src_conn = sqlite3.connect(str(DB_PATH))
-        dst_conn = sqlite3.connect(str(dest))
+        src_conn: sqlite3.Connection | None = None
+        dst_conn: sqlite3.Connection | None = None
         try:
+            src_conn = sqlite3.connect(str(DB_PATH))
+            dst_conn = sqlite3.connect(str(dest))
             src_conn.backup(dst_conn)
         finally:
-            dst_conn.close()
-            src_conn.close()
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
     # Keep latest 12 snapshots across updates & rollbacks
     old = sorted(backups_dir.glob("chronicle_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
     for extra in old[12:]:
@@ -349,13 +358,17 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
         raise FileNotFoundError(f"未找到数据库快照：{fname}")
 
     safety_path = backup_database("pre_restore")
-    src_conn = sqlite3.connect(str(src))
-    dst_conn = sqlite3.connect(str(DB_PATH))
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
     try:
+        src_conn = sqlite3.connect(str(src))
+        dst_conn = sqlite3.connect(str(DB_PATH))
         src_conn.backup(dst_conn)
     finally:
-        dst_conn.close()
-        src_conn.close()
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
     return {
         "ok": True,
         "restored": fname,

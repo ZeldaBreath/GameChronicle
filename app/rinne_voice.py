@@ -142,7 +142,7 @@ def list_voice_presets() -> dict[str, Any]:
     cur = str(s.get("rinne_voice_preset") or DEFAULT_VOICE_PRESET).strip()
     if cur not in _PRESET_MAP:
         cur = DEFAULT_VOICE_PRESET
-    vp_status = rinne_voice_baker.baker.status()
+    vp_status = rinne_voice_baker.baker.status(settings=s)
     return {
         "ok": True,
         "current": cur,

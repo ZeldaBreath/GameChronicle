@@ -229,26 +229,40 @@ def _extract_timestamp(fp: Path, time_mode: str = "auto") -> tuple[datetime, str
     return _extract_mtime(fp), "mtime"
 
 
+_STEAM_APPID_CACHE_LOCK = threading.Lock()
+
+
 def _load_steam_appid_cache() -> dict[str, str]:
-    if not STEAM_APPID_CACHE_FILE.exists():
+    with _STEAM_APPID_CACHE_LOCK:
+        if not STEAM_APPID_CACHE_FILE.exists():
+            return {}
+        try:
+            data = json.loads(STEAM_APPID_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if v}
+        except Exception:
+            pass
         return {}
-    try:
-        data = json.loads(STEAM_APPID_CACHE_FILE.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            return {str(k): str(v) for k, v in data.items() if v}
-    except Exception:
-        pass
-    return {}
 
 
 def _save_steam_appid_cache(cache: dict[str, str]) -> None:
-    try:
-        STEAM_APPID_CACHE_FILE.write_text(
-            json.dumps(cache, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
+    with _STEAM_APPID_CACHE_LOCK:
+        try:
+            STEAM_APPID_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp_f = STEAM_APPID_CACHE_FILE.with_name(
+                f".{STEAM_APPID_CACHE_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                tmp_f.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp_f, STEAM_APPID_CACHE_FILE)
+            finally:
+                if tmp_f.exists():
+                    try:
+                        tmp_f.unlink()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
 
 def _parse_steam_shortcutnames(vdf_path: Path) -> dict[str, str]:
@@ -266,20 +280,24 @@ def _parse_steam_shortcutnames(vdf_path: Path) -> dict[str, str]:
     return out
 
 
-def _fetch_steam_app_name_online(appid: str, proxy: str = "") -> str:
+def _fetch_steam_app_name_online(appid: str, proxy: str = "", client: httpx.Client | None = None) -> str:
     url = f"https://store.steampowered.com/api/appdetails?appids={appid}&l=schinese"
     try:
-        kwargs: dict[str, Any] = {"timeout": 4.0, "follow_redirects": True}
-        if proxy:
-            kwargs["proxy"] = proxy
-        with httpx.Client(**kwargs) as client:
+        if client is not None:
             resp = client.get(url)
-            if resp.status_code != 200:
-                return ""
-            data = resp.json()
-            entry = data.get(str(appid))
-            if isinstance(entry, dict) and entry.get("success") and isinstance(entry.get("data"), dict):
-                return str(entry["data"].get("name") or "").strip()
+        else:
+            kwargs: dict[str, Any] = {"timeout": 4.0, "follow_redirects": True}
+            p_norm = proxy.strip()
+            if p_norm:
+                kwargs["proxy"] = p_norm if "://" in p_norm else f"http://{p_norm}"
+            with httpx.Client(**kwargs) as own_client:
+                resp = own_client.get(url)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json()
+        entry = data.get(str(appid))
+        if isinstance(entry, dict) and entry.get("success") and isinstance(entry.get("data"), dict):
+            return str(entry["data"].get("name") or "").strip()
     except Exception:
         pass
     return ""
@@ -341,10 +359,13 @@ def _build_steam_appid_map(
             pass
         if missing:
             proxy = str(db.get_all_settings().get("ai_proxy") or "").strip()
+            cli_kw: dict[str, Any] = {"timeout": 4.0, "follow_redirects": True}
+            if proxy:
+                cli_kw["proxy"] = proxy if "://" in proxy else f"http://{proxy}"
             updated = False
-            # Cap at 50 online lookups per scan to keep scan snappy
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                futs = {pool.submit(_fetch_steam_app_name_online, aid, proxy): aid for aid in missing[:50]}
+            # Cap at 50 online lookups per scan, reusing one pooled httpx.Client across workers
+            with httpx.Client(**cli_kw) as shared_cli, ThreadPoolExecutor(max_workers=6) as pool:
+                futs = {pool.submit(_fetch_steam_app_name_online, aid, proxy, shared_cli): aid for aid in missing[:50]}
                 for fut in as_completed(futs):
                     aid = futs[fut]
                     try:

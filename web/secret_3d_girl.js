@@ -158,14 +158,14 @@ const HIT_ZONES = {
 
 /* Curated pre-baked static line IDs matching each fine tactile body zone (0ms locked voice!) */
 const ZONE_LINE_IDS = {
-  bangs: new Set([1, 5, 9, 12, 16, 23, 63, 66, 67, 69]),
-  ear:   new Set([23, 41, 44, 51, 846, 890]),
-  braid: new Set([61, 62, 64, 65, 68, 70]),
-  eyes:  new Set([12, 33, 51, 838, 842, 844]),
-  mouth: new Set([9, 49, 76, 840, 854]),
+  bangs: new Set([1, 5, 9, 17, 19, 63, 66, 67, 69]),
+  ear:   new Set([23, 45, 53, 54, 57, 892]),
+  braid: new Set([61, 62, 64, 65, 68, 70, 896]),
+  eyes:  new Set([838, 842, 844, 847, 857, 863, 879, 903]),
+  mouth: new Set([49, 58, 840, 854, 861, 886, 889, 905]),
   hand:  new Set([74, 75, 76, 77, 80, 83]),
-  clasp: new Set([71, 72, 78, 79, 85]),
-  cloak: new Set([73, 81, 82, 84]),
+  clasp: new Set([71, 72, 78, 79, 85, 901]),
+  cloak: new Set([73, 81, 82, 84, 684, 887]),
 };
 
 /* ── Runtime State ── */
@@ -272,6 +272,7 @@ let audioAnalyser = null;
 let audioDataArr = null;
 let audioFreqArr = null;
 let audioFetchCtrl = null;
+let voicePlaySeq = 0;
 let voiceEnergy = 0;
 let mouthOpen = 0;
 let mouthWide = 0;
@@ -289,6 +290,23 @@ let isLarge = false;
 let isWidgetMode = false;
 let isDrawerOpen = false;
 let isInitialized = false;
+let cachedStageRect = null;
+let cachedWinW = window.innerWidth || 1280;
+let cachedWinH = window.innerHeight || 720;
+
+function refreshStageRect() {
+  cachedWinW = window.innerWidth || 1280;
+  cachedWinH = window.innerHeight || 720;
+  if (stageEl && dockEl && dockEl.classList.contains("open")) {
+    const r = stageEl.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      cachedStageRect = r;
+      return r;
+    }
+  }
+  cachedStageRect = null;
+  return null;
+}
 
 function _esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -578,8 +596,9 @@ function buildTwoLayerLive2DCharacter() {
         }
 
         // Gentle syllable sync for already wide-open expressions (laugh_bright / wink_tease)
-        if (uMouthMode > 0.85 && uSpeaking > 0.5 && mouthM > 0.03) {
-          float pinch = (0.42 - clamp(uMouthOpen, 0.0, 1.0)) * 0.28;
+        float pinchGate = smoothstep(0.65, 0.90, uMouthMode);
+        if (pinchGate > 0.01 && uSpeaking > 0.5 && mouthM > 0.03) {
+          float pinch = (0.42 - clamp(uMouthOpen, 0.0, 1.0)) * 0.28 * pinchGate;
           uv.y += (vUv.y - 0.487) * pinch * mouthM;
         }
 
@@ -589,7 +608,17 @@ function buildTwoLayerLive2DCharacter() {
         vec4 col = mix(colPrev, colCurr, eMix);
 
         if (uBlink > 0.005) {
-          col.rgb = mix(col.rgb, sampleFace(uTexBlink, vUv).rgb, clamp(uBlink, 0.0, 1.0));
+          // Dual-ellipse eye-only blink mask so expression eyebrows, cheek blush & mouth NEVER flicker during blink!
+          vec2 dl = (vUv - vec2(0.395, 0.596)) / vec2(0.072, 0.046);
+          vec2 dr = (vUv - vec2(0.544, 0.607)) / vec2(0.070, 0.048);
+          float eyeMask = max(
+            1.0 - smoothstep(0.68, 1.08, dot(dl, dl)),
+            1.0 - smoothstep(0.68, 1.08, dot(dr, dr))
+          );
+          float blinkW = clamp(uBlink, 0.0, 1.0) * eyeMask;
+          if (blinkW > 0.002) {
+            col.rgb = mix(col.rgb, sampleFace(uTexBlink, vUv).rgb, blinkW);
+          }
         }
 
         float alpha = mix(colPrev.a, colCurr.a, eMix);
@@ -618,7 +647,8 @@ function buildTwoLayerLive2DCharacter() {
         }
 
         // 6-Frame Pixel-Locked Hand-Drawn Cel-Shaded Mouth Atlas (both textures in identical Three.js linear space -> ZERO color seam!)
-        if (uMouthActive > 0.005 && uMouthMode < 0.85) {
+        float atlasGate = 1.0 - smoothstep(0.65, 0.90, uMouthMode);
+        if (uMouthActive > 0.005 && atlasGate > 0.01) {
           // Exact UV rect matching rinne_mouth_atlas.webp (144x112 at x=304..448, y_img=344..456 on 768x768)
           vec2 mLocal = vec2((vUv.x - 0.395833) / 0.187500, (vUv.y - 0.406250) / 0.145833);
           if (mLocal.x > 0.0 && mLocal.x < 1.0 && mLocal.y > 0.0 && mLocal.y < 1.0) {
@@ -627,7 +657,7 @@ function buildTwoLayerLive2DCharacter() {
             float mm = smoothstep(0.0, 1.0, clamp(uMouthMix, 0.0, 1.0));
             vec4 mp = mix(mpPrev, mpCurr, mm);
             if (mp.a > 0.005) {
-              col.rgb = mix(col.rgb, mp.rgb, mp.a * clamp(uMouthActive, 0.0, 1.0));
+              col.rgb = mix(col.rgb, mp.rgb, mp.a * clamp(uMouthActive, 0.0, 1.0) * atlasGate);
             }
           }
         }
@@ -790,6 +820,18 @@ function buildTwoLayerLive2DCharacter() {
     braidMesh,
     uniforms,
     textures,
+    geometries: [bgGeo, charGeo, bangsGeo, braidGeo],
+    materials: [bgMat, charMat, bangsMat, braidMat],
+    allTextures: [
+      bgTex,
+      maskTex,
+      underPatchTex,
+      layerMaskTex,
+      bangsTex,
+      braidTex,
+      mouthAtlasTex,
+      ...Object.values(textures),
+    ],
     curTint: new THREE.Vector3(1, 1, 1),
     curEyeTrackW: 1.0,
   };
@@ -851,14 +893,78 @@ function initThreeStage() {
   startLoop();
 }
 
+function _disposeMaterialTextures(mat) {
+  if (!mat) return;
+  const texProps = [
+    "map", "alphaMap", "aoMap", "bumpMap", "displacementMap", "emissiveMap",
+    "envMap", "lightMap", "metalnessMap", "normalMap", "roughnessMap", "specularMap",
+  ];
+  for (const prop of texProps) {
+    if (mat[prop] && typeof mat[prop].dispose === "function") {
+      try { mat[prop].dispose(); } catch { }
+    }
+  }
+  if (mat.uniforms) {
+    for (const u of Object.values(mat.uniforms)) {
+      if (u && u.value && u.value.isTexture && typeof u.value.dispose === "function") {
+        try { u.value.dispose(); } catch { }
+      }
+    }
+  }
+}
+
+function _disposeThreeObject(obj) {
+  if (!obj) return;
+  const disposedTex = new Set();
+  obj.traverse((child) => {
+    if (child.geometry && typeof child.geometry.dispose === "function") {
+      try { child.geometry.dispose(); } catch { }
+    }
+    if (child.material) {
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        for (const val of Object.values(mat)) {
+          if (val && val.isTexture && !disposedTex.has(val)) {
+            disposedTex.add(val);
+            try { val.dispose(); } catch { }
+          }
+        }
+        _disposeMaterialTextures(mat);
+        try { mat.dispose(); } catch { }
+      }
+    }
+  });
+}
+
 function clearActiveModels() {
-  if (builtinRig && builtinRig.root) { scene.remove(builtinRig.root); builtinRig = null; }
+  if (builtinRig) {
+    if (builtinRig.root && scene) scene.remove(builtinRig.root);
+    for (const geo of (builtinRig.geometries || [])) {
+      try { geo.dispose(); } catch { }
+    }
+    for (const mat of (builtinRig.materials || [])) {
+      try { mat.dispose(); } catch { }
+    }
+    const seenTex = new Set();
+    for (const tex of (builtinRig.allTextures || [])) {
+      if (tex && !seenTex.has(tex)) {
+        seenTex.add(tex);
+        try { tex.dispose(); } catch { }
+      }
+    }
+    builtinRig = null;
+  }
   if (currentVrm) {
-    scene.remove(currentVrm.scene);
+    if (scene) scene.remove(currentVrm.scene);
     try { VRMUtils.deepDispose(currentVrm.scene); } catch { }
     currentVrm = null;
   }
-  if (currentGlb) { scene.remove(currentGlb); currentGlb = null; }
+  if (currentGlb) {
+    if (scene) scene.remove(currentGlb);
+    _disposeThreeObject(currentGlb);
+    currentGlb = null;
+  }
 }
 
 function loadBuiltinCharacter() {
@@ -1045,11 +1151,35 @@ function updateAudioAmplitude(dt) {
   mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 22.0);
 }
 
+function shouldRunLoop() {
+  return Boolean(
+    isInitialized && renderer && scene && camera &&
+    dockEl && dockEl.classList.contains("open") &&
+    !document.hidden
+  );
+}
+
+function stopLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
+
 function startLoop() {
-  if (rafId) cancelAnimationFrame(rafId);
+  if (!shouldRunLoop()) {
+    stopLoop();
+    return;
+  }
+  if (rafId) return;
+  // Reset clock delta so resuming from closed or hidden tab never causes a large dt spike
+  if (clock) clock.getDelta();
   const tick = () => {
+    if (!shouldRunLoop()) {
+      rafId = 0;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
-    if (!dockEl || !dockEl.classList.contains("open") || !renderer || !scene || !camera) return;
 
     const dt = Math.min(0.05, clock.getDelta());
     const t = clock.elapsedTime;
@@ -1225,7 +1355,9 @@ function startLoop() {
       u.uMouthMix.value = effMouthMix;
       u.uMouthActive.value = effMouthActive;
       u.uMouthOpen.value = effMouthOpen;
-      u.uMouthMode.value = FACE_MOUTH_MODE[currFaceKey] ?? 0.0;
+      const mPrev = FACE_MOUTH_MODE[prevFaceKey] ?? 0.0;
+      const mCurr = FACE_MOUTH_MODE[currFaceKey] ?? 0.0;
+      u.uMouthMode.value = mPrev + (mCurr - mPrev) * exprCrossfade;
       u.uSpeaking.value = effSpeaking;
       u.uBreath.value = breath;
       u.uSquish.value = squish;
@@ -1405,13 +1537,38 @@ function pickNextLine(preferredCat = "") {
   return { ...chosen, zh: formatDynamicTemplate(chosen.zh), ja: formatDynamicTemplate(chosen.ja) };
 }
 
-function stopCurrentVoice() {
+function _resetLipSyncState(immediate = false) {
+  voiceEnergy = 0;
+  mouthOpen = 0;
+  mouthWide = 0;
+  mouthRound = 0;
+  mouthSib = 0;
+  lipStepAccum = 0;
+  if (immediate) {
+    mouthActive = 0;
+    mouthIdxPrev = 0;
+    mouthIdxCurr = 0;
+    mouthFrameMix = 1.0;
+    if (builtinRig && builtinRig.uniforms) {
+      const u = builtinRig.uniforms;
+      u.uMouthActive.value = 0;
+      u.uMouthOpen.value = 0;
+      u.uMouthIdxPrev.value = 0;
+      u.uMouthIdxCurr.value = 0;
+      u.uMouthMix.value = 1.0;
+      u.uSpeaking.value = 0;
+    }
+  }
+}
+
+function stopCurrentVoice(immediateLipReset = true) {
+  voicePlaySeq += 1;
   if (audioFetchCtrl) { try { audioFetchCtrl.abort(); } catch { } audioFetchCtrl = null; }
   if (currentAudio) {
     try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { }
   }
   isSpeaking = false;
-  voiceEnergy = 0;
+  _resetLipSyncState(Boolean(immediateLipReset));
   auditioningPresetId = "";
   if (dotEl) dotEl.classList.remove("speaking");
   _updateAuditionBtnStates();
@@ -1421,18 +1578,15 @@ function ensureAudioElementAndAnalyser() {
   if (!currentAudio) {
     currentAudio = new Audio();
     currentAudio.preload = "auto";
-    currentAudio.addEventListener("ended", () => {
+    const onStop = () => {
       isSpeaking = false;
+      _resetLipSyncState(false);
       auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
       _updateAuditionBtnStates();
-    });
-    currentAudio.addEventListener("error", () => {
-      isSpeaking = false;
-      auditioningPresetId = "";
-      if (dotEl) dotEl.classList.remove("speaking");
-      _updateAuditionBtnStates();
-    });
+    };
+    currentAudio.addEventListener("ended", onStop);
+    currentAudio.addEventListener("error", onStop);
   }
   if (!audioCtx) {
     try {
@@ -1450,11 +1604,14 @@ function ensureAudioElementAndAnalyser() {
       }
     } catch { }
   }
-  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => { });
+  if (audioCtx && audioCtx.state === "suspended") {
+    return audioCtx.resume().catch(() => { });
+  }
+  return Promise.resolve();
 }
 
 async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, isAudition = false) {
-  stopCurrentVoice();
+  stopCurrentVoice(true);
   if ((!voiceEnabled && !forcePlay) || !lineObj) return;
   const lang = voiceLang === "ja" ? "ja" : "zh";
   const text = (lang === "ja" ? lineObj.ja : lineObj.zh) || lineObj.zh || "";
@@ -1462,6 +1619,7 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
   const effPreset = presetOverride || voicePreset;
   if (!text.trim()) return;
 
+  const mySeq = voicePlaySeq;
   const cacheKey = `${effPreset}|${lang}|${lineObj.id || ""}|${isAudition ? "aud" : "dlg"}|${text}`;
   const ctrl = new AbortController();
   audioFetchCtrl = ctrl;
@@ -1472,7 +1630,11 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
 
   try {
     let blobUrl = ttsBlobCache.get(cacheKey);
-    if (!blobUrl) {
+    if (blobUrl) {
+      // Refresh LRU position on hit
+      ttsBlobCache.delete(cacheKey);
+      ttsBlobCache.set(cacheKey, blobUrl);
+    } else {
       const resp = await fetch("/api/rinne/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1486,39 +1648,52 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
         }),
         signal: ctrl.signal,
       });
-      if (ctrl.signal.aborted || resp.status !== 200) {
-        auditioningPresetId = "";
-        _updateAuditionBtnStates();
+      if (mySeq !== voicePlaySeq || ctrl.signal.aborted || resp.status !== 200) {
+        if (mySeq === voicePlaySeq) {
+          auditioningPresetId = "";
+          _updateAuditionBtnStates();
+        }
         return;
       }
       const blob = await resp.blob();
-      if (ctrl.signal.aborted || !blob || blob.size < 400) {
-        auditioningPresetId = "";
-        _updateAuditionBtnStates();
+      if (mySeq !== voicePlaySeq || ctrl.signal.aborted || !blob || blob.size < 400) {
+        if (mySeq === voicePlaySeq) {
+          auditioningPresetId = "";
+          _updateAuditionBtnStates();
+        }
         return;
       }
       blobUrl = URL.createObjectURL(blob);
       if (ttsBlobCache.size >= 60) {
-        const firstKey = ttsBlobCache.keys().next().value;
-        const oldUrl = ttsBlobCache.get(firstKey);
-        ttsBlobCache.delete(firstKey);
-        try { URL.revokeObjectURL(oldUrl); } catch { }
+        for (const [oldKey, oldUrl] of ttsBlobCache.entries()) {
+          if (currentAudio && currentAudio.src === oldUrl) continue;
+          ttsBlobCache.delete(oldKey);
+          try { URL.revokeObjectURL(oldUrl); } catch { }
+          break;
+        }
       }
       ttsBlobCache.set(cacheKey, blobUrl);
     }
-    if (ctrl.signal.aborted) return;
-    ensureAudioElementAndAnalyser();
+    if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
+    await ensureAudioElementAndAnalyser();
+    if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
     currentAudio.src = blobUrl;
     isSpeaking = true;
     if (dotEl) dotEl.classList.add("speaking");
     await currentAudio.play().catch(() => {
+      if (mySeq !== voicePlaySeq) return;
       isSpeaking = false;
+      _resetLipSyncState(true);
       auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
       _updateAuditionBtnStates();
     });
   } catch {
+    if (mySeq !== voicePlaySeq) return;
+    isSpeaking = false;
+    _resetLipSyncState(true);
     auditioningPresetId = "";
+    if (dotEl) dotEl.classList.remove("speaking");
     _updateAuditionBtnStates();
   }
 }
@@ -1803,8 +1978,9 @@ function spawnTouchSpark(xPx, yPx, symbol = "✦", isHeart = false) {
 }
 
 function handleStagePointerMove(e) {
-  if (!stageEl) return;
-  const r = stageEl.getBoundingClientRect();
+  if (!stageEl || document.hidden) return;
+  const r = cachedStageRect || refreshStageRect();
+  if (!r) return;
   const ux = (e.clientX - r.left) / Math.max(1, r.width);
   const uy = (e.clientY - r.top) / Math.max(1, r.height);
   const zone = detectHitZone(ux, uy);
@@ -1891,7 +2067,7 @@ function handleStagePointerMove(e) {
 
 function handleStageClick(e) {
   if (!stageEl) return;
-  const r = stageEl.getBoundingClientRect();
+  const r = refreshStageRect() || stageEl.getBoundingClientRect();
   const ux = (e.clientX - r.left) / Math.max(1, r.width);
   const uy = (e.clientY - r.top) / Math.max(1, r.height);
   const px = e.clientX - r.left;
@@ -2403,6 +2579,7 @@ function resizeRenderer() {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h, false);
+  refreshStageRect();
 }
 
 function ensureDockDom() {
@@ -2453,7 +2630,7 @@ function ensureDockDom() {
         <button type="button" class="s3d-ico active" id="s3dUploadBtn">+ 导入 .vrm / .glb</button>
       </div>
       <input type="file" id="s3dFileInput" accept=".vrm,.glb" style="display:none" />
-      <div id="s3dModelsList" style="display:flex;flex-direction:column;gap:5px;max-height:92px;overflow-y:auto"></div>
+      <div id="s3dModelsList" style="display:flex;flex-direction:column;gap:5px;flex-shrink:0"></div>
     </div>
   `;
   document.body.appendChild(dockEl);
@@ -2495,7 +2672,7 @@ function ensureDockDom() {
     const r = dockEl.getBoundingClientRect();
     dx = e.clientX - r.left;
     dy = e.clientY - r.top;
-    head.setPointerCapture(e.pointerId);
+    try { head.setPointerCapture(e.pointerId); } catch { }
   });
   head.addEventListener("pointermove", (e) => {
     if (!dragging) return;
@@ -2505,24 +2682,30 @@ function ensureDockDom() {
     dockEl.style.bottom = "auto";
     dockEl.style.left = `${nx}px`;
     dockEl.style.top = `${ny}px`;
+    cachedStageRect = null;
   });
-  head.addEventListener("pointerup", () => {
+  const endDockDrag = () => {
     if (!dragging) return;
     dragging = false;
     const r = dockEl.getBoundingClientRect();
     try { localStorage.setItem(S3D_POS_KEY, JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) })); } catch { }
-  });
+    refreshStageRect();
+  };
+  head.addEventListener("pointerup", endDockDrag);
+  head.addEventListener("pointercancel", endDockDrag);
 
   window.addEventListener("pointermove", (e) => {
-    if (!dockEl || !dockEl.classList.contains("open") || !stageEl) return;
-    const r = stageEl.getBoundingClientRect();
+    if (document.hidden || !dockEl || !dockEl.classList.contains("open") || !stageEl) return;
+    const r = cachedStageRect || refreshStageRect();
+    if (!r) return;
     const cx = r.left + r.width * 0.48;
     const cy = r.top + r.height * 0.40;
-    pointerNdc.x = Math.max(-1, Math.min(1, (e.clientX - cx) / Math.max(200, window.innerWidth * 0.30)));
-    pointerNdc.y = Math.max(-1, Math.min(1, -(e.clientY - cy) / Math.max(180, window.innerHeight * 0.30)));
-  });
+    pointerNdc.x = Math.max(-1, Math.min(1, (e.clientX - cx) / Math.max(200, cachedWinW * 0.30)));
+    pointerNdc.y = Math.max(-1, Math.min(1, -(e.clientY - cy) / Math.max(180, cachedWinH * 0.30)));
+  }, { passive: true });
 
-  stageEl.addEventListener("pointermove", handleStagePointerMove);
+  stageEl.addEventListener("pointerenter", () => { refreshStageRect(); }, { passive: true });
+  stageEl.addEventListener("pointermove", handleStagePointerMove, { passive: true });
   stageEl.addEventListener("pointerleave", () => {
     hoverZone = "";
     petStrokeAccum = 0;
@@ -2563,6 +2746,7 @@ function ensureDockDom() {
     dockEl.classList.toggle("widget-mode", isWidgetMode);
     e.currentTarget.classList.toggle("active", isWidgetMode);
     _saveOpenPrefs();
+    requestAnimationFrame(refreshStageRect);
   });
 
   document.getElementById("s3dBtnSettings").addEventListener("click", (e) => {
@@ -2578,7 +2762,10 @@ function ensureDockDom() {
         if (r.bottom > window.innerHeight - 12 && dockEl.style.top && dockEl.style.top !== "auto") {
           dockEl.style.top = `${Math.max(12, window.innerHeight - r.height - 14)}px`;
         }
+        refreshStageRect();
       });
+    } else {
+      requestAnimationFrame(refreshStageRect);
     }
   });
 
@@ -2606,6 +2793,20 @@ function ensureDockDom() {
 
   window.addEventListener("resize", () => {
     if (dockEl && dockEl.classList.contains("open")) resizeRenderer();
+    else cachedStageRect = null;
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopLoop();
+      hoverZone = "";
+      isPetting = false;
+      petHighlightTimer = 0;
+      if (stageEl) stageEl.classList.remove("zone-headpat", "zone-delicate", "petting");
+    } else if (dockEl && dockEl.classList.contains("open")) {
+      refreshStageRect();
+      startLoop();
+    }
   });
 
   syncTopBarControls();
@@ -2619,9 +2820,11 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   _syncGlobalEntryVisibility();
   if (!isInitialized) {
     initThreeStage();
+    refreshStageRect();
     await Promise.all([refreshModelsList(true), ensurePersonaDataLoaded()]);
   } else {
     resizeRenderer();
+    startLoop();
     ensurePersonaDataLoaded();
   }
   if (!wasOpen && !opts.silentGreeting) {
@@ -2631,7 +2834,13 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
 };
 
 window.closeSecret3DCompanion = () => {
-  stopCurrentVoice();
+  stopCurrentVoice(true);
+  stopLoop();
+  cachedStageRect = null;
+  hoverZone = "";
+  isPetting = false;
+  petHighlightTimer = 0;
+  if (stageEl) stageEl.classList.remove("zone-headpat", "zone-delicate", "petting");
   if (dockEl) dockEl.classList.remove("open");
   _saveOpenPrefs();
   _syncGlobalEntryVisibility();

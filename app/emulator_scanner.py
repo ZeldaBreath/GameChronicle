@@ -502,6 +502,7 @@ def _load_pegasus_activity(peg_root: Path) -> dict[str, Any]:
     stats_plats_by_stem: dict[str, set[str]] = {}
     stats_db = peg_root / "config" / "stats.db"
     if stats_db.exists():
+        conn = None
         try:
             conn = sqlite3.connect(f"{stats_db.resolve().as_uri()}?mode=ro", uri=True)
             rows = conn.execute(
@@ -512,7 +513,6 @@ def _load_pegasus_activity(peg_root: Path) -> dict[str, Any]:
                 GROUP BY p.id
                 """
             ).fetchall()
-            conn.close()
             for rpath, cnt, dur, lp in rows:
                 s = str(rpath or "").replace("\\", "/")
                 lp_iso = datetime.fromtimestamp(int(lp)).strftime("%Y-%m-%d %H:%M:%S") if lp else ""
@@ -534,6 +534,12 @@ def _load_pegasus_activity(peg_root: Path) -> dict[str, Any]:
                         stats_by_plat_fn[pk] = _merge_stat_rec(stats_by_plat_fn.get(pk), dur_i, cnt_i, lp_iso)
         except Exception:
             pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     fav_rel_keys: set[str] = set()
     fav_plat_fn: set[tuple[str, str, str]] = set()
@@ -1345,7 +1351,12 @@ def _deduplicate_scanned_items(items: list[dict[str, Any]]) -> list[dict[str, An
     return list(by_slot.values())
 
 
+_PEGASUS_CAT_LOCK = threading.Lock()
+_PEGASUS_CAT_CACHE: tuple[tuple[int, int], dict[str, Any]] | None = None
+
+
 def _save_pegasus_catalog(catalog_items: list[dict[str, Any]], meta: dict[str, Any]) -> None:
+    global _PEGASUS_CAT_CACHE
     payload = {
         "updated_at": db.now_iso(),
         "meta": meta,
@@ -1375,14 +1386,44 @@ def _save_pegasus_catalog(catalog_items: list[dict[str, Any]], meta: dict[str, A
             for idx, it in enumerate(catalog_items)
         ],
     }
-    PEGASUS_CATALOG_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    PEGASUS_CATALOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp_f = PEGASUS_CATALOG_FILE.with_name(
+        f".{PEGASUS_CATALOG_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        tmp_f.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_f, PEGASUS_CATALOG_FILE)
+    finally:
+        if tmp_f.exists():
+            try:
+                tmp_f.unlink()
+            except Exception:
+                pass
+    try:
+        st = PEGASUS_CATALOG_FILE.stat()
+        with _PEGASUS_CAT_LOCK:
+            _PEGASUS_CAT_CACHE = ((st.st_mtime_ns, st.st_size), payload)
+    except Exception:
+        with _PEGASUS_CAT_LOCK:
+            _PEGASUS_CAT_CACHE = None
 
 
 def load_pegasus_catalog() -> dict[str, Any]:
+    global _PEGASUS_CAT_CACHE
     if not PEGASUS_CATALOG_FILE.exists():
         return {"updated_at": "", "meta": {}, "count": 0, "items": []}
     try:
-        return json.loads(PEGASUS_CATALOG_FILE.read_text(encoding="utf-8"))
+        st = PEGASUS_CATALOG_FILE.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        with _PEGASUS_CAT_LOCK:
+            if _PEGASUS_CAT_CACHE is not None and _PEGASUS_CAT_CACHE[0] == sig:
+                return _PEGASUS_CAT_CACHE[1]
+        data = json.loads(PEGASUS_CATALOG_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            with _PEGASUS_CAT_LOCK:
+                _PEGASUS_CAT_CACHE = (sig, data)
+            return data
+        return {"updated_at": "", "meta": {}, "count": 0, "items": []}
     except Exception:
         return {"updated_at": "", "meta": {}, "count": 0, "items": []}
 

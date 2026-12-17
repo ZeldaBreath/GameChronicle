@@ -98,7 +98,7 @@ class TaskManager:
                         and not et.get("cancel_requested")
                         and et.get("dedup_key") == dkey
                     ):
-                        snap = dict(et)
+                        snap = self._snapshot_locked(et)
                         snap["deduplicated"] = True
                         return snap
 
@@ -200,10 +200,12 @@ class TaskManager:
                 with self._lock:
                     self._cancel_events.pop(tid, None)
                     self._futures.pop(tid, None)
+                    self._trim_locked()
 
-        fut = self._pool.submit(_runner)
         with self._lock:
-            if tid in self._tasks:
+            t_cur = self._tasks.get(tid)
+            if t_cur and t_cur["status"] == "queued":
+                fut = self._pool.submit(_runner)
                 self._futures[tid] = fut
         return snapshot
 
@@ -214,7 +216,7 @@ class TaskManager:
             if not t:
                 return None
             if t["status"] in ("done", "error", "cancelled"):
-                return dict(t)
+                return self._snapshot_locked(t)
 
             ev = self._cancel_events.get(task_id)
             if ev is not None:
@@ -233,10 +235,11 @@ class TaskManager:
                 t["updated_at"] = now
                 self._cancel_events.pop(task_id, None)
                 self._futures.pop(task_id, None)
+                self._trim_locked()
             else:
                 t["detail"] = "正在撤销当前步骤..."
                 t["updated_at"] = now
-            return dict(t)
+            return self._snapshot_locked(t)
 
     def _update(
         self,
@@ -292,6 +295,10 @@ class TaskManager:
         st_ts = float(task.get("_started_ts") or now_ts)
         hb_ts = float(task.get("_heartbeat_ts") or st_ts)
         snap = {k: v for k, v in task.items() if not k.startswith("_")}
+        if isinstance(snap.get("warnings"), list):
+            snap["warnings"] = list(snap["warnings"])
+        if isinstance(snap.get("failed_ids"), list):
+            snap["failed_ids"] = list(snap["failed_ids"])
         if task.get("status") == "running":
             snap["elapsed_seconds"] = max(0, int(now_ts - st_ts))
             snap["stalled_seconds"] = max(0, int(now_ts - hb_ts))

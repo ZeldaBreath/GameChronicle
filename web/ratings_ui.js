@@ -45,7 +45,14 @@
   const STALE_DAYS = 180;
   const rs = { gameId: null, data: null, game: null };
 
-  const _e = (s) => (typeof esc === "function" ? esc(s) : String(s ?? ""));
+  const _e = (s) => (typeof esc === "function"
+    ? esc(s)
+    : String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
+
+  function _safeHref(url) {
+    const s = String(url || "").trim();
+    return /^https?:\/\//i.test(s) ? s : "";
+  }
 
   function _ageDays(ts) {
     if (!ts) return null;
@@ -56,14 +63,19 @@
   function _fmtDate(ts) {
     if (!ts) return "";
     const s = String(ts);
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     return s.slice(0, 10) === today ? `今天 ${s.slice(11, 16)}` : s.slice(0, 10);
   }
 
   window.gcRarityChip = (rarity, score, opts = {}) => {
-    if (!rarity) return opts.showUnrated ? `<span class="rt-chip rt-none">未定级</span>` : "";
-    const sc = score != null && score !== "" ? `<i>${Math.round(Number(score))}</i>` : "";
-    return `<span class="rt-chip rar-${rarity}" title="${_e(RARITY[rarity]?.name || "")} · 综合口碑 ${score != null ? Number(score).toFixed(1) : "-"}">${rarity}${opts.noScore ? "" : sc}</span>`;
+    const rarKey = String(rarity || "").trim();
+    if (!rarKey) return opts.showUnrated ? `<span class="rt-chip rt-none">未定级</span>` : "";
+    const rarCls = /^[A-Za-z0-9_-]+$/.test(rarKey) ? rarKey : "none";
+    const numScore = score != null && score !== "" ? Number(score) : NaN;
+    const hasScore = Number.isFinite(numScore);
+    const sc = hasScore ? `<i>${Math.round(numScore)}</i>` : "";
+    return `<span class="rt-chip rar-${rarCls}" title="${_e(RARITY[rarKey]?.name || "")} · 综合口碑 ${hasScore ? numScore.toFixed(1) : "-"}">${_e(rarKey)}${opts.noScore ? "" : sc}</span>`;
   };
 
   function _mcCls(v) {
@@ -108,6 +120,7 @@
     const method = r.is_manual ? "manual" : (r.method || "api");
     const tag = METHOD_TXT[method] ? `<span class="rt-tag rt-tag-${method}">${METHOD_TXT[method]}</span>` : "";
     const wTitle = part ? `计入权重 ${part.weight}（基础 ${meta?.weight ?? "-"}）` : (r.source === "ai_web" ? "已有官方数据，AI 补充分不计入" : "未计入");
+    const safeUrl = _safeHref(r.url);
     return `
       <div class="rt-src${part ? "" : " rt-src-off"}" title="${_e(wTitle)}">
         <div class="rt-src-top"><span class="rt-src-name">${_e(meta?.label || r.source)}</span>${tag}</div>
@@ -116,8 +129,8 @@
         <div class="rt-src-foot">
           <span class="${stale ? "rt-stale" : ""}" title="获取时间 ${_e(r.fetched_at || "")}">${stale ? "⚠ " : ""}${_e(_fmtDate(r.fetched_at))}</span>
           <span class="spacer"></span>
-          ${r.url ? `<a href="${_e(r.url)}" target="_blank" rel="noopener" title="打开来源">↗</a>` : ""}
-          ${r.source !== "ai_web" ? `<button type="button" class="rt-icon" title="手动修改" onclick="gcEditRating('${r.source}')">✎</button>` : ""}
+          ${safeUrl ? `<a href="${_e(safeUrl)}" target="_blank" rel="noopener noreferrer" title="打开来源">↗</a>` : ""}
+          ${r.source !== "ai_web" ? `<button type="button" class="rt-icon" title="手动修改" data-rt-src="${_e(r.source)}" onclick="gcEditRating(this.dataset.rtSrc)">✎</button>` : ""}
         </div>
       </div>`;
   }
@@ -140,32 +153,36 @@
     const g = rs.game || {};
     const comp = d.composite || {};
     const parts = new Map((comp.parts || []).map((p) => [p.source, p]));
-    const list = [...(d.ratings || [])].sort((a, b) => SRC_ORDER.indexOf(a.source) - SRC_ORDER.indexOf(b.source));
+    const srcIdx = (s) => { const i = SRC_ORDER.indexOf(s); return i < 0 ? 999 : i; };
+    const list = [...(d.ratings || [])].sort((a, b) => srcIdx(a.source) - srcIdx(b.source));
     const have = new Set(list.map((r) => r.source));
     const missing = _relevantMissing(g, have);
     const days = _ageDays(d.rating_updated_at);
-    const running = (state.bgTasks || []).some((t) => t.kind === "ratings_one" && (t.status === "running" || t.status === "queued") && String(t.title || "").includes(String(g.name || "").slice(0, 20)));
+    const gNameKey = String(g.name || "").slice(0, 20);
+    const bgTasks = (window.state && window.state.bgTasks) || [];
+    const running = Boolean(gNameKey) && bgTasks.some((t) => t.kind === "ratings_one" && (t.status === "running" || t.status === "queued") && String(t.title || "").includes(gNameKey));
     const rar = comp.rarity || "";
-    const scoreBox = comp.score != null
-      ? `<div class="rt-score rar-${rar || "none"}"><b>${Math.round(comp.score)}</b><span>${rar || "—"}</span></div>`
+    const rarCls = /^[A-Za-z0-9_-]+$/.test(rar) ? rar : "none";
+    const scoreBox = comp.score != null && Number.isFinite(Number(comp.score))
+      ? `<div class="rt-score rar-${rarCls}"><b>${Math.round(Number(comp.score))}</b><span>${_e(rar) || "—"}</span></div>`
       : `<div class="rt-score rar-none"><b>—</b><span>未定级</span></div>`;
     const adj = Number(comp.ai_adjust || 0);
     box.innerHTML = `
       <div class="rt-head">
         ${scoreBox}
         <div class="rt-meta">
-          <div class="rt-title">综合口碑${rar ? ` · ${RARITY[rar]?.name || ""}` : ""}
-            ${comp.confidence ? `<span class="rt-conf rt-conf-${comp.confidence}">${CONF_TXT[comp.confidence] || ""}</span>` : ""}
+          <div class="rt-title">综合口碑${rar ? ` · ${_e(RARITY[rar]?.name || "")}` : ""}
+            ${comp.confidence ? `<span class="rt-conf rt-conf-${_e(comp.confidence)}">${_e(CONF_TXT[comp.confidence] || "")}</span>` : ""}
             ${adj ? `<span class="rt-conf" title="AI 依据口碑反转 / 评论轰炸等修正">AI ${adj > 0 ? "+" : ""}${adj}</span>` : ""}
           </div>
           ${d.note ? `<div class="rt-note">${_e(d.note)}</div>` : (comp.score == null ? `<div class="rt-note muted">暂无评分，点「更新评分」自动获取，或手动录入。</div>` : "")}
           <div class="muted rt-time">${d.rating_updated_at ? `更新于 ${_e(String(d.rating_updated_at).slice(0, 16))}${days != null && days > STALE_DAYS ? ` · <span class="rt-stale">已超 ${days} 天</span>` : ""}` : "尚未获取"}${d.en_name ? ` · ${_e(d.en_name)}` : ""}</div>
         </div>
         <div class="spacer"></div>
-        <button type="button" class="btn btn-sm btn-outline" ${running ? "disabled" : ""} onclick="gcRefreshGameRatings(${rs.gameId})">${running ? "更新中..." : "↻ 更新评分"}</button>
+        <button type="button" class="btn btn-sm btn-outline" ${running ? "disabled" : ""} onclick="gcRefreshGameRatings(${Number(rs.gameId) || 0})">${running ? "更新中..." : "↻ 更新评分"}</button>
       </div>
       ${list.length ? `<div class="rt-grid">${list.map((r) => _sourceCard(r, parts.get(r.source), (d.sources || {})[r.source])).join("")}</div>` : ""}
-      ${missing.length ? `<div class="rt-missing"><span class="muted">手动录入：</span>${missing.map((s) => `<button type="button" class="rt-add" onclick="gcEditRating('${s}')">+ ${_e((d.sources || {})[s]?.label || s)}</button>`).join("")}</div>` : ""}
+      ${missing.length ? `<div class="rt-missing"><span class="muted">手动录入：</span>${missing.map((s) => `<button type="button" class="rt-add" data-rt-src="${_e(s)}" onclick="gcEditRating(this.dataset.rtSrc)">+ ${_e((d.sources || {})[s]?.label || s)}</button>`).join("")}</div>` : ""}
     `;
   }
 
@@ -174,13 +191,14 @@
     if (!box) return;
     if (rs.gameId !== gameId) box.innerHTML = `<div class="muted">加载评分中...</div>`;
     rs.gameId = gameId;
-    rs.game = game || (state.games || []).find((x) => x.id === gameId) || {};
+    rs.game = game || ((window.state && window.state.games) || []).find((x) => x.id === gameId) || {};
     try {
       const d = await api(`/api/games/${gameId}/ratings`);
       if (rs.gameId !== gameId) return;
       rs.data = d;
       renderPanel();
     } catch (e) {
+      if (rs.gameId !== gameId) return;
       box.innerHTML = `<div class="muted">评分加载失败：${_e(e.message)}</div>`;
     }
   };
@@ -276,38 +294,76 @@
     setTimeout(() => v.focus(), 50);
   };
 
+  let _savingManual = false;
+
   async function saveManual() {
+    if (_savingManual || !rs.gameId) return;
+    const gid = rs.gameId;
     const source = document.getElementById("rtEditSource").value;
+    const sc = SCALE[source] || SCALE.mc_critic;
     const value = parseFloat(document.getElementById("rtEditValue").value);
     if (!Number.isFinite(value)) { toast("请填写评分", true); return; }
-    const count = parseInt(document.getElementById("rtEditCount").value || "0", 10) || 0;
-    const url = document.getElementById("rtEditUrl").value.trim();
+    if (value < sc.min || value > sc.max) {
+      toast(`评分范围应为 ${sc.min} - ${sc.max}`, true);
+      return;
+    }
+    const count = Math.max(0, parseInt(document.getElementById("rtEditCount").value || "0", 10) || 0);
+    const rawUrl = document.getElementById("rtEditUrl").value.trim();
+    if (rawUrl && !_safeHref(rawUrl)) {
+      toast("来源链接需以 http:// 或 https:// 开头", true);
+      return;
+    }
+    const saveBtn = document.getElementById("rtEditSave");
+    _savingManual = true;
+    if (saveBtn) saveBtn.disabled = true;
     try {
-      rs.data = await api(`/api/games/${rs.gameId}/ratings/${source}`, {
+      const updated = await api(`/api/games/${gid}/ratings/${encodeURIComponent(source)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ value, count, url }),
+        body: JSON.stringify({ value, count, url: rawUrl }),
       });
       closeModal("ratingEditModal");
-      renderPanel();
-      syncGameRow();
+      if (rs.gameId === gid) {
+        rs.data = updated;
+        renderPanel();
+      }
+      syncGameRow(gid, updated);
       toast("已保存");
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      _savingManual = false;
+      if (saveBtn) saveBtn.disabled = false;
+    }
   }
 
   async function clearManual() {
+    if (_savingManual || !rs.gameId) return;
+    const gid = rs.gameId;
     const source = document.getElementById("rtEditSource").value;
+    const clrBtn = document.getElementById("rtEditClear");
+    _savingManual = true;
+    if (clrBtn) clrBtn.disabled = true;
     try {
-      rs.data = await api(`/api/games/${rs.gameId}/ratings/${source}`, { method: "DELETE" });
+      const updated = await api(`/api/games/${gid}/ratings/${encodeURIComponent(source)}`, { method: "DELETE" });
       closeModal("ratingEditModal");
-      renderPanel();
-      syncGameRow();
-    } catch (e) { toast(e.message, true); }
+      if (rs.gameId === gid) {
+        rs.data = updated;
+        renderPanel();
+      }
+      syncGameRow(gid, updated);
+      toast("已清除手动评分");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      _savingManual = false;
+      if (clrBtn) clrBtn.disabled = false;
+    }
   }
 
-  function syncGameRow() {
-    const comp = (rs.data && rs.data.composite) || {};
-    const g = (state.games || []).find((x) => x.id === rs.gameId);
+  function syncGameRow(gameId = rs.gameId, dataObj = rs.data) {
+    const comp = (dataObj && dataObj.composite) || {};
+    const g = ((window.state && window.state.games) || []).find((x) => x.id === gameId);
     if (g) { g.gc_score = comp.score; g.gc_rarity = comp.rarity || ""; g.gc_confidence = comp.confidence || ""; }
   }
 
@@ -331,9 +387,9 @@
     const asc = dirBtn ? dirBtn.dataset.dir === "asc" : false;
     const mul = asc ? -1 : 1;
 
-    const bestScore = (it) => it.members.reduce((acc, m) => Math.max(acc, m.gc_score == null ? -1 : Number(m.gc_score)), -1);
-    const bestYear = (it) => it.members.reduce((acc, m) => Math.max(acc, Number(m.release_year || 0)), 0);
-    const bestAchPct = (it) => it.members.reduce((acc, m) => {
+    const bestScore = (it) => (it.members || []).reduce((acc, m) => Math.max(acc, m.gc_score == null ? -1 : Number(m.gc_score)), -1);
+    const bestYear = (it) => (it.members || []).reduce((acc, m) => Math.max(acc, Number(m.release_year || 0)), 0);
+    const bestAchPct = (it) => (it.members || []).reduce((acc, m) => {
       const t = Number(m.achievements_total || 0);
       const u = Number(m.achievements_unlocked || 0);
       return t > 0 ? Math.max(acc, u / t + u * 1e-6) : acc;
@@ -358,7 +414,7 @@
     } else if (k === "shots") {
       list.sort((a, b) => ((b.displayScreenshots || 0) - (a.displayScreenshots || 0)) * mul || (b.sortKey || "").localeCompare(a.sortKey || ""));
     } else if (k === "name") {
-      list.sort((a, b) => String(a.primary.name).localeCompare(String(b.primary.name), "zh") * (asc ? 1 : -1));
+      list.sort((a, b) => String((a.primary && a.primary.name) || "").localeCompare(String((b.primary && b.primary.name) || ""), "zh") * (asc ? 1 : -1));
     } else {
       list.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || "") * mul);
     }
@@ -375,27 +431,29 @@
   };
 
   document.addEventListener("DOMContentLoaded", () => {
+    const _lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+    const _lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
     ["gameFilterRarity", "gameSortKey"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
-        let saved = localStorage.getItem(`gc_${id}`);
+        let saved = _lsGet(`gc_${id}`);
         if (id === "gameFilterRarity" && saved && saved.endsWith("+")) {
           saved = saved.slice(0, -1);
-          localStorage.setItem(`gc_${id}`, saved);
+          _lsSet(`gc_${id}`, saved);
         }
         if (saved != null && [...el.options].some((o) => o.value === saved)) el.value = saved;
         el.addEventListener("change", () => {
-          localStorage.setItem(`gc_${id}`, el.value);
+          _lsSet(`gc_${id}`, el.value);
           if (id === "gameSortKey") {
             const db = document.getElementById("btnGameSortDir");
             if (db) {
               const defDir = el.value === "name" ? "asc" : "desc";
               db.dataset.dir = defDir;
               db.textContent = defDir === "asc" ? "↑" : "↓";
-              localStorage.setItem("gc_gameSortDir", defDir);
+              _lsSet("gc_gameSortDir", defDir);
             }
           }
-          state.gamesPage = 1;
+          if (window.state) window.state.gamesPage = 1;
           if (typeof renderGamesGrid === "function") renderGamesGrid();
         });
       }
@@ -407,12 +465,12 @@
         dirBtn.textContent = d === "asc" ? "↑" : "↓";
         dirBtn.title = d === "asc" ? "当前：升序（点击切换降序）" : "当前：降序（点击切换升序）";
       };
-      applyDir(localStorage.getItem("gc_gameSortDir") === "asc" ? "asc" : "desc");
+      applyDir(_lsGet("gc_gameSortDir") === "asc" ? "asc" : "desc");
       dirBtn.addEventListener("click", () => {
         const next = dirBtn.dataset.dir === "asc" ? "desc" : "asc";
-        localStorage.setItem("gc_gameSortDir", next);
+        _lsSet("gc_gameSortDir", next);
         applyDir(next);
-        state.gamesPage = 1;
+        if (window.state) window.state.gamesPage = 1;
         if (typeof renderGamesGrid === "function") renderGamesGrid();
       });
     }

@@ -435,7 +435,8 @@ _CATALOG_BY_ID: dict[str, dict[str, Any]] = {e["id"]: e for e in EMULATOR_CATALO
 
 
 def _http_client(timeout: float = 15.0) -> httpx.Client:
-    proxy = str(db.get_all_settings().get("ai_proxy") or "").strip() or None
+    raw_proxy = str(db.get_all_settings().get("ai_proxy") or "").strip()
+    proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
     kw: dict[str, Any] = {
         "timeout": timeout,
         "follow_redirects": True,

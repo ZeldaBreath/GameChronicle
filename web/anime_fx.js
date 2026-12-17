@@ -57,7 +57,11 @@
     particleRaf: null,
     particles: [],
     particleLastTs: 0,
+    particleW: window.innerWidth || 1280,
+    particleH: window.innerHeight || 720,
+    sparklePalette: null,
     confettiRaf: null,
+    confettiLastTs: 0,
     confettiPieces: [],
     gachaBusy: false,
     guildData: null,
@@ -67,6 +71,7 @@
     guildTitleQuery: "",
     guildAchCat: "ALL",
     guildAiLoading: false,
+    guildAiStyleHint: "",
   };
 
   function _s() {
@@ -230,7 +235,10 @@
   function _currentParticleStyle() {
     const th = document.documentElement.dataset.theme || "emerald-dark";
     const mode = document.documentElement.dataset.themeMode || "dark";
-    if (th === "sakura-dark") return "sakura";
+    if (th === "sakura-dark" || th === "sakura-anime" || th === "kyoto-sakura") return "sakura";
+    if (th === "winter-atelier") return "snow";
+    if (th === "botanical-journal") return "botanical";
+    if (th === "aizome-ukiyoe") return "goldleaf";
     if (th === "peach-cream") return "peach";
     if (th === "blue-archive") return "starlight";
     if (th === "cyber-neon") return "cyber";
@@ -256,6 +264,26 @@
       base.vx = -0.35 - Math.random() * 0.65;
       base.vy = 0.55 + Math.random() * 0.85;
       base.color = Math.random() > 0.35 ? "#ff9ec8" : "#ffd1e6";
+    } else if (style === "snow") {
+      base.size = 2.0 + Math.random() * 3.8;
+      base.vx = -0.18 - Math.random() * 0.32;
+      base.vy = 0.42 + Math.random() * 0.72;
+      base.color = Math.random() > 0.25 ? "#e6f0ff" : "#cbdcf7";
+      base.alpha = 0.28 + Math.random() * 0.48;
+    } else if (style === "botanical") {
+      base.size = 2.4 + Math.random() * 4.0;
+      base.vx = (Math.random() - 0.5) * 0.28;
+      base.vy = -0.16 - Math.random() * 0.36;
+      if (!randomY) base.y = h + 12;
+      base.color = Math.random() > 0.45 ? "#6ea681" : "#c89b4b";
+      base.alpha = 0.22 + Math.random() * 0.36;
+    } else if (style === "goldleaf") {
+      base.size = 3.2 + Math.random() * 4.4;
+      base.vx = (Math.random() - 0.5) * 0.34;
+      base.vy = -0.22 - Math.random() * 0.44;
+      if (!randomY) base.y = h + 12;
+      base.color = Math.random() > 0.3 ? "#e5c171" : "#89bce8";
+      base.alpha = 0.24 + Math.random() * 0.42;
     } else if (style === "peach") {
       base.size = 4.5 + Math.random() * 6.5;
       base.vx = (Math.random() - 0.5) * 0.4;
@@ -298,6 +326,8 @@
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = window.innerWidth;
     const h = window.innerHeight;
+    fxRuntime.particleW = w;
+    fxRuntime.particleH = h;
     if (cv.width !== Math.floor(w * dpr) || cv.height !== Math.floor(h * dpr)) {
       cv.width = Math.floor(w * dpr);
       cv.height = Math.floor(h * dpr);
@@ -312,6 +342,7 @@
       cancelAnimationFrame(fxRuntime.particleRaf);
       fxRuntime.particleRaf = null;
     }
+    fxRuntime.particleLastTs = 0;
     const cv = document.getElementById("gcParticleCanvas");
     if (cv) {
       const ctx = cv.getContext("2d");
@@ -343,23 +374,25 @@
       }
       const dt = fxRuntime.particleLastTs ? Math.min(2.2, (ts - fxRuntime.particleLastTs) / 16.67) : 1;
       fxRuntime.particleLastTs = ts;
-      const dim = _resizeParticleCanvas(cv);
-      ctx.clearRect(0, 0, dim.w, dim.h);
+      const cw = fxRuntime.particleW;
+      const ch = fxRuntime.particleH;
+      ctx.clearRect(0, 0, cw, ch);
 
       const curStyle = fxRuntime.particleStyle;
+      const swayStyle = curStyle === "sakura" || curStyle === "snow" || curStyle === "firefly" || curStyle === "moon" || curStyle === "botanical" || curStyle === "goldleaf";
       for (let i = 0; i < fxRuntime.particles.length; i++) {
         const p = fxRuntime.particles[i];
         p.phase += 0.025 * dt;
         p.rot += p.vrot * dt;
-        p.x += (p.vx + (curStyle === "sakura" || curStyle === "firefly" || curStyle === "moon" ? Math.sin(p.phase) * 0.28 : 0)) * dt;
+        p.x += (p.vx + (swayStyle ? Math.sin(p.phase) * 0.28 : 0)) * dt;
         p.y += p.vy * dt;
 
-        const out = p.x < -60 || p.x > dim.w + 60 || p.y < -60 || p.y > dim.h + 60;
+        const out = p.x < -60 || p.x > cw + 60 || p.y < -60 || p.y > ch + 60;
         if (out) {
-          fxRuntime.particles[i] = _spawnParticle(dim.w, dim.h, curStyle, false);
+          fxRuntime.particles[i] = _spawnParticle(cw, ch, curStyle, false);
           if (curStyle === "starlight" && fxRuntime.particles[i].isMeteor) {
-            fxRuntime.particles[i].x = dim.w * (0.4 + Math.random() * 0.65);
-            fxRuntime.particles[i].y = Math.random() * dim.h * 0.35;
+            fxRuntime.particles[i].x = cw * (0.4 + Math.random() * 0.65);
+            fxRuntime.particles[i].y = Math.random() * ch * 0.35;
           }
           continue;
         }
@@ -374,6 +407,10 @@
           ctx.beginPath();
           ctx.ellipse(0, 0, p.size, p.size * 0.56, 0, 0, Math.PI * 2);
           ctx.fill();
+        } else if (curStyle === "goldleaf") {
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillRect(-p.size * 0.45, -p.size * 0.28, p.size * 0.9, p.size * 0.56);
         } else if (curStyle === "starlight" && p.isMeteor) {
           const grad = ctx.createLinearGradient(p.x, p.y, p.x - p.vx * 9, p.y - p.vy * 9);
           grad.addColorStop(0, p.color);
@@ -402,20 +439,36 @@
   /* =====================================================================
      3. CONFETTI CANNON + ACHIEVEMENT UNLOCK BANNER
      ===================================================================== */
+  function _stopConfetti() {
+    if (fxRuntime.confettiRaf) {
+      cancelAnimationFrame(fxRuntime.confettiRaf);
+      fxRuntime.confettiRaf = null;
+    }
+    fxRuntime.confettiLastTs = 0;
+    fxRuntime.confettiPieces = [];
+    const cv = document.getElementById("gcConfettiCanvas");
+    if (cv) {
+      const ctx = cv.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+  }
+
   function _fireConfetti(count = 75) {
-    if (!_fxFlag("fx_confetti", true)) return;
+    if (!_fxFlag("fx_confetti", true) || document.hidden) return;
     const cv = document.getElementById("gcConfettiCanvas");
     if (!cv) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    cv.width = Math.floor(window.innerWidth * dpr);
-    cv.height = Math.floor(window.innerHeight * dpr);
+    const cw = window.innerWidth;
+    const ch = window.innerHeight;
+    cv.width = Math.floor(cw * dpr);
+    cv.height = Math.floor(ch * dpr);
     const ctx = cv.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const colors = ["#fbbf24", "#38bdf8", "#f472b6", "#4ade80", "#a78bfa", "#fb7185"];
-    const cx = window.innerWidth * 0.5;
-    const cy = Math.min(200, window.innerHeight * 0.25);
+    const cx = cw * 0.5;
+    const cy = Math.min(200, ch * 0.25);
     for (let i = 0; i < count; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 3 + Math.random() * 8.5;
@@ -433,17 +486,27 @@
       });
     }
     if (fxRuntime.confettiRaf) return;
-    const tick = () => {
-      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    fxRuntime.confettiLastTs = 0;
+    const tick = (ts) => {
+      if (document.hidden || !_fxFlag("fx_confetti", true)) {
+        _stopConfetti();
+        return;
+      }
+      const dt = fxRuntime.confettiLastTs ? Math.min(2.2, (ts - fxRuntime.confettiLastTs) / 16.67) : 1;
+      fxRuntime.confettiLastTs = ts;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      ctx.clearRect(0, 0, w, h);
       const next = [];
+      const drag = Math.pow(0.985, dt);
       for (const p of fxRuntime.confettiPieces) {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vy += 0.18;
-        p.vx *= 0.985;
-        p.rot += p.vrot;
-        p.life -= 0.013;
-        if (p.life > 0 && p.y < window.innerHeight + 40) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 0.18 * dt;
+        p.vx *= drag;
+        p.rot += p.vrot * dt;
+        p.life -= 0.013 * dt;
+        if (p.life > 0 && p.y < h + 40) {
           ctx.save();
           ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
           ctx.translate(p.x, p.y);
@@ -459,7 +522,8 @@
         fxRuntime.confettiRaf = requestAnimationFrame(tick);
       } else {
         fxRuntime.confettiRaf = null;
-        ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+        fxRuntime.confettiLastTs = 0;
+        ctx.clearRect(0, 0, w, h);
       }
     };
     fxRuntime.confettiRaf = requestAnimationFrame(tick);
@@ -501,6 +565,18 @@
   /* =====================================================================
      4. CLICK SPARKLE BURST & 3D CARD HOLO TILT & KPI COUNT-UP
      ===================================================================== */
+  function _getSparklePalette() {
+    if (!fxRuntime.sparklePalette) {
+      const style = getComputedStyle(document.documentElement);
+      fxRuntime.sparklePalette = [
+        style.getPropertyValue("--accent").trim() || "#38bdf8",
+        style.getPropertyValue("--cyan").trim() || "#7dd3fc",
+        style.getPropertyValue("--gold").trim() || "#fbbf24",
+      ];
+    }
+    return fxRuntime.sparklePalette;
+  }
+
   function _bindClickSparkle() {
     document.addEventListener("click", (ev) => {
       // Optional subtle click SFX on buttons / nav
@@ -512,11 +588,7 @@
       if (!_fxFlag("fx_click_sparkle", true)) return;
       if (ev.clientX <= 0 && ev.clientY <= 0) return;
 
-      const style = getComputedStyle(document.documentElement);
-      const c1 = style.getPropertyValue("--accent").trim() || "#38bdf8";
-      const c2 = style.getPropertyValue("--cyan").trim() || "#7dd3fc";
-      const c3 = style.getPropertyValue("--gold").trim() || "#fbbf24";
-      const palette = [c1, c2, c3];
+      const palette = _getSparklePalette();
       const shapes = ["✦", "✧", "★", "·"];
       for (let i = 0; i < 6; i++) {
         const dot = document.createElement("span");
@@ -539,32 +611,58 @@
 
   function _bind3dCardTilt() {
     let activeCard = null;
+    let activeRect = null;
+    let tiltRaf = 0;
+    let pendingX = 0;
+    let pendingY = 0;
+
+    const resetCard = () => {
+      if (tiltRaf) { cancelAnimationFrame(tiltRaf); tiltRaf = 0; }
+      if (activeCard) {
+        activeCard.style.transform = "";
+        activeCard = null;
+        activeRect = null;
+      }
+    };
+
+    const applyTilt = () => {
+      tiltRaf = 0;
+      if (!activeCard || document.hidden || !_fxFlag("fx_card_holo", true)) return;
+      const r = activeRect || activeCard.getBoundingClientRect();
+      activeRect = r;
+      if (!r.width || !r.height) return;
+      const px = Math.max(0, Math.min(1, (pendingX - r.left) / r.width));
+      const py = Math.max(0, Math.min(1, (pendingY - r.top) / r.height));
+      const rx = ((0.5 - py) * 7.5).toFixed(2);
+      const ry = ((px - 0.5) * 7.5).toFixed(2);
+      activeCard.style.setProperty("--mx", `${(px * 100).toFixed(1)}%`);
+      activeCard.style.setProperty("--my", `${(py * 100).toFixed(1)}%`);
+      activeCard.style.transform = `perspective(720px) rotateX(${rx}deg) rotateY(${ry}deg) translateY(-2px)`;
+    };
+
     document.addEventListener("pointermove", (ev) => {
+      if (document.hidden) return;
       if (!_fxFlag("fx_card_holo", true)) {
-        if (activeCard) { activeCard.style.transform = ""; activeCard = null; }
+        resetCard();
         return;
       }
       const card = ev.target && ev.target.closest ? ev.target.closest(".game-card, .hof-slot.filled, .gacha-card") : null;
       if (activeCard && activeCard !== card) {
-        activeCard.style.transform = "";
-        activeCard = null;
+        resetCard();
       }
       if (!card) return;
-      activeCard = card;
-      const r = card.getBoundingClientRect();
-      if (!r.width || !r.height) return;
-      const px = (ev.clientX - r.left) / r.width;
-      const py = (ev.clientY - r.top) / r.height;
-      const rx = ((0.5 - py) * 7.5).toFixed(2);
-      const ry = ((px - 0.5) * 7.5).toFixed(2);
-      card.style.setProperty("--mx", `${(px * 100).toFixed(1)}%`);
-      card.style.setProperty("--my", `${(py * 100).toFixed(1)}%`);
-      card.style.transform = `perspective(720px) rotateX(${rx}deg) rotateY(${ry}deg) translateY(-2px)`;
+      if (activeCard !== card) {
+        activeCard = card;
+        activeRect = card.getBoundingClientRect();
+      }
+      pendingX = ev.clientX;
+      pendingY = ev.clientY;
+      if (!tiltRaf) tiltRaf = requestAnimationFrame(applyTilt);
     }, { passive: true });
 
-    document.addEventListener("pointerleave", () => {
-      if (activeCard) { activeCard.style.transform = ""; activeCard = null; }
-    }, { passive: true });
+    window.addEventListener("scroll", () => { activeRect = null; }, { passive: true, capture: true });
+    window.addEventListener("resize", () => { activeRect = null; }, { passive: true });
+    document.addEventListener("pointerleave", resetCard, { passive: true });
   }
 
   window.gcDecorateGameCards = () => {
@@ -751,7 +849,7 @@
         const tagTxt = rarity ? `${RAR_TAG[rarity] || rarity}${g.gc_score != null ? ` · ${Math.round(Number(g.gc_score))}` : ""}` : "未定级";
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
         const covHtml = cov
-          ? `<div class="gacha-cov-bg" style="background-image:url('${cov}')"></div><img class="gacha-cov-img" src="${cov}" alt="" />`
+          ? `<div class="gacha-cov-bg" style="background-image:url(&quot;${_esc(cov)}&quot;)"></div><img class="gacha-cov-img" src="${_esc(cov)}" alt="" />`
           : `<span>${_esc((g.name || "?").slice(0, 2))}</span>`;
         const platHtml = typeof window.renderPlatformBadgeHtml === "function"
           ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
@@ -1078,7 +1176,7 @@
                   <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="setGuildTab('titles')">查看全部 200+ / AI 生成 →</button>
                 </div>
                 <div class="guild-titles-wrap">
-                  ${p.quickTitles.map((t) => `<button type="button" class="guild-title-chip rar-${(t.rarity || "R").toLowerCase()}${t.label === p.activeTitle ? " active" : ""}" onclick="selectGuildTitle('${_esc(t.label)}')" title="${_esc(t.tip || "")}">${_esc(t.label)}</button>`).join("")}
+                  ${p.quickTitles.map((t) => `<button type="button" class="guild-title-chip rar-${(t.rarity || "R").toLowerCase()}${t.label === p.activeTitle ? " active" : ""}" data-guild-title="${_esc(t.label)}" onclick="selectGuildTitle(this.dataset.guildTitle)" title="${_esc(t.tip || "")}">${_esc(t.label)}</button>`).join("")}
                 </div>
               </div>
             </div>
@@ -1117,13 +1215,13 @@
         innerHtml = `
           <div class="guild-ai-box">
             <div class="row-inline" style="gap:8px;flex-wrap:wrap;width:100%">
-              <input type="text" id="guildAiStyleInput" class="input input-sm" style="flex:1;min-width:180px" placeholder="可选风格提示（如：中二动漫风 / 毒舌梗王 / 史诗奇幻，留空自由发挥）..." />
+              <input type="text" id="guildAiStyleInput" class="input input-sm" style="flex:1;min-width:180px" value="${_esc(fxRuntime.guildAiStyleHint || "")}" oninput="window._setGuildAiStyleHint && window._setGuildAiStyleHint(this.value)" placeholder="可选风格提示（如：中二动漫风 / 毒舌梗王 / 史诗奇幻，留空自由发挥）..." />
               <button type="button" class="btn btn-sm btn-accent" id="btnGenAiTitles" onclick="generateAiGuildTitles()" ${fxRuntime.guildAiLoading ? "disabled" : ""}>
                 ${fxRuntime.guildAiLoading ? "✨ AI 构思中..." : "✨ AI 生成专属称号（与200内置零重复）"}
               </button>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap;width:100%;margin-top:8px">
-              <input type="text" id="guildCustomTitleInput" class="input input-sm" style="flex:1;min-width:180px" placeholder="或直接手写你的自定义称号（支持带 Emoji，如：🌸 摸鱼大魔王）..." />
+              <input type="text" id="guildCustomTitleInput" class="input input-sm" style="flex:1;min-width:180px" placeholder="或直接手写你的自定义称号（支持带 Emoji，如：🌸 摸鱼大魔王）..." onkeydown="if(event.key==='Enter')addCustomGuildTitle()" />
               <button type="button" class="btn btn-sm btn-outline" onclick="addCustomGuildTitle()">＋ 添加并佩戴</button>
             </div>
           </div>
@@ -1148,12 +1246,13 @@
               const rarCls = `rar-${(t.rarity || "R").toLowerCase()}`;
               return `
                 <div class="guild-codex-item ${rarCls}${t.unlocked ? " unlocked" : " locked"}${isAct ? " active" : ""}"
-                     onclick="${t.unlocked ? `selectGuildTitle('${_esc(t.label)}')` : ""}"
+                     data-guild-title="${_esc(t.label)}"
+                     onclick="${t.unlocked ? "selectGuildTitle(this.dataset.guildTitle)" : ""}"
                      title="${_esc(t.tip || "")}">
                   <div class="gcx-top">
                     <span class="gcx-rar ${rarCls}">${t.source === "ai" ? "AI " : ""}${_esc(t.rarity || "R")}</span>
                     <span class="gcx-cat">${_esc(t.category || "")}</span>
-                    ${isAiOrCustom ? `<button type="button" class="gcx-del" onclick="event.stopPropagation();deleteGuildTitleItem('${_esc(t.label)}')" title="删除此称号">×</button>` : (t.unlocked ? (isAct ? `<span class="gcx-eq">佩戴中</span>` : "") : `<span class="gcx-lock">🔒</span>`)}
+                    ${isAiOrCustom ? `<button type="button" class="gcx-del" data-guild-title="${_esc(t.label)}" onclick="event.stopPropagation();deleteGuildTitleItem(this.dataset.guildTitle)" title="删除此称号">×</button>` : (t.unlocked ? (isAct ? `<span class="gcx-eq">佩戴中</span>` : "") : `<span class="gcx-lock">🔒</span>`)}
                   </div>
                   <div class="gcx-label">${_esc(t.label)}</div>
                   <div class="gcx-tip">${_esc(t.tip || "")}${!t.unlocked && t.target > 1 ? `（进度 ${t.current}/${t.target}）` : ""}</div>
@@ -1201,7 +1300,7 @@
                     <div class="gac-desc">${_esc(a.desc)}</div>
                     <div class="gac-foot">
                       <div class="gac-bar"><div class="gac-fill" style="width:${a.progress_pct}%"></div></div>
-                      <span class="muted">${a.unlocked ? `✓ ${a.unlocked_at.slice(0, 10) || "已解锁"}` : `${a.current} / ${a.target}`}</span>
+                      <span class="muted">${a.unlocked ? `✓ ${String(a.unlocked_at || "").slice(0, 10) || "已解锁"}` : `${a.current} / ${a.target}`}</span>
                     </div>
                   </div>
                 </div>
@@ -1238,10 +1337,15 @@
     _renderGuildCardModal();
   };
 
+  window._setGuildAiStyleHint = (v) => {
+    fxRuntime.guildAiStyleHint = v || "";
+  };
+
   window.generateAiGuildTitles = async () => {
     if (fxRuntime.guildAiLoading) return;
     const styleEl = document.getElementById("guildAiStyleInput");
-    const styleHint = styleEl ? styleEl.value.trim() : "";
+    const styleHint = styleEl ? styleEl.value.trim() : (fxRuntime.guildAiStyleHint || "").trim();
+    fxRuntime.guildAiStyleHint = styleHint;
     fxRuntime.guildAiLoading = true;
     _renderGuildCardModal();
     try {
@@ -1313,6 +1417,17 @@
     if (typeof window.toast === "function") window.toast(`已佩戴称号：${title}`);
   };
 
+  function _accentRgba(cs, alpha) {
+    const rgb = (cs.getPropertyValue("--accent-rgb") || "").trim();
+    if (rgb && /^\d+\s*,\s*\d+\s*,\s*\d+$/.test(rgb)) return `rgba(${rgb}, ${alpha})`;
+    const hex = (cs.getPropertyValue("--accent") || "#0099ff").trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      const a = Math.max(0, Math.min(255, Math.round(alpha * 255))).toString(16).padStart(2, "0");
+      return hex + a;
+    }
+    return `rgba(0, 153, 255, ${alpha})`;
+  }
+
   window.exportGuildCardPng = () => {
     const p = _computeGuildProfile();
     const w = 1080, h = 640;
@@ -1340,7 +1455,7 @@
 
     // Decorative glow
     const rad = ctx.createRadialGradient(160, 120, 20, 160, 120, 340);
-    rad.addColorStop(0, accent + "33");
+    rad.addColorStop(0, _accentRgba(cs, 0.2));
     rad.addColorStop(1, "transparent");
     ctx.fillStyle = rad;
     ctx.fillRect(0, 0, w, h);
@@ -1420,7 +1535,7 @@
       else ctx.lineTo(x, y);
     });
     ctx.closePath();
-    ctx.fillStyle = accent + "44";
+    ctx.fillStyle = _accentRgba(cs, 0.27);
     ctx.fill();
     ctx.strokeStyle = accent;
     ctx.lineWidth = 3;
@@ -1520,8 +1635,8 @@
             }
             const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
             const covHtml = cov
-              ? `<img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" draggable="false" alt="" />`
-              : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
+              ? `<img class="hof-slot-img" src="${_esc(cov)}" loading="lazy" decoding="async" draggable="false" alt="" />`
+              : `<div class="hof-slot-fallback">${_esc(String(g.name || "?").slice(0, 2))}</div>`;
             return `
               <div class="hof-slot filled" data-hof-idx="${idx}" draggable="true" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情，按住拖动可交换格位">
                 <span class="hof-slot-idx">${idx + 1}</span>
@@ -1611,7 +1726,7 @@
                   const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 240) : "";
                   return `
                     <div class="era-mini-game" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} (${_fmtH(g.total_seconds)}h)">
-                      <div class="era-mini-cov">${cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${_esc(g.name.slice(0, 2))}</span>`}</div>
+                      <div class="era-mini-cov">${cov ? `<img src="${_esc(cov)}" loading="lazy" decoding="async" alt="" />` : `<span>${_esc(String(g.name || "?").slice(0, 2))}</span>`}</div>
                       <div class="era-mini-name">${_esc(g.name)}</div>
                     </div>
                   `;
@@ -1651,7 +1766,7 @@
           const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 240) : "";
           return `
             <div class="hof-pick-row" onclick="pickHofGame(${g.id})">
-              <div class="hof-pick-cov">${cov ? `<img src="${cov}" loading="lazy" alt="" />` : `<span>${_esc(g.name.slice(0, 2))}</span>`}</div>
+              <div class="hof-pick-cov">${cov ? `<img src="${_esc(cov)}" loading="lazy" alt="" />` : `<span>${_esc(String(g.name || "?").slice(0, 2))}</span>`}</div>
               <div style="flex:1;min-width:0">
                 <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(g.name)}</div>
                 <div class="muted" style="font-size:11.5px">${_esc(g.platform)}${g.sub_platform ? ` · ${_esc(g.sub_platform)}` : ""} · ⏱ ${_fmtH(g.total_seconds)}h</div>
@@ -1747,11 +1862,11 @@
           else { sh = im.width / dr; sy = (im.height - sh) / 2; }
           ctx.drawImage(im, sx, sy, sw, sh, x, y, cellW, cellH);
         } else {
-          ctx.fillStyle = accent + "28";
+          ctx.fillStyle = _accentRgba(cs, 0.16);
           ctx.fillRect(x, y, cellW, cellH);
           ctx.fillStyle = textCol;
           ctx.font = "900 44px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(g.name.slice(0, 2), x + 22, y + 128);
+          ctx.fillText(String(g.name || "?").slice(0, 2), x + 22, y + 128);
         }
         const grad = ctx.createLinearGradient(0, y + cellH - 86, 0, y + cellH);
         grad.addColorStop(0, "transparent");
@@ -1760,7 +1875,8 @@
         ctx.fillRect(x, y + cellH - 86, cellW, 86);
         ctx.fillStyle = "#ffffff";
         ctx.font = "800 18px 'Microsoft YaHei', sans-serif";
-        const nm = g.name.length > 18 ? g.name.slice(0, 17) + "…" : g.name;
+        const gName = String(g.name || "");
+        const nm = gName.length > 18 ? gName.slice(0, 17) + "…" : gName;
         ctx.fillText(nm, x + 14, y + cellH - 18);
         ctx.fillStyle = "#fde047";
         ctx.font = "700 15px 'Microsoft YaHei', sans-serif";
@@ -1768,7 +1884,7 @@
         ctx.fillText(`${_fmtH(g.total_seconds)}h`, x + cellW - 14, y + cellH - 18);
         ctx.textAlign = "left";
       }
-      ctx.strokeStyle = accent + "88";
+      ctx.strokeStyle = _accentRgba(cs, 0.53);
       ctx.lineWidth = 2;
       ctx.strokeRect(x, y, cellW, cellH);
     }
@@ -2297,15 +2413,21 @@
       });
     }
 
-    // Pause particles cleanly when tab hidden or resized
-    document.addEventListener("visibilitychange", () => _syncParticles(false));
+    // Pause particles & confetti cleanly when tab hidden or resized
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) _stopConfetti();
+      _syncParticles(false);
+    });
     window.addEventListener("resize", () => {
       const cv = document.getElementById("gcParticleCanvas");
       if (cv && _shouldParticlesRun()) _resizeParticleCanvas(cv);
     });
 
     // React to theme attribute changes (when user previews/switches themes in Theme Studio!)
-    const mo = new MutationObserver(() => _syncParticles(true));
+    const mo = new MutationObserver(() => {
+      fxRuntime.sparklePalette = null;
+      _syncParticles(true);
+    });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-mode"] });
   }
 

@@ -114,7 +114,7 @@ def main() -> None:
     tracker.start()
     try:
         from app import rinne_voice_baker
-        rinne_voice_baker.baker.attach_game_running_check(lambda: bool(tracker.status().get("tracking")))
+        rinne_voice_baker.baker.attach_game_running_check(tracker.is_game_running)
         rinne_voice_baker.baker.start_idle_daemon()
     except Exception:
         pass

@@ -4,8 +4,13 @@
    - 首次使用时的分步引导，强烈建议配置 AI 后一键整理
    ============================================================================ */
 (() => {
-  const _e = (s) => (typeof esc === "function" ? esc(s) : String(s ?? ""));
+  const _e = (s) => (typeof esc === "function"
+    ? esc(s)
+    : String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
   const ONBOARD_KEY = "gc_onboard_v1";
+  let hadAiPrev = null;
+  let organizeSubmitting = false;
+  let ringTimer = null;
 
   function ensureModal() {
     let m = document.getElementById("smartOrganizeModal");
@@ -103,26 +108,33 @@
 
   async function refreshStats() {
     const box = document.getElementById("soStats");
+    if (!box) return;
     try {
       const s = await api("/api/smart-organize/stats");
       const t = s.tags || {};
       box.innerHTML = `
-        <div><b>${s.total}</b><span>游戏</span></div>
-        <div><b>${t.ai || 0}</b><span>AI 分类</span></div>
-        <div><b>${t.auto || 0}</b><span>平台标签</span></div>
-        <div><b>${s.rated || 0}</b><span>已评分</span></div>
-        <div><b>${s.aliased || 0}</b><span>搜索索引</span></div>
-        <div><b>${s.described || 0}</b><span>游戏简介</span></div>`;
+        <div><b>${Number(s.total || 0)}</b><span>游戏</span></div>
+        <div><b>${Number(t.ai || 0)}</b><span>AI 分类</span></div>
+        <div><b>${Number(t.auto || 0)}</b><span>平台标签</span></div>
+        <div><b>${Number(s.rated || 0)}</b><span>已评分</span></div>
+        <div><b>${Number(s.aliased || 0)}</b><span>搜索索引</span></div>
+        <div><b>${Number(s.described || 0)}</b><span>游戏简介</span></div>`;
+      const hasAi = Boolean(s.has_ai);
       const warn = document.getElementById("soAiWarn");
-      warn.style.display = s.has_ai ? "none" : "";
+      if (warn) warn.style.display = hasAi ? "none" : "";
+      const defaultChecked = new Set(["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions"]);
       ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge"].forEach((id) => {
         const el = document.getElementById(id);
-        el.disabled = !s.has_ai;
-        if (!s.has_ai) el.checked = false;
-        el.closest(".so-opt").classList.toggle("so-disabled", !s.has_ai);
+        if (!el) return;
+        el.disabled = !hasAi;
+        if (!hasAi) el.checked = false;
+        else if (hadAiPrev === false && defaultChecked.has(id)) el.checked = true;
+        const wrap = el.closest(".so-opt");
+        if (wrap) wrap.classList.toggle("so-disabled", !hasAi);
       });
+      hadAiPrev = hasAi;
     } catch (e) {
-      box.textContent = "统计失败：" + e.message;
+      box.textContent = "统计失败：" + (e.message || e);
     }
   }
 
@@ -133,16 +145,18 @@
   };
 
   async function start() {
-    const platform = document.getElementById("soPlatform").checked;
-    const aiTags = document.getElementById("soAiTags").checked;
-    const aiRatings = document.getElementById("soAiRatings").checked;
-    const aiAliases = document.getElementById("soAiAliases").checked;
-    const aiDescriptions = document.getElementById("soAiDescriptions")?.checked || false;
-    const autoLaunch = document.getElementById("soAutoLaunch").checked;
-    const aiMerge = document.getElementById("soAiMerge").checked;
+    if (organizeSubmitting) return;
+    const platform = Boolean(document.getElementById("soPlatform")?.checked);
+    const aiTags = Boolean(document.getElementById("soAiTags")?.checked);
+    const aiRatings = Boolean(document.getElementById("soAiRatings")?.checked);
+    const aiAliases = Boolean(document.getElementById("soAiAliases")?.checked);
+    const aiDescriptions = Boolean(document.getElementById("soAiDescriptions")?.checked);
+    const autoLaunch = Boolean(document.getElementById("soAutoLaunch")?.checked);
+    const aiMerge = Boolean(document.getElementById("soAiMerge")?.checked);
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
     if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
+    organizeSubmitting = true;
     closeModal("smartOrganizeModal");
     try {
       if (platform || aiTags || aiRatings || aiAliases || aiDescriptions || autoLaunch) {
@@ -163,7 +177,11 @@
         if (res && res.task && attachSubmittedTask(res.task, true)) toast(`智能整理（${workers}路并发）已在后台开始`);
       }
       if (aiMerge && typeof runAiMergeAnalysis === "function") await runAiMergeAnalysis();
-    } catch (e) { toast("启动失败：" + e.message, true); }
+    } catch (e) {
+      toast("启动失败：" + (e.message || e), true);
+    } finally {
+      organizeSubmitting = false;
+    }
   }
 
   /* ---------------- 新手引导（3D 看板娘主持的 7 步全系统导览） ---------------- */
@@ -191,7 +209,7 @@
 
   function getSteps() {
     const host = getMascotHost();
-    const mName = _e(host.name || "星璃");
+    const mName = host.name || "星璃";
     const onSettings = window.state && window.state.activeView === "settings";
     const inAiStep = aiSetupOpened && onSettings;
     const hasKey = hasAiKeyConfigured();
@@ -265,6 +283,7 @@
   }
 
   function clearRing() {
+    if (ringTimer) { clearTimeout(ringTimer); ringTimer = null; }
     document.querySelectorAll(".gc-onboard-ring").forEach((el) => el.classList.remove("gc-onboard-ring"));
     document.querySelectorAll(".gc-menu-wrap.gc-onboard-open").forEach((el) => el.classList.remove("gc-onboard-open"));
   }
@@ -288,14 +307,16 @@
     const host = getMascotHost();
     clearRing();
     ov.classList.toggle("gco-dock-corner", Boolean(st.dockCorner));
-    if (st.view && typeof switchView === "function" && state.activeView !== st.view) switchView(st.view);
+    if (st.view && typeof switchView === "function" && (!window.state || window.state.activeView !== st.view)) switchView(st.view);
     if (st.dockCorner) {
-      setTimeout(() => {
+      ringTimer = setTimeout(() => {
+        ringTimer = null;
         const panel = document.getElementById("setApiKey")?.closest(".panel");
         if (panel) panel.classList.add("gc-onboard-ring");
       }, 80);
     } else {
-      setTimeout(() => {
+      ringTimer = setTimeout(() => {
+        ringTimer = null;
         const t = st.target ? document.querySelector(st.target) : null;
         if (t) {
           t.classList.add("gc-onboard-ring");
@@ -336,7 +357,7 @@
     if (ov) ov.remove();
     try { localStorage.setItem(ONBOARD_KEY, "1"); } catch { /* ignore */ }
     api("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ onboarding_done: true }) }).catch(() => { });
-    if (state.settings) state.settings.onboarding_done = true;
+    if (window.state && window.state.settings) window.state.settings.onboarding_done = true;
   }
 
   window.startOnboarding = () => {
@@ -363,7 +384,7 @@
       else if (k === "swap") { if (typeof window.cycleMascotPreset === "function") window.cycleMascotPreset(); }
       else if (k === "prev") { stepIdx = Math.max(0, stepIdx - 1); renderStep(); }
       else if (k === "next") { if (stepIdx >= steps.length - 1) finish(); else { stepIdx += 1; renderStep(); } }
-      else if (k === "action" && steps[stepIdx].action) steps[stepIdx].action.fn();
+      else if (k === "action" && steps[stepIdx] && steps[stepIdx].action) steps[stepIdx].action.fn();
     });
     renderStep();
   };
@@ -372,11 +393,12 @@
     let seen = false;
     try { seen = localStorage.getItem(ONBOARD_KEY) === "1"; } catch { /* ignore */ }
     if (seen) return;
-    if (!state.settings || !Object.keys(state.settings).length) {
+    const stSettings = window.state && window.state.settings;
+    if (!stSettings || !Object.keys(stSettings).length) {
       if (tries < 20) setTimeout(() => maybeAutoOnboard(tries + 1), 500);
       return;
     }
-    if (state.settings.onboarding_done) { try { localStorage.setItem(ONBOARD_KEY, "1"); } catch { /* ignore */ } return; }
+    if (stSettings.onboarding_done) { try { localStorage.setItem(ONBOARD_KEY, "1"); } catch { /* ignore */ } return; }
     startOnboarding();
   }
 

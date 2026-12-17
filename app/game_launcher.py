@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from app import db, emulator_scanner, library_scanner, platform_sync, steam_import
 
+_CACHE_LOCK = threading.Lock()
 _SCAN_CACHE: dict[str, Any] = {"items": [], "steam_installed": set(), "expires": 0.0}
 _LAUNCHER_CACHE: dict[str, Any] = {"data": {}, "expires": 0.0}
 _EMU_CACHE: dict[str, Any] = {"by_sub": {}, "retroarch": "", "ra_cores": {}, "expires": 0.0}
@@ -191,8 +192,9 @@ def _scan_uninstall_for_exe(match_keywords: tuple[str, ...], exe_hints: tuple[st
 def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]:
     """Detect installed PC game platform launchers (WeGame, Riot Client, Battle.net, HoYoPlay, Steam, etc.)."""
     now = time.time()
-    if not force and _LAUNCHER_CACHE["data"] and now < _LAUNCHER_CACHE["expires"]:
-        return _LAUNCHER_CACHE["data"]
+    with _CACHE_LOCK:
+        if not force and _LAUNCHER_CACHE["data"] and now < _LAUNCHER_CACHE["expires"]:
+            return dict(_LAUNCHER_CACHE["data"])
 
     drives = _existing_drives()
     found: dict[str, dict[str, str]] = {}
@@ -289,15 +291,17 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if ea_exe:
         found["ea"] = {"id": "ea", "label": "EA App", "exe": ea_exe}
 
-    _LAUNCHER_CACHE["data"] = found
-    _LAUNCHER_CACHE["expires"] = now + 120.0
-    return found
+    with _CACHE_LOCK:
+        _LAUNCHER_CACHE["data"] = found
+        _LAUNCHER_CACHE["expires"] = now + 120.0
+    return dict(found)
 
 
 def _get_scanned_pc_games(force: bool = False) -> tuple[list[dict[str, Any]], set[str]]:
     now = time.time()
-    if not force and _SCAN_CACHE["items"] and now < _SCAN_CACHE["expires"]:
-        return _SCAN_CACHE["items"], _SCAN_CACHE["steam_installed"]
+    with _CACHE_LOCK:
+        if not force and _SCAN_CACHE["items"] and now < _SCAN_CACHE["expires"]:
+            return list(_SCAN_CACHE["items"]), set(_SCAN_CACHE["steam_installed"])
     try:
         res = library_scanner.scan_all_pc_libraries()
         items = (res.get("games") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
@@ -308,10 +312,11 @@ def _get_scanned_pc_games(force: bool = False) -> tuple[list[dict[str, Any]], se
         for it in items
         if it.get("steam_appid") and it.get("install_dir") and Path(str(it["install_dir"])).exists()
     }
-    _SCAN_CACHE["items"] = items
-    _SCAN_CACHE["steam_installed"] = steam_inst
-    _SCAN_CACHE["expires"] = now + 90.0
-    return items, steam_inst
+    with _CACHE_LOCK:
+        _SCAN_CACHE["items"] = items
+        _SCAN_CACHE["steam_installed"] = steam_inst
+        _SCAN_CACHE["expires"] = now + 90.0
+    return list(items), set(steam_inst)
 
 
 def _find_pc_scan_match(game: dict[str, Any]) -> dict[str, Any] | None:
@@ -343,8 +348,14 @@ def _find_pc_scan_match(game: dict[str, Any]) -> dict[str, Any] | None:
 def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
     """Resolve standalone emulator .exe files (including .lnk shortcuts!) & RetroArch cores across emulator_roots."""
     now = time.time()
-    if not force and _EMU_CACHE["expires"] > now:
-        return _EMU_CACHE
+    with _CACHE_LOCK:
+        if not force and _EMU_CACHE["expires"] > now:
+            return {
+                "by_sub": dict(_EMU_CACHE["by_sub"]),
+                "retroarch": _EMU_CACHE["retroarch"],
+                "ra_cores": dict(_EMU_CACHE["ra_cores"]),
+                "expires": _EMU_CACHE["expires"],
+            }
 
     roots = list(emulator_scanner.get_configured_emulator_roots())
     inst_dir = str(db.get_all_settings().get("emulator_install_dir") or "").strip()
@@ -419,11 +430,17 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
         if hits:
             by_sub[sub] = hits
 
-    _EMU_CACHE["by_sub"] = by_sub
-    _EMU_CACHE["retroarch"] = retroarch_exe
-    _EMU_CACHE["ra_cores"] = ra_cores
-    _EMU_CACHE["expires"] = now + 120.0
-    return _EMU_CACHE
+    with _CACHE_LOCK:
+        _EMU_CACHE["by_sub"] = by_sub
+        _EMU_CACHE["retroarch"] = retroarch_exe
+        _EMU_CACHE["ra_cores"] = ra_cores
+        _EMU_CACHE["expires"] = now + 120.0
+        return {
+            "by_sub": dict(by_sub),
+            "retroarch": retroarch_exe,
+            "ra_cores": dict(ra_cores),
+            "expires": _EMU_CACHE["expires"],
+        }
 
 
 def _find_emulator_launch(sub_platform: str, emulator_name: str = "") -> tuple[str, list[str], str] | None:

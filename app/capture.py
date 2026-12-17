@@ -112,6 +112,14 @@ def _is_window_cloaked(hwnd: int) -> bool:
         return False
 
 
+def is_window_alive(hwnd: int) -> bool:
+    """Return True if the Win32 window handle still refers to an existing window (even if minimized)."""
+    try:
+        return bool(hwnd and win32gui.IsWindow(int(hwnd)))
+    except Exception:
+        return False
+
+
 def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     """Return accurate visible window bounds (excluding invisible Win10/11 shadows)."""
     ensure_dpi_awareness()
@@ -223,6 +231,33 @@ def get_window_client_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         return None
 
 
+_MONITORS_LOCK = threading.Lock()
+_MONITORS_CACHE: list[tuple[int, int]] = []
+_MONITORS_TS: float = 0.0
+
+
+def _get_monitor_sizes() -> list[tuple[int, int]]:
+    global _MONITORS_CACHE, _MONITORS_TS
+    now = time.monotonic()
+    with _MONITORS_LOCK:
+        if _MONITORS_CACHE and (now - _MONITORS_TS) < 15.0:
+            return list(_MONITORS_CACHE)
+    sizes: list[tuple[int, int]] = []
+    try:
+        with mss.mss() as sct:
+            for mon in sct.monitors[1:]:
+                mw, mh = int(mon["width"]), int(mon["height"])
+                if mw > 0 and mh > 0:
+                    sizes.append((mw, mh))
+    except Exception:
+        pass
+    if sizes:
+        with _MONITORS_LOCK:
+            _MONITORS_CACHE = sizes
+            _MONITORS_TS = now
+    return sizes
+
+
 def is_window_fullscreen(hwnd: int) -> bool:
     """Return True if the given window covers practically its entire monitor (fullscreen / borderless)."""
     rect = get_window_rect(hwnd)
@@ -230,14 +265,9 @@ def is_window_fullscreen(hwnd: int) -> bool:
         return False
     l, t, r, b = rect
     w, h = r - l, b - t
-    try:
-        with mss.mss() as sct:
-            for mon in sct.monitors[1:]:
-                mw, mh = mon["width"], mon["height"]
-                if mw > 0 and mh > 0 and w >= mw * 0.97 and h >= mh * 0.97:
-                    return True
-    except Exception:
-        pass
+    for mw, mh in _get_monitor_sizes():
+        if w >= mw * 0.97 and h >= mh * 0.97:
+            return True
     return False
 
 
@@ -379,7 +409,8 @@ def _get_exe_name(pid: int) -> str:
         return ""
     now = time.monotonic()
     with _PID_MAP_LOCK:
-        if now - _PID_MAP_TS > 1.8 or pid not in _PID_MAP_CACHE:
+        # Refresh Toolhelp32 snapshot every 1.8s, or on cache miss if >=0.5s elapsed (avoids snapshot storms for exited PIDs)
+        if now - _PID_MAP_TS > 1.8 or (pid not in _PID_MAP_CACHE and now - _PID_MAP_TS > 0.5):
             snap = _snapshot_pid_names()
             if snap:
                 _PID_MAP_CACHE = snap

@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -299,27 +300,74 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     if not text:
         return None
     cleaned = text.strip()
-    # Strip markdown code fences if present
-    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, re.IGNORECASE)
-    if fence:
-        cleaned = fence.group(1).strip()
+    decoder = json.JSONDecoder()
+
+    # 1. Direct parse
     try:
         obj = json.loads(cleaned)
         if isinstance(obj, dict):
             return obj
     except Exception:
         pass
-    # Fallback: find first { ... } block
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end != -1 and end > start:
+
+    # 2. Check all fenced markdown blocks (preferring ```json blocks first)
+    fences = re.findall(r"```(json)?\s*([\s\S]*?)```", cleaned, re.IGNORECASE)
+    fences.sort(key=lambda pair: 0 if pair[0] else 1)
+    for _lang, block in fences:
+        blk = block.strip()
         try:
-            obj = json.loads(cleaned[start : end + 1])
+            obj = json.loads(blk)
             if isinstance(obj, dict):
                 return obj
         except Exception:
             pass
+
+    # 3. Fallback: scan `{` positions with raw_decode (handles trailing prose, inner backticks, extra braces)
+    pos = cleaned.find("{")
+    while pos != -1:
+        try:
+            obj, _end = decoder.raw_decode(cleaned, pos)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        pos = cleaned.find("{", pos + 1)
     return None
+
+
+def _normalize_proxy_url(raw: Any) -> str | None:
+    p = str(raw or "").strip()
+    if not p:
+        return None
+    if "://" not in p:
+        p = f"http://{p}"
+    return p
+
+
+def _sleep_cancelable(seconds: float, cancel_event: Any = None) -> None:
+    if seconds <= 0:
+        return
+    if cancel_event is not None and hasattr(cancel_event, "wait"):
+        if cancel_event.wait(seconds):
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("AI 任务已撤销")
+    else:
+        time.sleep(seconds)
+
+
+def _is_non_retryable_ai_error(exc: Exception) -> bool:
+    msg = str(exc or "")
+    return any(tok in msg for tok in ("鉴权失败", "(401)", "(403)", "API Key", "尚未配置"))
+
+
+def _retry_after_seconds(resp: httpx.Response, default_sec: float) -> float:
+    try:
+        ra = float(resp.headers.get("retry-after") or 0)
+        if ra > 0:
+            return min(8.0, max(0.5, ra))
+    except Exception:
+        pass
+    return default_sec
 
 
 AI_PROVIDERS: dict[str, dict[str, Any]] = {
@@ -331,6 +379,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "gemini-4-neon",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "https://aistudio.google.com/app/apikey",
+        "api_key_label": "Google AI Studio 获取 Key",
         "curated_models": [
             {"id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "desc": "快速全能多模态，日常看图推荐", "vision": True, "reasoning": True},
             {"id": "gemini-4-neon", "name": "Gemini 4 Neon", "desc": "强跨模态理解与长文写作", "vision": True, "reasoning": True},
@@ -348,6 +398,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "gpt-5",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "https://platform.openai.com/api-keys",
+        "api_key_label": "OpenAI 控制台获取 Key",
         "curated_models": [
             {"id": "gpt-5", "name": "GPT-5", "desc": "旗舰多模态与深度写作", "vision": True, "reasoning": True},
             {"id": "gpt-5-mini", "name": "GPT-5 mini", "desc": "高性价比多模态", "vision": True, "reasoning": True},
@@ -367,6 +419,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "claude-opus-4-1",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "https://console.anthropic.com/settings/keys",
+        "api_key_label": "Anthropic 控制台获取 Key",
         "curated_models": [
             {"id": "claude-opus-4-1", "name": "Claude Opus 4.1", "desc": "顶级文笔与深度长评", "vision": True, "reasoning": True},
             {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "desc": "文笔细腻、看图与速度俱佳", "vision": True, "reasoning": True},
@@ -384,6 +438,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "deepseek-reasoner",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://platform.deepseek.com/api_keys",
+        "api_key_label": "DeepSeek 开放平台获取 Key",
         "curated_models": [
             {"id": "deepseek-chat", "name": "DeepSeek-V3 (Chat)", "desc": "中文文笔极佳、极低成本（纯文本，写作/分类强推）", "vision": False, "reasoning": False},
             {"id": "deepseek-reasoner", "name": "DeepSeek-R1 (Reasoner)", "desc": "深度推理长评（纯文本）", "vision": False, "reasoning": True},
@@ -397,6 +453,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "qwen-max",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+        "api_key_label": "阿里云百炼获取 Key",
         "curated_models": [
             {"id": "qwen-vl-max", "name": "Qwen-VL-Max", "desc": "旗舰中文视觉理解", "vision": True, "reasoning": False},
             {"id": "qwen-vl-plus", "name": "Qwen-VL-Plus", "desc": "高性价比视觉理解", "vision": True, "reasoning": False},
@@ -413,6 +471,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "kimi-k2-0711-preview",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://platform.moonshot.cn/console/api-keys",
+        "api_key_label": "Kimi 开放平台获取 Key",
         "curated_models": [
             {"id": "kimi-k2-0711-preview", "name": "Kimi K2", "desc": "旗舰中文长文与游戏评测", "vision": False, "reasoning": False},
             {"id": "moonshot-v1-32k-vision-preview", "name": "Moonshot Vision 32K", "desc": "多图视觉理解", "vision": True, "reasoning": False},
@@ -427,6 +487,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "glm-4-plus",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+        "api_key_label": "智谱 BigModel 获取 Key",
         "curated_models": [
             {"id": "glm-4v-plus", "name": "GLM-4V-Plus", "desc": "多图视觉理解", "vision": True, "reasoning": False},
             {"id": "glm-4v-flash", "name": "GLM-4V-Flash", "desc": "免费/极速视觉模型", "vision": True, "reasoning": False},
@@ -442,6 +504,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "doubao-1-5-pro-32k-250115",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+        "api_key_label": "火山方舟获取 Key",
         "curated_models": [
             {"id": "doubao-1-5-vision-pro-32k-250115", "name": "豆包 1.5 Vision Pro", "desc": "多模态看图", "vision": True, "reasoning": False},
             {"id": "doubao-1-5-pro-32k-250115", "name": "豆包 1.5 Pro", "desc": "高性价比中文长文", "vision": False, "reasoning": False},
@@ -456,6 +520,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "deepseek-ai/DeepSeek-V3",
         "requires_key": True,
         "supports_thinking": False,
+        "api_key_url": "https://cloud.siliconflow.cn/account/ak",
+        "api_key_label": "硅基流动获取 Key",
         "curated_models": [
             {"id": "Qwen/Qwen2.5-VL-72B-Instruct", "name": "Qwen2.5-VL-72B", "desc": "强开源视觉模型", "vision": True, "reasoning": False},
             {"id": "deepseek-ai/DeepSeek-V3", "name": "DeepSeek-V3", "desc": "高性价比中文写作", "vision": False, "reasoning": False},
@@ -470,6 +536,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "anthropic/claude-sonnet-4",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "https://openrouter.ai/settings/keys",
+        "api_key_label": "OpenRouter 获取 Key",
         "curated_models": [
             {"id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet 4", "desc": "顶级文笔 + 视觉", "vision": True, "reasoning": True},
             {"id": "openai/gpt-4o", "name": "GPT-4o", "desc": "全能多模态", "vision": True, "reasoning": False},
@@ -486,6 +554,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "grok-3",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "https://console.x.ai/",
+        "api_key_label": "xAI 控制台获取 Key",
         "curated_models": [
             {"id": "grok-3", "name": "Grok 3", "desc": "旗舰写作与锐评", "vision": False, "reasoning": True},
             {"id": "grok-3-mini", "name": "Grok 3 mini", "desc": "快速低成本推理", "vision": False, "reasoning": True},
@@ -500,6 +570,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "qwen2.5:14b",
         "requires_key": False,
         "supports_thinking": False,
+        "api_key_url": "https://ollama.com/download",
+        "api_key_label": "本地免 Key · 下载 Ollama",
         "curated_models": [
             {"id": "qwen2.5vl:7b", "name": "Qwen2.5-VL 7B", "desc": "本地多模态视觉", "vision": True, "reasoning": False},
             {"id": "gemma3:12b", "name": "Gemma 3 12B", "desc": "本地视觉与文本", "vision": True, "reasoning": False},
@@ -515,6 +587,8 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_writer_model": "claude-sonnet-4-5",
         "requires_key": True,
         "supports_thinking": True,
+        "api_key_url": "",
+        "api_key_label": "",
         "curated_models": [
             {"id": "gpt-4o", "name": "GPT-4o", "desc": "通用视觉与对话", "vision": True, "reasoning": False},
             {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "desc": "长文评测推荐", "vision": True, "reasoning": True},
@@ -536,6 +610,8 @@ def get_ai_providers_meta() -> dict[str, Any]:
             "default_writer_model": v["default_writer_model"],
             "requires_key": v["requires_key"],
             "supports_thinking": v["supports_thinking"],
+            "api_key_url": v.get("api_key_url", ""),
+            "api_key_label": v.get("api_key_label", ""),
             "curated_models": v["curated_models"],
         }
         for k, v in AI_PROVIDERS.items()
@@ -581,8 +657,12 @@ def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[st
     base_provider = (settings.get("ai_provider_type") or "gemini").strip().lower()
     base_key = (settings.get("ai_api_key") or "").strip()
     base_url = (settings.get("ai_base_url") or "").strip()
-    proxy = (settings.get("ai_proxy") or "").strip()
-    timeout = float(settings.get("ai_timeout_seconds") or 180)
+    proxy = _normalize_proxy_url(settings.get("ai_proxy"))
+    try:
+        raw_t = float(settings.get("ai_timeout_seconds") or 180)
+        timeout = max(15.0, min(600.0, raw_t))
+    except Exception:
+        timeout = 180.0
 
     if tier == "writer":
         explicit_wp = (settings.get("ai_writer_provider_type") or "").strip().lower()
@@ -717,90 +797,100 @@ def _call_llm(
                 last_emit_ts = 0.0
                 last_emit_chars = 0
 
-                for attempt in range(3):
+                for attempt in range(4):
                     _check_cancel()
-                    with client.stream(
-                        "POST",
-                        endpoint,
-                        params={"key": cfg["api_key"], "alt": "sse"},
-                        headers={"Content-Type": "application/json"},
-                        json=payload,
-                    ) as resp:
-                        if resp.status_code == 400 and attempt < 2:
-                            err_body = resp.read().decode("utf-8", errors="replace")
-                            err_l = err_body.lower()
-                            retried = False
-                            if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
-                                payload["generationConfig"].pop("thinkingConfig", None)
-                                retried = True
-                            if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
-                                payload.pop("tools", None)
-                                if expect_json:
-                                    payload["generationConfig"]["responseMimeType"] = "application/json"
-                                retried = True
-                            if retried:
+                    try:
+                        with client.stream(
+                            "POST",
+                            endpoint,
+                            params={"key": cfg["api_key"], "alt": "sse"},
+                            headers={"Content-Type": "application/json"},
+                            json=payload,
+                        ) as resp:
+                            if resp.status_code == 400 and attempt < 3:
+                                err_body = resp.read().decode("utf-8", errors="replace")
+                                err_l = err_body.lower()
+                                retried = False
+                                if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
+                                    payload["generationConfig"].pop("thinkingConfig", None)
+                                    retried = True
+                                if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
+                                    payload.pop("tools", None)
+                                    if expect_json:
+                                        payload["generationConfig"]["responseMimeType"] = "application/json"
+                                    retried = True
+                                if retried:
+                                    continue
+                                _raise_http_error("Gemini API", resp.status_code, err_body)
+                            if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2 and not text_chunks:
+                                wait_s = _retry_after_seconds(resp, 1.4 * (attempt + 1))
+                                _sleep_cancelable(wait_s, cancel_event)
                                 continue
-                            _raise_http_error("Gemini API", resp.status_code, err_body)
-                        if resp.status_code >= 400:
-                            err_body = resp.read().decode("utf-8", errors="replace")
-                            _raise_http_error("Gemini API", resp.status_code, err_body)
+                            if resp.status_code >= 400:
+                                err_body = resp.read().decode("utf-8", errors="replace")
+                                _raise_http_error("Gemini API", resp.status_code, err_body)
 
-                        for line in resp.iter_lines():
-                            _check_cancel()
-                            if not line or not line.startswith("data:"):
-                                continue
-                            raw = line[5:].strip()
-                            if not raw or raw == "[DONE]":
-                                continue
-                            try:
-                                chunk = json.loads(raw)
-                            except Exception:
-                                continue
-                            if isinstance(chunk.get("usageMetadata"), dict):
-                                usage = chunk["usageMetadata"]
-                            if isinstance(chunk.get("promptFeedback"), dict):
-                                prompt_feedback = chunk["promptFeedback"]
-                            cands = chunk.get("candidates") or []
-                            if cands:
-                                c0 = cands[0]
-                                if c0.get("finishReason"):
-                                    last_finish = str(c0["finishReason"])
-                                gm = c0.get("groundingMetadata") or {}
-                                if gm.get("webSearchQueries"):
-                                    search_used = True
-                                for ch in (gm.get("groundingChunks") or [])[:8]:
-                                    web_c = ch.get("web") if isinstance(ch, dict) else None
-                                    if isinstance(web_c, dict) and web_c.get("title"):
-                                        t_str = str(web_c["title"]).strip()
-                                        if t_str and t_str not in grounding_sources:
-                                            grounding_sources.append(t_str)
-                                for part in ((c0.get("content") or {}).get("parts") or []):
-                                    if "text" not in part:
-                                        continue
-                                    ptxt = str(part.get("text") or "")
-                                    if part.get("thought"):
-                                        thought_chunks += 1
-                                    elif ptxt:
-                                        text_chunks.append(ptxt)
-                                        total_chars += len(ptxt)
-                            if stream_cb is not None:
-                                now_m = time.monotonic()
-                                if (now_m - last_emit_ts >= 0.45) or (total_chars - last_emit_chars >= 180):
-                                    last_emit_ts = now_m
-                                    last_emit_chars = total_chars
-                                    try:
-                                        stream_cb(
-                                            {
-                                                "chars": total_chars,
-                                                "thought_chunks": thought_chunks,
-                                                "search_used": search_used,
-                                                "text": "".join(text_chunks),
-                                                "grounding_sources": list(grounding_sources),
-                                            }
-                                        )
-                                    except Exception:
-                                        pass
-                        break
+                            for line in resp.iter_lines():
+                                _check_cancel()
+                                if not line or not line.startswith("data:"):
+                                    continue
+                                raw = line[5:].strip()
+                                if not raw or raw == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(raw)
+                                except Exception:
+                                    continue
+                                if isinstance(chunk.get("usageMetadata"), dict):
+                                    usage = chunk["usageMetadata"]
+                                if isinstance(chunk.get("promptFeedback"), dict):
+                                    prompt_feedback = chunk["promptFeedback"]
+                                cands = chunk.get("candidates") or []
+                                if cands:
+                                    c0 = cands[0]
+                                    if c0.get("finishReason"):
+                                        last_finish = str(c0["finishReason"])
+                                    gm = c0.get("groundingMetadata") or {}
+                                    if gm.get("webSearchQueries"):
+                                        search_used = True
+                                    for ch in (gm.get("groundingChunks") or [])[:8]:
+                                        web_c = ch.get("web") if isinstance(ch, dict) else None
+                                        if isinstance(web_c, dict) and web_c.get("title"):
+                                            t_str = str(web_c["title"]).strip()
+                                            if t_str and t_str not in grounding_sources:
+                                                grounding_sources.append(t_str)
+                                    for part in ((c0.get("content") or {}).get("parts") or []):
+                                        if "text" not in part:
+                                            continue
+                                        ptxt = str(part.get("text") or "")
+                                        if part.get("thought"):
+                                            thought_chunks += 1
+                                        elif ptxt:
+                                            text_chunks.append(ptxt)
+                                            total_chars += len(ptxt)
+                                if stream_cb is not None:
+                                    now_m = time.monotonic()
+                                    if (now_m - last_emit_ts >= 0.45) or (total_chars - last_emit_chars >= 180):
+                                        last_emit_ts = now_m
+                                        last_emit_chars = total_chars
+                                        try:
+                                            stream_cb(
+                                                {
+                                                    "chars": total_chars,
+                                                    "thought_chunks": thought_chunks,
+                                                    "search_used": search_used,
+                                                    "text": "".join(text_chunks),
+                                                    "grounding_sources": list(grounding_sources),
+                                                }
+                                            )
+                                        except Exception:
+                                            pass
+                            break
+                    except (httpx.TransportError, httpx.TimeoutException):
+                        if attempt < 1 and not text_chunks:
+                            _sleep_cancelable(1.2, cancel_event)
+                            continue
+                        raise
 
                 _check_cancel()
                 out_text = "".join(text_chunks).strip()
@@ -823,7 +913,16 @@ def _call_llm(
                 headers={"Content-Type": "application/json"},
                 json=payload,
             )
-            for _ in range(2):
+            for attempt_g in range(3):
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt_g < 2:
+                    _sleep_cancelable(_retry_after_seconds(resp, 1.4 * (attempt_g + 1)), cancel_event)
+                    resp = client.post(
+                        endpoint,
+                        params={"key": cfg["api_key"]},
+                        headers={"Content-Type": "application/json"},
+                        json=payload,
+                    )
+                    continue
                 if resp.status_code != 400:
                     break
                 err_l = resp.text.lower()
@@ -915,6 +1014,9 @@ def _call_llm(
                 "content-type": "application/json",
             }
             resp = client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code in (429, 500, 502, 503, 504):
+                _sleep_cancelable(_retry_after_seconds(resp, 1.5), cancel_event)
+                resp = client.post(endpoint, headers=headers, json=payload)
             if resp.status_code == 400 and "thinking" in payload and "thinking" in resp.text.lower():
                 payload.pop("thinking", None)
                 payload["max_tokens"] = 8192
@@ -981,8 +1083,12 @@ def _call_llm(
                 headers["X-Title"] = "GameChronicle"
 
             resp = client.post(endpoint, headers=headers, json=payload)
-            # Auto-retry stripping unsupported params or image blocks (for text-only models)
-            for _ in range(3):
+            # Auto-retry transient 429/5xx or strip unsupported params / image blocks (for text-only models)
+            for attempt_o in range(3):
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt_o < 2:
+                    _sleep_cancelable(_retry_after_seconds(resp, 1.5 * (attempt_o + 1)), cancel_event)
+                    resp = client.post(endpoint, headers=headers, json=payload)
+                    continue
                 if resp.status_code != 400:
                     break
                 el = resp.text.lower()
@@ -2340,9 +2446,9 @@ def batch_tag_games(
 
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = _resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再运行 AI 自动打标。")
 
     # Structured batch classification does not need HIGH/XHIGH reasoning; LOW is 3-5x faster & cheaper
@@ -2403,12 +2509,20 @@ def batch_tag_games(
             if cancel_event and cancel_event.is_set():
                 return 0
             try:
-                res = _call_llm(tag_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.35)
+                res = _call_llm(
+                    tag_cfg,
+                    [{"type": "text", "text": prompt}],
+                    expect_json=True,
+                    temperature=0.35,
+                    cancel_event=cancel_event,
+                )
                 break
             except Exception as exc:
                 last_exc = exc
+                if _is_non_retryable_ai_error(exc):
+                    break
                 if attempt < 2:
-                    time.sleep(1.6 * (attempt + 1))
+                    _sleep_cancelable(1.6 * (attempt + 1), cancel_event)
         if res is None:
             raise last_exc or RuntimeError("AI 请求失败")
         parsed = _extract_json(res["text"]) or {}
@@ -2457,8 +2571,9 @@ def batch_tag_games(
     last_err: Exception | None = None
     abort_exc: BaseException | None = None
 
-    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-tag") as ex:
-        futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+    ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-tag")
+    futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+    try:
         for fut in as_completed(futs):
             done_chunks += 1
             try:
@@ -2480,10 +2595,14 @@ def batch_tag_games(
                 for f in futs:
                     f.cancel()
                 break
+    finally:
+        ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
-        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        if isinstance(abort_exc, TaskCancelledError) or (cancel_event and cancel_event.is_set()):
+            raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        raise abort_exc
     if tagged_count == 0 and last_err is not None:
         raise last_err
 
@@ -2501,6 +2620,7 @@ def batch_tag_games(
 
 
 
+_SEARCH_EXPAND_LOCK = threading.Lock()
 _SEARCH_EXPAND_CACHE: dict[str, list[str]] = {}
 
 
@@ -2510,13 +2630,14 @@ def expand_search_query(query: str) -> list[str]:
     if not q or len(q) > 80:
         return []
     key = q.lower()
-    if key in _SEARCH_EXPAND_CACHE:
-        return _SEARCH_EXPAND_CACHE[key]
+    with _SEARCH_EXPAND_LOCK:
+        if key in _SEARCH_EXPAND_CACHE:
+            return list(_SEARCH_EXPAND_CACHE[key])
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = _resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key")
     fast_cfg = dict(cfg)
     if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
@@ -2529,9 +2650,10 @@ def expand_search_query(query: str) -> list[str]:
     res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.1)
     parsed = _extract_json(res.get("text") or "") or {}
     terms = [str(x).strip() for x in (parsed.get("terms") or []) if str(x).strip() and len(str(x).strip()) <= 80][:10]
-    if len(_SEARCH_EXPAND_CACHE) > 200:
-        _SEARCH_EXPAND_CACHE.clear()
-    _SEARCH_EXPAND_CACHE[key] = terms
+    with _SEARCH_EXPAND_LOCK:
+        if len(_SEARCH_EXPAND_CACHE) > 200:
+            _SEARCH_EXPAND_CACHE.clear()
+        _SEARCH_EXPAND_CACHE[key] = list(terms)
     return terms
 
 
@@ -2547,9 +2669,9 @@ def batch_build_search_aliases(
 
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = _resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再构建跨语言搜索索引。")
 
     fast_cfg = dict(cfg)
@@ -2603,12 +2725,20 @@ def batch_build_search_aliases(
             if cancel_event and cancel_event.is_set():
                 return 0
             try:
-                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15)
+                res = _call_llm(
+                    fast_cfg,
+                    [{"type": "text", "text": prompt}],
+                    expect_json=True,
+                    temperature=0.15,
+                    cancel_event=cancel_event,
+                )
                 break
             except Exception as exc:
                 last_exc = exc
+                if _is_non_retryable_ai_error(exc):
+                    break
                 if attempt < 2:
-                    time.sleep(1.5 * (attempt + 1))
+                    _sleep_cancelable(1.5 * (attempt + 1), cancel_event)
         if res is None:
             raise last_exc or RuntimeError("AI 请求失败")
         parsed = _extract_json(res.get("text") or "") or {}
@@ -2652,8 +2782,9 @@ def batch_build_search_aliases(
     last_err: Exception | None = None
     abort_exc: BaseException | None = None
 
-    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-alias") as ex:
-        futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+    ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-alias")
+    futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+    try:
         for fut in as_completed(futs):
             done_chunks += 1
             try:
@@ -2675,10 +2806,14 @@ def batch_build_search_aliases(
                 for f in futs:
                     f.cancel()
                 break
+    finally:
+        ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
-        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        if isinstance(abort_exc, TaskCancelledError) or (cancel_event and cancel_event.is_set()):
+            raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        raise abort_exc
     if indexed_count == 0 and last_err is not None:
         raise last_err
 
@@ -2885,7 +3020,7 @@ def batch_generate_game_descriptions(
             progress_cb(100, "所有游戏均已有游戏简介与官方介绍")
         return {"ok": True, "described": 0, "total_candidates": 0, "summary_text": "所有游戏均已有游戏简介与官方介绍"}
 
-    proxy = str(settings.get("ai_proxy") or "").strip() or None
+    proxy = _normalize_proxy_url(settings.get("ai_proxy"))
     cli_kw: dict[str, Any] = {
         "timeout": 4.8,
         "follow_redirects": True,
@@ -2933,48 +3068,56 @@ def batch_generate_game_descriptions(
         done_store = 0
         last_rep_ts = 0.0
         abort_store = False
+        sex = ThreadPoolExecutor(max_workers=s_workers, thread_name_prefix="gc-store-desc")
+        futs = [sex.submit(_fetch_one, g_item) for g_item in need_store]
         try:
-            with ThreadPoolExecutor(max_workers=s_workers, thread_name_prefix="gc-store-desc") as sex:
-                futs = [sex.submit(_fetch_one, g_item) for g_item in need_store]
-                for fut in as_completed(futs):
-                    if cancel_event and cancel_event.is_set():
-                        abort_store = True
-                        for f in futs:
-                            f.cancel()
-                        break
-                    done_store += 1
-                    try:
-                        gid, txt, src, err_hint, gname = fut.result()
-                        if txt:
-                            raw_official[gid] = (txt, src)
-                            # Save immediately ONLY if already Chinese; foreign originals will be saved after Step B translates them!
-                            if not _needs_chinese_translation(txt):
-                                try:
-                                    db.update_game_description(gid, official_intro=txt, official_intro_source=src)
-                                except Exception:
-                                    pass
-                        elif err_hint:
-                            store_errs += 1
-                            store_failed_ids.append(gid)
-                            _emit_warn(f"官方介绍《{gname[:24]}》：{err_hint}", fid=gid)
-                    except Exception as exc:
-                        store_errs += 1
-                        _emit_warn(f"官方介绍拉取异常：{type(exc).__name__}")
-                    now_m = time.monotonic()
-                    if progress_cb and (now_m - last_rep_ts >= 0.45 or done_store == len(need_store)):
-                        last_rep_ts = now_m
-                        pct_s = 2 + int(done_store / max(1, len(need_store)) * 26)
-                        err_seg = f" · 异常 {store_errs}" if store_errs else ""
-                        progress_cb(
-                            pct_s,
-                            f"官方商店介绍（{s_workers}路并发）：{done_store}/{len(need_store)} · 命中 {len(raw_official)}{err_seg}",
-                        )
-        finally:
-            for c in clients_open:
+            for fut in as_completed(futs):
+                if cancel_event and cancel_event.is_set():
+                    abort_store = True
+                    for f in futs:
+                        f.cancel()
+                    break
+                done_store += 1
                 try:
-                    c.close()
-                except Exception:
-                    pass
+                    gid, txt, src, err_hint, gname = fut.result()
+                    if txt:
+                        raw_official[gid] = (txt, src)
+                        # Save immediately ONLY if already Chinese; foreign originals will be saved after Step B translates them!
+                        if not _needs_chinese_translation(txt):
+                            try:
+                                db.update_game_description(gid, official_intro=txt, official_intro_source=src)
+                            except Exception:
+                                pass
+                    elif err_hint:
+                        store_errs += 1
+                        store_failed_ids.append(gid)
+                        _emit_warn(f"官方介绍《{gname[:24]}》：{err_hint}", fid=gid)
+                except Exception as exc:
+                    store_errs += 1
+                    _emit_warn(f"官方介绍拉取异常：{type(exc).__name__}")
+                now_m = time.monotonic()
+                if progress_cb and (now_m - last_rep_ts >= 0.45 or done_store == len(need_store)):
+                    last_rep_ts = now_m
+                    pct_s = 2 + int(done_store / max(1, len(need_store)) * 26)
+                    err_seg = f" · 异常 {store_errs}" if store_errs else ""
+                    progress_cb(
+                        pct_s,
+                        f"官方商店介绍（{s_workers}路并发）：{done_store}/{len(need_store)} · 命中 {len(raw_official)}{err_seg}",
+                    )
+        except BaseException:
+            abort_store = True
+            for f in futs:
+                f.cancel()
+            raise
+        finally:
+            sex.shutdown(wait=not abort_store, cancel_futures=abort_store)
+            if not abort_store:
+                with c_lock:
+                    for c in clients_open:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
         if abort_store:
             from app.task_manager import TaskCancelledError
             raise TaskCancelledError("任务已被用户撤销")
@@ -3018,18 +3161,26 @@ def batch_generate_game_descriptions(
             if cancel_event and cancel_event.is_set():
                 return 0
             try:
-                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.3)
+                res = _call_llm(
+                    fast_cfg,
+                    [{"type": "text", "text": prompt}],
+                    expect_json=True,
+                    temperature=0.3,
+                    cancel_event=cancel_event,
+                )
                 break
             except Exception as exc:
                 last_exc = exc
+                if _is_non_retryable_ai_error(exc):
+                    break
                 if attempt < 2:
-                    time.sleep(1.5 * (attempt + 1))
+                    _sleep_cancelable(1.5 * (attempt + 1), cancel_event)
         if res is None:
-            # Even if LLM failed, persist any freshly fetched raw official intros!
+            # Even if LLM failed, persist any freshly fetched Chinese official intros (never untranslated foreign prose)!
             saved = 0
             for g in batch:
                 gid = int(g["id"])
-                if gid in raw_official:
+                if gid in raw_official and not _needs_chinese_translation(raw_official[gid][0]):
                     db.update_game_description(gid, official_intro=raw_official[gid][0], official_intro_source=raw_official[gid][1])
                     saved += 1
             if saved:
@@ -3086,8 +3237,9 @@ def batch_generate_game_descriptions(
     last_err: Exception | None = None
     abort_exc: BaseException | None = None
 
-    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-desc") as ex:
-        futs = {ex.submit(_run_chunk, batch): (b_idx, batch) for b_idx, batch in enumerate(chunks, 1)}
+    ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-desc")
+    futs = {ex.submit(_run_chunk, batch): (b_idx, batch) for b_idx, batch in enumerate(chunks, 1)}
+    try:
         for fut in as_completed(futs):
             b_idx, batch = futs[fut]
             done_chunks += 1
@@ -3104,7 +3256,7 @@ def batch_generate_game_descriptions(
                     from app.task_manager import TaskCancelledError
                     raise TaskCancelledError("任务已被用户撤销")
                 if progress_cb:
-                    pct = 22 + int(done_chunks / max(1, len(chunks)) * 78)
+                    pct = 30 + int(done_chunks / max(1, len(chunks)) * 70)
                     progress_cb(
                         pct,
                         f"游戏简介 & 官方介绍整理（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已补全 {described_count}/{len(pool)} 款]",
@@ -3114,10 +3266,14 @@ def batch_generate_game_descriptions(
                 for f in futs:
                     f.cancel()
                 break
+    finally:
+        ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
-        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        if isinstance(abort_exc, TaskCancelledError) or (cancel_event and cancel_event.is_set()):
+            raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+        raise abort_exc
     if described_count == 0 and last_err is not None:
         raise last_err
 
@@ -3154,9 +3310,9 @@ def ai_identify_pc_folders(
         return {}
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = _resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再使用 AI 智能扫描。")
 
     fast_cfg = dict(cfg)
@@ -3243,9 +3399,9 @@ def ai_clean_emulator_items(
         return items, {"cleaned": 0, "filtered": 0}
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         cfg = _resolve_provider(settings, tier="writer")
-    if not cfg.get("api_key"):
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return items, {"cleaned": 0, "filtered": 0, "skipped_no_key": 1}
 
     fast_cfg = dict(cfg)
@@ -3282,11 +3438,19 @@ def ai_clean_emulator_items(
             if cancel_event and cancel_event.is_set():
                 return {}
             try:
-                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15)
+                res = _call_llm(
+                    fast_cfg,
+                    [{"type": "text", "text": prompt}],
+                    expect_json=True,
+                    temperature=0.15,
+                    cancel_event=cancel_event,
+                )
                 break
-            except Exception:
+            except Exception as exc:
+                if _is_non_retryable_ai_error(exc):
+                    break
                 if attempt < 2:
-                    time.sleep(1.3 * (attempt + 1))
+                    _sleep_cancelable(1.3 * (attempt + 1), cancel_event)
         if res is None:
             return {}
         parsed = _extract_json(res.get("text") or "") or {}
@@ -3302,8 +3466,10 @@ def ai_clean_emulator_items(
 
     ai_map: dict[int, dict[str, Any]] = {}
     done = 0
-    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-emu") as ex:
-        futs = {ex.submit(_run_chunk, ch): i for i, ch in enumerate(chunks, 1)}
+    aborted_emu = False
+    ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-emu")
+    futs = {ex.submit(_run_chunk, ch): i for i, ch in enumerate(chunks, 1)}
+    try:
         for fut in as_completed(futs):
             done += 1
             try:
@@ -3311,6 +3477,7 @@ def ai_clean_emulator_items(
             except Exception:
                 pass
             if cancel_event and cancel_event.is_set():
+                aborted_emu = True
                 for f in futs:
                     f.cancel()
                 from app.task_manager import TaskCancelledError
@@ -3320,6 +3487,13 @@ def ai_clean_emulator_items(
                     int(done / max(1, len(chunks)) * 100),
                     f"AI 智能识别清洗 ROM（{eff_workers}路并发）[{done}/{len(chunks)}批]",
                 )
+    except BaseException:
+        aborted_emu = True
+        for f in futs:
+            f.cancel()
+        raise
+    finally:
+        ex.shutdown(wait=not aborted_emu, cancel_futures=aborted_emu)
 
     kept: list[dict[str, Any]] = []
     cleaned = 0
@@ -3416,11 +3590,19 @@ def ai_match_launch_paths(
             if cancel_event and cancel_event.is_set():
                 return {}
             try:
-                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.1)
+                res = _call_llm(
+                    fast_cfg,
+                    [{"type": "text", "text": prompt}],
+                    expect_json=True,
+                    temperature=0.1,
+                    cancel_event=cancel_event,
+                )
                 break
-            except Exception:
+            except Exception as exc:
+                if _is_non_retryable_ai_error(exc):
+                    break
                 if attempt == 0:
-                    time.sleep(1.2)
+                    _sleep_cancelable(1.2, cancel_event)
         if res is None:
             return {}
         parsed = _extract_json(res.get("text") or "") or {}
@@ -3437,8 +3619,10 @@ def ai_match_launch_paths(
 
     merged: dict[int, dict[str, Any]] = {}
     done = 0
-    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-launch") as ex:
-        futs = [ex.submit(_run, b) for b in chunks]
+    aborted_launch = False
+    ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-launch")
+    futs = [ex.submit(_run, b) for b in chunks]
+    try:
         for fut in as_completed(futs):
             done += 1
             try:
@@ -3446,6 +3630,7 @@ def ai_match_launch_paths(
             except Exception:
                 pass
             if cancel_event and cancel_event.is_set():
+                aborted_launch = True
                 for f in futs:
                     f.cancel()
                 from app.task_manager import TaskCancelledError
@@ -3455,4 +3640,11 @@ def ai_match_launch_paths(
                     int(done / max(1, len(chunks)) * 100),
                     f"AI 智能匹配启动路径（{eff_workers}路并发）[{done}/{len(chunks)}批 · 命中 {len(merged)} 款]",
                 )
+    except BaseException:
+        aborted_launch = True
+        for f in futs:
+            f.cancel()
+        raise
+    finally:
+        ex.shutdown(wait=not aborted_launch, cancel_futures=aborted_launch)
     return merged
