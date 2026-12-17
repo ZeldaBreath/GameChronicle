@@ -630,6 +630,10 @@
     "🕹 手柄已就绪！不如趁现在打开它试玩 30 分钟，说不定一玩就停不下来～",
     "⚡ 吃灰拯救计划启动！今晚给它一次惊艳你的机会吧！",
   ];
+  const GACHA_QUOTES_LOW = [
+    "⚠️ 勇者试炼！口碑争议颇大的作品，敢不敢今晚亲自排雷一探究竟？",
+    "🧪 鉴屎官时刻！有时评分不高的冷门作反而藏着意想不到的乐子～",
+  ];
 
   function _getGachaCandidates() {
     const vis = _visGames();
@@ -721,7 +725,15 @@
     setTimeout(async () => {
       try { await Promise.race([launchStatusProm, new Promise((r) => setTimeout(r, 450))]); } catch { }
       fxRuntime.gachaBusy = false;
-      const RAR_TAG = { UR: "UR ★ 传说", SSR: "SSR ★ 神作", SR: "SR ✦ 佳作", R: "R 良作", N: "N 普通" };
+      const RAR_TAG = {
+        UR: "UR ★ 传世神作",
+        SSR: "SSR ★ 必玩神作",
+        SR: "SR ✦ 精品佳作",
+        R: "R 合格良作",
+        N: "N 平庸之作",
+        C: "C 褒贬不一",
+        D: "D 避雷雷作",
+      };
       window.playAnimeSfx(hasTop ? "gacha_ssr" : "gacha_tick");
       _fireConfetti(hasTop ? (count > 1 ? 85 : 55) : 24);
       if (window.gcRecordEvent) {
@@ -730,11 +742,12 @@
       }
 
       stage.innerHTML = `<div class="gacha-results-grid${picks.length === 1 ? " is-single" : ""}">${picks.map((g, idx) => {
-        // Real rarity from the multi-source reputation score (unrated games show 未定级)
+        // Real rarity from the calibrated 7-tier reputation score (unrated games show 未定级)
         const rarity = g.gc_rarity || "";
         const isSsr = rarity === "UR" || rarity === "SSR";
+        const isLow = rarity === "C" || rarity === "D";
         const rCls = rarity === "UR" ? "rarity-ssr rarity-ur" : (rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : ""));
-        const tagCls = rarity === "UR" ? "ur" : (rarity === "SSR" ? "" : (rarity === "SR" ? "sr" : "r"));
+        const tagCls = rarity ? rarity.toLowerCase() : "r";
         const tagTxt = rarity ? `${RAR_TAG[rarity] || rarity}${g.gc_score != null ? ` · ${Math.round(Number(g.gc_score))}` : ""}` : "未定级";
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
         const covHtml = cov
@@ -743,7 +756,7 @@
         const platHtml = typeof window.renderPlatformBadgeHtml === "function"
           ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
           : `<span class="badge">${_esc(g.platform)}</span>`;
-        const quotes = isSsr ? GACHA_QUOTES_SSR : GACHA_QUOTES_SR;
+        const quotes = isSsr ? GACHA_QUOTES_SSR : (isLow ? GACHA_QUOTES_LOW : GACHA_QUOTES_SR);
         const quote = quotes[(g.id + idx) % quotes.length];
         const retryBtn = picks.length === 1
           ? `<button type="button" class="btn btn-sm btn-ghost" onclick="triggerGachaPull(1)">🎲 再抽</button>`

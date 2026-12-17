@@ -27,6 +27,8 @@
 .rar-SR { background: linear-gradient(135deg, #a66bff 0%, #7442d8 100%); }
 .rar-R { background: linear-gradient(135deg, #47a8f5 0%, #2a73d6 100%); }
 .rar-N { background: linear-gradient(135deg, #9aa5b1 0%, #6c7784 100%); }
+.rar-C { background: linear-gradient(135deg, #ea7835 0%, #c2410c 100%); }
+.rar-D { background: linear-gradient(135deg, #ef4444 0%, #991b1b 100%); }
 .rar-none { background: var(--bg-card-2); color: var(--text-muted); border: 1px dashed var(--border-strong); box-shadow: none; }
 .rt-score.rar-UR::after {
   content: ""; position: absolute; inset: 0;

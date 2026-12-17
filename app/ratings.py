@@ -45,8 +45,35 @@ SOURCE_META: dict[str, dict[str, Any]] = {
 }
 # Reliability multiplier by how the value was obtained
 METHOD_REL = {"api": 1.0, "scrape": 0.85, "ai": 0.6, "manual": 1.0}
-PRIOR = 70.0
-RARITY_ORDER = ["UR", "SSR", "SR", "R", "N"]
+PRIOR = 68.0
+RARITY_ORDER = ["UR", "SSR", "SR", "R", "N", "C", "D"]
+
+# Piecewise anchor curves aligning inflated/strict third-party scales onto Metacritic's 0-100 scale:
+# - Xbox / PS Store 5-star ratings inflate mediocre titles (★3.7*20=74 -> ~61.6; ★4.5 -> 83; ★4.8 -> 91)
+# - Steam binary positive% runs ~+6 pts higher than critics (96% -> 93.5, 85% -> 80, 75% -> 69, 65% -> 58)
+# - Bangumi 10-pt community scale runs ~-8 pts stricter than critics (8.5 -> 91.5, 8.0 -> 86, 7.0 -> 73)
+_STORE_STAR_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (1.0, 10.0), (2.5, 35.0), (3.5, 56.0),
+    (4.0, 70.0), (4.5, 83.0), (4.8, 91.0), (5.0, 96.0),
+)
+_STEAM_PCT_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (30.0, 26.0), (50.0, 44.0), (65.0, 58.0),
+    (75.0, 69.0), (85.0, 80.0), (92.0, 88.0), (96.0, 93.5),
+    (98.5, 97.0), (100.0, 98.5),
+)
+_BANGUMI_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (40.0, 36.0), (50.0, 48.0), (60.0, 60.0),
+    (70.0, 73.0), (75.0, 80.0), (80.0, 86.0), (85.0, 91.5),
+    (90.0, 96.0), (100.0, 99.0),
+)
+
+
+def _piecewise_map(val: float, curve: tuple[tuple[float, float], ...]) -> float:
+    x = max(curve[0][0], min(curve[-1][0], float(val)))
+    for (x0, y0), (x1, y1) in zip(curve, curve[1:]):
+        if x <= x1:
+            return y0 + (x - x0) / max(1e-9, (x1 - x0)) * (y1 - y0)
+    return curve[-1][1]
 
 
 # =============================================================================
@@ -62,17 +89,25 @@ def steamdb_rating(positive: int, total: int) -> float:
 
 
 def _adjusted_score(source: str, score100: float, count: int) -> float:
+    s = float(score100)
+    if source in ("xbox_store", "ps_store"):
+        s = _piecewise_map(s / 20.0, _STORE_STAR_CURVE)
+    elif source == "steam":
+        s = _piecewise_map(s, _STEAM_PCT_CURVE)
+    elif source == "bangumi":
+        s = _piecewise_map(s, _BANGUMI_CURVE)
     meta = SOURCE_META.get(source, {})
     m = float(meta.get("m") or 0)
     if m > 0 and count > 0:
-        return (count * score100 + m * PRIOR) / (count + m)
-    return score100
+        s = (count * s + m * PRIOR) / (count + m)
+    return s
 
 
 def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> dict[str, Any]:
-    """Weighted composite of all available sources (missing ones drop out, weights renormalize)."""
+    """Weighted composite of all available sources (calibrated onto Metacritic 0-100 scale)."""
     parts: list[dict[str, Any]] = []
     has_primary = any(r["source"] in ("steam", "mc_critic", "opencritic", "igdb_critic") and r.get("score100") is not None for r in ratings)
+    has_critic = any(r["source"] in ("mc_critic", "opencritic", "igdb_critic") and r.get("score100") is not None for r in ratings)
     for r in ratings:
         src = r["source"]
         meta = SOURCE_META.get(src)
@@ -81,7 +116,6 @@ def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> 
         if src == "ai_web" and has_primary:
             continue  # AI supplement only kicks in when real primary data is absent
         cnt = int(r.get("count") or 0)
-        # Unknown sample size: assume half strength rather than zero
         frac = min(1.0, cnt / meta["n_full"]) if cnt > 0 else 0.5
         method = "manual" if r.get("is_manual") else (r.get("method") or "api")
         w_eff = meta["w"] * METHOD_REL.get(method, 1.0) * math.sqrt(max(0.05, frac))
@@ -93,26 +127,37 @@ def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> 
     base = sum(p["score"] * p["weight"] for p in parts) / tot_w
     adj = max(-3.0, min(3.0, float(ai_adjust or 0)))
     score = round(max(0.0, min(100.0, base + adj)), 1)
-    # High confidence = a core source (Steam / Metacritic) with a solid sample plus at least one corroborating source
     core_solid = any(p["source"] in ("steam", "mc_critic") and p["frac"] >= 0.5 for p in parts)
     confidence = "high" if (core_solid and tot_w >= 25 and len(parts) >= 2) else ("medium" if tot_w >= 15 else "low")
     for p in parts:
         p.pop("frac", None)
-    return {"score": score, "confidence": confidence, "rarity": rarity_for(score, confidence), "parts": parts, "base": round(base, 1), "ai_adjust": adj}
+    return {
+        "score": score,
+        "confidence": confidence,
+        "rarity": rarity_for(score, confidence, has_critic=has_critic),
+        "parts": parts,
+        "base": round(base, 1),
+        "ai_adjust": adj,
+    }
 
 
-def rarity_for(score: float | None, confidence: str) -> str:
+def rarity_for(score: float | None, confidence: str, has_critic: bool = True) -> str:
+    """7-tier strict reputation ladder: UR / SSR / SR / R / N / C / D."""
     if score is None:
         return ""
     if score >= 92:
-        return "UR" if confidence == "high" else "SSR"
-    if score >= 85:
+        return "UR" if (confidence == "high" and has_critic) else "SSR"
+    if score >= 86:
         return "SSR"
-    if score >= 75:
+    if score >= 79:
         return "SR"
-    if score >= 60:
+    if score >= 71:
         return "R"
-    return "N"
+    if score >= 60:
+        return "N"
+    if score >= 48:
+        return "C"
+    return "D"
 
 
 def recompute_game(game_id: int) -> dict[str, Any]:
@@ -121,6 +166,32 @@ def recompute_game(game_id: int) -> dict[str, Any]:
     comp = compute_composite(ratings, ai_adjust=float(g.get("gc_ai_adjust") or 0))
     db.update_game_reputation(game_id, comp["score"], comp["rarity"], comp["confidence"])
     return comp
+
+
+def recompute_all_games() -> dict[str, Any]:
+    """Instant offline recalculation of all rated games from stored `game_ratings` (preserves timestamps)."""
+    by_g: dict[int, list[dict[str, Any]]] = {}
+    with db.get_db() as conn:
+        for r in conn.execute("SELECT * FROM game_ratings").fetchall():
+            by_g.setdefault(int(r["game_id"]), []).append(dict(r))
+        adj_map = {
+            int(r["id"]): float(r["gc_ai_adjust"] or 0.0)
+            for r in conn.execute("SELECT id, gc_ai_adjust FROM games").fetchall()
+        }
+        counts: dict[str, int] = {k: 0 for k in RARITY_ORDER}
+        updated = 0
+        for gid, rs in by_g.items():
+            if gid not in adj_map:
+                continue
+            comp = compute_composite(rs, ai_adjust=adj_map[gid])
+            conn.execute(
+                "UPDATE games SET gc_score = ?, gc_rarity = ?, gc_confidence = ? WHERE id = ?",
+                (comp["score"], comp["rarity"] or "", comp["confidence"] or "", gid),
+            )
+            if comp["rarity"] in counts:
+                counts[comp["rarity"]] += 1
+            updated += 1
+    return {"ok": True, "recomputed": updated, "counts": counts}
 
 
 # =============================================================================

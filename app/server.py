@@ -2882,6 +2882,11 @@ def api_delete_rating(game_id: int, source: str) -> dict[str, Any]:
     return _rating_payload(game_id)
 
 
+@app.post("/api/ratings/recompute-all")
+def api_recompute_all_ratings() -> dict[str, Any]:
+    return ratings.recompute_all_games()
+
+
 @app.post("/api/ratings/batch-refresh")
 def api_batch_refresh_ratings(body: RatingBatchReq) -> dict[str, Any]:
     def _run(rep: TaskReporter) -> dict[str, Any]:

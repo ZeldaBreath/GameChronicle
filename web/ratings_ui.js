@@ -6,11 +6,13 @@
    ============================================================================ */
 (() => {
   const RARITY = {
-    UR: { label: "UR", name: "传说" },
-    SSR: { label: "SSR", name: "神作" },
-    SR: { label: "SR", name: "佳作" },
-    R: { label: "R", name: "良作" },
-    N: { label: "N", name: "普通" },
+    UR: { label: "UR", name: "传世神作" },
+    SSR: { label: "SSR", name: "必玩神作" },
+    SR: { label: "SR", name: "精品佳作" },
+    R: { label: "R", name: "合格良作" },
+    N: { label: "N", name: "平庸之作" },
+    C: { label: "C", name: "褒贬不一" },
+    D: { label: "D", name: "避雷雷作" },
   };
   const CONF_TXT = { high: "可信度高", medium: "可信度中", low: "可信度低" };
   const METHOD_TXT = { scrape: "抓取", ai: "AI 检索", manual: "手动" };
@@ -285,7 +287,7 @@
   }
 
   /* ---------- 游戏库：排序 & 稀有度筛选 ---------- */
-  const RANK = { UR: 5, SSR: 4, SR: 3, R: 2, N: 1 };
+  const RANK = { UR: 7, SSR: 6, SR: 5, R: 4, N: 3, C: 2, D: 1 };
   window.gcRarityRank = (r) => RANK[r] || 0;
 
   window.gcLibRarityPass = (g) => {

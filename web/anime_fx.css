@@ -805,13 +805,34 @@ html[data-theme-mode="light"] .gacha-cov-bg {
 .gacha-results-grid.is-single .gacha-card-name {
   font-size: 18px;
 }
+.gacha-rarity-tag.ur {
+  background: linear-gradient(135deg, #ff5f9e 0%, #ffb347 35%, #6ee7b7 65%, #7aa8ff 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.gacha-rarity-tag.ssr {
+  background: linear-gradient(135deg, #f5b731 0%, #e0861a 100%);
+  color: #ffffff;
+}
 .gacha-rarity-tag.sr {
   background: linear-gradient(90deg, #a855f7, #38bdf8);
   color: #ffffff;
 }
 .gacha-rarity-tag.r {
-  background: rgba(15, 23, 42, 0.78);
-  color: #e2e8f0;
+  background: linear-gradient(135deg, #47a8f5 0%, #2a73d6 100%);
+  color: #ffffff;
+}
+.gacha-rarity-tag.n {
+  background: rgba(71, 85, 105, 0.88);
+  color: #f1f5f9;
+}
+.gacha-rarity-tag.c {
+  background: linear-gradient(135deg, #ea7835 0%, #c2410c 100%);
+  color: #ffffff;
+}
+.gacha-rarity-tag.d {
+  background: linear-gradient(135deg, #ef4444 0%, #991b1b 100%);
+  color: #ffffff;
 }
 .gacha-card-body {
   padding: 12px;
