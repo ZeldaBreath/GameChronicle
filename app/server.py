@@ -1035,6 +1035,15 @@ def api_game_sources(game_id: int) -> list[dict[str, Any]]:
     return db.list_game_sources(game_id)
 
 
+@app.get("/api/games/search-expand")
+def api_search_expand(q: str = Query(..., min_length=1, max_length=80)) -> dict[str, Any]:
+    try:
+        terms = ai_service.expand_search_query(q)
+        return {"ok": True, "query": q, "terms": terms}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/games/{game_id}")
 def api_get_game(game_id: int) -> dict[str, Any]:
     g = db.get_game(game_id)
@@ -2776,15 +2785,6 @@ def api_delete_collection(col_id: int) -> dict[str, Any]:
     if not db.delete_collection(col_id):
         raise HTTPException(status_code=404, detail="未找到该分类")
     return {"ok": True}
-
-
-@app.get("/api/games/search-expand")
-def api_search_expand(q: str = Query(..., min_length=1, max_length=80)) -> dict[str, Any]:
-    try:
-        terms = ai_service.expand_search_query(q)
-        return {"ok": True, "query": q, "terms": terms}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/games/ai-tag")
