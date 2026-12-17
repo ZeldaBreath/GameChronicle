@@ -661,17 +661,19 @@
   };
 
   window.runAiBatchTagging = async () => {
-    const maxG = Number(document.getElementById("aiTagMaxCount")?.value || 96);
+    const rawMax = document.getElementById("aiTagMaxCount")?.value;
+    const maxG = rawMax === undefined || rawMax === "" ? 0 : Number(rawMax);
+    const workers = Number(document.getElementById("aiTagWorkers")?.value || 6);
     const onlyUn = document.getElementById("aiTagOnlyUntagged")?.checked !== false;
     try {
       const res = await api("/api/games/ai-tag?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ only_untagged: onlyUn, max_games: maxG }),
+        body: JSON.stringify({ only_untagged: onlyUn, max_games: maxG, workers }),
       });
       if (typeof closeModal === "function") closeModal("aiTagModal");
       if (res && res.async && res.task && typeof attachSubmittedTask === "function") {
-        if (attachSubmittedTask(res.task, true)) toast("AI 批量标签识别已转入后台运行，完成后自动更新分类与标签筛选！");
+        if (attachSubmittedTask(res.task, true)) toast(`AI 批量标签识别（${workers}路并发）已转入后台运行，可随时撤销！`);
       }
     } catch (e) { toast("启动失败：" + e.message, true); }
   };

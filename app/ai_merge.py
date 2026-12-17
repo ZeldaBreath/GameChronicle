@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -922,12 +923,26 @@ def run_ai_merge_analysis(
         for i in range(0, len(clusters_for_ai), batch_size)
     ]
 
-    for b_idx, batch in enumerate(batches):
-        if cancel_check and cancel_check():
-            raise RuntimeError("用户已取消 AI 多平台分析")
-        pct = 32 + int((b_idx / max(1, len(batches))) * 60)
-        _prog(pct, f"AI ({cfg['model']}) 正在甄别移植/复刻与重制版（第 {b_idx + 1}/{len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
-        batch_results = _adjudicate_batch(batch, cfg)
+    eff_workers = max(1, min(6, len(batches)))
+    completed_batches: list[tuple[list[tuple[int, list[dict[str, Any]]]], list[dict[str, Any]]]] = []
+    if batches:
+        _prog(32, f"AI ({cfg['model']} · {eff_workers}路并发) 正在甄别移植/复刻与重制版（共 {len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
+        done_b = 0
+        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-merge") as ex:
+            futs = {ex.submit(_adjudicate_batch, batch, cfg): (b_idx, batch) for b_idx, batch in enumerate(batches)}
+            for fut in as_completed(futs):
+                if cancel_check and cancel_check():
+                    for f in futs:
+                        f.cancel()
+                    raise RuntimeError("用户已取消 AI 多平台分析")
+                b_idx, batch = futs[fut]
+                batch_results = fut.result()
+                completed_batches.append((batch, batch_results))
+                done_b += 1
+                pct = 32 + int((done_b / max(1, len(batches))) * 60)
+                _prog(pct, f"AI ({cfg['model']} · {eff_workers}路并发) 已完成 {done_b}/{len(batches)} 批（待判 {len(clusters_for_ai)} 组）...")
+
+    for batch, batch_results in completed_batches:
         cluster_member_ids = {cid: {int(m["id"]) for m in ms} for cid, ms in batch}
 
         for item in batch_results:

@@ -159,6 +159,7 @@ class SmartOrganizeReq(BaseModel):
     ai_tags: bool = True         # AI refines tags on top of platform tags
     ai_ratings: bool = True      # AI grounded search fills missing ratings
     scope: str = "pending"       # pending | all
+    workers: int = 8             # concurrent workers for both ratings & AI tagging
 
 
 class PlatformSyncReq(BaseModel):
@@ -417,7 +418,8 @@ class CollectionUpdateReq(BaseModel):
 class AiTagBatchReq(BaseModel):
     game_ids: list[int] | None = None
     only_untagged: bool = True
-    max_games: int = 96
+    max_games: int = 0           # 0 = all matching games (全量)
+    workers: int = 6
 
 
 class ModToggleReq(BaseModel):
@@ -438,6 +440,7 @@ class RatingBatchReq(BaseModel):
     game_ids: list[int] | None = None
     stale_days: int = 30
     use_ai: bool = True
+    workers: int = 10
 
 
 # --- Bootstrap & Tracker ---
@@ -2697,13 +2700,14 @@ def api_batch_refresh_ratings(body: RatingBatchReq) -> dict[str, Any]:
             use_ai=body.use_ai,
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
+            workers=max(1, min(16, int(body.workers or 10))),
         )
 
     task = task_manager.submit(
         kind="ratings_batch",
         title="批量刷新游戏评分与稀有度",
         fn=_run,
-        detail="正在汇总 Steam / Metacritic / 商店 / 社区评分...",
+        detail="正在多路并发汇总 Steam / Metacritic / 商店 / 社区评分...",
         indeterminate=False,
         refresh_hint="games",
         dedup_key="ratings_batch",
@@ -2750,6 +2754,7 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
             max_games=body.max_games,
             progress_cb=(lambda p, d: rep.update(progress=p, detail=d)) if rep else None,
             cancel_event=rep.cancel_event if rep else None,
+            workers=max(1, min(12, int(body.workers or 6))),
         )
 
     if async_mode:
@@ -2757,7 +2762,7 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
             kind="ai_tag",
             title="AI 批量识别游戏标签与动态分类",
             fn=_run,
-            detail="正在按游玩优先级分批识别游戏标签...",
+            detail="正在启动多路并发 AI 分类...",
             indeterminate=False,
             refresh_hint="games",
             dedup_key="ai_tag_batch",
@@ -2782,12 +2787,15 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
     def _run(rep: TaskReporter) -> dict[str, Any]:
         parts: list[str] = []
         split = 60 if (body.platform_data and body.ai_tags) else 100
+        w_rt = max(1, min(16, int(body.workers or 8)))
+        w_ai = max(1, min(12, int(body.workers or 6)))
         if body.platform_data:
             r = ratings.batch_refresh(
                 stale_days=30 if pending else 0,
                 use_ai=body.ai_ratings,
                 progress_cb=lambda p, d: rep.update(progress=int(p * split / 100), detail=f"平台数据 {d}"),
                 cancel_event=rep.cancel_event,
+                workers=w_rt,
                 include_untagged=True,
             )
             parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
@@ -2795,9 +2803,10 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             base = split if body.platform_data else 0
             r2 = ai_service.batch_tag_games(
                 only_untagged=pending,
-                max_games=3000,
+                max_games=0,
                 progress_cb=lambda p, d: rep.update(progress=base + int(p * (100 - base) / 100), detail=d),
                 cancel_event=rep.cancel_event,
+                workers=w_ai,
             )
             parts.append(f"AI 分类 {r2.get('tagged', 0)} 款")
         return {"ok": True, "summary_text": "智能整理完成：" + "，".join(parts)}

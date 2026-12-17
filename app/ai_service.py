@@ -14,6 +14,7 @@ import json
 import math
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -190,30 +191,22 @@ def _run_map_reduce_visual_digest(
     chunks = [sampled[i : i + per_batch] for i in range(0, len(sampled), per_batch)]
     num_batches = len(chunks)
 
-    batch_texts: list[str] = []
+    batch_results_map: dict[int, str] = {}
     total_in = 0
     total_out = 0
     frames_read = 0
     all_ok = True
     last_err: Exception | None = None
+    eff_workers = max(1, min(4, num_batches))
 
-    for b_idx, chunk in enumerate(chunks, 1):
-        pct = 8 + int((b_idx - 1) * 70 / max(1, num_batches))
-        start_num = (b_idx - 1) * per_batch + 1
-        end_num = start_num + len(chunk) - 1
-        if progress_cb:
-            progress_cb(
-                pct,
-                f"深度分批看图 [{b_idx}/{num_batches}]：正在分析第 {start_num}~{end_num} 帧（共 {len(sampled)} 帧）...",
-            )
-
+    def _run_visual_batch(b_idx: int, chunk: list[dict[str, Any]]) -> tuple[int, str, int, int, int]:
         sheet_input = [
             {"id": it["id"], "path": it["path"], "label": it.get("label") or ""}
             for it in chunk
         ]
         sheets = capture.build_contact_sheets(sheet_input, cell_size=(640, 360), jpeg_quality=80)
         if not sheets:
-            continue
+            return b_idx, "", 0, 0, 0
 
         span_a = (chunk[0].get("captured_at") or chunk[0].get("label") or "")[:16]
         span_b = (chunk[-1].get("captured_at") or chunk[-1].get("label") or "")[:16]
@@ -240,19 +233,39 @@ def _run_map_reduce_visual_digest(
             p_parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
             used_in_batch += len(used)
 
-        try:
-            res = _call_llm(vision_cfg, p_parts, expect_json=False, temperature=0.35)
-            txt = (res.get("text") or "").strip()
-            total_in += int(res.get("tokens_in") or 0)
-            total_out += int(res.get("tokens_out") or 0)
-            if txt:
-                frames_read += used_in_batch
-                batch_texts.append(
-                    f"【第 {b_idx}/{num_batches} 阶段视觉档案（{span_a} ~ {span_b}，{used_in_batch} 帧）】\n{txt}"
-                )
-        except Exception as exc:
-            all_ok = False
-            last_err = exc
+        res = _call_llm(vision_cfg, p_parts, expect_json=False, temperature=0.35)
+        txt = (res.get("text") or "").strip()
+        tin = int(res.get("tokens_in") or 0)
+        tout = int(res.get("tokens_out") or 0)
+        formatted = f"【第 {b_idx}/{num_batches} 阶段视觉档案（{span_a} ~ {span_b}，{used_in_batch} 帧）】\n{txt}" if txt else ""
+        return b_idx, formatted, used_in_batch if txt else 0, tin, tout
+
+    if progress_cb:
+        progress_cb(
+            10,
+            f"深度分批看图（{eff_workers}路并发）：共 {num_batches} 批 / {len(sampled)} 帧...",
+        )
+
+    done_b = 0
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-vis-digest") as ex:
+        futs = {ex.submit(_run_visual_batch, b_idx, chunk): b_idx for b_idx, chunk in enumerate(chunks, 1)}
+        for fut in as_completed(futs):
+            done_b += 1
+            try:
+                b_idx, formatted, used_n, tin, tout = fut.result()
+                total_in += tin
+                total_out += tout
+                if formatted:
+                    frames_read += used_n
+                    batch_results_map[b_idx] = formatted
+            except Exception as exc:
+                all_ok = False
+                last_err = exc
+            if progress_cb:
+                pct = 10 + int(done_b * 68 / max(1, num_batches))
+                progress_cb(pct, f"深度分批看图（{eff_workers}路并发）已完成 {done_b}/{num_batches} 批...")
+
+    batch_texts = [batch_results_map[i] for i in sorted(batch_results_map)]
 
     if not batch_texts and last_err is not None:
         raise last_err
@@ -1699,11 +1712,15 @@ def _fallback_quote(recap_stats: dict[str, Any]) -> str:
 def batch_tag_games(
     game_ids: list[int] | None = None,
     only_untagged: bool = True,
-    max_games: int = 120,
+    max_games: int = 0,
     progress_cb: Any = None,
     cancel_event: Any = None,
+    workers: int = 6,
 ) -> dict[str, Any]:
-    """AI refines classification tags, starting from platform / community tags (Steam votes, Bangumi) when available."""
+    """AI refines classification tags concurrently, starting from platform / community tags when available.
+
+    max_games <= 0 processes ALL matching games (全量).
+    """
     from app.config import GENRE_PRESETS, is_demo_or_trial_game
     from app import game_tags
 
@@ -1713,6 +1730,11 @@ def batch_tag_games(
         cfg = _resolve_provider(settings, tier="writer")
     if not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再运行 AI 自动打标。")
+
+    # Structured batch classification does not need HIGH/XHIGH reasoning; LOW is 3-5x faster & cheaper
+    tag_cfg = dict(cfg)
+    if tag_cfg.get("provider") == "gemini" and str(tag_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        tag_cfg["thinking_level"] = "LOW"
 
     all_games = db.list_games()
     hide_demos = bool(settings.get("hide_demo_games", True))
@@ -1726,26 +1748,27 @@ def batch_tag_games(
             pool = [g for g in pool if str(g.get("tag_source") or "") in ("", "auto")
                     and not (not g.get("tag_source") and (g.get("custom_tags") or []))]
         pool.sort(key=lambda g: (-int(g.get("total_seconds") or 0), -int(g.get("screenshot_count") or 0), int(g["id"])))
-        pool = pool[: max(1, min(3000, int(max_games)))]
+        if int(max_games or 0) > 0:
+            pool = pool[: int(max_games)]
 
     if not pool:
-        return {"ok": True, "tagged": 0, "total_candidates": 0, "message": "当前范围内所有游戏均已拥有标签！"}
+        return {"ok": True, "tagged": 0, "total_candidates": 0, "summary_text": "当前范围内所有游戏均已拥有标签！"}
 
-    chunk_size = 24
+    chunk_size = 30
     chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
-    tagged_count = 0
+    eff_workers = max(1, min(12, int(workers or 6), len(chunks)))
     preset_genres_str = "、".join(GENRE_PRESETS)
     vocab_str = "、".join(sorted({v for v in game_tags.STEAM_TAG_MAP.values() if v}))
 
-    for b_idx, batch in enumerate(chunks, 1):
+    if progress_cb:
+        progress_cb(
+            1,
+            f"AI 分类（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批启动...",
+        )
+
+    def _run_chunk(batch: list[dict[str, Any]]) -> int:
         if cancel_event and cancel_event.is_set():
-            from app.task_manager import TaskCancelledError
-            raise TaskCancelledError("任务已被用户撤销")
-        if progress_cb:
-            progress_cb(
-                int((b_idx - 1) / max(1, len(chunks)) * 100),
-                f"正在用 AI 识别第 {b_idx}/{len(chunks)} 批游戏标签（共 {len(pool)} 款）...",
-            )
+            return 0
         lines = [
             f"- id={g['id']} | 《{g['name']}》 | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | 已有类型:{','.join(g.get('genres') or []) or '无'} | 发售年:{g.get('release_year') or '未知'} | 平台标签:{game_tags.format_for_prompt(g)}"
             for g in batch
@@ -1759,12 +1782,26 @@ def batch_tag_games(
             "请返回严格 JSON：\n"
             '{"items": [{"id": 123, "tags": ["魂系", "开放世界", "奇幻冒险"], "genres": ["角色扮演", "动作冒险"], "release_year": 2022}]}'
         )
-        res = _call_llm(cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.35)
+        res = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            if cancel_event and cancel_event.is_set():
+                return 0
+            try:
+                res = _call_llm(tag_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.35)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.6 * (attempt + 1))
+        if res is None:
+            raise last_exc or RuntimeError("AI 请求失败")
         parsed = _extract_json(res["text"]) or {}
         items = parsed.get("items") if isinstance(parsed, dict) else None
         if not isinstance(items, list):
-            continue
+            return 0
         by_id = {int(g["id"]): g for g in batch}
+        ok_n = 0
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -1791,13 +1828,53 @@ def batch_tag_games(
             if not g.get("release_year") and isinstance(it.get("release_year"), int) and 1975 <= it["release_year"] <= 2030:
                 patch["release_year"] = int(it["release_year"])
             db.update_game_tags(gid, **patch)
-            tagged_count += 1
+            ok_n += 1
+        return ok_n
 
+    tagged_count = 0
+    done_chunks = 0
+    failed_chunks = 0
+    last_err: Exception | None = None
+    abort_exc: BaseException | None = None
+
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-tag") as ex:
+        futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+        for fut in as_completed(futs):
+            done_chunks += 1
+            try:
+                tagged_count += int(fut.result() or 0)
+            except Exception as exc:
+                failed_chunks += 1
+                last_err = exc
+            try:
+                if cancel_event and cancel_event.is_set():
+                    from app.task_manager import TaskCancelledError
+                    raise TaskCancelledError("任务已被用户撤销")
+                if progress_cb:
+                    progress_cb(
+                        int(done_chunks / max(1, len(chunks)) * 100),
+                        f"AI 分类（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已打标 {tagged_count}/{len(pool)} 款]",
+                    )
+            except BaseException as exc:
+                abort_exc = exc
+                for f in futs:
+                    f.cancel()
+                break
+
+    if abort_exc is not None:
+        from app.task_manager import TaskCancelledError
+        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+    if tagged_count == 0 and last_err is not None:
+        raise last_err
+
+    summary = f"AI 批量分类完成（{eff_workers}路并发）：已为 {tagged_count}/{len(pool)} 款游戏打标" + (f"（{failed_chunks} 批失败）" if failed_chunks else "")
     if progress_cb:
-        progress_cb(100, f"AI 批量分类完成：已为 {tagged_count} 款游戏打上专属标签")
+        progress_cb(100, summary)
     return {
         "ok": True,
         "tagged": tagged_count,
         "total_candidates": len(pool),
-        "summary_text": f"AI 已为 {tagged_count} 款游戏识别并保存动态分类标签",
+        "failed_batches": failed_chunks,
+        "workers": eff_workers,
+        "summary_text": summary,
     }

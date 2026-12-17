@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -126,37 +127,57 @@ def recompute_game(game_id: int) -> dict[str, Any]:
 # HTTP helpers
 # =============================================================================
 
-def _client(timeout: float = 14.0) -> httpx.Client:
+def _client(timeout: float = 9.0, connect_timeout: float = 3.5) -> httpx.Client:
     c = platform_sync._build_client(timeout=timeout)
+    c.timeout = httpx.Timeout(timeout, connect=connect_timeout)
     c.headers["User-Agent"] = UA_BROWSER
     return c
 
 
+_HOST_LOCK = threading.Lock()
 _HOST_FAILS: dict[str, list[float]] = {}  # host -> [consecutive_fail_count, blocked_until]
 
 
-def _get_json(client: httpx.Client, url: str, retries: int = 2, **kw: Any) -> Any:
-    """GET JSON with retries + a per-host circuit breaker (unreachable hosts are skipped for 10 minutes)."""
+def _host_blocked(host: str) -> bool:
+    with _HOST_LOCK:
+        st = _HOST_FAILS.get(host)
+        return bool(st and time.time() < st[1])
+
+
+def _host_mark(host: str, ok: bool) -> None:
+    with _HOST_LOCK:
+        st = _HOST_FAILS.setdefault(host, [0, 0.0])
+        if ok:
+            st[0] = 0
+        else:
+            st[0] += 1
+            if st[0] >= 2:
+                st[1] = time.time() + 600
+
+
+def _get_json(client: httpx.Client, url: str, retries: int = 1, **kw: Any) -> Any:
+    """GET JSON with retries + a thread-safe per-host circuit breaker (unreachable hosts are skipped for 10 min)."""
     host = httpx.URL(url).host
-    st = _HOST_FAILS.setdefault(host, [0, 0.0])
-    if time.time() < st[1]:
+    if _host_blocked(host):
         return None
     last: Exception | None = None
     for i in range(retries + 1):
         try:
             r = client.get(url, **kw)
-            st[0] = 0
+            _host_mark(host, True)
             if r.status_code == 200:
                 return r.json()
             if r.status_code in (403, 404):
                 return None
+            if r.status_code == 429:
+                time.sleep(1.2 * (i + 1))
+                continue
         except Exception as exc:
             last = exc
-        time.sleep(0.6 * (i + 1))
+        if i < retries:
+            time.sleep(0.5 * (i + 1))
     if last:
-        st[0] += 1
-        if st[0] >= 3:
-            st[1] = time.time() + 600
+        _host_mark(host, False)
         raise last
     return None
 
@@ -189,8 +210,9 @@ def _slugify(name: str) -> str:
 # Source fetchers -> each returns dict or None
 # =============================================================================
 
-_STEAMSPY_LOCK = __import__("threading").Lock()
+_STEAMSPY_LOCK = threading.Lock()
 _STEAMSPY_LAST = [0.0]
+_STEAMSPY_GAP = [0.55]  # polite default; widens automatically on HTTP 429
 
 
 def steam_review_label(pct: float, total: int) -> str:
@@ -217,9 +239,9 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
         return None
     pos = tot = 0
     steam_tags: dict[str, Any] = {}
-    try:  # SteamSpy first: public, stable from CN networks (store.steampowered.com often resets TLS). Max 1 req/s.
+    try:  # SteamSpy first: public, stable from CN networks (store.steampowered.com often resets TLS).
         with _STEAMSPY_LOCK:
-            wait = 1.05 - (time.time() - _STEAMSPY_LAST[0])
+            wait = _STEAMSPY_GAP[0] - (time.time() - _STEAMSPY_LAST[0])
             if wait > 0:
                 time.sleep(wait)
             _STEAMSPY_LAST[0] = time.time()
@@ -229,9 +251,9 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
         steam_tags = (d or {}).get("tags") if isinstance((d or {}).get("tags"), dict) else {}
     except Exception:
         pass
-    if tot <= 0:
+    if tot <= 0 and not _host_blocked("store.steampowered.com"):
         try:
-            d = _get_json(client, f"https://store.steampowered.com/appreviews/{appid}", retries=1,
+            d = _get_json(client, f"https://store.steampowered.com/appreviews/{appid}", retries=0,
                           params={"json": 1, "language": "all", "purchase_type": "all", "num_per_page": 0})
             qs = (d or {}).get("query_summary") or {}
             pos, tot = int(qs.get("total_positive") or 0), int(qs.get("total_reviews") or 0)
@@ -250,15 +272,17 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
 
 
 def fetch_mc_via_steam(client: httpx.Client, appid: str, name: str) -> dict[str, Any] | None:
+    if _host_blocked("store.steampowered.com"):
+        return None
     try:
         if appid and str(appid).isdigit():
-            d = _get_json(client, "https://store.steampowered.com/api/appdetails", retries=1, params={"appids": appid, "filters": "metacritic"})
+            d = _get_json(client, "https://store.steampowered.com/api/appdetails", retries=0, params={"appids": appid, "filters": "metacritic"})
             mc = (((d or {}).get(str(appid)) or {}).get("data") or {}).get("metacritic") if isinstance(d, dict) else None
             if mc and mc.get("score"):
                 return {"source": "mc_critic", "score100": float(mc["score"]), "count": 0, "method": "api",
                         "raw": str(mc["score"]), "label": "Metascore", "url": str(mc.get("url") or "").split("?")[0]}
-        if name and re.search(r"[A-Za-z]", name):
-            d = _get_json(client, "https://store.steampowered.com/api/storesearch/", retries=1, params={"term": name, "l": "english", "cc": "US"})
+        if name and re.search(r"[A-Za-z]", name) and not _host_blocked("store.steampowered.com"):
+            d = _get_json(client, "https://store.steampowered.com/api/storesearch/", retries=0, params={"term": name, "l": "english", "cc": "US"})
             for it in (d or {}).get("items") or []:
                 ms = str(it.get("metascore") or "").strip()
                 if ms.isdigit() and _names_match(name, str(it.get("name") or "")):
@@ -339,14 +363,17 @@ def fetch_bangumi(client: httpx.Client, names: list[str]) -> dict[str, Any] | No
                     continue
                 if any(_names_match(n, str(it.get(k) or "")) for n in names if n for k in ("name", "name_cn")):
                     sc, tot = float(rt["score"]), int(rt["total"])
+                    orig = str(it.get("name") or "").strip()
+                    bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
                     return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
                             "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
-                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else []}
+                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en}
         except Exception:
             continue
     return None
 
 
+_IGDB_LOCK = threading.Lock()
 _IGDB_TOKEN: dict[str, Any] = {"token": "", "exp": 0.0, "cid": ""}
 
 
@@ -356,15 +383,17 @@ def fetch_igdb(client: httpx.Client, settings: dict[str, Any], en_name: str, yea
     if not cid or not sec or not en_name:
         return []
     try:
-        if not _IGDB_TOKEN["token"] or _IGDB_TOKEN["cid"] != cid or time.time() > _IGDB_TOKEN["exp"]:
-            r = client.post("https://id.twitch.tv/oauth2/token", params={"client_id": cid, "client_secret": sec, "grant_type": "client_credentials"})
-            if r.status_code != 200:
-                return []
-            j = r.json()
-            _IGDB_TOKEN.update({"token": j.get("access_token", ""), "exp": time.time() + int(j.get("expires_in") or 3600) - 120, "cid": cid})
+        with _IGDB_LOCK:
+            if not _IGDB_TOKEN["token"] or _IGDB_TOKEN["cid"] != cid or time.time() > _IGDB_TOKEN["exp"]:
+                r = client.post("https://id.twitch.tv/oauth2/token", params={"client_id": cid, "client_secret": sec, "grant_type": "client_credentials"})
+                if r.status_code != 200:
+                    return []
+                j = r.json()
+                _IGDB_TOKEN.update({"token": j.get("access_token", ""), "exp": time.time() + int(j.get("expires_in") or 3600) - 120, "cid": cid})
+            tok = _IGDB_TOKEN["token"]
         q = f'search "{en_name.replace(chr(34), "")}"; fields name,slug,rating,rating_count,aggregated_rating,aggregated_rating_count,first_release_date; limit 6;'
         r = client.post("https://api.igdb.com/v4/games", content=q,
-                        headers={"Client-ID": cid, "Authorization": f"Bearer {_IGDB_TOKEN['token']}", "Accept": "application/json"})
+                        headers={"Client-ID": cid, "Authorization": f"Bearer {tok}", "Accept": "application/json"})
         if r.status_code != 200:
             return []
         for it in r.json() or []:
@@ -418,15 +447,19 @@ def fetch_opencritic(client: httpx.Client, settings: dict[str, Any], en_name: st
 # AI: identity resolution + gap filling + interpretation (formula stays primary)
 # =============================================================================
 
-def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill: bool) -> dict[str, Any]:
+def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill: bool, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     from app import ai_service
 
-    settings = db.get_all_settings()
-    cfg = ai_service._resolve_provider(settings, tier="writer")
+    settings = settings or db.get_all_settings()
+    # Use the fast tier (vision) with LOW thinking for quick factual lookup instead of flagship writer HIGH
+    cfg = ai_service._resolve_provider(settings, tier="vision")
     if not cfg.get("api_key"):
-        cfg = ai_service._resolve_provider(settings, tier="vision")
+        cfg = ai_service._resolve_provider(settings, tier="writer")
     if not cfg.get("api_key"):
         return {}
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
     have = "；".join(f"{SOURCE_META[k]['label']} {v.get('raw')}（{v.get('label') or ''}）" for k, v in found.items() if k in SOURCE_META) or "无"
     plat = f"{game.get('platform')}{('/' + game['sub_platform']) if game.get('sub_platform') else ''}"
     prompt = (
@@ -446,8 +479,8 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
         '"note": "口碑解读", "adjust": 0}'
     )
     try:
-        res = ai_service._call_llm(cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.2,
-                                   use_google_search=bool(want_fill and cfg.get("provider") == "gemini"))
+        res = ai_service._call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.2,
+                                   use_google_search=bool(want_fill and fast_cfg.get("provider") == "gemini"))
         return ai_service._extract_json(res.get("text") or "") or {}
     except Exception:
         return {}
@@ -457,12 +490,20 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
 # Orchestration
 # =============================================================================
 
-def refresh_game_ratings(game_id: int, use_ai: bool = True, client: httpx.Client | None = None) -> dict[str, Any]:
+def refresh_game_ratings(
+    game_id: int,
+    use_ai: bool = True,
+    client: httpx.Client | None = None,
+    settings: dict[str, Any] | None = None,
+    parallel_sources: bool | None = None,
+) -> dict[str, Any]:
     g = db.get_game(game_id)
     if not g:
         raise ValueError("游戏不存在")
-    settings = db.get_all_settings()
+    settings = settings if settings is not None else db.get_all_settings()
     own = client is None
+    if parallel_sources is None:
+        parallel_sources = own  # standalone refresh runs hosts concurrently; batch refresh parallelizes across games
     client = client or _client()
     try:
         existing = {r["source"]: r for r in db.list_game_ratings(game_id)}
@@ -471,36 +512,105 @@ def refresh_game_ratings(game_id: int, use_ai: bool = True, client: httpx.Client
         tag_bag: dict[str, Any] = {}
 
         def put(rec: dict[str, Any] | None) -> None:
-            if rec and rec.get("_tags"):
+            if not rec:
+                return
+            if rec.get("_tags"):
                 tag_bag[rec["source"]] = rec["_tags"]
-            if rec and rec.get("score100") is not None and rec["source"] not in manual:
+            if rec.get("score100") is not None and rec["source"] not in manual:
                 found[rec["source"]] = rec
 
         appid = str(g.get("steam_appid") or "")
         name = str(g.get("name") or "")
         en_name = str(g.get("en_name") or "") or (name if re.search(r"[A-Za-z]", name) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name) else "")
 
-        put(fetch_steam(client, appid))
-        put(fetch_mc_via_steam(client, appid, en_name or name))
+        def _fetch_en_sources(en: str) -> None:
+            jobs: list[Callable[[], Any]] = []
+            if "mc_critic" not in found:
+                jobs.append(lambda: fetch_mc_page(client, en) or fetch_mc_via_steam(client, "", en))
+            jobs.append(lambda: fetch_xbox(client, en))
+            if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
+                jobs.append(lambda: fetch_igdb(client, settings, en, g.get("release_year")))
+            if settings.get("opencritic_rapidapi_key"):
+                jobs.append(lambda: fetch_opencritic(client, settings, en))
+            if parallel_sources and len(jobs) > 1:
+                with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="gc-rt-src") as sex:
+                    for res in [f.result() for f in [sex.submit(fn) for fn in jobs]]:
+                        if isinstance(res, list):
+                            for r in res:
+                                put(r)
+                        else:
+                            put(res)
+            else:
+                for fn in jobs:
+                    res = fn()
+                    if isinstance(res, list):
+                        for r in res:
+                            put(r)
+                    else:
+                        put(res)
 
-        # AI first resolves the official English title when we lack one (needed for MC/Xbox/IGDB lookups)
+        # Phase 1: ALL fast public sources FIRST (before ever considering AI!)
+        phase1_jobs: list[Callable[[], Any]] = []
+        if appid and appid.isdigit():
+            phase1_jobs.append(lambda: fetch_steam(client, appid))
+            phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
+        phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name]))
+        if en_name:
+            phase1_jobs.append(lambda: fetch_mc_page(client, en_name))
+            phase1_jobs.append(lambda: fetch_xbox(client, en_name))
+            if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
+                phase1_jobs.append(lambda: fetch_igdb(client, settings, en_name, g.get("release_year")))
+            if settings.get("opencritic_rapidapi_key"):
+                phase1_jobs.append(lambda: fetch_opencritic(client, settings, en_name))
+
+        bgm_en = ""
+        if parallel_sources and len(phase1_jobs) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(phase1_jobs)), thread_name_prefix="gc-rt-p1") as sex:
+                futs = [sex.submit(fn) for fn in phase1_jobs]
+                for f in futs:
+                    try:
+                        res = f.result()
+                    except Exception:
+                        continue
+                    if isinstance(res, list):
+                        for r in res:
+                            put(r)
+                    elif isinstance(res, dict):
+                        if res.get("_en_name") and not en_name:
+                            bgm_en = str(res["_en_name"])
+                        put(res)
+        else:
+            for fn in phase1_jobs:
+                try:
+                    res = fn()
+                except Exception:
+                    continue
+                if isinstance(res, list):
+                    for r in res:
+                        put(r)
+                elif isinstance(res, dict):
+                    if res.get("_en_name") and not en_name:
+                        bgm_en = str(res["_en_name"])
+                    put(res)
+
+        # Free English title discovered from Bangumi -> fetch English public sources before AI!
+        if bgm_en and not en_name:
+            en_name = bgm_en[:120]
+            db.update_game_rating_meta(game_id, {"en_name": en_name})
+            _fetch_en_sources(en_name)
+
+        # Phase 2: AI ONLY when still missing en_name OR still missing BOTH Steam and Metacritic
         need_fill = "steam" not in found and "mc_critic" not in found and "mc_critic" not in manual
         ai: dict[str, Any] = {}
         if use_ai and (not en_name or need_fill):
-            ai = _ai_enrich(g, found, want_fill=need_fill)
+            ai = _ai_enrich(g, found, want_fill=need_fill, settings=settings)
             cand = str(ai.get("en_name") or "").strip()
-            if cand and re.search(r"[A-Za-z]", cand):
+            if cand and re.search(r"[A-Za-z]", cand) and not en_name:
                 en_name = cand[:120]
                 db.update_game_rating_meta(game_id, {"en_name": en_name})
-
-        if en_name:
-            if "mc_critic" not in found:
-                put(fetch_mc_via_steam(client, "", en_name) or fetch_mc_page(client, en_name))
-            put(fetch_xbox(client, en_name))
-            for rec in fetch_igdb(client, settings, en_name, g.get("release_year")):
-                put(rec)
-            put(fetch_opencritic(client, settings, en_name))
-        put(fetch_bangumi(client, [name, en_name]))
+                _fetch_en_sources(en_name)
+                if "bangumi" not in found:
+                    put(fetch_bangumi(client, [en_name]))
 
         # AI-sourced numbers (lower reliability), only for sources still missing
         if ai:
@@ -523,7 +633,7 @@ def refresh_game_ratings(game_id: int, use_ai: bool = True, client: httpx.Client
                 put({"source": "ai_web", "score100": float(ws), "count": 0, "method": "ai", "raw": str(int(ws)), "label": media or "权威媒体综合"})
 
         for rec in found.values():
-            db.upsert_game_rating(game_id, {k: v for k, v in rec.items() if k != "_tags"})
+            db.upsert_game_rating(game_id, {k: v for k, v in rec.items() if not k.startswith("_")})
 
         # Non-AI classification from the same responses (Steam player-voted tags + Bangumi community tags)
         try:
@@ -558,11 +668,12 @@ def batch_refresh(
     use_ai: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
-    workers: int = 8,
+    workers: int = 10,
     include_untagged: bool = False,
 ) -> dict[str, Any]:
     from app.config import is_demo_or_trial_game
 
+    settings = db.get_all_settings()
     games = db.list_games()
     if game_ids:
         wanted = {int(x) for x in game_ids}
@@ -589,11 +700,31 @@ def batch_refresh(
     done = ok = 0
     if not total:
         return {"ok": True, "total": 0, "updated": 0, "summary_text": "所有游戏评分都在有效期内，无需刷新"}
-    client = _client(timeout=14.0)
+
+    eff_workers = max(1, min(16, int(workers or 10), total))
+    if progress_cb:
+        progress_cb(1, f"({eff_workers}路并发) 准备刷新 {total} 款游戏评分...")
+
+    # Each worker thread gets its own persistent httpx.Client (no cross-thread pool contention)
+    tls = threading.local()
+    all_clients: list[httpx.Client] = []
+    clients_lock = threading.Lock()
+
+    def _worker(gid: int) -> dict[str, Any]:
+        if cancel_event and cancel_event.is_set():
+            return {}
+        c = getattr(tls, "client", None)
+        if c is None:
+            c = _client(timeout=9.0, connect_timeout=3.5)
+            tls.client = c
+            with clients_lock:
+                all_clients.append(c)
+        return refresh_game_ratings(gid, use_ai=use_ai, client=c, settings=settings, parallel_sources=False)
+
     abort_exc: BaseException | None = None
     try:
-        with ThreadPoolExecutor(max_workers=max(1, min(8, workers))) as ex:
-            futs = {ex.submit(refresh_game_ratings, int(g["id"]), use_ai, client): g for g in pool}
+        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings") as ex:
+            futs = {ex.submit(_worker, int(g["id"])): g for g in pool}
             for fut in as_completed(futs):
                 g = futs[fut]
                 done += 1
@@ -606,15 +737,28 @@ def batch_refresh(
                     if cancel_event and cancel_event.is_set():
                         raise RuntimeError("cancelled")
                     if progress_cb:
-                        progress_cb(int(done / total * 100), f"[{done}/{total}] 《{g['name'][:24]}》")
+                        progress_cb(
+                            int(done / total * 100),
+                            f"({eff_workers}路并发) [{done}/{total}] 已命中 {ok} · 《{g['name'][:20]}》",
+                        )
                 except BaseException as exc:  # user cancelled -> drop all queued work immediately
                     abort_exc = exc
                     for f in futs:
                         f.cancel()
                     break
     finally:
-        client.close()
+        for c in all_clients:
+            try:
+                c.close()
+            except Exception:
+                pass
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
         raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
-    return {"ok": True, "total": total, "updated": ok, "summary_text": f"评分刷新完成：{ok}/{total} 款游戏获取到评分"}
+    return {
+        "ok": True,
+        "total": total,
+        "updated": ok,
+        "workers": eff_workers,
+        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{ok}/{total} 款游戏获取到评分",
+    }

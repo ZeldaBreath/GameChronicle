@@ -40,13 +40,22 @@ img.cov-fit { object-fit: contain !important; }
 .so-opt span { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
 .so-opt.so-disabled { opacity: 0.5; cursor: not-allowed; }
 .so-scope { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--text); flex-wrap: wrap; }
+.so-scope .spacer { flex: 1; }
 .so-scope input { accent-color: var(--accent); }
+.so-workers-lbl { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ===== 新手引导 ===== */
 .gco-wrap {
   position: fixed; inset: 0; z-index: 9000; pointer-events: none;
   display: flex; align-items: flex-end; justify-content: center; padding: 0 16px 36px;
 }
+.gco-wrap.gco-dock-corner {
+  justify-content: flex-end; padding: 0 24px 92px 16px;
+}
+.gco-wrap.gco-dock-corner .gco-card {
+  width: min(370px, calc(100vw - 32px)); padding: 14px 16px 12px;
+}
+.gco-wrap.gco-dock-corner .gco-icon { font-size: 22px; margin-bottom: 4px; }
 .gco-card {
   pointer-events: auto; width: min(460px, 100%);
   background: var(--bg-elev); color: var(--text);

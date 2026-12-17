@@ -289,4 +289,4 @@ class TaskManager:
             return removed
 
 
-task_manager = TaskManager(max_workers=2)
+task_manager = TaskManager(max_workers=4)

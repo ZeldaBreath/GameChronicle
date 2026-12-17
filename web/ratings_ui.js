@@ -175,9 +175,14 @@
       const res = await api("/api/ratings/batch-refresh", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ game_ids: opts.gameIds || null, stale_days: opts.staleDays ?? 30, use_ai: opts.useAi !== false }),
+        body: JSON.stringify({
+          game_ids: opts.gameIds || null,
+          stale_days: opts.staleDays ?? 30,
+          use_ai: opts.useAi !== false,
+          workers: opts.workers ?? 10,
+        }),
       });
-      if (res && res.task && attachSubmittedTask(res.task, true)) toast("批量刷新评分已转入后台，可随时撤销");
+      if (res && res.task && attachSubmittedTask(res.task, true)) toast("批量刷新评分（多路并发）已转入后台，可随时撤销");
     } catch (e) { toast("批量刷新失败：" + e.message, true); }
   };
 

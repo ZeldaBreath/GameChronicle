@@ -1096,45 +1096,59 @@ def _enrich_steam_store_metadata(
         return updated_cnt
 
     batch = to_fetch[:max_lookups]
+    eff_workers = max(1, min(6, len(batch)))
     if progress_cb:
-        progress_cb(f"正在通过 Steam 商店补全 {len(batch)} 款游戏的发行年份与类型标签...")
+        progress_cb(f"正在通过 Steam 商店补全 {len(batch)} 款游戏的发行年份与类型标签（{eff_workers}路并发）...")
 
     cache_dirty = False
-    with _build_client(timeout=7.0) as client:
-        for g in batch:
-            aid = str(g["steam_appid"])
-            try:
+    fail_streak = [0]
+    streak_lock = __import__("threading").Lock()
+
+    def _fetch_one_meta(g: dict[str, Any]) -> tuple[dict[str, Any], str, int | None, list[str], bool]:
+        with streak_lock:
+            if fail_streak[0] >= 4:
+                return g, str(g["steam_appid"]), None, [], False
+        aid = str(g["steam_appid"])
+        try:
+            with _build_client(timeout=5.5) as client:
                 r = client.get(
                     "https://store.steampowered.com/api/appdetails",
                     params={"appids": aid, "l": "schinese"},
-                    timeout=6.0,
+                    timeout=5.5,
                 )
-                if r.status_code != 200:
-                    continue
-                entry = (r.json() or {}).get(aid) or {}
-                if not entry.get("success") or not isinstance(entry.get("data"), dict):
-                    cache[aid] = {"release_year": None, "genres": []}
-                    cache_dirty = True
-                    continue
-                d = entry["data"]
-                rel_date = str((d.get("release_date") or {}).get("date") or "")
-                ym = re.search(r"(19\d{2}|20\d{2})", rel_date)
-                ry = int(ym.group(1)) if ym else None
-                raw_g = [str(x.get("description") or "") for x in (d.get("genres") or []) if isinstance(x, dict)]
-                mapped_g = _map_genres(raw_g)
-                cache[aid] = {"release_year": ry, "genres": mapped_g}
-                cache_dirty = True
+            with streak_lock:
+                fail_streak[0] = 0
+            if r.status_code != 200:
+                return g, aid, None, [], False
+            entry = (r.json() or {}).get(aid) or {}
+            if not entry.get("success") or not isinstance(entry.get("data"), dict):
+                return g, aid, None, [], True
+            d = entry["data"]
+            rel_date = str((d.get("release_date") or {}).get("date") or "")
+            ym = re.search(r"(19\d{2}|20\d{2})", rel_date)
+            ry = int(ym.group(1)) if ym else None
+            raw_g = [str(x.get("description") or "") for x in (d.get("genres") or []) if isinstance(x, dict)]
+            mapped_g = _map_genres(raw_g)
+            return g, aid, ry, mapped_g, True
+        except Exception:
+            with streak_lock:
+                fail_streak[0] += 1
+            return g, aid, None, [], False
 
-                patch = {}
-                if not g.get("release_year") and ry:
-                    patch["release_year"] = ry
-                if not (g.get("genres") or []) and mapped_g:
-                    patch["genres"] = mapped_g
-                if patch:
-                    db.update_game(g["id"], patch)
-                    updated_cnt += 1
-            except Exception:
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-steam-meta") as mpool:
+        for g, aid, ry, mapped_g, ok_cached in mpool.map(_fetch_one_meta, batch):
+            if not ok_cached:
                 continue
+            cache[aid] = {"release_year": ry, "genres": mapped_g}
+            cache_dirty = True
+            patch = {}
+            if not g.get("release_year") and ry:
+                patch["release_year"] = ry
+            if not (g.get("genres") or []) and mapped_g:
+                patch["genres"] = mapped_g
+            if patch:
+                db.update_game(g["id"], patch)
+                updated_cnt += 1
 
     if cache_dirty:
         try:

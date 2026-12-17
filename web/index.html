@@ -2199,12 +2199,20 @@
       <div class="modal-body">
         <div class="muted" id="aiTagStatsHint" style="margin-bottom:12px;line-height:1.55"></div>
         <div class="form-row">
-          <label class="field-label">本次最多识别游戏数（按游玩时长从高到低分批处理，每批 24 款）</label>
+          <label class="field-label">本次识别范围（按游玩时长从高到低分批处理，每批 30 款）</label>
           <select id="aiTagMaxCount" class="input input-sm">
-            <option value="48">前 48 款（快速，约 2 次调用）</option>
-            <option value="96" selected>前 96 款（推荐，约 4 次调用）</option>
-            <option value="180">前 180 款（深度全库）</option>
-            <option value="300">前 300 款（超全覆盖）</option>
+            <option value="0" selected>全量执行（全部未打标游戏，一次性跑完）</option>
+            <option value="96">前 96 款（快速试用）</option>
+            <option value="300">前 300 款</option>
+            <option value="600">前 600 款</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label class="field-label">并发路数</label>
+          <select id="aiTagWorkers" class="input input-sm">
+            <option value="4">4 路并发（平稳）</option>
+            <option value="6" selected>6 路并发（推荐）</option>
+            <option value="10">10 路并发（高速）</option>
           </select>
         </div>
         <label class="checkbox-label">
