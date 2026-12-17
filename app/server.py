@@ -3289,15 +3289,16 @@ def api_gen_single_description(game_id: int) -> dict[str, Any]:
 
 @app.post("/api/smart-organize")
 def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
-    """One-click library organizer: platform data -> AI tags -> AI search index -> AI descriptions -> Auto launch paths."""
-    if not (body.platform_data or body.ai_tags or body.ai_aliases or body.ai_descriptions or body.auto_launch):
+    """One-click library organizer: platform data / AI ratings -> AI tags -> AI search index -> AI descriptions -> Auto launch paths."""
+    if not (body.platform_data or body.ai_ratings or body.ai_tags or body.ai_aliases or body.ai_descriptions or body.auto_launch):
         raise HTTPException(status_code=400, detail="请至少勾选一项")
     pending = body.scope != "all"
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         parts: list[str] = []
+        run_ratings = bool(body.platform_data or body.ai_ratings)
         weights = [
-            ("platform", 35 if body.platform_data else 0),
+            ("platform", 35 if run_ratings else 0),
             ("tags", 20 if body.ai_tags else 0),
             ("aliases", 15 if body.ai_aliases else 0),
             ("descriptions", 18 if body.ai_descriptions else 0),
@@ -3315,18 +3316,20 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
                 rep.update(progress=pct, detail=f"{prefix}{d}" if prefix else d)
             return _cb
 
-        if body.platform_data:
+        if run_ratings:
             span = (35.0 / total_w) * 100.0
+            only_ai_rt = bool(body.ai_ratings and not body.platform_data)
             r = ratings.batch_refresh(
                 stale_days=30 if pending else 0,
-                use_ai=body.ai_ratings,
-                progress_cb=_slice_cb(span, "平台数据 "),
+                use_ai=bool(body.ai_ratings),
+                progress_cb=_slice_cb(span, "AI 补全评分 " if only_ai_rt else "平台数据 "),
                 cancel_event=rep.cancel_event,
                 workers=w_rt,
-                include_untagged=True,
+                include_untagged=bool(body.platform_data),
+                ai_only=only_ai_rt,
             )
             cursor += span
-            parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
+            parts.append(f"{'AI 评分补全' if only_ai_rt else '评分/标签'} {r.get('updated', 0)}/{r.get('total', 0)}")
         if body.ai_tags:
             span = (20.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(

@@ -142,17 +142,17 @@
     const aiMerge = document.getElementById("soAiMerge").checked;
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
-    if (!platform && !aiTags && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
+    if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
     closeModal("smartOrganizeModal");
     try {
-      if (platform || aiTags || aiAliases || aiDescriptions || autoLaunch) {
+      if (platform || aiTags || aiRatings || aiAliases || aiDescriptions || autoLaunch) {
         const res = await api("/api/smart-organize", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             platform_data: platform,
             ai_tags: aiTags,
-            ai_ratings: aiRatings && platform,
+            ai_ratings: aiRatings,
             ai_aliases: aiAliases,
             ai_descriptions: aiDescriptions,
             auto_launch: autoLaunch,

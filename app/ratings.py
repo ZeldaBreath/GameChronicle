@@ -967,6 +967,7 @@ def batch_refresh(
     cancel_event: Any = None,
     workers: int = 12,
     include_untagged: bool = False,
+    ai_only: bool = False,
 ) -> dict[str, Any]:
     """Two-stage high-throughput batch refresh:
     Stage 1: Pure public APIs at full concurrency (12-way, ~4-6 games/sec, zero AI stalls).
@@ -986,6 +987,11 @@ def batch_refresh(
             if is_demo_or_trial_game(str(g.get("name") or "")):
                 continue
             ts = str(g.get("rating_updated_at") or "")
+            if ai_only:
+                if stale_days > 0 and g.get("gc_rarity") and g.get("gc_score") is not None:
+                    continue
+                pool.append(g)
+                continue
             want_tags = include_untagged and g.get("steam_appid") and not (g.get("auto_tags") or []) \
                 and str(g.get("tag_source") or "") in ("", "auto")
             try:
@@ -1022,48 +1028,65 @@ def batch_refresh(
         return refresh_game_ratings(gid, use_ai=False, client=_get_cli(), settings=settings, parallel_sources=False)
 
     done = ok = 0
-    stage1_split = 65 if use_ai else 100
+    stage1_split = 2 if ai_only else (65 if use_ai else 100)
     need_ai_list: list[dict[str, Any]] = []
     abort_exc: BaseException | None = None
 
     try:
-        # -------- Stage 1: Public APIs at full concurrency --------
-        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings-p1") as ex:
-            futs = {ex.submit(_stage1_worker, int(g["id"])): g for g in pool}
-            for fut in as_completed(futs):
-                g = futs[fut]
-                done += 1
-                try:
-                    res = fut.result() or {}
-                    fetched = res.get("fetched") or []
-                    if fetched:
-                        ok += 1
-                    if use_ai:
-                        fresh = res.get("game") or g
-                        rs_list = res.get("ratings") or []
-                        srcs = {r["source"] for r in rs_list}
-                        has_en = bool(fresh.get("en_name")) or (
-                            bool(re.search(r"[A-Za-z]", str(fresh.get("name") or "")))
-                            and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(fresh.get("name") or ""))
-                        )
-                        if (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
-                            have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
-                            need_ai_list.append({**fresh, "_have": have_txt})
-                except Exception:
-                    pass
-                try:
-                    if cancel_event and cancel_event.is_set():
-                        raise RuntimeError("cancelled")
-                    if progress_cb:
-                        progress_cb(
-                            int(done / total * stage1_split),
-                            f"公开评分 ({eff_workers}路并发) [{done}/{total}] 已命中 {ok} · 《{g['name'][:18]}》",
-                        )
-                except BaseException as exc:
-                    abort_exc = exc
-                    for f in futs:
-                        f.cancel()
-                    break
+        # -------- Stage 1: Public APIs at full concurrency (skipped in ai_only mode) --------
+        if ai_only:
+            use_ai = True
+            for g in pool:
+                gid = int(g["id"])
+                rs_list = db.get_game_ratings(gid)
+                srcs = {r["source"] for r in rs_list}
+                has_en = bool(g.get("en_name")) or (
+                    bool(re.search(r"[A-Za-z]", str(g.get("name") or "")))
+                    and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(g.get("name") or ""))
+                )
+                if stale_days == 0 or (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
+                    have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
+                    need_ai_list.append({**g, "_have": have_txt})
+            total = len(need_ai_list)
+            if not total:
+                return {"ok": True, "total": 0, "updated": 0, "summary_text": "所有待补全游戏均已有权威评分"}
+        else:
+            with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings-p1") as ex:
+                futs = {ex.submit(_stage1_worker, int(g["id"])): g for g in pool}
+                for fut in as_completed(futs):
+                    g = futs[fut]
+                    done += 1
+                    try:
+                        res = fut.result() or {}
+                        fetched = res.get("fetched") or []
+                        if fetched:
+                            ok += 1
+                        if use_ai:
+                            fresh = res.get("game") or g
+                            rs_list = res.get("ratings") or []
+                            srcs = {r["source"] for r in rs_list}
+                            has_en = bool(fresh.get("en_name")) or (
+                                bool(re.search(r"[A-Za-z]", str(fresh.get("name") or "")))
+                                and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(fresh.get("name") or ""))
+                            )
+                            if (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
+                                have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
+                                need_ai_list.append({**fresh, "_have": have_txt})
+                    except Exception:
+                        pass
+                    try:
+                        if cancel_event and cancel_event.is_set():
+                            raise RuntimeError("cancelled")
+                        if progress_cb:
+                            progress_cb(
+                                int(done / total * stage1_split),
+                                f"公开评分 ({eff_workers}路并发) [{done}/{total}] 已命中 {ok} · 《{g['name'][:18]}》",
+                            )
+                    except BaseException as exc:
+                        abort_exc = exc
+                        for f in futs:
+                            f.cancel()
+                        break
 
         # -------- Stage 2: Batched AI Enrichment (15 games/call, up to 8-way concurrent) --------
         if abort_exc is None and use_ai and need_ai_list:
