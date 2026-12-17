@@ -203,13 +203,13 @@
                 </button>
               </div>
               <div class="gc-menu-wrap">
-                <button type="button" class="btn btn-sm btn-outline gc-menu-trigger">📥 媒体导入与整理 ▾</button>
+                <button type="button" class="btn btn-sm btn-outline gc-menu-trigger">📥 导入 ▾</button>
                 <div class="gc-menu-panel">
-                  <button type="button" class="gc-menu-item" id="btnDashDiscoverSources">🔍 自动扫描平台截图目录</button>
-                  <button type="button" class="gc-menu-item" id="btnDashParseVideo">🎬 扫描 / 解析本地录像</button>
-                  <button type="button" class="gc-menu-item" id="btnDashAddSource">📁 手动添加历史截图目录</button>
+                  <button type="button" class="gc-menu-item" id="btnDashDiscoverSources">🔍 扫描平台截图</button>
+                  <button type="button" class="gc-menu-item" id="btnDashParseVideo">🎬 解析录像</button>
+                  <button type="button" class="gc-menu-item" id="btnDashAddSource">📁 添加截图目录</button>
                   <div class="gc-menu-sep"></div>
-                  <button type="button" class="gc-menu-item" id="btnDashMergeMode">🔀 多选合并重复游戏</button>
+                  <button type="button" class="gc-menu-item" id="btnDashMergeMode">🔀 合并重复游戏</button>
                 </div>
               </div>
               <button class="btn btn-sm btn-ghost" id="btnRefreshDash" title="刷新总览数据">↻ 刷新</button>
@@ -246,29 +246,29 @@
             </select>
             <div class="spacer"></div>
             <div class="gc-menu-wrap">
-              <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入与扫描 ▾</button>
+              <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入 ▾</button>
               <div class="gc-menu-panel">
-                <div class="gc-menu-group-lbl">本机与模拟器扫描</div>
-                <button type="button" class="gc-menu-item" id="btnOpenSteamModal">🖥️ 扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
-                <button type="button" class="gc-menu-item" id="btnOpenEmuScan">🕹 扫描模拟器库（天马 G / 本地模拟器）</button>
-                <button type="button" class="gc-menu-item" id="btnOpenEmuCatalog">📚 浏览天马 ROM 完整图鉴</button>
+                <div class="gc-menu-group-lbl">本机</div>
+                <button type="button" class="gc-menu-item" id="btnOpenSteamModal">🖥️ 扫描 PC 游戏</button>
+                <button type="button" class="gc-menu-item" id="btnOpenEmuScan">🕹 扫描模拟器</button>
+                <button type="button" class="gc-menu-item" id="btnOpenEmuCatalog">📚 ROM 图鉴</button>
                 <div class="gc-menu-sep"></div>
-                <div class="gc-menu-group-lbl">云端数据与同步</div>
-                <button type="button" class="gc-menu-item" id="btnOpenPlatformCatalog">☁ 平台云端库浏览与入库</button>
-                <button type="button" class="gc-menu-item" id="btnOpenPlatformSync">🔄 多平台时长 / 成就 / 元数据校准</button>
+                <div class="gc-menu-group-lbl">云端</div>
+                <button type="button" class="gc-menu-item" id="btnOpenPlatformCatalog">☁ 云端游戏库</button>
+                <button type="button" class="gc-menu-item" id="btnOpenPlatformSync">🔄 数据校准</button>
               </div>
             </div>
             <div class="gc-menu-wrap">
-              <button type="button" class="btn btn-outline gc-menu-trigger">🧰 整理与 AI ▾</button>
+              <button type="button" class="btn btn-outline gc-menu-trigger">🧰 整理 ▾</button>
               <div class="gc-menu-panel">
-                <div class="gc-menu-group-lbl">AI 智能整理</div>
-                <button type="button" class="gc-menu-item" id="btnOpenAiMerge">✨ AI 智能多平台合并（识别移植与重制）</button>
-                <button type="button" class="gc-menu-item" id="btnOpenAiTagModal" onclick="openAiTagModal()">🏷️ AI 批量自动识别标签与分类</button>
+                <div class="gc-menu-group-lbl">AI</div>
+                <button type="button" class="gc-menu-item" id="btnOpenAiMerge">✨ AI 多平台合并</button>
+                <button type="button" class="gc-menu-item" id="btnOpenAiTagModal" onclick="openAiTagModal()">🏷️ AI 自动打标签</button>
                 <div class="gc-menu-sep"></div>
-                <div class="gc-menu-group-lbl">手动管理与趣味</div>
-                <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动多选合并游戏</button>
-                <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 一键多路并发补全缺失封面</button>
-                <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 今日命运扭蛋（吃灰救星）</button>
+                <div class="gc-menu-group-lbl">其它</div>
+                <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
+                <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 补全封面</button>
+                <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 命运扭蛋</button>
               </div>
             </div>
             <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
@@ -300,20 +300,20 @@
           <button class="btn btn-sm btn-outline" id="btnDetailOpenDir" onclick="openActiveGameDir()" title="在资源管理器中定位安装目录或 ROM 文件">📂 定位目录</button>
           <button class="btn btn-sm btn-outline" id="btnDetailStartTrack">▶ 手动记录</button>
           <div class="gc-menu-wrap">
-            <button type="button" class="btn btn-sm btn-ghost gc-menu-trigger">⋯ 更多操作 ▾</button>
+            <button type="button" class="btn btn-sm btn-ghost gc-menu-trigger">⋯ 更多 ▾</button>
             <div class="gc-menu-panel">
-              <div class="gc-menu-group-lbl">历程与媒体</div>
-              <button type="button" class="gc-menu-item" id="btnDetailManualLog">+ 补录游玩时长</button>
-              <button type="button" class="gc-menu-item" id="btnDetailParseVideo">🎬 解析本地游戏录像</button>
-              <button type="button" class="gc-menu-item" id="btnDetailBindFolder">📁 绑定更多历史截图目录</button>
-              <button type="button" class="gc-menu-item" id="btnDetailUploadShots">⬆ 导入主机 / 本地截图</button>
-              <button type="button" class="gc-menu-item" id="btnDetailImportSteam" style="display:none">📥 导入 Steam 截图</button>
+              <div class="gc-menu-group-lbl">历程</div>
+              <button type="button" class="gc-menu-item" id="btnDetailManualLog">➕ 补录时长</button>
+              <button type="button" class="gc-menu-item" id="btnDetailParseVideo">🎬 解析录像</button>
+              <button type="button" class="gc-menu-item" id="btnDetailBindFolder">📁 绑定目录</button>
+              <button type="button" class="gc-menu-item" id="btnDetailUploadShots">⬆ 导入截图</button>
+              <button type="button" class="gc-menu-item" id="btnDetailImportSteam" style="display:none">📥 Steam 截图</button>
               <div class="gc-menu-sep"></div>
-              <div class="gc-menu-group-lbl">档案管理</div>
-              <button type="button" class="gc-menu-item" id="btnDetailFetchCover">🖼 联网搜索换封面</button>
-              <button type="button" class="gc-menu-item" id="btnDetailEditTags" onclick="openGameTagsEditor()">🏷️ 编辑动态分类标签</button>
-              <button type="button" class="gc-menu-item" id="btnDetailMergeGame">🔀 与其它游戏合并</button>
-              <button type="button" class="gc-menu-item" id="btnDetailEditGame">⚙ 编辑设置 / 启动路径 / 截屏频率</button>
+              <div class="gc-menu-group-lbl">档案</div>
+              <button type="button" class="gc-menu-item" id="btnDetailFetchCover">🖼 换封面</button>
+              <button type="button" class="gc-menu-item" id="btnDetailEditTags" onclick="openGameTagsEditor()">🏷️ 编辑标签</button>
+              <button type="button" class="gc-menu-item" id="btnDetailMergeGame">🔀 合并游戏</button>
+              <button type="button" class="gc-menu-item" id="btnDetailEditGame">⚙ 编辑设置</button>
             </div>
           </div>
         </div>
@@ -679,11 +679,11 @@
 
             <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
               <div class="row-inline" style="margin-bottom:8px">
-                <h3 style="margin:0">🔄 多平台时长 / 成就 / 元数据校准</h3>
+                <h3 style="margin:0">🔄 数据校准</h3>
                 <div class="spacer"></div>
                 <button type="button" class="btn btn-sm btn-accent" id="btnSettingsOpenSync">打开校准面板</button>
               </div>
-              <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (OpenXBL) / Exophase；双轨校准，绝不伪造每日会话污染热力图。</div>
+              <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (微软官方直连) / Exophase；双轨校准，绝不伪造每日会话污染热力图。</div>
             </div>
           </div>
 
@@ -1603,7 +1603,7 @@
         <input type="file" id="swFileInput" accept=".json,.csv,.tsv,.txt" style="display:none" />
 
         <details class="adv-details" id="psCredsDetails">
-          <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Xbox OpenXBL / Exophase，仅存本机 SQLite）</summary>
+          <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Exophase，仅存本机 SQLite；Xbox 请用下方微软官方直连）</summary>
           <div class="form-grid-2" style="margin-top:12px">
             <div>
               <label class="field-label cred-label-row">
@@ -1628,13 +1628,6 @@
                 </span>
               </label>
               <input type="password" id="psPsnNpsso" class="input input-sm" placeholder="先点右侧 ① 登录，再点 ② 打开页面复制双引号内的 npsso 粘贴到此处" />
-            </div>
-            <div>
-              <label class="field-label cred-label-row">
-                <span>Xbox / XGP OpenXBL API Key</span>
-                <a class="cred-link" href="https://xbl.io/" target="_blank" rel="noopener noreferrer">前往 xbl.io 获取 ↗</a>
-              </label>
-              <input type="password" id="psXboxKey" class="input input-sm" placeholder="可选：拉取 Xbox / PC Game Pass 成就与时长" />
             </div>
             <div>
               <label class="field-label cred-label-row">

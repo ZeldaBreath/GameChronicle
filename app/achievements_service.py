@@ -532,15 +532,8 @@ def sync_game_achievements(game_id: int) -> dict[str, Any]:
                 total_synced += len(items)
             if msg:
                 messages.append(msg)
-        elif xbox_key:
-            items, msg = _fetch_xbox_achievements(g["name"], str(g.get("external_id") or ""), xbox_key)
-            if items:
-                db.upsert_game_achievements(game_id, "Xbox / XGP", items)
-                total_synced += len(items)
-            if msg:
-                messages.append(msg)
         else:
-            messages.append("Xbox 成就明细需在「多平台校准」授权微软账号或填写 OpenXBL Key")
+            messages.append("Xbox 成就明细需先在「多平台校准」完成微软账号官方授权")
 
     # 4. Zero-config local GOG Galaxy DB fallback if nothing fetched from cloud yet
     if total_synced == 0:

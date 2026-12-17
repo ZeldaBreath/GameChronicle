@@ -1753,8 +1753,8 @@ function renderDashMergeBar() {
   if (!bar) return;
   bar.classList.toggle("open", state.dashMergeMode);
   if (btnMode) {
-    btnMode.className = state.dashMergeMode ? "btn btn-sm btn-accent" : "btn btn-sm btn-outline";
-    btnMode.textContent = state.dashMergeMode ? "退出合并选择" : "合并游戏";
+    btnMode.className = "gc-menu-item";
+    btnMode.textContent = state.dashMergeMode ? "🔀 退出合并" : "🔀 合并重复游戏";
   }
   if (!state.dashMergeMode) return;
 
@@ -2812,8 +2812,8 @@ function renderLibMergeBar() {
   if (!bar) return;
   bar.classList.toggle("open", state.libMergeMode);
   if (btn) {
-    btn.className = state.libMergeMode ? "btn btn-accent" : "btn btn-ghost";
-    btn.textContent = state.libMergeMode ? "退出合并选择" : "手动合并";
+    btn.className = "gc-menu-item";
+    btn.textContent = state.libMergeMode ? "🔀 退出合并" : "🔀 手动合并";
   }
   if (!state.libMergeMode) return;
   const ids = Array.from(state.libMergeSelected);
@@ -5380,7 +5380,6 @@ function bindEvents() {
     $("#psSteamKey").value = s.sync_steam_api_key || "";
     $("#psSteamId").value = s.sync_steam_id || "";
     $("#psPsnNpsso").value = s.sync_psn_npsso || "";
-    $("#psXboxKey").value = s.sync_xbox_api_key || "";
     $("#psExophaseUser").value = s.sync_exophase_username || "";
     try {
       const st = await api("/api/sync/status");
@@ -5443,9 +5442,7 @@ function bindEvents() {
       const xbReady = Boolean(xb.configured);
       const xbBadge = xbAuth
         ? `<span class="badge badge-green">✓ 微软官方已授权${xb.gamertag ? ` · ${esc(xb.gamertag)}` : ""}</span>`
-        : (xb.openxbl_configured
-          ? `<span class="badge badge-cyan">✓ OpenXBL 已配置（建议换下方官方直连更准）</span>`
-          : `<span class="badge badge-cyan">支持微软官方直连精确时长</span>`);
+        : `<span class="badge badge-cyan">支持微软官方直连精确时长</span>`;
 
       const ep = st.epic || {};
       const epAuth = Boolean(ep.oauth_configured);
@@ -6261,7 +6258,6 @@ function bindEvents() {
         sync_steam_api_key: $("#psSteamKey").value.trim(),
         sync_steam_id: $("#psSteamId").value.trim(),
         sync_psn_npsso: $("#psPsnNpsso").value.trim(),
-        sync_xbox_api_key: $("#psXboxKey").value.trim(),
         sync_exophase_username: $("#psExophaseUser").value.trim(),
       };
       state.settings = await api("/api/settings", {
@@ -6274,7 +6270,6 @@ function bindEvents() {
       // Auto-include newly configured cloud sources if user just pasted credentials
       if (credPatch.sync_steam_api_key && credPatch.sync_steam_id && !chosen.includes("steam_api")) chosen.push("steam_api");
       if (credPatch.sync_psn_npsso && !chosen.includes("psn")) chosen.push("psn");
-      if (credPatch.sync_xbox_api_key && !chosen.includes("xbox")) chosen.push("xbox");
       if (credPatch.sync_exophase_username && !chosen.includes("exophase")) chosen.push("exophase");
       if (!chosen.length) throw new Error("请至少勾选一个校准来源");
 
