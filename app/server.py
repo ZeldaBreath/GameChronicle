@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -1066,6 +1066,90 @@ def api_import_catalog_items(body: CatalogImportReq) -> dict[str, Any]:
     if not body.catalog_ids:
         raise HTTPException(status_code=400, detail="请至少选择一款图鉴游戏")
     return emulator_scanner.import_catalog_items(body.catalog_ids)
+
+
+class EmuRecommendReq(BaseModel):
+    sub_platform: str = ""
+    game_id: int | None = None
+    game_name: str = ""
+    preference: str = ""
+    current_emulator: str = ""
+
+
+class EmuInstallReq(BaseModel):
+    emu_id: str
+    install_dir: str = ""
+    bind_game_id: int | None = None
+    add_to_scan_roots: bool = True
+
+
+class EmuBindReq(BaseModel):
+    emu_id: str
+    game_id: int
+
+
+@app.get("/api/emulators/install-catalog")
+def api_emulator_install_catalog(sub_platform: str = "") -> dict[str, Any]:
+    return emulator_installer.list_catalog_with_status(sub_platform=sub_platform)
+
+
+@app.post("/api/emulators/ai-recommend")
+def api_emulator_ai_recommend(body: EmuRecommendReq) -> dict[str, Any]:
+    try:
+        return emulator_installer.ai_recommend_emulators(
+            sub_platform=body.sub_platform,
+            game_id=body.game_id,
+            game_name=body.game_name,
+            preference=body.preference,
+            current_emulator=body.current_emulator,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/emulators/install")
+def api_emulator_install(body: EmuInstallReq, async_mode: bool = True) -> dict[str, Any]:
+    emu = emulator_installer._CATALOG_BY_ID.get(body.emu_id)
+    if not emu:
+        raise HTTPException(status_code=404, detail=f"未知的模拟器：{body.emu_id}")
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return emulator_installer.install_emulator(
+                emu_id=body.emu_id,
+                install_root=body.install_dir,
+                bind_game_id=body.bind_game_id,
+                add_to_scan_roots=body.add_to_scan_roots,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_check=rep.is_cancelled,
+            )
+
+        task = task_manager.submit(
+            kind="emulator_install",
+            title=f"安装模拟器：{emu['name']}",
+            fn=_job,
+            detail=f"正在准备下载并安装 {emu['name']}...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key=f"emu_install:{body.emu_id}",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    try:
+        return emulator_installer.install_emulator(
+            emu_id=body.emu_id,
+            install_root=body.install_dir,
+            bind_game_id=body.bind_game_id,
+            add_to_scan_roots=body.add_to_scan_roots,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/emulators/bind-installed")
+def api_emulator_bind_installed(body: EmuBindReq) -> dict[str, Any]:
+    try:
+        return emulator_installer.bind_emulator_to_game(body.emu_id, body.game_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/games/{game_id}/sources")

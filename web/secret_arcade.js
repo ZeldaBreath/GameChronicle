@@ -888,7 +888,7 @@
   }
 
   /* ============================================================================
-     GAME 4: ⚡ 音游节拍抓拍手 (4-Lane Anime Rhythm Catcher D / F / J / K)
+     GAME 4: ⚡ 音游节拍抓拍手 (4-Lane Anime Rhythm Catcher D / F / J / K + WebAudio Synth BGM)
      ============================================================================ */
   function mountRhythmGame() {
     const stage = document.getElementById("saStage");
@@ -897,10 +897,78 @@
     const LANE_KEYS = ["d", "f", "j", "k"];
     const LANE_COLS = ["#38bdf8", "#f472b6", "#c084fc", "#4ade80"];
     const LANE_FREQS = [523.25, 659.25, 783.99, 1046.5];
+
+    const midiToHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+    // 3 Composed 8-bar (64 eighth-note steps) multi-instrument Web Audio tracks
+    // Each step = 0.5 beat; 0 = rest. Lead + Bass + Chord Arp + Drum groove!
     const TRACKS = [
-      { id: "waltz", name: "🌸 星璃圆舞曲 (116 BPM)", bpm: 116, speed: 270, duration: 38 },
-      { id: "cyber", name: "⚡ 赛博霓虹冲刺 (136 BPM)", bpm: 136, speed: 330, duration: 40 },
-      { id: "boss", name: "👑 魔王城狂想曲 (156 BPM)", bpm: 156, speed: 385, duration: 42 },
+      {
+        id: "waltz",
+        name: "🌸 星璃圆舞曲 (116 BPM)",
+        bpm: 116,
+        speed: 270,
+        duration: 40,
+        leadType: "triangle",
+        shimmer: true,
+        // F Major dreamy anime box-music melody (64 eighth-note steps = 8 bars of 4/4)
+        lead: [
+          77, 0, 81, 0, 84, 0, 81, 79,   76, 0, 79, 0, 84, 0, 79, 0,
+          74, 0, 77, 0, 81, 0, 79, 77,   76, 0, 72, 0, 76, 79, 81, 0,
+          82, 0, 81, 0, 79, 0, 77, 0,    81, 0, 84, 0, 86, 0, 84, 81,
+          79, 0, 81, 82, 81, 0, 79, 0,   77, 0, 76, 0, 79, 0, 77, 0,
+        ],
+        chords: [
+          [65, 69, 72], [60, 64, 67], [62, 65, 69], [57, 60, 64],
+          [58, 62, 65], [65, 69, 72], [55, 58, 62], [60, 64, 67],
+        ],
+        bass: [53, 48, 50, 45, 46, 53, 43, 48],
+        drumStyle: "soft",
+      },
+      {
+        id: "cyber",
+        name: "⚡ 赛博霓虹冲刺 (136 BPM)",
+        bpm: 136,
+        speed: 335,
+        duration: 42,
+        leadType: "sawtooth",
+        shimmer: false,
+        // A Minor energetic arcade synthwave lead (64 eighth-note steps)
+        lead: [
+          81, 0, 84, 0, 88, 0, 86, 84,   81, 0, 79, 81, 84, 0, 79, 0,
+          77, 0, 81, 0, 84, 86, 84, 81,  79, 0, 83, 0, 86, 0, 83, 0,
+          81, 84, 88, 0, 91, 0, 88, 86,  84, 0, 81, 84, 86, 0, 84, 81,
+          77, 0, 81, 84, 83, 0, 79, 83,  81, 0, 76, 79, 81, 0, 0, 0,
+        ],
+        chords: [
+          [57, 60, 64], [53, 57, 60], [60, 64, 67], [55, 59, 62],
+          [57, 60, 64], [53, 57, 60], [50, 53, 57], [52, 56, 59],
+        ],
+        bass: [45, 41, 48, 43, 45, 41, 50, 40],
+        drumStyle: "cyber",
+      },
+      {
+        id: "boss",
+        name: "👑 魔王城狂想曲 (156 BPM)",
+        bpm: 156,
+        speed: 390,
+        duration: 44,
+        leadType: "square",
+        shimmer: false,
+        // D Minor Baroque Castlevania / JRPG Boss chiptune (64 eighth-note steps)
+        lead: [
+          74, 77, 81, 77, 86, 0, 85, 86,   82, 79, 77, 79, 81, 0, 79, 77,
+          79, 82, 86, 82, 85, 0, 81, 85,   86, 81, 77, 74, 81, 0, 0, 0,
+          86, 0, 84, 82, 81, 79, 77, 79,   84, 0, 82, 81, 79, 77, 76, 79,
+          82, 81, 79, 77, 76, 77, 79, 81,  85, 0, 81, 85, 86, 0, 86, 0,
+        ],
+        chords: [
+          [62, 65, 69], [58, 62, 65], [55, 58, 62], [57, 61, 64],
+          [62, 65, 69], [60, 64, 67], [58, 62, 65], [57, 61, 64],
+        ],
+        bass: [50, 46, 43, 45, 50, 48, 46, 45],
+        drumStyle: "boss",
+      },
     ];
 
     let trackIdx = 0;
@@ -908,7 +976,12 @@
     let notes = [], score = 0, combo = 0, maxCombo = 0, fever = 0;
     let hits = { perfect: 0, great: 0, miss: 0 };
     let popups = [], laneFlash = [0, 0, 0, 0];
-    let started = false, finished = false, startAt = 0, rafId = 0;
+    let started = false, finished = false, rafId = 0;
+    let songStartAudioTime = 0, countInSec = 0, beatPulse = 0;
+    let schedTimer = 0, nextStepIdx = 0, nextCountInBeat = 0;
+    let masterGain = null, bgmGain = null, sfxGain = null, noiseBuf = null;
+    let muted = false;
+    let volume = Math.max(0, Math.min(1, Number(localStorage.getItem("gc_sa_rhythm_vol") || "0.75") || 0.75));
 
     stage.innerHTML = `
       <div class="sa-hud">
@@ -918,11 +991,17 @@
           <div class="sa-stat"><span>FEVER</span><strong id="saRhFever" style="color:#fbbf24">0%</strong></div>
           <div class="sa-stat"><span>BEST</span><strong id="saRhBest" style="color:#4ade80">${best}</strong></div>
         </div>
-        <div class="row-inline" style="gap:8px">
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap">
           <select id="saRhTrack" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)">
             ${TRACKS.map((t, i) => `<option value="${i}">${t.name}</option>`).join("")}
           </select>
+          <div class="sa-rh-audio-box" title="合成器背景音乐音量">
+            <span class="sa-rh-eq" id="saRhEq"><span></span><span></span><span></span></span>
+            <button type="button" class="sa-rh-mute" id="saRhMute" title="静音 / 取消静音">🔊</button>
+            <input type="range" class="sa-rh-vol" id="saRhVol" min="0" max="100" value="${Math.round(volume * 100)}" />
+          </div>
           <button type="button" class="sa-btn primary" id="saRhStart">▶ 开始演奏</button>
+          <button type="button" class="sa-btn" id="saRhStop" style="display:none">⏹ 停止</button>
         </div>
       </div>
       <div class="sa-canvas-wrap">
@@ -936,6 +1015,289 @@
     const canvas = document.getElementById("saRhythmCanvas");
     const ctx = canvas.getContext("2d");
 
+    async function ensureRhythmAudio() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!_saAudioCtx) _saAudioCtx = new AC();
+      if (_saAudioCtx.state === "suspended") {
+        try { await _saAudioCtx.resume(); } catch { }
+      }
+      if (!masterGain || masterGain.context !== _saAudioCtx) {
+        const comp = _saAudioCtx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        masterGain = _saAudioCtx.createGain();
+        bgmGain = _saAudioCtx.createGain();
+        sfxGain = _saAudioCtx.createGain();
+        bgmGain.gain.value = 0.85;
+        sfxGain.gain.value = 0.95;
+        bgmGain.connect(comp);
+        sfxGain.connect(comp);
+        comp.connect(masterGain);
+        masterGain.connect(_saAudioCtx.destination);
+
+        // Pre-build 0.25s filtered white noise buffer for snare & hi-hat percussion
+        const sr = _saAudioCtx.sampleRate;
+        noiseBuf = _saAudioCtx.createBuffer(1, Math.floor(sr * 0.25), sr);
+        const ch = noiseBuf.getChannelData(0);
+        for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
+      }
+      applyVolume();
+      return _saAudioCtx;
+    }
+
+    function applyVolume() {
+      if (!masterGain || !_saAudioCtx) return;
+      const v = muted ? 0.0001 : Math.max(0.0001, volume);
+      try {
+        masterGain.gain.setTargetAtTime(v, _saAudioCtx.currentTime, 0.015);
+      } catch {
+        masterGain.gain.value = v;
+      }
+      const mb = document.getElementById("saRhMute");
+      if (mb) mb.textContent = (muted || volume <= 0.01) ? "🔇" : (volume < 0.45 ? "🔉" : "🔊");
+    }
+
+    function setEqPlaying(on) {
+      const eq = document.getElementById("saRhEq");
+      if (eq) eq.classList.toggle("playing", Boolean(on && !muted && volume > 0.01));
+    }
+
+    /* ---------- Real-time Multi-Instrument Web Audio Synthesizers ---------- */
+    function schedLead(ac, at, midi, dur, tr) {
+      if (!bgmGain || !midi) return;
+      const freq = midiToHz(midi);
+      const osc = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      osc.type = tr.leadType || "triangle";
+      osc.frequency.setValueAtTime(freq, at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(tr.id === "cyber" ? 3200 : (tr.id === "boss" ? 3800 : 4200), at);
+      flt.frequency.exponentialRampToValueAtTime(tr.id === "cyber" ? 1100 : 1600, at + dur);
+      const peak = tr.leadType === "sawtooth" ? 0.14 : (tr.leadType === "square" ? 0.11 : 0.20);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.start(at); osc.stop(at + dur + 0.03);
+
+      if (tr.shimmer) {
+        const sh = ac.createOscillator();
+        const sg = ac.createGain();
+        sh.type = "sine";
+        sh.frequency.setValueAtTime(freq * 2, at);
+        sg.gain.setValueAtTime(0.0001, at);
+        sg.gain.linearRampToValueAtTime(0.055, at + 0.008);
+        sg.gain.exponentialRampToValueAtTime(0.0001, at + dur * 0.72);
+        sh.connect(sg); sg.connect(bgmGain);
+        sh.start(at); sh.stop(at + dur * 0.75 + 0.02);
+      }
+    }
+
+    function schedArp(ac, at, midi, dur, tr) {
+      if (!bgmGain || !midi) return;
+      const osc = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      osc.type = tr.id === "waltz" ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(midiToHz(midi), at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(2200, at);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(tr.id === "waltz" ? 0.085 : 0.095, at + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.start(at); osc.stop(at + dur + 0.02);
+    }
+
+    function schedBass(ac, at, midi, dur, punchy) {
+      if (!bgmGain || !midi) return;
+      const osc = ac.createOscillator();
+      const flt = ac.createBiquadFilter();
+      const g = ac.createGain();
+      osc.type = punchy ? "sawtooth" : "triangle";
+      osc.frequency.setValueAtTime(midiToHz(midi), at);
+      flt.type = "lowpass";
+      flt.frequency.setValueAtTime(punchy ? 420 : 320, at);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(punchy ? 0.19 : 0.22, at + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      osc.connect(flt); flt.connect(g); g.connect(bgmGain);
+      osc.start(at); osc.stop(at + dur + 0.02);
+    }
+
+    function schedKick(ac, at, gainPeak = 0.34) {
+      if (!bgmGain) return;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(148, at);
+      osc.frequency.exponentialRampToValueAtTime(42, at + 0.11);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(gainPeak, at + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
+      osc.connect(g); g.connect(bgmGain);
+      osc.start(at); osc.stop(at + 0.18);
+    }
+
+    function schedSnare(ac, at, gainPeak = 0.16) {
+      if (!bgmGain || !noiseBuf) return;
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const hp = ac.createBiquadFilter();
+      hp.type = "bandpass";
+      hp.frequency.setValueAtTime(1750, at);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(gainPeak, at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + 0.11);
+      src.connect(hp); hp.connect(g); g.connect(bgmGain);
+      src.start(at); src.stop(at + 0.13);
+    }
+
+    function schedHat(ac, at, open = false, gainPeak = 0.07) {
+      if (!bgmGain || !noiseBuf) return;
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const hp = ac.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.setValueAtTime(6800, at);
+      const g = ac.createGain();
+      const dur = open ? 0.12 : 0.04;
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(gainPeak, at + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      src.connect(hp); hp.connect(g); g.connect(bgmGain);
+      src.start(at); src.stop(at + dur + 0.02);
+    }
+
+    function playHitSfx(kind, lane) {
+      if (!_saAudioCtx || !sfxGain) return;
+      const now = _saAudioCtx.currentTime;
+      const osc = _saAudioCtx.createOscillator();
+      const g = _saAudioCtx.createGain();
+      if (kind === "perfect") {
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(LANE_FREQS[lane] * 1.5, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.14, now + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+      } else if (kind === "great") {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(LANE_FREQS[lane], now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.11, now + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+      } else {
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(185, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.06, now + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      }
+      osc.connect(g); g.connect(sfxGain);
+      osc.start(now); osc.stop(now + 0.09);
+    }
+
+    function scheduleMusicStep(ac, tr, stepIdx, at) {
+      const stepSec = 60 / tr.bpm / 2; // 1 eighth note
+      const mod64 = stepIdx % 64;
+      const bar = Math.floor(mod64 / 8); // 0..7
+      const inBar = mod64 % 8; // 0..7
+      const chord = tr.chords[bar];
+      const bassMidi = tr.bass[bar];
+
+      // 1. Melody lead
+      const leadMidi = tr.lead[mod64];
+      if (leadMidi) {
+        // Extend duration when followed by a rest for lyrical phrasing
+        const nextRest = tr.lead[(mod64 + 1) % 64] === 0;
+        schedLead(ac, at, leadMidi, nextRest ? stepSec * 1.82 : stepSec * 0.92, tr);
+      }
+
+      // 2. Chord arpeggio
+      const arpNote = chord[inBar % chord.length] + (inBar >= 4 ? 12 : 0);
+      if (tr.id === "waltz") {
+        if (inBar % 2 === 0 || inBar === 5) schedArp(ac, at, arpNote, stepSec * 1.4, tr);
+      } else {
+        schedArp(ac, at, arpNote, stepSec * 0.78, tr);
+      }
+
+      // 3. Bassline
+      if (tr.id === "waltz") {
+        if (inBar === 0 || inBar === 4) schedBass(ac, at, bassMidi, stepSec * 3.2, false);
+      } else if (tr.id === "cyber") {
+        // Driving 8th octave synth bass
+        schedBass(ac, at, inBar % 2 === 0 ? bassMidi : bassMidi + 12, stepSec * 0.85, true);
+      } else {
+        // Galloping boss bass
+        if (inBar % 2 === 0 || inBar === 3 || inBar === 7) {
+          schedBass(ac, at, inBar === 3 || inBar === 7 ? bassMidi + 7 : bassMidi, stepSec * 0.82, true);
+        }
+      }
+
+      // 4. Drum groove
+      if (tr.drumStyle === "soft") {
+        if (inBar === 0 || inBar === 4) schedKick(ac, at, 0.22);
+        if (inBar === 2 || inBar === 6) schedSnare(ac, at, 0.085);
+        if (inBar % 2 === 0) schedHat(ac, at, false, 0.04);
+      } else if (tr.drumStyle === "cyber") {
+        if (inBar % 2 === 0) schedKick(ac, at, 0.36); // 4-on-the-floor
+        if (inBar === 2 || inBar === 6) schedSnare(ac, at, 0.18);
+        schedHat(ac, at, inBar === 7, inBar % 2 === 1 ? 0.085 : 0.045);
+      } else {
+        if (inBar === 0 || inBar === 3 || inBar === 4 || inBar === 6) schedKick(ac, at, 0.36);
+        if (inBar === 2 || inBar === 6) schedSnare(ac, at, 0.20);
+        schedHat(ac, at, inBar === 0, 0.075);
+      }
+    }
+
+    function stopScheduler() {
+      if (schedTimer) { clearInterval(schedTimer); schedTimer = 0; }
+      setEqPlaying(false);
+    }
+
+    function runAudioScheduler() {
+      if (!started || finished || !_saAudioCtx) return;
+      const tr = TRACKS[trackIdx];
+      const beatSec = 60 / tr.bpm;
+      const stepSec = beatSec / 2;
+      const lookahead = 0.14;
+      const now = _saAudioCtx.currentTime;
+
+      // Schedule 4-beat count-in clicks before bar 0
+      while (nextCountInBeat < 4) {
+        const at = songStartAudioTime - (4 - nextCountInBeat) * beatSec;
+        if (at > now + lookahead) break;
+        if (at >= now - 0.04) {
+          schedHat(_saAudioCtx, Math.max(now, at), nextCountInBeat === 3, 0.11);
+          const osc = _saAudioCtx.createOscillator();
+          const g = _saAudioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(nextCountInBeat === 3 ? 1046.5 : 698.46, Math.max(now, at));
+          g.gain.setValueAtTime(0.0001, Math.max(now, at));
+          g.gain.linearRampToValueAtTime(0.10, Math.max(now, at) + 0.005);
+          g.gain.exponentialRampToValueAtTime(0.0001, Math.max(now, at) + 0.06);
+          osc.connect(g); g.connect(bgmGain);
+          osc.start(Math.max(now, at)); osc.stop(Math.max(now, at) + 0.08);
+        }
+        nextCountInBeat += 1;
+      }
+
+      // Schedule musical 8th-note steps locked to AudioContext clock
+      const maxSteps = Math.floor((tr.duration - 0.6) / stepSec);
+      while (nextStepIdx < maxSteps) {
+        const at = songStartAudioTime + nextStepIdx * stepSec;
+        if (at > now + lookahead) break;
+        if (at >= now - 0.05) {
+          scheduleMusicStep(_saAudioCtx, tr, nextStepIdx, Math.max(now, at));
+        }
+        nextStepIdx += 1;
+      }
+    }
+
     function updateHud() {
       const s = document.getElementById("saRhScore");
       const c = document.getElementById("saRhCombo");
@@ -948,38 +1310,77 @@
     }
 
     function generateChart(tr) {
-      const beatSec = 60 / tr.bpm;
+      // Build note chart directly from the track's composed lead melody & rhythmic accents!
+      const stepSec = 60 / tr.bpm / 2;
       const out = [];
-      let t = 1.4;
-      let prevLane = 0;
-      const totalBeats = Math.floor((tr.duration - 2.2) / (beatSec * 0.5));
-      for (let i = 0; i < totalBeats; i++) {
-        // Musical pattern: quarter notes + occasional eighth runs + rare double chord
+      const totalSteps = Math.floor((tr.duration - 1.2) / stepSec);
+      let prevLane = 1;
+      let prevMidi = 78;
+      for (let i = 0; i < totalSteps; i++) {
+        const mod64 = i % 64;
+        const midi = tr.lead[mod64];
         const onBeat = i % 2 === 0;
-        if (!onBeat && Math.random() > (trackIdx === 0 ? 0.22 : (trackIdx === 1 ? 0.42 : 0.6))) {
-          t += beatSec * 0.5;
-          continue;
-        }
-        const lane = (prevLane + (Math.random() < 0.5 ? 1 : 3)) % LANES;
+        // Waltz: play on melody hits on beats + lyrical 8th fills; Cyber/Boss: play melody notes closely!
+        if (!midi) continue;
+        if (tr.id === "waltz" && !onBeat && (mod64 % 8 !== 7 && mod64 % 8 !== 3)) continue;
+        if (tr.id === "cyber" && !onBeat && (mod64 % 16 === 11)) continue;
+
+        let lane = prevLane;
+        if (midi > prevMidi + 2) lane = Math.min(3, prevLane + 1);
+        else if (midi < prevMidi - 2) lane = Math.max(0, prevLane - 1);
+        else if (midi !== prevMidi) lane = (prevLane + (midi > prevMidi ? 1 : 3)) % LANES;
+        else lane = (prevLane + (i % 4 === 0 ? 1 : 2)) % LANES;
+
         prevLane = lane;
+        prevMidi = midi;
+        const t = i * stepSec; // exact offset from songStartAudioTime!
         out.push({ lane, time: t, judged: false });
-        if (onBeat && i % 8 === 0 && trackIdx >= 1) {
+
+        // Double chord hit on dramatic bar downbeats for higher difficulty tracks
+        if (mod64 % 16 === 0 && tr.id !== "waltz") {
           out.push({ lane: (lane + 2) % LANES, time: t, judged: false });
         }
-        t += beatSec * 0.5;
       }
       return out;
     }
 
-    function startTrack() {
+    function getSongElapsed() {
+      if (!_saAudioCtx) return 0;
+      return _saAudioCtx.currentTime - songStartAudioTime;
+    }
+
+    async function startTrack() {
+      stopScheduler();
+      const ac = await ensureRhythmAudio();
       const tr = TRACKS[trackIdx];
       notes = generateChart(tr);
       score = 0; combo = 0; maxCombo = 0; fever = 0;
       hits = { perfect: 0, great: 0, miss: 0 };
       popups = [];
       started = true; finished = false;
-      startAt = performance.now();
+      const beatSec = 60 / tr.bpm;
+      countInSec = beatSec * 4;
+      songStartAudioTime = (ac ? ac.currentTime : 0) + countInSec + 0.06;
+      nextStepIdx = 0;
+      nextCountInBeat = 0;
       updateHud();
+      setEqPlaying(true);
+      const startBtn = document.getElementById("saRhStart");
+      const stopBtn = document.getElementById("saRhStop");
+      if (startBtn) startBtn.textContent = "↻ 重新演奏";
+      if (stopBtn) stopBtn.style.display = "inline-flex";
+      runAudioScheduler();
+      schedTimer = setInterval(runAudioScheduler, 25);
+    }
+
+    function stopTrack() {
+      stopScheduler();
+      started = false;
+      finished = false;
+      const startBtn = document.getElementById("saRhStart");
+      const stopBtn = document.getElementById("saRhStop");
+      if (startBtn) startBtn.textContent = "▶ 开始演奏";
+      if (stopBtn) stopBtn.style.display = "none";
     }
 
     function hitLane(lane) {
@@ -987,7 +1388,7 @@
       const btn = stage.querySelector(`.sa-rhythm-key[data-lane="${lane}"]`);
       if (btn) { btn.classList.add("hit"); setTimeout(() => btn.classList.remove("hit"), 90); }
       if (!started || finished) { playTone(LANE_FREQS[lane], 0.08, "sine", 0.12); return; }
-      const elapsed = (performance.now() - startAt) / 1000;
+      const elapsed = getSongElapsed();
       let bestNote = null, bestDiff = 999;
       for (const n of notes) {
         if (n.judged || n.lane !== lane) continue;
@@ -995,7 +1396,7 @@
         if (diff < bestDiff) { bestDiff = diff; bestNote = n; }
       }
       const mult = fever >= 100 ? 2 : 1;
-      if (bestNote && bestDiff <= 0.095) {
+      if (bestNote && bestDiff <= 0.10) {
         bestNote.judged = true;
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.perfect += 1;
@@ -1003,8 +1404,8 @@
         score += (120 + Math.min(80, combo * 2)) * mult;
         best = saveBestScore("rhythm", score);
         popups.push({ text: fever >= 100 ? "PERFECT ×2!" : "PERFECT", color: "#fde047", lane, life: 1 });
-        playTone(LANE_FREQS[lane], 0.09, "triangle", 0.16);
-      } else if (bestNote && bestDiff <= 0.185) {
+        playHitSfx("perfect", lane);
+      } else if (bestNote && bestDiff <= 0.19) {
         bestNote.judged = true;
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.great += 1;
@@ -1012,9 +1413,9 @@
         score += 70 * mult;
         best = saveBestScore("rhythm", score);
         popups.push({ text: "GREAT", color: "#38bdf8", lane, life: 1 });
-        playTone(LANE_FREQS[lane] * 0.96, 0.07, "sine", 0.13);
+        playHitSfx("great", lane);
       } else {
-        playTone(LANE_FREQS[lane] * 0.5, 0.04, "sine", 0.06);
+        playHitSfx("empty", lane);
       }
       updateHud();
     }
@@ -1023,10 +1424,19 @@
       if (!isArcadeOpen() || rt.activeTab !== "rhythm") return;
       rafId = requestAnimationFrame(frame);
       const tr = TRACKS[trackIdx];
+      const beatSec = 60 / tr.bpm;
       const laneW = W / LANES;
 
       ctx.fillStyle = "#060916";
       ctx.fillRect(0, 0, W, H);
+
+      const elapsed = started ? getSongElapsed() : 0;
+      if (started && !finished) {
+        const beatPhase = (((elapsed % beatSec) + beatSec) % beatSec) / beatSec;
+        beatPulse = Math.max(0, 1 - beatPhase * 4.5);
+      } else {
+        beatPulse = 0;
+      }
 
       // Lanes & flashes
       for (let i = 0; i < LANES; i++) {
@@ -1043,18 +1453,33 @@
         ctx.beginPath(); ctx.moveTo(i * laneW, 0); ctx.lineTo(i * laneW, H); ctx.stroke();
       }
 
-      // Judgment line
-      ctx.fillStyle = fever >= 100 ? "rgba(250,204,21,0.38)" : "rgba(56,189,248,0.28)";
-      ctx.fillRect(0, JUDGE_Y - 6, W, 12);
+      // Beat-synced glowing judgment line
+      const glowAlpha = (fever >= 100 ? 0.34 : 0.22) + beatPulse * 0.24;
+      ctx.fillStyle = fever >= 100 ? `rgba(250,204,21,${glowAlpha})` : `rgba(56,189,248,${glowAlpha})`;
+      ctx.fillRect(0, JUDGE_Y - 6 - beatPulse * 2, W, 12 + beatPulse * 4);
       ctx.strokeStyle = fever >= 100 ? "#fde047" : "#38bdf8";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 + beatPulse * 1.2;
       ctx.beginPath(); ctx.moveTo(0, JUDGE_Y); ctx.lineTo(W, JUDGE_Y); ctx.stroke();
+      ctx.lineWidth = 1;
 
       if (started && !finished) {
-        const elapsed = (performance.now() - startAt) / 1000;
         // Time progress bar
         ctx.fillStyle = "#f472b6";
-        ctx.fillRect(0, 0, W * Math.min(1, elapsed / tr.duration), 4);
+        ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / tr.duration)), 4);
+
+        // Count-in indicator ("3 · 2 · 1 · GO!")
+        if (elapsed < 0) {
+          const beatsLeft = Math.ceil(-elapsed / beatSec);
+          const lbl = beatsLeft >= 4 ? "READY" : String(beatsLeft);
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fde047";
+          ctx.font = "900 44px 'Microsoft YaHei', sans-serif";
+          ctx.globalAlpha = 0.85;
+          ctx.fillText(lbl, W / 2, H / 2 - 20);
+          ctx.restore();
+        }
 
         for (const n of notes) {
           if (n.judged) continue;
@@ -1074,16 +1499,19 @@
           ctx.beginPath();
           ctx.roundRect ? ctx.roundRect(n.lane * laneW + 10, ny - 9, laneW - 20, 18, 7) : ctx.fillRect(n.lane * laneW + 10, ny - 9, laneW - 20, 18);
           ctx.fill();
-          ctx.fillStyle = "rgba(255,255,255,0.6)";
+          ctx.fillStyle = "rgba(255,255,255,0.65)";
           ctx.fillRect(n.lane * laneW + 16, ny - 5, laneW - 32, 4);
         }
 
         if (elapsed >= tr.duration) {
           finished = true;
+          stopScheduler();
+          const stopBtn = document.getElementById("saRhStop");
+          if (stopBtn) stopBtn.style.display = "none";
           best = saveBestScore("rhythm", score);
           updateHud();
           playTone(784, 0.12, "triangle", 0.16);
-          setTimeout(() => playTone(1046.5, 0.22, "triangle", 0.16), 120);
+          setTimeout(() => playTone(1046.5, 0.24, "triangle", 0.16), 130);
         }
       }
 
@@ -1117,10 +1545,13 @@
           ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
           ctx.fillText(`PERFECT ${hits.perfect} · GREAT ${hits.great} · MISS ${hits.miss} · 准确度 ${acc}%`, W / 2, H / 2 + 42);
         } else {
-          ctx.fillText("⚡ 音游节拍抓拍手", W / 2, H / 2 - 22);
+          ctx.fillText("⚡ 音游节拍抓拍手", W / 2, H / 2 - 26);
+          ctx.fillStyle = "#cbd5e1";
+          ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
+          ctx.fillText("内置 3 首实时合成器原声 BGM · 音符严格踩点旋律与鼓点", W / 2, H / 2 + 8);
           ctx.fillStyle = "#94a3b8";
-          ctx.font = "600 14px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("音符落到发光判定线时按下 D / F / J / K（或点击下方按键）", W / 2, H / 2 + 16);
+          ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
+          ctx.fillText("音符落到发光判定线时按下 D / F / J / K（或点击下方按键）", W / 2, H / 2 + 34);
         }
       }
     }
@@ -1132,11 +1563,34 @@
       if (idx >= 0) { e.preventDefault(); hitLane(idx); }
     };
     window.addEventListener("keydown", onKeyDown);
-    addCleanup(() => { window.removeEventListener("keydown", onKeyDown); cancelAnimationFrame(rafId); });
+    addCleanup(() => {
+      stopScheduler();
+      window.removeEventListener("keydown", onKeyDown);
+      cancelAnimationFrame(rafId);
+    });
 
     const trSel = document.getElementById("saRhTrack");
-    if (trSel) trSel.addEventListener("change", (e) => { trackIdx = Number(e.target.value || 0); trSel.blur(); });
+    if (trSel) trSel.addEventListener("change", (e) => {
+      trackIdx = Number(e.target.value || 0);
+      trSel.blur();
+      if (started && !finished) startTrack();
+    });
+    const volInp = document.getElementById("saRhVol");
+    if (volInp) volInp.addEventListener("input", (e) => {
+      volume = Math.max(0, Math.min(1, Number(e.target.value || 0) / 100));
+      if (volume > 0.01) muted = false;
+      try { localStorage.setItem("gc_sa_rhythm_vol", String(volume)); } catch { }
+      applyVolume();
+      setEqPlaying(started && !finished);
+    });
+    const muteBtn = document.getElementById("saRhMute");
+    if (muteBtn) muteBtn.addEventListener("click", () => {
+      muted = !muted;
+      applyVolume();
+      setEqPlaying(started && !finished);
+    });
     document.getElementById("saRhStart").addEventListener("click", () => { if (trSel) trSel.blur(); startTrack(); });
+    document.getElementById("saRhStop").addEventListener("click", () => stopTrack());
     stage.querySelectorAll(".sa-rhythm-key").forEach((b) => {
       b.addEventListener("pointerdown", () => hitLane(Number(b.dataset.lane)));
     });

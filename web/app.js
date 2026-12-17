@@ -8045,6 +8045,7 @@ async function init() {
     state.presets = boot.presets || state.presets;
     applyThemeConfig(state.settings);
     if (window.applyAnimeFxConfig) window.applyAnimeFxConfig(state.settings);
+    if (window.gcHydrateLayoutsFromSettings) window.gcHydrateLayoutsFromSettings(state.settings);
     if ($("#sbAutoSumToggle")) {
       $("#sbAutoSumToggle").checked = Boolean(state.settings.auto_summarize_on_exit ?? true);
       $("#sbAutoSumToggle").addEventListener("change", async (e) => {

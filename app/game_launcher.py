@@ -96,25 +96,28 @@ _BLOCKED_DIRECT_EXES: set[str] = {
 # Sub-platform -> (standalone exe prefixes, shortcut name keywords, preferred RetroArch core dll stems)
 _EMU_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
     "PS2": (("pcsx2",), ("ps2", "pcsx2"), ("pcsx2_libretro",)),
-    "PS1": (("duckstation", "epsxe", "mednafen"), ("ps1", "psx", "duckstation"), ("swanstation_libretro", "mednafen_psx_hw_libretro", "pcsx_rearmed_libretro")),
+    "PS1": (("duckstation", "epsxe", "mednafen", "ares"), ("ps1", "psx", "duckstation"), ("swanstation_libretro", "mednafen_psx_hw_libretro", "pcsx_rearmed_libretro")),
     "PSP": (("ppsspp",), ("psp", "ppsspp"), ("ppsspp_libretro",)),
     "PS3": (("rpcs3",), ("ps3", "rpcs3"), ()),
+    "PSV": (("vita3k",), ("psv", "vita", "vita3k"), ()),
     "3DS": (("azahar", "lime3ds", "citra"), ("3ds", "citra", "azahar"), ("citra_libretro",)),
     "NDS": (("melonds", "desmume"), ("nds", "desmume", "melonds"), ("melonds_libretro", "desmume_libretro")),
-    "GBA": (("mgba", "visualboyadvance"), ("gba", "mgba"), ("mgba_libretro", "vbam_libretro")),
-    "GBC": (("sameboy", "mgba", "bgb"), ("gbc", "gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
-    "GB": (("sameboy", "bgb", "mgba"), ("gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "GBA": (("mgba", "mesen", "visualboyadvance"), ("gba", "mgba"), ("mgba_libretro", "vbam_libretro")),
+    "GB / GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb", "mgba"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "GB": (("sameboy", "bgb", "mgba", "mesen"), ("gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
     "NGC": (("dolphin",), ("ngc", "gc", "dolphin"), ("dolphin_libretro",)),
     "Wii": (("dolphin",), ("wii", "dolphin"), ("dolphin_libretro",)),
     "Wii U": (("cemu",), ("wiiu", "wii u", "cemu"), ()),
-    "N64": (("rmg", "project64", "ares", "mupen64"), ("n64", "project64", "ares"), ("mupen64plus_next_libretro", "parallel_n64_libretro")),
+    "N64": (("rmg", "ares", "project64", "mupen64"), ("n64", "rmg", "project64", "ares"), ("mupen64plus_next_libretro", "parallel_n64_libretro")),
     "DC": (("flycast", "redream"), ("dc", "dreamcast", "flycast", "redream"), ("flycast_libretro",)),
-    "SS": (("medsat", "kronos", "ymir", "mednafen", "ssf"), ("ss", "saturn", "medsat", "kronos"), ("mednafen_saturn_libretro", "kronos_libretro", "yabause_libretro")),
-    "MD": (("blastem", "fusion", "ares"), ("md", "megadrive", "genesis"), ("genesis_plus_gx_libretro", "picodrive_libretro")),
-    "SFC": (("snes9x", "bsnes", "ares"), ("sfc", "snes", "snes9x"), ("snes9x_libretro", "bsnes_libretro")),
-    "FC": (("mesen", "fceux", "nestopia", "puNES"), ("fc", "nes", "mesen", "fceux"), ("nestopia_libretro", "fceumm_libretro", "mesen_libretro")),
-    "PCE": (("mednafen", "ares"), ("pce", "pcengine"), ("mednafen_pce_fast_libretro", "mednafen_pce_libretro")),
-    "街机 ARCADE": (("fbneo", "mame", "hbmame", "flycast", "demul", "model2"), ("街机", "arcade", "mame", "hbmame", "fbneo"), ("fbneo_libretro", "mame2003_plus_libretro", "mame_libretro")),
+    "SS": (("emuhawk", "medsat", "kronos", "ymir", "mednafen", "ssf"), ("ss", "saturn", "bizhawk", "medsat", "kronos"), ("mednafen_saturn_libretro", "kronos_libretro", "yabause_libretro")),
+    "MD": (("ares", "blastem", "fusion"), ("md", "megadrive", "genesis"), ("genesis_plus_gx_libretro", "picodrive_libretro")),
+    "SFC": (("mesen", "ares", "snes9x", "bsnes"), ("sfc", "snes", "mesen", "snes9x"), ("snes9x_libretro", "bsnes_libretro")),
+    "FC": (("mesen", "fceux", "nestopia", "punes", "ares"), ("fc", "nes", "mesen", "fceux"), ("nestopia_libretro", "fceumm_libretro", "mesen_libretro")),
+    "PCE": (("mesen", "mednafen", "ares"), ("pce", "pcengine"), ("mednafen_pce_fast_libretro", "mednafen_pce_libretro")),
+    "Xbox / 360": (("xenia", "xemu"), ("xbox", "360", "xenia", "xemu"), ()),
+    "街机 ARCADE": (("fbneo", "flycast", "mame", "hbmame", "demul", "model2"), ("街机", "arcade", "fbneo", "mame", "hbmame"), ("fbneo_libretro", "mame2003_plus_libretro", "mame_libretro")),
     "Switch / NS2": (("ryujinx", "eden", "citron", "sudachi", "yuzu"), ("switch", "ryujinx", "yuzu", "eden"), ()),
 }
 
@@ -342,7 +345,10 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
     if not force and _EMU_CACHE["expires"] > now:
         return _EMU_CACHE
 
-    roots = emulator_scanner.get_configured_emulator_roots()
+    roots = list(emulator_scanner.get_configured_emulator_roots())
+    inst_dir = str(db.get_all_settings().get("emulator_install_dir") or "").strip()
+    if inst_dir and not any(os.path.normcase(r) == os.path.normcase(inst_dir) for r in roots):
+        roots.append(inst_dir)
     # Discovered items: list of (exe_path_norm, exe_stem_low, shortcut_name_low)
     discovered: list[tuple[str, str, str]] = []
     retroarch_exe = ""

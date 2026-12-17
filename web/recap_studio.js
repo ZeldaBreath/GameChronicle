@@ -985,41 +985,40 @@
     } else if (layout === "strip") {
       inner = `
         <div class="rs-strip-wrap">
-          ${renderHeroModule(data)}
-          ${renderChampionModule(data)}
-          ${renderYoyModule(data)}
-          ${renderTopGamesModule(data)}
-          ${renderAwardsModule(data)}
-          ${renderCampModule(data)}
-          ${renderRadarAndEraModule(data)}
-          ${renderCalendarWallModule(data)}
-          ${renderChronotypeModule(data)}
-          ${renderPhotoWallModule(data)}
-          ${renderEditorialAndAiModule(data)}
+          <div data-layout-card="hero">${renderHeroModule(data)}</div>
+          <div data-layout-card="champion">${renderChampionModule(data)}</div>
+          <div data-layout-card="yoy">${renderYoyModule(data)}</div>
+          <div data-layout-card="top_games">${renderTopGamesModule(data)}</div>
+          ${(data.awards || []).length ? `<div data-layout-card="awards">${renderAwardsModule(data)}</div>` : ""}
+          <div data-layout-card="camp">${renderCampModule(data)}</div>
+          <div data-layout-card="radar_era">${renderRadarAndEraModule(data)}</div>
+          <div data-layout-card="calendar">${renderCalendarWallModule(data)}</div>
+          <div data-layout-card="chronotype">${renderChronotypeModule(data)}</div>
+          ${(data.highlight_shots || []).length ? `<div data-layout-card="photos">${renderPhotoWallModule(data)}</div>` : ""}
+          <div data-layout-card="editorial_ai">${renderEditorialAndAiModule(data)}</div>
         </div>
       `;
     } else {
-      // Default: Full-Width Responsive 12-Col Bento Dashboard
+      // Default: Full-Width Responsive 12-Col Bento Dashboard (every card independently draggable & resizable!)
       inner = `
         <div class="rs-bento">
-          <div class="rs-span-12">${renderHeroModule(data)}</div>
-          <div class="rs-span-7">${renderChampionModule(data)}</div>
-          <div class="rs-span-5">${renderYoyModule(data)}</div>
-          <div class="rs-span-12">${renderCalendarWallModule(data)}</div>
-          ${(data.awards || []).length ? `<div class="rs-span-12">${renderAwardsModule(data)}</div>` : ""}
-          <div class="rs-span-7">${renderTopGamesModule(data)}</div>
-          <div class="rs-span-5" style="display:flex;flex-direction:column;gap:14px">
-            ${renderCampModule(data)}
-            ${renderChronotypeModule(data)}
-          </div>
-          <div class="rs-span-6">${renderRadarAndEraModule(data)}</div>
-          <div class="rs-span-6">${renderEditorialAndAiModule(data)}</div>
-          ${(data.highlight_shots || []).length ? `<div class="rs-span-12">${renderPhotoWallModule(data)}</div>` : ""}
+          <div class="rs-span-12" data-layout-card="hero">${renderHeroModule(data)}</div>
+          <div class="rs-span-7" data-layout-card="champion">${renderChampionModule(data)}</div>
+          <div class="rs-span-5" data-layout-card="yoy">${renderYoyModule(data)}</div>
+          <div class="rs-span-12" data-layout-card="calendar">${renderCalendarWallModule(data)}</div>
+          ${(data.awards || []).length ? `<div class="rs-span-12" data-layout-card="awards">${renderAwardsModule(data)}</div>` : ""}
+          <div class="rs-span-7" data-layout-card="top_games">${renderTopGamesModule(data)}</div>
+          <div class="rs-span-5" data-layout-card="camp">${renderCampModule(data)}</div>
+          <div class="rs-span-6" data-layout-card="chronotype">${renderChronotypeModule(data)}</div>
+          <div class="rs-span-6" data-layout-card="radar_era">${renderRadarAndEraModule(data)}</div>
+          <div class="rs-span-12" data-layout-card="editorial_ai">${renderEditorialAndAiModule(data)}</div>
+          ${(data.highlight_shots || []).length ? `<div class="rs-span-12" data-layout-card="photos">${renderPhotoWallModule(data)}</div>` : ""}
         </div>
       `;
     }
 
     root.innerHTML = `<div class="rs-stage" data-style="${_esc(style)}" data-layout="${_esc(layout)}">${inner}</div>`;
+    if (typeof window.gcApplyRecapCustomLayout === "function") window.gcApplyRecapCustomLayout();
   }
 
   /* ---------- Interactive Controls ---------- */

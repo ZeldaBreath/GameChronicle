@@ -125,13 +125,27 @@
             </div>`;
         }).join("")
       : `<div class="gc-lp-empty">未自动检测到本机启动项，可在下方手动添加平台 / 分服配置</div>`;
+    const activeGame = (window.state && window.state.games || []).find((x) => x.id === (window.state && window.state.activeGameId)) || null;
+    const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.sub_platform || (activeGame.editions || []).some((e) => e.sub_platform)));
     pop.innerHTML = `
       <div class="gc-lp-head">选择区服 / 平台启动</div>
       <div class="gc-lp-list">${rowsHtml}</div>
-      <div class="gc-lp-foot">
+      <div class="gc-lp-foot" style="display:flex;flex-direction:column;gap:5px">
+        ${isEmuGame ? `<button type="button" class="gc-lp-manage" onclick="pfOpenEmuCenterForActiveGame()">🤖 AI 推荐 / 安装或更换模拟器</button>` : ""}
         <button type="button" class="gc-lp-manage" onclick="openLaunchProfileManager()">⚙ 管理分服 / 平台启动项</button>
       </div>`;
     pop.style.display = "block";
+  };
+
+  window.pfOpenEmuCenterForActiveGame = () => {
+    _closeLaunchPop();
+    if (typeof closeModal === "function") closeModal("launchProfileModal");
+    const gid = window.state && window.state.activeGameId;
+    const g = (window.state && window.state.games || []).find((x) => x.id === gid) || {};
+    const sub = g.sub_platform || ((g.editions || []).find((e) => e.sub_platform)?.sub_platform) || "";
+    if (typeof window.openEmulatorCenter === "function") {
+      window.openEmulatorCenter({ subPlatform: sub, gameId: gid, gameName: g.name || "", autoRecommend: true });
+    }
   };
 
   window.launchActiveGame = async (profileId = "") => {
@@ -268,7 +282,17 @@
           </div>`).join("")
       : `<div class="muted" style="font-size:12px;padding:8px 0">暂无自定义分服/平台启动项，可点下方快捷填入或新增。</div>`;
 
+    const activeGame = (window.state && window.state.games || []).find((x) => x.id === (window.state && window.state.activeGameId)) || null;
+    const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.sub_platform || (activeGame.editions || []).some((e) => e.sub_platform)));
+    const emuBanner = isEmuGame
+      ? `<div class="gc-lpm-sec" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(var(--accent-rgb),0.09);border:1px solid rgba(var(--accent-rgb),0.28);margin-bottom:12px">
+          <div style="font-size:12.5px"><strong>🕹 没装模拟器或想换更好的？</strong><div class="muted" style="font-size:11.5px">AI 可按此游戏与平台推荐最佳模拟器，自选目录一键安装并自动绑定启动</div></div>
+          <button type="button" class="btn btn-sm btn-accent" onclick="pfOpenEmuCenterForActiveGame()">🤖 AI 推荐 / 安装模拟器</button>
+        </div>`
+      : "";
+
     body.innerHTML = `
+      ${emuBanner}
       ${autoHtml}
       <div class="gc-lpm-sec">
         <div class="row-inline" style="justify-content:space-between;margin-bottom:8px">

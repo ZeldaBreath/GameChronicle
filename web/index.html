@@ -13,6 +13,8 @@
   <link rel="stylesheet" href="/static/ratings_ui.css" />
   <link rel="stylesheet" href="/static/ux_extras.css" />
   <link rel="stylesheet" href="/static/pretty_select.css" />
+  <link rel="stylesheet" href="/static/layout_editor.css" />
+  <link rel="stylesheet" href="/static/emulator_center.css" />
 </head>
 
 <body>
@@ -108,128 +110,141 @@
 
       <!-- VIEW 1: DASHBOARD -->
       <section class="view active" id="view-dashboard">
-        <div class="kpi-grid" id="dashKpis"></div>
+        <div class="gc-layout-toolbar" id="dashLayoutToolbar"></div>
 
-        <!-- RICH OVERVIEW BENTO: PER-PLATFORM PLAYTIME + TOP GAMES / PROFILE -->
-        <div class="dash-bento-grid" id="dashBentoGrid">
-          <div class="panel dash-bento-card" id="dashPlatformPanel">
-            <div class="panel-head" style="margin-bottom:12px">
-              <div>
-                <h3>🎮 各平台游戏时长分布</h3>
-                <span class="muted" id="dashPlatSub">独立平台时长精确汇总 · 点击平台可联动筛选右侧榜单</span>
-              </div>
-              <div class="seg-toggle" id="dashPlatSortToggle">
-                <button type="button" class="seg-btn active" data-sort="hours">按时长</button>
-                <button type="button" class="seg-btn" data-sort="count">按游戏数</button>
-              </div>
-            </div>
-            <div class="dash-plat-stackbar" id="dashPlatStackbar"></div>
-            <div class="dash-plat-list" id="dashPlatList"></div>
-            <div class="dash-emu-subrow" id="dashEmuSubrow" style="display:none"></div>
+        <div class="gc-dash-grid" id="dashLayoutGrid">
+          <div class="gc-dash-slot gc-span-12" data-layout-card="kpi">
+            <div class="kpi-grid" id="dashKpis"></div>
           </div>
 
-          <div class="panel dash-bento-card" id="dashTopGamesPanel">
-            <div class="panel-head" style="margin-bottom:12px">
-              <div style="min-width:0">
+          <div class="gc-dash-slot gc-span-6" data-layout-card="platform">
+            <div class="panel dash-bento-card" id="dashPlatformPanel">
+              <div class="panel-head" style="margin-bottom:12px">
+                <div>
+                  <h3>🎮 各平台游戏时长分布</h3>
+                  <span class="muted" id="dashPlatSub">独立平台时长精确汇总 · 点击平台可联动筛选右侧榜单</span>
+                </div>
+                <div class="seg-toggle" id="dashPlatSortToggle">
+                  <button type="button" class="seg-btn active" data-sort="hours">按时长</button>
+                  <button type="button" class="seg-btn" data-sort="count">按游戏数</button>
+                </div>
+              </div>
+              <div class="dash-plat-stackbar" id="dashPlatStackbar"></div>
+              <div class="dash-plat-list" id="dashPlatList"></div>
+              <div class="dash-emu-subrow" id="dashEmuSubrow" style="display:none"></div>
+            </div>
+          </div>
+
+          <div class="gc-dash-slot gc-span-6" data-layout-card="top_games">
+            <div class="panel dash-bento-card" id="dashTopGamesPanel">
+              <div class="panel-head" style="margin-bottom:12px">
+                <div style="min-width:0">
+                  <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                    <h3 id="dashRightTitle">🏆 游戏时长风云榜</h3>
+                    <span id="dashRightFilterBadge"></span>
+                  </div>
+                  <span class="muted" id="dashRightSub">全平台合并计时 TOP 排行 · 点击游戏直达详情</span>
+                </div>
+                <div class="seg-toggle" id="dashRightTabToggle">
+                  <button type="button" class="seg-btn active" data-tab="top">时长榜</button>
+                  <button type="button" class="seg-btn" data-tab="recent">最近活跃</button>
+                  <button type="button" class="seg-btn" data-tab="profile">收藏画像</button>
+                </div>
+              </div>
+              <div id="dashRightBody"></div>
+            </div>
+          </div>
+
+          <div class="gc-dash-slot gc-span-12" data-layout-card="heatmap">
+            <div class="panel" id="dashHeatmapPanel">
+              <div class="panel-head">
+                <div>
+                  <h3>年度游玩热力图</h3>
+                  <span class="muted" id="heatmapSummary">统计今年每日游戏活跃度</span>
+                </div>
+                <div class="row-inline" style="gap:12px;flex-wrap:wrap">
+                  <div class="hm-legend" title="单日游戏时长活跃强度">
+                    <span class="muted">少</span>
+                    <span class="hm-cell"></span>
+                    <span class="hm-cell hm-l1"></span>
+                    <span class="hm-cell hm-l2"></span>
+                    <span class="hm-cell hm-l3"></span>
+                    <span class="hm-cell hm-l4"></span>
+                    <span class="muted">多</span>
+                  </div>
+                  <select id="heatmapYear" class="input input-sm" style="width:110px"></select>
+                </div>
+              </div>
+              <div class="heatmap-wrap" id="heatmapWrap"></div>
+            </div>
+          </div>
+
+          <!-- COLLECTOR SHOWCASE: 3x3 HALL OF FAME + CROSS-ERA TIMELINE + QUICK FUN TOOLS -->
+          <div class="gc-dash-slot gc-span-12" data-layout-card="showcase">
+            <div class="panel dash-showcase-panel" id="dashShowcasePanel">
+              <div class="panel-head" style="margin-bottom:12px">
+                <div class="row-inline" style="gap:10px;flex-wrap:wrap">
+                  <h3 id="dashShowcaseTitle">🖼 人生必玩 3×3 生涯九宫格</h3>
+                  <div class="seg-toggle" id="dashShowcaseTabToggle">
+                    <button type="button" class="seg-btn active" data-sctab="hof">🖼 3×3 神作殿堂</button>
+                    <button type="button" class="seg-btn" data-sctab="era">🕰 跨世代编年史</button>
+                  </div>
+                </div>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-                  <h3 id="dashRightTitle">🏆 游戏时长风云榜</h3>
-                  <span id="dashRightFilterBadge"></span>
-                </div>
-                <span class="muted" id="dashRightSub">全平台合并计时 TOP 排行 · 点击游戏直达详情</span>
-              </div>
-              <div class="seg-toggle" id="dashRightTabToggle">
-                <button type="button" class="seg-btn active" data-tab="top">时长榜</button>
-                <button type="button" class="seg-btn" data-tab="recent">最近活跃</button>
-                <button type="button" class="seg-btn" data-tab="profile">收藏画像</button>
-              </div>
-            </div>
-            <div id="dashRightBody"></div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h3>年度游玩热力图</h3>
-              <span class="muted" id="heatmapSummary">统计今年每日游戏活跃度</span>
-            </div>
-            <div class="row-inline" style="gap:12px;flex-wrap:wrap">
-              <div class="hm-legend" title="单日游戏时长活跃强度">
-                <span class="muted">少</span>
-                <span class="hm-cell"></span>
-                <span class="hm-cell hm-l1"></span>
-                <span class="hm-cell hm-l2"></span>
-                <span class="hm-cell hm-l3"></span>
-                <span class="hm-cell hm-l4"></span>
-                <span class="muted">多</span>
-              </div>
-              <select id="heatmapYear" class="input input-sm" style="width:110px"></select>
-            </div>
-          </div>
-          <div class="heatmap-wrap" id="heatmapWrap"></div>
-        </div>
-
-        <!-- COLLECTOR SHOWCASE: 3x3 HALL OF FAME + CROSS-ERA TIMELINE + QUICK FUN TOOLS -->
-        <div class="panel dash-showcase-panel" id="dashShowcasePanel">
-          <div class="panel-head" style="margin-bottom:12px">
-            <div class="row-inline" style="gap:10px;flex-wrap:wrap">
-              <h3 id="dashShowcaseTitle">🖼 人生必玩 3×3 生涯九宫格</h3>
-              <div class="seg-toggle" id="dashShowcaseTabToggle">
-                <button type="button" class="seg-btn active" data-sctab="hof">🖼 3×3 神作殿堂</button>
-                <button type="button" class="seg-btn" data-sctab="era">🕰 跨世代编年史</button>
-              </div>
-            </div>
-            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-outline" onclick="openGachaModal()">🎰 命运扭蛋机</button>
-              <button type="button" class="btn btn-sm btn-outline" onclick="openGuildCardModal()">🪪 冒险者公会卡</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleShowcaseFold" onclick="toggleDashShowcaseFold()" title="折叠或展开此区域">收起 ▴</button>
-            </div>
-          </div>
-          <div id="dashShowcaseBody"></div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h3>最近游玩历程</h3>
-              <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
-            </div>
-            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-              <div class="seg-toggle" id="dashGroupToggle">
-                <button type="button" class="seg-btn active" data-mode="grouped">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/></svg>
-                  <span>按游戏聚合</span>
-                </button>
-                <button type="button" class="seg-btn" data-mode="flat">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-                  <span>按时间平铺</span>
-                </button>
-              </div>
-              <div class="gc-menu-wrap">
-                <button type="button" class="btn btn-sm btn-outline gc-menu-trigger">📥 导入 ▾</button>
-                <div class="gc-menu-panel">
-                  <button type="button" class="gc-menu-item" id="btnDashDiscoverSources">🔍 扫描平台截图</button>
-                  <button type="button" class="gc-menu-item" id="btnDashParseVideo">🎬 解析录像</button>
-                  <button type="button" class="gc-menu-item" id="btnDashAddSource">📁 添加截图目录</button>
-                  <div class="gc-menu-sep"></div>
-                  <button type="button" class="gc-menu-item" id="btnDashMergeMode">🔀 合并重复游戏</button>
+                  <button type="button" class="btn btn-sm btn-outline" onclick="openGachaModal()">🎰 命运扭蛋机</button>
+                  <button type="button" class="btn btn-sm btn-outline" onclick="openGuildCardModal()">🪪 冒险者公会卡</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnToggleShowcaseFold" onclick="toggleDashShowcaseFold()" title="折叠或展开此区域">收起 ▴</button>
                 </div>
               </div>
-              <button class="btn btn-sm btn-ghost" id="btnRefreshDash" title="刷新总览数据">↻ 刷新</button>
+              <div id="dashShowcaseBody"></div>
             </div>
           </div>
-          <div class="merge-mode-bar" id="dashMergeBar">
-            <div class="merge-bar-top">
-              <input type="text" id="dashMergeSearch" class="input input-sm" style="max-width:340px"
-                placeholder="搜索游戏名快速勾选（可跨全部游戏库搜索）..." />
-              <span class="muted" id="dashMergeHint">勾选左侧复选框选择至少 2 款要合并的同一游戏</span>
-              <div class="spacer"></div>
-              <button type="button" class="btn btn-sm btn-accent" id="btnDashConfirmMerge" disabled>合并已选 (0)</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="btnDashExitMerge">退出选择</button>
+
+          <div class="gc-dash-slot gc-span-12" data-layout-card="sessions">
+            <div class="panel" id="dashSessionsPanel">
+              <div class="panel-head">
+                <div>
+                  <h3>最近游玩历程</h3>
+                  <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
+                </div>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <div class="seg-toggle" id="dashGroupToggle">
+                    <button type="button" class="seg-btn active" data-mode="grouped">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/></svg>
+                      <span>按游戏聚合</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-mode="flat">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+                      <span>按时间平铺</span>
+                    </button>
+                  </div>
+                  <div class="gc-menu-wrap">
+                    <button type="button" class="btn btn-sm btn-outline gc-menu-trigger">📥 导入 ▾</button>
+                    <div class="gc-menu-panel">
+                      <button type="button" class="gc-menu-item" id="btnDashDiscoverSources">🔍 扫描平台截图</button>
+                      <button type="button" class="gc-menu-item" id="btnDashParseVideo">🎬 解析录像</button>
+                      <button type="button" class="gc-menu-item" id="btnDashAddSource">📁 添加截图目录</button>
+                      <div class="gc-menu-sep"></div>
+                      <button type="button" class="gc-menu-item" id="btnDashMergeMode">🔀 合并重复游戏</button>
+                    </div>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" id="btnRefreshDash" title="刷新总览数据">↻ 刷新</button>
+                </div>
+              </div>
+              <div class="merge-mode-bar" id="dashMergeBar">
+                <div class="merge-bar-top">
+                  <input type="text" id="dashMergeSearch" class="input input-sm" style="max-width:340px"
+                    placeholder="搜索游戏名快速勾选（可跨全部游戏库搜索）..." />
+                  <span class="muted" id="dashMergeHint">勾选左侧复选框选择至少 2 款要合并的同一游戏</span>
+                  <div class="spacer"></div>
+                  <button type="button" class="btn btn-sm btn-accent" id="btnDashConfirmMerge" disabled>合并已选 (0)</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnDashExitMerge">退出选择</button>
+                </div>
+                <div class="merge-chips-row" id="dashMergeChips"></div>
+              </div>
+              <div class="session-list" id="dashSessions"></div>
             </div>
-            <div class="merge-chips-row" id="dashMergeChips"></div>
           </div>
-          <div class="session-list" id="dashSessions"></div>
         </div>
       </section>
 
@@ -283,6 +298,7 @@
                 <div class="gc-menu-group-lbl">本机</div>
                 <button type="button" class="gc-menu-item" id="btnOpenSteamModal">🖥️ 扫描 PC 游戏</button>
                 <button type="button" class="gc-menu-item" id="btnOpenEmuScan">🕹 扫描模拟器</button>
+                <button type="button" class="gc-menu-item" id="btnOpenEmuCenter" onclick="openEmulatorCenter()">🤖 AI 推荐/安装模拟器</button>
                 <button type="button" class="gc-menu-item" id="btnOpenEmuCatalog">📚 ROM 图鉴</button>
                 <div class="gc-menu-sep"></div>
                 <div class="gc-menu-group-lbl">云端</div>
@@ -473,6 +489,7 @@
               <button class="pill" data-period="custom">自定义日期</button>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleRecapLayoutEdit" title="拖拽自定义阶段回顾卡片顺序与列宽">🎛 拖拽排版</button>
               <button type="button" class="btn btn-sm btn-outline" id="btnToggleRecapExports">📦 已导出海报 (<span id="rsExportCountBadge">0</span>)</button>
               <button type="button" class="btn btn-sm btn-ghost" id="btnRecapExportConfig" title="自定义导出包含的模块或使用经典引擎">⚙ 导出配置</button>
             </div>
@@ -532,6 +549,7 @@
           </div>
         </div>
 
+        <div class="gc-layout-toolbar gc-recap-edit-banner" id="recapLayoutEditBanner"></div>
         <div id="recapStudioRoot"></div>
       </section>
 
@@ -1903,6 +1921,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn btn-outline" id="btnJumpEmuCatalog">📚 打开天马 ROM 图鉴</button>
+        <button type="button" class="btn btn-outline" onclick="closeModal('emuScanModal'); openEmulatorCenter()">🤖 AI 推荐 / 安装模拟器</button>
         <div class="spacer"></div>
         <button class="btn btn-ghost" data-close="emuScanModal">取消</button>
         <button class="btn btn-accent" id="btnRunEmuScan">🚀 开始扫描并自动去重/聚合多版本</button>
@@ -2384,6 +2403,8 @@
   <script src="/static/model_picker.js"></script>
   <script src="/static/updater_ui.js"></script>
   <script src="/static/pretty_select.js"></script>
+  <script src="/static/layout_editor.js"></script>
+  <script src="/static/emulator_center.js"></script>
 </body>
 
 </html>

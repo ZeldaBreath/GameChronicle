@@ -1485,18 +1485,18 @@
       const filledCount = slots.filter((id) => id && byId.has(id)).length;
       body.innerHTML = `
         <div class="hof-toolbar">
-          <span class="muted" style="font-size:12px">已陈列 <strong>${filledCount} / 9</strong> 款生涯神作 · 点击任意格位挑选或更换，可一键导出分享图</span>
+          <span class="muted" style="font-size:12px">已陈列 <strong>${filledCount} / 9</strong> 款生涯神作 · 点击格位挑选更换，支持直接拖动卡片交换位置</span>
           <div class="row-inline" style="gap:8px;flex-wrap:wrap">
             <button type="button" class="btn btn-sm btn-outline" onclick="autoFillHof()">✨ 智能推荐填充</button>
             <button type="button" class="btn btn-sm btn-accent" onclick="exportHofPng()" ${filledCount === 0 ? "disabled" : ""}>📸 导出 3×3 分享图</button>
           </div>
         </div>
-        <div class="hof-grid">
+        <div class="hof-grid" id="gcHofGrid">
           ${slots.map((gid, idx) => {
             const g = gid ? byId.get(gid) : null;
             if (!g) {
               return `
-                <div class="hof-slot" onclick="openHofPicker(${idx})" title="点击选择第 ${idx + 1} 格神作">
+                <div class="hof-slot" data-hof-idx="${idx}" onclick="openHofPicker(${idx})" title="点击选择第 ${idx + 1} 格神作，或将已有卡片拖到此格">
                   <span class="hof-slot-idx">${idx + 1}</span>
                   <div class="hof-slot-empty"><span>＋</span><span>挑选神作</span></div>
                 </div>
@@ -1504,10 +1504,10 @@
             }
             const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
             const covHtml = cov
-              ? `<img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" alt="" />`
+              ? `<img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" draggable="false" alt="" />`
               : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
             return `
-              <div class="hof-slot filled" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情">
+              <div class="hof-slot filled" data-hof-idx="${idx}" draggable="true" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情，按住拖动可交换格位">
                 <span class="hof-slot-idx">${idx + 1}</span>
                 <button type="button" class="hof-slot-edit" onclick="event.stopPropagation();openHofPicker(${idx})">更换</button>
                 ${covHtml}
@@ -1520,6 +1520,47 @@
           }).join("")}
         </div>
       `;
+      // Bind smooth direct drag-to-swap on all 9 Hall-of-Fame slots
+      let hofDragFrom = -1;
+      body.querySelectorAll("#gcHofGrid .hof-slot").forEach((slotEl) => {
+        const sIdx = Number(slotEl.dataset.hofIdx);
+        slotEl.addEventListener("dragstart", (ev) => {
+          // Avoid triggering outer Dashboard layout card drag when dragging a 3x3 slot
+          ev.stopPropagation();
+          hofDragFrom = sIdx;
+          slotEl.classList.add("gc-hof-dragging");
+          try { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", `hof:${sIdx}`); } catch { }
+        });
+        slotEl.addEventListener("dragend", (ev) => {
+          ev.stopPropagation();
+          hofDragFrom = -1;
+          slotEl.classList.remove("gc-hof-dragging");
+          body.querySelectorAll("#gcHofGrid .hof-slot.gc-hof-over").forEach((x) => x.classList.remove("gc-hof-over"));
+        });
+        slotEl.addEventListener("dragover", (ev) => {
+          if (hofDragFrom < 0 || hofDragFrom === sIdx) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          slotEl.classList.add("gc-hof-over");
+        });
+        slotEl.addEventListener("dragleave", () => slotEl.classList.remove("gc-hof-over"));
+        slotEl.addEventListener("drop", async (ev) => {
+          if (hofDragFrom < 0 || hofDragFrom === sIdx) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          slotEl.classList.remove("gc-hof-over");
+          const from = hofDragFrom;
+          hofDragFrom = -1;
+          const cur = _getHofSlots();
+          const tmp = cur[from];
+          cur[from] = cur[sIdx];
+          cur[sIdx] = tmp;
+          await _patchSettings({ hall_of_fame_ids: cur });
+          if (window.playAnimeSfx) window.playAnimeSfx("click");
+          if (typeof toast === "function") toast(`已交换第 ${from + 1} 格与第 ${sIdx + 1} 格神作位置`);
+          renderDashShowcase();
+        });
+      });
     } else {
       if (titleEl) titleEl.textContent = "🕰 跨世代个人游戏编年史博物馆";
       const ERA_META = [
