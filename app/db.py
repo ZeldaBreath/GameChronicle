@@ -13,6 +13,7 @@ from app.config import (
     DEFAULT_SETTINGS,
     EXPORTS_DIR,
     SCREENSHOTS_DIR,
+    is_esports_game,
     recommended_capture_interval,
 )
 
@@ -305,6 +306,12 @@ def init_db() -> None:
             ("games", "install_dir", "TEXT NOT NULL DEFAULT ''"),
             ("games", "launch_cmd", "TEXT NOT NULL DEFAULT ''"),
             ("games", "custom_tags", "TEXT NOT NULL DEFAULT '[]'"),
+            ("sessions", "match_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("sessions", "ai_review", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "ai_review_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("sessions", "ai_review_status", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "ai_review_model", "TEXT NOT NULL DEFAULT ''"),
+            ("sessions", "ai_review_at", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -1507,6 +1514,14 @@ def _hydrate_session(row: sqlite3.Row) -> dict[str, Any]:
         p_val = {}
     d["perf_stats"] = p_val if isinstance(p_val, dict) else {}
 
+    for raw_key, out_key, default in (("match_json", "matches", []), ("ai_review_json", "ai_review_data", {})):
+        raw = d.pop(raw_key, None)
+        try:
+            val = json.loads(raw) if isinstance(raw, str) and raw.strip() else default
+        except Exception:
+            val = default
+        d[out_key] = val if isinstance(val, type(default)) else default
+
     v_raw = d.get("videos_json")
     try:
         v_list = json.loads(v_raw) if isinstance(v_raw, str) and v_raw.strip() else (v_raw if isinstance(v_raw, list) else [])
@@ -1585,10 +1600,20 @@ def update_session(session_id: int, patch: dict[str, Any]) -> dict[str, Any] | N
         "ai_model",
         "ai_tokens_in",
         "ai_tokens_out",
+        "ai_review",
+        "ai_review_status",
+        "ai_review_model",
+        "ai_review_at",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
             values.append(patch[k])
+    if "match_data" in patch:
+        fields.append("match_json = ?")
+        values.append(json.dumps(patch["match_data"] if isinstance(patch["match_data"], list) else [], ensure_ascii=False))
+    if "ai_review_data" in patch:
+        fields.append("ai_review_json = ?")
+        values.append(json.dumps(patch["ai_review_data"] if isinstance(patch["ai_review_data"], dict) else {}, ensure_ascii=False))
     if "ai_events" in patch:
         ev = patch["ai_events"]
         while isinstance(ev, str):
@@ -1723,6 +1748,7 @@ def list_sessions(game_id: int | None = None, limit: int = 100) -> list[dict[str
             shots = shots_by_sid.get(d["id"], [])
             d["screenshots"] = shots
             d["screenshot_count"] = len(shots)
+            d["is_esports"] = is_esports_game(name=str(d.get("game_name") or ""))
             out.append(d)
         return out
 
@@ -1735,7 +1761,8 @@ def clear_session_ai(session_id: int) -> dict[str, Any] | None:
             UPDATE sessions
             SET ai_title = '', ai_summary = '', ai_events = '[]',
                 ai_status = 'pending', ai_error = '', ai_model = '',
-                ai_tokens_in = 0, ai_tokens_out = 0
+                ai_tokens_in = 0, ai_tokens_out = 0,
+                ai_review = '', ai_review_json = '{}', ai_review_status = '', ai_review_model = '', ai_review_at = ''
             WHERE id = ?
             """,
             (session_id,),

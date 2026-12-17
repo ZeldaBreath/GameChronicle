@@ -28,6 +28,7 @@ from app.config import (
     STATUS_LABELS,
     THUMBS_DIR,
     WEB_DIR,
+    is_esports_game,
 )
 from app.task_manager import TaskReporter, task_manager
 from app.tracker import GameTracker
@@ -42,8 +43,21 @@ def _auto_summarize_callback(session_id: int) -> None:
         if not sess:
             return
         gname = sess.get("game_name") or "游戏"
+        g_row = db.get_game(sess["game_id"]) or {}
+        gname = g_row.get("name") or gname
+        is_comp = is_esports_game(
+            name=str(g_row.get("name") or ""),
+            process_names=g_row.get("process_names"),
+            genres=g_row.get("genres"),
+        )
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
+            if is_comp:
+                # Competitive games get a coaching-style post-game review (also fills title/summary in one call)
+                rep.update(detail=f"正在为《{gname}》本局生成 AI 复盘...")
+                res = ai_service.review_session(session_id)
+                res["summary_text"] = f"《{gname}》赛后 AI 复盘完成"
+                return res
             rep.update(detail=f"正在自动分析《{gname}》本次截图并生成历程日志...")
             res = ai_service.summarize_session(session_id)
             res["summary_text"] = f"《{gname}》自动 AI 总结完成（分析 {res.get('frames_sent', 0)} 帧）"
@@ -51,7 +65,7 @@ def _auto_summarize_callback(session_id: int) -> None:
 
         task_manager.submit(
             kind="summarize",
-            title=f"自动 AI 总结《{gname}》",
+            title=f"自动 AI {'复盘' if is_comp else '总结'}《{gname}》",
             fn=_job,
             detail="游玩已结束，正在自动调用视觉 AI 总结本次历程...",
             indeterminate=True,
@@ -1820,6 +1834,39 @@ def api_clear_session_ai(session_id: int) -> dict[str, Any]:
     if not updated:
         raise HTTPException(status_code=404, detail="未找到游玩记录")
     return {"ok": True, "session": updated}
+
+
+@app.post("/api/sessions/{session_id}/review")
+def api_review_session(session_id: int, async_mode: bool = True) -> dict[str, Any]:
+    """Esports post-game AI review (复盘)."""
+    sess = db.get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="未找到游玩记录")
+    g = db.get_game(sess["game_id"]) or {}
+    gname = g.get("name") or f"会话 #{session_id}"
+
+    def _job(rep: TaskReporter | None = None) -> dict[str, Any]:
+        if rep:
+            rep.update(detail="正在整理对局数据与关键帧，生成教练式复盘...")
+        res = ai_service.review_session(session_id)
+        res["summary_text"] = f"《{gname}》AI 复盘完成（{'含客户端对局数据' if res.get('has_match_data') else '基于截图'}）"
+        return res
+
+    if async_mode:
+        task = task_manager.submit(
+            kind="ai_review",
+            title=f"AI 复盘《{gname}》",
+            fn=_job,
+            detail="排队中...",
+            indeterminate=True,
+            refresh_hint="sessions",
+            dedup_key=f"ai_review:{session_id}",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    try:
+        return _job(None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.put("/api/screenshots/{shot_id}")

@@ -117,6 +117,7 @@ class GameTracker:
         self._last_matched_hwnd: int = 0
         self._last_matched_pid: int = 0
         self._perf_collector: perf_monitor.SessionPerfCollector | None = None
+        self._lol_collector: Any = None
 
     def start(self) -> None:
         with self._lock:
@@ -346,6 +347,22 @@ class GameTracker:
             )
             self._perf_collector.start()
 
+        # League of Legends: capture per-match scoreboard & events via Riot's official read-only Live Client Data API
+        if self._lol_collector:
+            try:
+                self._lol_collector.stop()
+            except Exception:
+                pass
+            self._lol_collector = None
+        if settings.get("lol_live_data_enabled", True) and config.is_lol_game(game.get("name", ""), game.get("process_names")):
+            try:
+                from app.lol_live import LolLiveCollector
+
+                self._lol_collector = LolLiveCollector(interval=15.0)
+                self._lol_collector.start()
+            except Exception:
+                self._lol_collector = None
+
     def _finalize_active_session_locked(self, trigger_ai: bool = True) -> None:
         sid = self._active_session_id
         game = self._active_game
@@ -364,6 +381,15 @@ class GameTracker:
             self._perf_collector.stop()
             perf_summary = self._perf_collector.summary()
             self._perf_collector = None
+
+        lol_matches: list[dict[str, Any]] = []
+        if self._lol_collector:
+            try:
+                self._lol_collector.stop()
+                lol_matches = self._lol_collector.matches()
+            except Exception:
+                lol_matches = []
+            self._lol_collector = None
 
         # Reset runtime pointers first
         self._active_game = None
@@ -404,6 +430,8 @@ class GameTracker:
         }
         if perf_summary:
             patch["perf_stats"] = perf_summary
+        if lol_matches:
+            patch["match_data"] = lol_matches
         db.update_session(sid, patch)
         if ed_id is not None:
             try:

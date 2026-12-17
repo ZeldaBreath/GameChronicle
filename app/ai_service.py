@@ -773,6 +773,186 @@ def summarize_session(session_id: int) -> dict[str, Any]:
         raise
 
 
+def _pack_session_frames(
+    sess: dict[str, Any],
+    settings: dict[str, Any],
+    max_highlights: int = 16,
+) -> tuple[list[dict[str, Any]], set[int], int]:
+    """Pack a session's highlight frames + time-ordered 2x2 contact sheets into prompt parts."""
+    shots = sess.get("screenshots") or []
+    highlights = [s for s in shots if s.get("is_highlight")]
+    process_shots = [s for s in shots if not s.get("is_highlight")]
+    max_grids = max(1, int(settings.get("ai_max_grid_images", 40)))
+    parts: list[dict[str, Any]] = []
+    valid_ids: set[int] = set()
+    frames = 0
+
+    chosen_hl = _evenly_sample(highlights, max_highlights)
+    if chosen_hl:
+        parts.append({"type": "text", "text": f"【玩家手动抓拍的关键瞬间（共 {len(chosen_hl)} 张）】"})
+        for sh in chosen_hl:
+            jpg = capture.image_to_jpeg_bytes(db.resolve_screenshot_path(sh), max_width=1280, quality=86)
+            if jpg:
+                parts.append({"type": "text", "text": f"截图 #{sh['id']} ({(sh.get('captured_at') or '')[11:19]})"})
+                parts.append({"type": "image", "bytes": jpg, "mime": "image/jpeg"})
+                valid_ids.add(sh["id"])
+                frames += 1
+
+    if process_shots:
+        sampled = _evenly_sample(process_shots, max_grids * 4)
+        items = [
+            {"id": sh["id"], "path": db.resolve_screenshot_path(sh), "label": f"#{sh['id']} {(sh.get('captured_at') or '')[11:19]}"}
+            for sh in sampled
+        ]
+        sheets = capture.build_contact_sheets(items, cell_size=(640, 360), jpeg_quality=80)
+        if sheets:
+            parts.append({"type": "text", "text": f"【按时间顺序的过程截图 2×2 拼图（{len(sheets)} 组 / {len(sampled)} 帧）】"})
+            for idx, (jpg_bytes, used) in enumerate(sheets, 1):
+                parts.append({"type": "text", "text": f"第 {idx} 组（{', '.join(f'#{u['id']}' for u in used)}）："})
+                parts.append({"type": "image", "bytes": jpg_bytes, "mime": "image/jpeg"})
+                for u in used:
+                    valid_ids.add(u["id"])
+                frames += len(used)
+    return parts, valid_ids, frames
+
+
+_REVIEW_FOCUS = {
+    "lol": (
+        "你是一名经验丰富的英雄联盟职业教练，正在给玩家做赛后复盘。",
+        "重点分析：对线期（补刀/经济差、换血、被 Gank 与视野）、阵亡原因（站位、视野盲区、贪刀、越塔、开团时机）、"
+        "资源控制（小龙/先锋/大龙/防御塔的争夺与让步）、团战（进场时机、目标选择、技能衔接、站位）、出装与符文思路、"
+        "宏观运营（分推、转线、带线与抱团的选择）。云顶之弈对局则分析阵容成型、经济运营、站位与转型时机。",
+    ),
+    "generic": (
+        "你是一名资深电竞教练，正在给玩家做赛后复盘。",
+        "重点分析：开局与节奏、关键对拼与阵亡原因、站位与地图意识、资源/经济运营、团队配合、操作细节与决策失误。",
+    ),
+}
+
+
+def review_session(session_id: int) -> dict[str, Any]:
+    """Esports post-game review (复盘): coaching-style analysis from screenshots + captured match data."""
+    from app.config import is_lol_game
+    from app.lol_live import format_matches_for_prompt
+
+    sess = db.get_session(session_id)
+    if not sess:
+        raise ValueError(f"Session {session_id} not found")
+    game = db.get_game(sess["game_id"])
+    if not game:
+        raise ValueError("Game not found")
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+
+    shots = sess.get("screenshots") or []
+    matches = sess.get("matches") or []
+    if not shots and not matches and not (sess.get("user_note") or "").strip():
+        raise ValueError("该次对局没有截图、对局数据或笔记，无法复盘")
+
+    db.update_session(session_id, {"ai_review_status": "running"})
+    try:
+        profile = "lol" if is_lol_game(game.get("name", ""), game.get("process_names")) else "generic"
+        role, focus = _REVIEW_FOCUS[profile]
+        dur_sec = int(sess.get("duration_seconds") or 0)
+        header = (
+            f"{role}\n下面是玩家一次《{game['name']}》的游玩记录：\n"
+            f"- 开始时间：{sess['started_at']}，时长约 {max(1, round(dur_sec / 60))} 分钟，截图 {len(shots)} 张\n"
+        )
+        if sess.get("user_note"):
+            header += f"- 玩家备注：{sess['user_note']}\n"
+        match_txt = format_matches_for_prompt(matches)
+        if match_txt:
+            header += f"\n【游戏客户端官方对局数据（准确，优先采信）】\n{match_txt}\n"
+        else:
+            header += "\n（本次没有采集到客户端对局数据，请完全依据截图中可见的计分板、KDA、补刀、小地图、经济与提示信息推断，看不清的不要编造。）\n"
+        header += (
+            f"\n{focus}\n"
+            "要求：像教练一样直接、具体、可执行，指出具体时间点和画面证据（引用截图 #ID 或对局时间）；优点和问题都要讲，不要空泛鼓励。\n"
+            "输出严格 JSON：\n"
+            "{\n"
+            '  "title": "16字以内的本次对局标题",\n'
+            '  "grade": "S/A/B/C/D 之一，综合个人表现评级",\n'
+            '  "result": "胜利/失败/多局混合/未知",\n'
+            '  "one_liner": "40字以内的一句话总评",\n'
+            '  "matches": [{"champion": "英雄/角色", "role": "位置", "result": "胜利/失败/未知", "kda": "K/D/A", "note": "30字以内本局要点"}],\n'
+            '  "strengths": ["做得好的地方，每条 40 字以内，2~4 条"],\n'
+            '  "mistakes": [{"time": "对局时间或截图ID", "issue": "具体问题", "fix": "下次怎么做"}],\n'
+            '  "phases": {"early": "前期/对线", "mid": "中期/资源", "teamfight": "团战/关键对拼", "macro": "运营与决策"},\n'
+            '  "action_items": ["下一局最该改进的 3 件事，按优先级排序"],\n'
+            '  "best_shot_ids": [最能说明问题或最精彩的 2~5 张截图 ID]\n'
+            "}"
+        )
+        prompt_parts: list[dict[str, Any]] = [{"type": "text", "text": header}]
+        frame_parts, valid_ids, frames_sent = _pack_session_frames(sess, settings, max_highlights=20)
+        prompt_parts.extend(frame_parts)
+
+        res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.4)
+        parsed = _extract_json(res["text"]) or {}
+
+        def _s(v: Any, n: int = 400) -> str:
+            return str(v or "").strip()[:n]
+
+        grade = _s(parsed.get("grade"), 2).upper()
+        data = {
+            "grade": grade if grade in ("S", "A", "B", "C", "D") else "",
+            "result": _s(parsed.get("result"), 12),
+            "one_liner": _s(parsed.get("one_liner"), 120),
+            "matches": [
+                {k: _s(m.get(k), 80) for k in ("champion", "role", "result", "kda", "note")}
+                for m in (parsed.get("matches") or []) if isinstance(m, dict)
+            ][:8],
+            "strengths": [_s(x, 160) for x in (parsed.get("strengths") or []) if _s(x)][:5],
+            "mistakes": [
+                {k: _s(m.get(k), 200) for k in ("time", "issue", "fix")}
+                for m in (parsed.get("mistakes") or []) if isinstance(m, dict) and m.get("issue")
+            ][:8],
+            "phases": {k: _s((parsed.get("phases") or {}).get(k), 400) for k in ("early", "mid", "teamfight", "macro")}
+            if isinstance(parsed.get("phases"), dict) else {},
+            "action_items": [_s(x, 160) for x in (parsed.get("action_items") or []) if _s(x)][:5],
+            "has_match_data": bool(matches),
+            "profile": profile,
+        }
+        if not (data["one_liner"] or data["mistakes"] or data["strengths"]):
+            raise ValueError("AI 未返回有效的复盘结构，请重试")
+
+        best_ids: list[int] = []
+        for raw_id in parsed.get("best_shot_ids") or []:
+            try:
+                sid_int = int(str(raw_id).lstrip("#"))
+                if sid_int in valid_ids and sid_int not in best_ids:
+                    best_ids.append(sid_int)
+            except Exception:
+                continue
+        for sh in shots:
+            if sh["id"] in best_ids[:6] and not sh.get("is_ai_picked"):
+                db.update_screenshot(sh["id"], {"is_ai_picked": True})
+
+        patch: dict[str, Any] = {
+            "ai_review_data": data,
+            "ai_review": data["one_liner"],
+            "ai_review_status": "done",
+            "ai_review_model": res["model"],
+            "ai_review_at": db.now_iso(),
+        }
+        # Give un-summarized esports sessions a proper title & summary too, so one AI call covers both
+        if sess.get("ai_status") != "done":
+            title = _s(parsed.get("title"), 80)
+            patch.update(
+                {
+                    "ai_title": title or f"《{game['name']}》对局复盘",
+                    "ai_summary": data["one_liner"],
+                    "ai_status": "done",
+                    "ai_error": "",
+                    "ai_model": res["model"],
+                }
+            )
+        updated = db.update_session(session_id, patch)
+        return {"ok": True, "session": updated, "review": data, "frames_sent": frames_sent, "has_match_data": bool(matches)}
+    except BaseException as exc:
+        db.update_session(session_id, {"ai_review_status": "error" if isinstance(exc, Exception) else ""})
+        raise
+
+
 def generate_game_review(
     game_id: int,
     style: str = "deep",

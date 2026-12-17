@@ -2338,6 +2338,12 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
     const hasAi = s.ai_status === "done" || s.ai_status === "error" || Boolean(s.ai_summary) || Boolean(s.ai_title);
     const sumBtnTxt = s.ai_status === "done" ? "↻ 重新总结" : "✦ AI 总结";
     const durMetaText = (durSec <= 0 && s.source === "folder") ? "单帧截图" : fmtDuration(s.duration_seconds);
+    const rv = s.ai_review_data || {};
+    const hasReview = s.ai_review_status === "done" && (rv.one_liner || (rv.mistakes || []).length);
+    const reviewBtnHtml = s.is_esports
+      ? `<button class="btn btn-sm ${hasReview ? "btn-outline" : "btn-accent"}" onclick="reviewSession(${s.id}, this)" title="教练式赛后复盘：阵亡原因、资源争夺、团战与改进建议">${hasReview ? "↻ 重新复盘" : (s.ai_review_status === "running" ? "复盘中..." : "🎯 AI 复盘")}</button>`
+      : "";
+    const reviewHtml = hasReview ? renderMatchReviewHtml(s) : "";
 
     return `
       <div class="session-card ${isVid ? "is-video" : ""}" data-sid="${s.id}" data-dur="${durSec}">
@@ -2351,6 +2357,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
           </div>
           <div class="session-actions">
             ${isVid ? `<button class="btn btn-sm btn-accent" onclick="openVideoPlayer(${s.id}, state.sessionActiveClip[${s.id}] || 0)">⛶ 剧场大屏</button>` : ""}
+            ${reviewBtnHtml}
             <button class="btn btn-sm btn-outline" onclick="summarizeSession(${s.id}, this)">${sumBtnTxt}</button>
             ${hasAi ? `<button class="btn btn-sm btn-ghost" onclick="clearSessionAI(${s.id})" title="仅清空 AI 标题/总结/事件，保留全部截图和笔记">清空AI</button>` : ""}
             <button class="btn btn-sm btn-ghost" onclick="editSessionNoteById(${s.id})" title="修改游玩时间或添加个人笔记">时间/笔记</button>
@@ -2358,7 +2365,8 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
           </div>
         </div>
         ${renderPerfPillsHtml(s.perf_stats, "📊 性能实测")}
-        ${s.ai_summary ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
+        ${s.ai_summary && !hasReview ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
+        ${reviewHtml}
         ${eventsHtml}
         ${s.user_note ? `<div class="session-note-line"><span>✎</span><span>${esc(s.user_note)}</span></div>` : ""}
         ${mediaHtml}
@@ -2388,6 +2396,56 @@ window.summarizeSession = async (sid, btn) => {
     btn.textContent = old;
   }
 };
+
+window.reviewSession = async (sid, btn) => {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "已入队...";
+  try {
+    const res = await api(`/api/sessions/${sid}/review?async_mode=true`, { method: "POST" });
+    if (res.async && res.task) {
+      if (attachSubmittedTask(res.task, false)) toast("已开始 AI 赛后复盘，完成后自动显示在该条历程下方");
+    }
+  } catch (e) {
+    toast("AI 复盘失败：" + e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+};
+
+function renderMatchReviewHtml(s) {
+  const rv = s.ai_review_data || {};
+  const grade = rv.grade || "";
+  const resCls = /胜/.test(rv.result || "") ? "win" : (/败/.test(rv.result || "") ? "lose" : "");
+  const phaseLabels = { early: "前期 / 对线", mid: "中期 / 资源", teamfight: "团战 / 关键对拼", macro: "运营与决策" };
+  const phases = Object.entries(rv.phases || {}).filter(([, v]) => v);
+  const matchesHtml = (rv.matches || []).map((m) => `
+    <span class="mr-match ${/胜/.test(m.result || "") ? "win" : (/败/.test(m.result || "") ? "lose" : "")}" title="${esc(m.note || "")}">
+      ${esc(m.champion || "?")}${m.role ? ` · ${esc(m.role)}` : ""}${m.kda ? ` · ${esc(m.kda)}` : ""}${m.result ? ` · ${esc(m.result)}` : ""}
+    </span>`).join("");
+  return `
+    <details class="match-review">
+      <summary class="mr-head">
+        ${grade ? `<span class="mr-grade g-${grade}">${esc(grade)}</span>` : ""}
+        <span class="mr-title">🎯 赛后复盘</span>
+        ${rv.result ? `<span class="mr-result ${resCls}">${esc(rv.result)}</span>` : ""}
+        <span class="mr-oneliner">${esc(rv.one_liner || "")}</span>
+        <span class="mr-src">${rv.has_match_data ? "含对局数据" : "基于截图"}</span>
+      </summary>
+      <div class="mr-body">
+        ${matchesHtml ? `<div class="mr-matches">${matchesHtml}</div>` : ""}
+        <div class="mr-cols">
+          ${(rv.strengths || []).length ? `<div class="mr-block good"><div class="mr-block-h">✅ 做得好</div><ul>${rv.strengths.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+          ${(rv.mistakes || []).length ? `<div class="mr-block bad"><div class="mr-block-h">⚠️ 问题与改法</div><ul>${rv.mistakes.map((m) => `<li>${m.time ? `<span class="mr-time">${esc(m.time)}</span>` : ""}${esc(m.issue)}${m.fix ? `<div class="mr-fix">→ ${esc(m.fix)}</div>` : ""}</li>`).join("")}</ul></div>` : ""}
+        </div>
+        ${phases.length ? `<div class="mr-phases">${phases.map(([k, v]) => `<div class="mr-phase"><strong>${esc(phaseLabels[k] || k)}</strong><span>${esc(v)}</span></div>`).join("")}</div>` : ""}
+        ${(rv.action_items || []).length ? `<div class="mr-block act"><div class="mr-block-h">🎯 下一局重点改进</div><ol>${rv.action_items.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>` : ""}
+        <div class="mr-foot muted">${esc((s.ai_review_at || "").slice(0, 16))}${s.ai_review_model ? ` · ${esc(s.ai_review_model)}` : ""}</div>
+      </div>
+    </details>
+  `;
+}
 
 window.editSessionNoteById = (sid) => {
   $("#noteSessionId").value = String(sid);
@@ -5065,6 +5123,7 @@ function fillSettingsForm() {
   if ($("#setHideDemoGames")) $("#setHideDemoGames").checked = s.hide_demo_games !== false;
   $("#setLosslessHL").checked = Boolean(s.keep_highlight_lossless);
   $("#setAntiCheatSafe").checked = s.anti_cheat_safe_mode !== false;
+  if ($("#setLolLiveData")) $("#setLolLiveData").checked = s.lol_live_data_enabled !== false;
   $("#setPerfMonitor").checked = s.perf_monitor_enabled !== false;
   $("#setPerfFps").checked = s.perf_fps_enabled !== false;
   $("#setPerfInterval").value = s.perf_sample_interval ?? 10;
@@ -5103,6 +5162,7 @@ function collectSettingsPatch() {
     hide_demo_games: $("#setHideDemoGames") ? $("#setHideDemoGames").checked : true,
     keep_highlight_lossless: $("#setLosslessHL").checked,
     anti_cheat_safe_mode: $("#setAntiCheatSafe").checked,
+    lol_live_data_enabled: $("#setLolLiveData") ? $("#setLolLiveData").checked : true,
     perf_monitor_enabled: $("#setPerfMonitor").checked,
     perf_fps_enabled: $("#setPerfFps").checked,
     perf_sample_interval: Math.max(5, Math.min(120, Number($("#setPerfInterval").value || 10))),

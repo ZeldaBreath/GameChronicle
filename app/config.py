@@ -230,6 +230,14 @@ def recommended_capture_interval(
     return None
 
 
+def is_lol_game(name: str = "", process_names: list[str] | None = None) -> bool:
+    """Detect League of Legends (incl. TFT, which runs in the same game client)."""
+    nl = (name or "").strip().lower()
+    if nl in ("lol", "tft") or "league of legends" in nl or "英雄联盟" in nl or "云顶之弈" in nl or "teamfight tactics" in nl:
+        return True
+    return any(str(p).strip().lower() in ("league of legends.exe", "leagueclientux.exe") for p in (process_names or []))
+
+
 ANTICHEAT_GAME_KEYWORDS = (
     *ESPORTS_NAME_KEYWORDS,
     "elden ring",
