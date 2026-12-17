@@ -599,6 +599,7 @@ def ai_arrange_vocaloid_score(
     producer_style: str = "mitchie_m",
     voice_id: str = "miku_classic",
     force_mode: str = "auto",
+    replace_track_id: int | None = None,
     progress_cb: Any = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
@@ -924,25 +925,31 @@ def ai_arrange_vocaloid_score(
     }
 
     _rep(92, f"正在保存《{final_title}》到我的生成曲库...")
-    saved = db.save_arcade_track(
-        {
-            "title": final_title,
-            "artist": final_artist or "AI 精准扒谱",
-            "kind": "ai_arrange",
-            "is_instrumental": is_inst,
-            "lead_instrument": lead_inst,
-            "bpm": bpm,
-            "musical_key": final_key,
-            "duration": total_dur,
-            "producer_style": producer_style,
-            "voice_id": voice_id,
-            "notes_count": len(vocal_notes),
-            "score": score_payload,
-        }
-    )
+    track_data = {
+        "title": final_title,
+        "artist": final_artist or "AI 精准扒谱",
+        "kind": "ai_arrange",
+        "is_instrumental": is_inst,
+        "lead_instrument": lead_inst,
+        "bpm": bpm,
+        "musical_key": final_key,
+        "duration": total_dur,
+        "producer_style": producer_style,
+        "voice_id": voice_id,
+        "notes_count": len(vocal_notes),
+        "score": score_payload,
+    }
+    saved = None
+    if replace_track_id:
+        existing = db.get_arcade_track(int(replace_track_id))
+        if existing:
+            saved = db.update_arcade_track(int(replace_track_id), track_data)
+    if not saved:
+        saved = db.save_arcade_track(track_data)
 
     mode_lbl = f"纯器乐({lead_inst})" if is_inst else "纯初音原词演唱"
-    summary = f"《{final_title}》扒谱完成（{final_key or '?'} · {bpm} BPM · {cur_bar} 小节 · {mode_lbl}），已存入我的生成曲库！"
+    verb = "重新扒曲完成" if (replace_track_id and saved) else "扒谱完成"
+    summary = f"《{final_title}》{verb}（{final_key or '?'} · {bpm} BPM · {cur_bar} 小节 · {mode_lbl}），已更新到我的生成曲库！"
     _rep(100, summary)
     return {
         "ok": True,

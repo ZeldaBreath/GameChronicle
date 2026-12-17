@@ -1119,6 +1119,7 @@
     let libFilter = "";
     let libFavOnly = false;
     let editingLibId = null;
+    let rearrangeLibId = null;
     let activeLibraryTrackId = null;
     let openDrawer = ""; // "" | "library" | "vocal"
     let activeLibTab = "library"; // "library" | "search" | "midi" | "builtin"
@@ -1938,6 +1939,7 @@
       box.innerHTML = filtered.map((it) => {
         const isAct = activeLibraryTrackId === it.id && sourceMode === "library";
         const isEditing = editingLibId === it.id;
+        const isRearranging = rearrangeLibId === it.id;
         const instLabel = (LEAD_INST_PROFILES[it.lead_instrument] && LEAD_INST_PROFILES[it.lead_instrument].short) || "钢琴";
         const modeTag = it.is_instrumental
           ? `<span class="sa-rh-lib-tag inst">🎹 纯器乐·${_esc(instLabel)}</span>`
@@ -1960,27 +1962,64 @@
              </div>`
           : `<div class="sa-rh-lib-title"><span>${_esc(it.title)}</span>${kindTag}${modeTag}</div>`;
 
+        const rearrangeHtml = isRearranging
+          ? `<div class="sa-rh-rearrange-bar">
+               <span class="sa-rh-rearrange-lbl">✨ 重新扒曲（原地替换乐谱，保留收藏与战绩）：</span>
+               <button type="button" class="sa-rh-ico-btn sa-rh-re-go" data-lid="${it.id}" data-mode="auto" title="AI 重新联网核对并自动判断人声/纯器乐">✨ 自动识别</button>
+               <button type="button" class="sa-rh-ico-btn ${it.is_instrumental ? "re-rec" : ""} sa-rh-re-go" data-lid="${it.id}" data-mode="vocal" title="强制按初音原词人声重新扒曲">🎤 初音原词</button>
+               <button type="button" class="sa-rh-ico-btn ${!it.is_instrumental ? "re-rec" : ""} sa-rh-re-go" data-lid="${it.id}" data-mode="instrumental" title="强制按纯器乐版重新扒曲">🎹 纯器乐</button>
+               <button type="button" class="sa-rh-ico-btn sa-rh-re-cancel">取消</button>
+             </div>`
+          : "";
+
         return `
-          <div class="sa-rh-lib-row ${isAct ? "active" : ""}" data-lid="${it.id}">
-            <div class="sa-rh-lib-main">
-              <button type="button" class="sa-rh-ico-btn ${it.is_favorite ? "fav" : ""} sa-rh-lib-fav" data-lid="${it.id}" title="${it.is_favorite ? "取消收藏" : "收藏此曲"}">${it.is_favorite ? "★" : "☆"}</button>
-              <div class="sa-rh-lib-info">
-                ${titleHtml}
-                <div class="sa-rh-lib-sub">${_esc(subParts.join(" · "))}</div>
+          <div class="sa-rh-lib-row ${isAct ? "active" : ""} ${isRearranging ? "rearranging" : ""}" data-lid="${it.id}">
+            <div class="sa-rh-lib-top">
+              <div class="sa-rh-lib-main">
+                <button type="button" class="sa-rh-ico-btn ${it.is_favorite ? "fav" : ""} sa-rh-lib-fav" data-lid="${it.id}" title="${it.is_favorite ? "取消收藏" : "收藏此曲"}">${it.is_favorite ? "★" : "☆"}</button>
+                <div class="sa-rh-lib-info">
+                  ${titleHtml}
+                  <div class="sa-rh-lib-sub">${_esc(subParts.join(" · "))}</div>
+                </div>
+              </div>
+              <div class="sa-rh-lib-ops">
+                <button type="button" class="sa-rh-ico-btn play sa-rh-lib-play" data-lid="${it.id}" title="加载并开始演奏">▶ 演奏</button>
+                <button type="button" class="sa-rh-ico-btn ${isRearranging ? "active" : ""} sa-rh-lib-rearrange" data-lid="${it.id}" title="AI 重新精准扒曲（可指定初音原词 / 纯器乐并原地更新）">↻ 重扒</button>
+                <button type="button" class="sa-rh-ico-btn sa-rh-lib-mode" data-lid="${it.id}" title="切换「🎤 初音原词 / 🎹 纯器乐」模式">${it.is_instrumental ? "🎹→🎤" : "🎤→🎹"}</button>
+                <button type="button" class="sa-rh-ico-btn sa-rh-lib-edit" data-lid="${it.id}" title="重命名">✎</button>
+                <button type="button" class="sa-rh-ico-btn danger sa-rh-lib-del" data-lid="${it.id}" title="从我的生成曲库删除">🗑</button>
               </div>
             </div>
-            <div class="sa-rh-lib-ops">
-              <button type="button" class="sa-rh-ico-btn play sa-rh-lib-play" data-lid="${it.id}" title="加载并开始演奏">▶ 演奏</button>
-              <button type="button" class="sa-rh-ico-btn sa-rh-lib-mode" data-lid="${it.id}" title="切换「🎤 初音原词 / 🎹 纯器乐」模式">${it.is_instrumental ? "🎹→🎤" : "🎤→🎹"}</button>
-              <button type="button" class="sa-rh-ico-btn sa-rh-lib-edit" data-lid="${it.id}" title="重命名">✎</button>
-              <button type="button" class="sa-rh-ico-btn danger sa-rh-lib-del" data-lid="${it.id}" title="从我的生成曲库删除">🗑</button>
-            </div>
+            ${rearrangeHtml}
           </div>
         `;
       }).join("");
 
       box.querySelectorAll(".sa-rh-lib-play").forEach((b) => {
         b.addEventListener("click", () => loadLibraryTrack(Number(b.dataset.lid), true));
+      });
+      box.querySelectorAll(".sa-rh-lib-rearrange").forEach((b) => {
+        b.addEventListener("click", () => {
+          const id = Number(b.dataset.lid);
+          rearrangeLibId = (rearrangeLibId === id) ? null : id;
+          editingLibId = null;
+          renderLibraryList();
+        });
+      });
+      box.querySelectorAll(".sa-rh-re-cancel").forEach((b) => {
+        b.addEventListener("click", () => { rearrangeLibId = null; renderLibraryList(); });
+      });
+      box.querySelectorAll(".sa-rh-re-go").forEach((b) => {
+        b.addEventListener("click", () => {
+          const id = Number(b.dataset.lid);
+          const mode = b.dataset.mode || "auto";
+          const cur = libraryItems.find((x) => x.id === id);
+          rearrangeLibId = null;
+          renderLibraryList();
+          if (cur) {
+            runAiFullArrange(cur.title, cur.artist || "", { forceMode: mode, replaceTrackId: cur.id });
+          }
+        });
       });
       box.querySelectorAll(".sa-rh-lib-fav").forEach((b) => {
         b.addEventListener("click", async () => {
@@ -2331,7 +2370,7 @@
       }
     }
 
-    async function runAiFullArrange(titleOverride, artistOverride = "") {
+    async function runAiFullArrange(titleOverride, artistOverride = "", opts = {}) {
       const inp = document.getElementById("saRhSongQuery");
       const modeSel = document.getElementById("saRhArrangeMode");
       const st = document.getElementById("saRhSearchStatus");
@@ -2340,17 +2379,20 @@
         if (typeof toast === "function") toast("请先输入想扒谱的歌名（如：晴天、灰色と青、卡农 Canon in D）", true);
         return;
       }
-      const fMode = (modeSel && modeSel.value) || arrangeMode || "auto";
+      const fMode = opts.forceMode || (modeSel && modeSel.value) || arrangeMode || "auto";
+      const replaceTrackId = opts.replaceTrackId ? Number(opts.replaceTrackId) : null;
+      const cleanArtist = (artistOverride && artistOverride !== "AI 精准扒谱") ? artistOverride : "";
       try {
         const res = await api("/api/arcade/music/ai-arrange", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             title,
-            artist: artistOverride,
+            artist: cleanArtist,
             producer_style: producerId,
             voice_id: voiceId,
             force_mode: fMode,
+            replace_track_id: replaceTrackId,
             async_mode: true,
           }),
         });
@@ -2358,11 +2400,12 @@
           if (typeof window.attachSubmittedTask === "function") {
             window.attachSubmittedTask(res.task, true);
           }
+          const actionTxt = replaceTrackId ? "重新扒曲" : "AI 精准扒谱";
           if (st) {
-            st.textContent = `🚀 已提交后台任务《${res.task.title}》！可在右下角任务浮窗查看实时进度或随时撤销，完成后将自动存入「🗂 我的生成曲库」。`;
+            st.textContent = `🚀 已提交后台任务《${res.task.title}》！可在右下角任务浮窗查看实时进度或随时撤销，完成后将自动更新到「🗂 我的生成曲库」。`;
           }
           if (!res.deduplicated && typeof toast === "function") {
-            toast(`🚀 已在后台启动《${title}》AI 精准扒谱，右下角可看进度与撤销`);
+            toast(`🚀 已在后台启动《${title}》${actionTxt}，右下角可看进度与撤销`);
           }
           return;
         }

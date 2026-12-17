@@ -3443,6 +3443,7 @@ class AiVocaloidArrangeRequest(BaseModel):
     producer_style: str = "mitchie_m"
     voice_id: str = "miku_classic"
     force_mode: str = "auto"  # "auto" | "vocal" | "instrumental"
+    replace_track_id: int | None = None
     async_mode: bool = True
 
 
@@ -3474,14 +3475,16 @@ def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
                 producer_style=body.producer_style,
                 voice_id=body.voice_id,
                 force_mode=body.force_mode,
+                replace_track_id=body.replace_track_id,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 cancel_event=rep.cancel_event,
             )
 
-        dedup = f"ai_arrange:{title.lower()[:40]}:{body.producer_style}"
+        is_re = bool(body.replace_track_id)
+        dedup = f"ai_arrange:{title.lower()[:40]}:{body.producer_style}:{body.force_mode}:{body.replace_track_id or 0}"
         task = task_manager.submit(
             kind="ai_arrange",
-            title=f"AI 精准扒谱重编《{title[:22]}》",
+            title=(f"AI 重新扒曲《{title[:22]}》" if is_re else f"AI 精准扒谱重编《{title[:22]}》"),
             fn=_job,
             detail="正在联网核对原曲调性、和弦与主旋律...",
             indeterminate=False,
@@ -3497,6 +3500,7 @@ def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
             producer_style=body.producer_style,
             voice_id=body.voice_id,
             force_mode=body.force_mode,
+            replace_track_id=body.replace_track_id,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))

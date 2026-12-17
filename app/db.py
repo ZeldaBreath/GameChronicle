@@ -3717,117 +3717,6 @@ def update_game_tags(
         conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", [*vals, game_id])
 
 
-# --- Secret Arcade Persistent Rhythm Track Library ---
-
-def _row_to_arcade_track(row: sqlite3.Row, include_score: bool = False) -> dict[str, Any]:
-    d = dict(row)
-    d["is_instrumental"] = bool(d.get("is_instrumental"))
-    d["favorite"] = bool(d.get("favorite"))
-    if include_score:
-        try:
-            d["score"] = json.loads(d.get("score_json") or "{}")
-        except Exception:
-            d["score"] = {}
-    d.pop("score_json", None)
-    return d
-
-
-def list_arcade_tracks(include_score: bool = False) -> list[dict[str, Any]]:
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT * FROM arcade_tracks ORDER BY favorite DESC, updated_at DESC, id DESC LIMIT 200"
-        ).fetchall()
-    return [_row_to_arcade_track(r, include_score=include_score) for r in rows]
-
-
-def get_arcade_track(track_id: int) -> dict[str, Any] | None:
-    with get_db() as conn:
-        row = conn.execute("SELECT * FROM arcade_tracks WHERE id = ?", (int(track_id),)).fetchone()
-    return _row_to_arcade_track(row, include_score=True) if row else None
-
-
-def save_arcade_track(payload: dict[str, Any]) -> dict[str, Any]:
-    now = now_iso()
-    score_obj = payload.get("score") or {}
-    notes_cnt = int(payload.get("notes_count") or len((score_obj or {}).get("vocal_notes") or []))
-    with get_db() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO arcade_tracks (
-                title, artist, kind, is_instrumental, lead_instrument, bpm, musical_key,
-                duration, producer_style, voice_id, notes_count, score_json,
-                play_count, best_score, favorite, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
-            """,
-            (
-                str(payload.get("title") or "未命名曲目").strip()[:120],
-                str(payload.get("artist") or "").strip()[:120],
-                str(payload.get("kind") or "ai_arrange").strip()[:32],
-                1 if payload.get("is_instrumental") else 0,
-                str(payload.get("lead_instrument") or "piano").strip()[:32],
-                max(55, min(220, int(round(float(payload.get("bpm") or 120))))),
-                str(payload.get("musical_key") or "").strip()[:40],
-                float(payload.get("duration") or 60.0),
-                str(payload.get("producer_style") or "mitchie_m").strip()[:32],
-                str(payload.get("voice_id") or "miku_classic").strip()[:32],
-                notes_cnt,
-                json.dumps(score_obj, ensure_ascii=False),
-                1 if payload.get("favorite") else 0,
-                now,
-                now,
-            ),
-        )
-        tid = int(cur.lastrowid)
-    return get_arcade_track(tid)  # type: ignore
-
-
-def update_arcade_track(track_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
-    sets: list[str] = []
-    vals: list[Any] = []
-    if "title" in patch and str(patch["title"] or "").strip():
-        sets.append("title = ?")
-        vals.append(str(patch["title"]).strip()[:120])
-    if "artist" in patch:
-        sets.append("artist = ?")
-        vals.append(str(patch["artist"] or "").strip()[:120])
-    if "is_instrumental" in patch:
-        sets.append("is_instrumental = ?")
-        vals.append(1 if patch["is_instrumental"] else 0)
-    if "lead_instrument" in patch:
-        sets.append("lead_instrument = ?")
-        vals.append(str(patch["lead_instrument"] or "piano").strip()[:32])
-    if "producer_style" in patch:
-        sets.append("producer_style = ?")
-        vals.append(str(patch["producer_style"] or "mitchie_m").strip()[:32])
-    if "voice_id" in patch:
-        sets.append("voice_id = ?")
-        vals.append(str(patch["voice_id"] or "miku_classic").strip()[:32])
-    if "favorite" in patch:
-        sets.append("favorite = ?")
-        vals.append(1 if patch["favorite"] else 0)
-    if "play_inc" in patch:
-        sets.append("play_count = play_count + ?")
-        vals.append(max(1, int(patch["play_inc"] or 1)))
-    if "best_score" in patch:
-        sets.append("best_score = MAX(best_score, ?)")
-        vals.append(max(0, int(patch["best_score"] or 0)))
-    if not sets:
-        return get_arcade_track(track_id)
-    sets.append("updated_at = ?")
-    vals.append(now_iso())
-    vals.append(int(track_id))
-    with get_db() as conn:
-        conn.execute(f"UPDATE arcade_tracks SET {', '.join(sets)} WHERE id = ?", vals)
-    return get_arcade_track(track_id)
-
-
-def delete_arcade_track(track_id: int) -> bool:
-    with get_db() as conn:
-        cur = conn.execute("DELETE FROM arcade_tracks WHERE id = ?", (int(track_id),))
-        return cur.rowcount > 0
-
-
-
 def add_game_aliases(game_id: int, new_aliases: list[str]) -> None:
     """Merge multilingual aliases (CN / EN / JP / nicknames) into games.aliases WITHOUT bumping updated_at."""
     cleaned: list[str] = []
@@ -3915,7 +3804,9 @@ def update_game_launch_prefs(
 def _row_to_arcade_track(row: sqlite3.Row, include_score: bool = False) -> dict[str, Any]:
     d = dict(row)
     d["is_instrumental"] = bool(d.get("is_instrumental"))
-    d["favorite"] = bool(d.get("favorite"))
+    fav = bool(d.get("favorite"))
+    d["favorite"] = fav
+    d["is_favorite"] = fav
     if include_score:
         try:
             d["score"] = json.loads(d.get("score_json") or "{}")
@@ -3965,7 +3856,7 @@ def save_arcade_track(payload: dict[str, Any]) -> dict[str, Any]:
                 str(payload.get("voice_id") or "miku_classic").strip()[:32],
                 notes_cnt,
                 json.dumps(score_obj, ensure_ascii=False),
-                1 if payload.get("favorite") else 0,
+                1 if (payload.get("favorite") or payload.get("is_favorite")) else 0,
                 now,
                 now,
             ),
@@ -3983,21 +3874,44 @@ def update_arcade_track(track_id: int, patch: dict[str, Any]) -> dict[str, Any] 
     if "artist" in patch:
         sets.append("artist = ?")
         vals.append(str(patch["artist"] or "").strip()[:120])
+    if "kind" in patch and str(patch["kind"] or "").strip():
+        sets.append("kind = ?")
+        vals.append(str(patch["kind"]).strip()[:32])
     if "is_instrumental" in patch:
         sets.append("is_instrumental = ?")
         vals.append(1 if patch["is_instrumental"] else 0)
     if "lead_instrument" in patch:
         sets.append("lead_instrument = ?")
         vals.append(str(patch["lead_instrument"] or "piano").strip()[:32])
+    if "bpm" in patch and patch["bpm"] is not None:
+        sets.append("bpm = ?")
+        vals.append(max(55, min(220, int(round(float(patch["bpm"] or 120))))))
+    if "musical_key" in patch:
+        sets.append("musical_key = ?")
+        vals.append(str(patch["musical_key"] or "").strip()[:40])
+    if "duration" in patch and patch["duration"] is not None:
+        sets.append("duration = ?")
+        vals.append(float(patch["duration"] or 60.0))
     if "producer_style" in patch:
         sets.append("producer_style = ?")
         vals.append(str(patch["producer_style"] or "mitchie_m").strip()[:32])
     if "voice_id" in patch:
         sets.append("voice_id = ?")
         vals.append(str(patch["voice_id"] or "miku_classic").strip()[:32])
-    if "favorite" in patch:
+    if "score" in patch and isinstance(patch["score"], dict):
+        score_obj = patch["score"]
+        sets.append("score_json = ?")
+        vals.append(json.dumps(score_obj, ensure_ascii=False))
+        notes_cnt = int(patch.get("notes_count") or len(score_obj.get("vocal_notes") or []))
+        sets.append("notes_count = ?")
+        vals.append(notes_cnt)
+    elif "notes_count" in patch and patch["notes_count"] is not None:
+        sets.append("notes_count = ?")
+        vals.append(max(0, int(patch["notes_count"] or 0)))
+    if "favorite" in patch or "is_favorite" in patch:
+        fav_v = patch["is_favorite"] if "is_favorite" in patch else patch["favorite"]
         sets.append("favorite = ?")
-        vals.append(1 if patch["favorite"] else 0)
+        vals.append(1 if fav_v else 0)
     if "play_inc" in patch:
         sets.append("play_count = play_count + ?")
         vals.append(max(1, int(patch["play_inc"] or 1)))
