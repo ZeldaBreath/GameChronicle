@@ -849,11 +849,18 @@ def fetch_backloggd(client: httpx.Client, en_name: str) -> dict[str, Any] | None
 
 _LB_PLAT_HINTS: dict[str, tuple[str, ...]] = {
     "SS": ("saturn",), "DC": ("dreamcast",), "PS1": ("playstation",), "PS2": ("playstation 2",),
-    "PS3": ("playstation 3",), "PSP": ("psp",), "N64": ("nintendo 64",), "NGC": ("gamecube",),
+    "PS3": ("playstation 3",), "PSP": ("psp",), "PSV": ("playstation vita", "vita"),
+    "N64": ("nintendo 64",), "NGC": ("gamecube",),
     "WII": ("wii",), "WII U": ("wii u",), "SFC": ("super nintendo", "snes"), "FC": ("nintendo entertainment", "nes"),
     "MD": ("genesis", "mega drive"), "GBA": ("game boy advance",), "GB / GBC": ("game boy",),
     "NDS": ("nintendo ds",), "3DS": ("3ds",), "街机 ARCADE": ("arcade",),
+    "XBOX / 360": ("xbox 360", "xbox"), "XBOX 360": ("xbox 360",),
 }
+
+
+def _is_retro_platform(platform: str, sub_platform: str = "") -> bool:
+    """True only for genuine retro emulators / handhelds / legacy hardware (NOT modern PS5/PS4/XSX/NS2 sub-platforms)."""
+    return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_PLAT_HINTS)
 
 
 def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") -> dict[str, Any] | None:
@@ -1421,7 +1428,7 @@ def refresh_game_ratings(
         plat_str = str(g.get("platform") or "")
         sub_plat = str(g.get("sub_platform") or "")
         all_plats = set(g.get("all_platforms") or [plat_str])
-        is_retro = plat_str in ("模拟器", "掌机实机") or bool(sub_plat) or (int(g.get("release_year") or 2025) <= 2012)
+        is_retro = _is_retro_platform(plat_str, sub_plat) or (int(g.get("release_year") or 2025) <= 2012)
         allow_xbox = plat_str not in ("模拟器", "掌机实机")
         allow_ps = ("PlayStation" in all_plats) or (plat_str == "PlayStation")
         allow_nintendo = ("Switch / NS2" in all_plats) or (plat_str == "Switch / NS2")
@@ -1861,7 +1868,7 @@ def batch_refresh(
                             db.upsert_game_rating(gid, {k: v for k, v in bl_real.items() if not k.startswith("_")})
                             existing["backloggd"] = bl_real
                             got_new = True
-                    is_r_item = str(g_item.get("platform") or "") in ("模拟器", "掌机实机") or bool(g_item.get("sub_platform"))
+                    is_r_item = _is_retro_platform(str(g_item.get("platform") or ""), str(g_item.get("sub_platform") or ""))
                     if en and is_r_item and "launchbox" not in existing and "launchbox" not in manual:
                         lb_real = fetch_launchbox(cli, en, str(g_item.get("sub_platform") or ""))
                         if lb_real and lb_real.get("score100") is not None:

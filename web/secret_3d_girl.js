@@ -1,9 +1,8 @@
 /* ============================================================================
    Rinne · Winter-Window Live2D Cel-Shaded Companion Engine
-   - 2-Layer True 3D Scene (plumb-straight snowy-window wall + Live2D RGBA cutout)
-   - 100-expression random repertoire (click window to discover, zero button bar)
-   - 1,085+ bilingual lines + smart library recommendations + silent grounded AI advisor
-   - 6 consistent anime voice presets with live audition (Gemini Seiyuu TTS + Edge fallback)
+   - Multi-Layer Scheme-A Live2D Stage (plumb-straight snowy window + articulated bangs/braid + 6-frame mouth atlas)
+   - 100-expression repertoire & 10 tactile interaction zones
+   - Bilingual static & personalized dynamic voice pack (local locked-timbre Qwen3-TTS + silent fallback)
    - Page-refresh open/size/widget persistence & Settings enable/disable sync
    - Cinema-grade multi-act Winter-Window Awakening sequence + Hidden UR Achievement
    ============================================================================ */
@@ -208,7 +207,7 @@ const spBangsSwing = new Spring(0, 46, 6.6);
 const spBangsPart = new Spring(0, 48, 7.2);
 const spBraidSwingX = new Spring(0, 32, 4.2);
 const spBraidLiftY = new Spring(0, 48, 6.4);
-const spCloakRipple = new Spring(0, 44, 5.8);
+const spCloakRipple = new Spring(0, 62, 12.5);
 const spClaspGlow = new Spring(0, 36, 7.5);
 const spSquish = new Spring(0, 110, 13);
 const spPokeX = new Spring(0, 130, 12);
@@ -226,6 +225,9 @@ let nextBlinkAt = 2.8;
 let doubleBlinkPending = false;
 
 let hoverZone = "";
+let stagePointerDown = false;
+let stageDragTotal = 0;
+let suppressNextStageClick = false;
 let isPetting = false;
 let petStrokeAccum = 0;
 let lastPetX = 0;
@@ -242,6 +244,16 @@ let bangsStrokeAccum = 0;
 let lastBangsSpeakAt = 0;
 let braidSwingAccum = 0;
 let lastBraidSpeakAt = 0;
+let cloakStrokeAccum = 0;
+let lastCloakSpeakAt = 0;
+let handStrokeAccum = 0;
+let lastHandSpeakAt = 0;
+let cheekStrokeAccum = 0;
+let lastCheekSpeakAt = 0;
+let claspStrokeAccum = 0;
+let lastClaspSpeakAt = 0;
+let earStrokeAccum = 0;
+let lastEarSpeakAt = 0;
 let testPoseOverride = null;
 
 // Persisted Rinne settings & voice audition state
@@ -252,6 +264,7 @@ let voiceLang = "zh";
 let voicePreset = "rinne_cool_muse_clone";
 let voicePresetsMeta = null;
 let bakedDynamicPool = [];
+let lastDynamicPoolSyncAt = 0;
 let auditioningPresetId = "";
 let aiMode = false;
 let hasAiKey = false;
@@ -518,9 +531,10 @@ function buildTwoLayerLive2DCharacter() {
         }
         if (abs(uCloakRipple) > 0.001) {
           float dC = length(uv - uCloakUv);
-          float cW = exp(-dC * dC * 26.0) * (1.0 - smoothstep(0.36, 0.48, uv.y));
-          p.y -= uCloakRipple * 0.022 * cW;
-          p.z -= abs(uCloakRipple) * 0.028 * cW;
+          float cW = exp(-dC * dC * 32.0) * (1.0 - smoothstep(0.32, 0.44, uv.y));
+          float clamped = clamp(uCloakRipple, -0.75, 0.75);
+          p.y -= clamped * 0.011 * cW;
+          p.z -= abs(clamped) * 0.009 * cW;
         }
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
@@ -580,11 +594,12 @@ function buildTwoLayerLive2DCharacter() {
         uv.x -= uHairSway.x * 0.0045 * outerHairM;
         uv.y -= uHairSway.y * 0.0030 * outerHairM;
 
-        if (abs(uCloakRipple) > 0.001) {
-          float cloakZone = 1.0 - smoothstep(0.36, 0.45, vUv.y);
+        // Gentle cloth-tug shading instead of bouncy sine-wave jelly distortion
+        if (abs(uCloakRipple) > 0.002) {
+          float cloakZone = 1.0 - smoothstep(0.32, 0.42, vUv.y);
           float dC = length(vUv - uCloakUv);
-          float ring = sin(dC * 42.0 - uTime * 9.0) * exp(-dC * dC * 28.0);
-          uv += vec2(ring * 0.0040, ring * 0.0050) * uCloakRipple * cloakZone;
+          float tug = exp(-dC * dC * 36.0) * clamp(uCloakRipple, -0.75, 0.75) * cloakZone;
+          uv.y += tug * 0.0022;
         }
 
         if (irisM > 0.04 && uEyeTrackW > 0.01) {
@@ -1478,7 +1493,43 @@ function formatDynamicTemplate(text) {
     .replaceAll("{retro_sub}", (gRetro && (gRetro.sub_platform || gRetro.platform)) || "复古主机");
 }
 
+function _todayLocalYmd() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function _isDynamicEntryValid(item, isLiveAiQueue = false) {
+  if (!item || (!item.zh && !item.ja)) return false;
+  const nowSec = Date.now() / 1000;
+  if (item.expires_at && Number(item.expires_at) > 0 && nowSec >= Number(item.expires_at)) {
+    return false;
+  }
+  if (isLiveAiQueue) {
+    if (item._fetchedAt && (Date.now() - Number(item._fetchedAt)) > 4 * 3600 * 1000) {
+      return false;
+    }
+    if (item.generated_day && item.generated_day !== _todayLocalYmd()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function pickNextLine(preferredCat = "") {
+  // Always drop expired in-memory AI lines & expired pre-baked dynamic pool lines before selecting
+  if (aiLineQueue.length > 0) {
+    aiLineQueue = aiLineQueue.filter((x) => _isDynamicEntryValid(x, true));
+  }
+  if (bakedDynamicPool.length > 0) {
+    bakedDynamicPool = bakedDynamicPool.filter((x) => _isDynamicEntryValid(x, false));
+  }
+  if (Date.now() - lastDynamicPoolSyncAt > 10 * 60 * 1000) {
+    refreshBakedDynamicPool();
+  }
+
   // 1. When AI Mode is ON, prioritize fresh grounded AI game introductions / advice / live news (~45%)
   if (!preferredCat && aiMode && aiLineQueue.length > 0 && Math.random() < 0.45) {
     const aiItem = aiLineQueue.shift();
@@ -1714,11 +1765,57 @@ function showSubtitle(lineObj) {
   }, holdMs);
 }
 
+const _RINNE_TOUCH_ZONES = new Set(["headpat", "bangs", "braid", "cheek", "ear", "eyes", "mouth", "clasp", "hand", "cloak"]);
+let _rinneLangSyncedOnce = false;
+let _rinneZonesSyncedOnce = false;
+
+function _recordRinneLangHeard(lang) {
+  if (typeof window.gcRecordEvent !== "function") return;
+  const code = lang === "ja" ? "ja" : "zh";
+  try {
+    const raw = JSON.parse(localStorage.getItem("gc_rinne_langs_heard") || "[]");
+    const set = new Set(Array.isArray(raw) ? raw : []);
+    const prevSz = set.size;
+    set.add(code);
+    if (set.size !== prevSz || (!_rinneLangSyncedOnce && set.size > 0)) {
+      _rinneLangSyncedOnce = true;
+      localStorage.setItem("gc_rinne_langs_heard", JSON.stringify([...set]));
+      window.gcRecordEvent("rinne_langs_count", set.size);
+    }
+  } catch { }
+}
+
+function _recordRinneInteraction(zone = "") {
+  if (typeof window.gcRecordEvent !== "function") return;
+  window.gcRecordEvent("rinne_talks", 1);
+  if (zone === "headpat") window.gcRecordEvent("rinne_headpats", 1);
+  else if (zone === "bangs" || zone === "braid") window.gcRecordEvent("rinne_hair_touches", 1);
+  else if (zone === "cheek" || zone === "ear" || zone === "cloak") window.gcRecordEvent("rinne_shy_touches", 1);
+  else if (zone === "clasp") window.gcRecordEvent("rinne_clasp_touches", 1);
+
+  if (_RINNE_TOUCH_ZONES.has(zone)) {
+    try {
+      const raw = JSON.parse(localStorage.getItem("gc_rinne_zones_touched") || "[]");
+      const set = new Set(Array.isArray(raw) ? raw : []);
+      const prevSz = set.size;
+      set.add(zone);
+      if (set.size !== prevSz || (!_rinneZonesSyncedOnce && set.size > 0)) {
+        _rinneZonesSyncedOnce = true;
+        localStorage.setItem("gc_rinne_zones_touched", JSON.stringify([...set]));
+        window.gcRecordEvent("rinne_zones_count", set.size);
+      }
+    } catch { }
+  }
+}
+
 function triggerDialogue(lineObj, exprOverride = null, speakAudio = true) {
   const expr = exprOverride || pickExpressionForMood(lineObj.mood);
   applyExpressionObj(expr, true);
   showSubtitle(lineObj);
-  if (speakAudio) speakLineVoice(lineObj);
+  if (speakAudio) {
+    speakLineVoice(lineObj);
+    if (voiceEnabled) _recordRinneLangHeard(voiceLang);
+  }
 
   if (aiMode) {
     aiInteractionsSinceFetch++;
@@ -1738,8 +1835,18 @@ function prefetchSilentAiLines() {
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => {
       if (data && Array.isArray(data.lines) && data.lines.length) {
+        const fetchedAt = Date.now();
+        const todayYmd = _todayLocalYmd();
+        aiLineQueue = aiLineQueue.filter((x) => _isDynamicEntryValid(x, true));
         for (const item of data.lines) {
-          if (item && item.zh) aiLineQueue.push(item);
+          if (item && item.zh) {
+            aiLineQueue.push({
+              ...item,
+              _fetchedAt: fetchedAt,
+              generated_day: item.generated_day || todayYmd,
+              expires_at: item.expires_at || (fetchedAt / 1000 + 24 * 3600),
+            });
+          }
         }
         if (aiLineQueue.length > 18) aiLineQueue = aiLineQueue.slice(-18);
       }
@@ -1782,10 +1889,11 @@ async function ensurePersonaDataLoaded() {
 }
 
 async function refreshBakedDynamicPool() {
+  lastDynamicPoolSyncAt = Date.now();
   try {
     const res = await fetch(`/api/rinne/dynamic-pool?lang=${encodeURIComponent(voiceLang)}`).then((r) => r.json());
     if (res && Array.isArray(res.lines)) {
-      bakedDynamicPool = res.lines;
+      bakedDynamicPool = res.lines.filter((x) => _isDynamicEntryValid(x, false));
     }
   } catch { }
 }
@@ -1813,61 +1921,6 @@ function _updateAuditionBtnStates() {
 }
 
 function renderVoicePresetsDrawer() {
-  const box = document.getElementById("s3dVoiceList");
-  if (!box || !voicePresetsMeta || !Array.isArray(voicePresetsMeta.presets)) return;
-  box.innerHTML = voicePresetsMeta.presets.map((p) => {
-    const isSel = p.id === voicePreset;
-    return `
-      <div class="s3d-voice-row ${isSel ? "active" : ""}" data-preset="${_esc(p.id)}">
-        <div class="s3d-voice-meta">
-          <div class="s3d-voice-name">
-            <span>${_esc(p.label)}</span>
-            <span class="s3d-voice-tag">${_esc(p.tag)}</span>
-          </div>
-          <div class="s3d-voice-desc" title="${_esc(p.desc)}">${_esc(p.desc)}</div>
-        </div>
-        <button type="button" class="s3d-ico s3d-voice-play-btn" data-preset="${_esc(p.id)}" title="试听此声线">▶ 试听</button>
-      </div>
-    `;
-  }).join("");
-
-  box.querySelectorAll(".s3d-voice-row").forEach((row) => {
-    row.addEventListener("click", (e) => {
-      if (e.target.closest(".s3d-voice-play-btn")) return;
-      const pid = row.dataset.preset || "";
-      if (!pid) return;
-      voicePreset = pid;
-      renderVoicePresetsDrawer();
-      persistRinneSetting({ voice_preset: pid });
-      const sample = {
-        zh: voicePresetsMeta.audition_zh || "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。",
-        ja: voicePresetsMeta.audition_ja || "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。",
-        mood: "warm",
-      };
-      showSubtitle(sample);
-      speakLineVoice(sample, pid, true, true);
-    });
-  });
-
-  box.querySelectorAll(".s3d-voice-play-btn").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const pid = btn.dataset.preset || "";
-      if (!pid) return;
-      if (auditioningPresetId === pid) {
-        stopCurrentVoice();
-        return;
-      }
-      const sample = {
-        zh: voicePresetsMeta.audition_zh || "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。",
-        ja: voicePresetsMeta.audition_ja || "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。",
-        mood: "warm",
-      };
-      showSubtitle(sample);
-      speakLineVoice(sample, pid, true, true);
-    });
-  });
-  _updateAuditionBtnStates();
   renderVoicePackPanel();
   if (typeof clampDockToViewport === "function") requestAnimationFrame(clampDockToViewport);
 }
@@ -1886,8 +1939,9 @@ function renderVoicePackPanel() {
     ? `🟢 本地专属语音就绪 · ${_esc(hw.gpu_name || hw.tier)}`
     : "✨ 凛音专属声线已就绪";
 
+  const aiSubTxt = (pk.dynamic_ai_count || 0) > 0 ? `（含 AI 实时 ${pk.dynamic_ai_count} 句）` : "";
   const statTxt = ready
-    ? `已为你的游戏库生成专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句`
+    ? `有效专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句${aiSubTxt}`
     : "配备 4 GB 以上 N 卡时，还可额外为你的游戏库作品生成专属语音";
 
   const vramTxt = (ready && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${wk.vram_mb} MB` : "";
@@ -1898,12 +1952,13 @@ function renderVoicePackPanel() {
     ${ready ? `
       <div class="s3d-vp-ops">
         ${!hw.model_downloaded ? `<button type="button" class="s3d-ico active" id="s3dBtnDlModel" title="从 ModelScope 6 路并发高速下载本地语音模型（右下角实时进度条）">⬇ 下载本地语音模型 (${_esc(hw.tier)})</button>` : ""}
-        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeDyn" title="把你游戏库里的真实游戏名和推荐台词提前合成为凛音专属语音，之后聊天直接秒播、不卡顿">✨ 为游戏库生成专属语音</button>
+        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeDyn" title="先自动清理过期语音，再把你游戏库里的真实游戏名和推荐台词提前合成为凛音专属语音">✨ 为游戏库生成专属语音</button>
+        <button type="button" class="s3d-ico" id="s3dBtnPruneDyn" title="立即校验动态游戏库台词与 AI 实时语音，清理超时或与当前游戏库状态不再相符的过期语音">🔄 校验过期</button>
         ${wk.loaded ? `<button type="button" class="s3d-ico" id="s3dBtnUnloadVram" title="立刻释放本地语音占用的显卡显存">🧹 释放显存</button>` : ""}
       </div>
-      <div class="s3d-set-desc">会把你常玩、收藏与待玩的游戏名提前合成语音，聊天时秒播不占用实时性能。</div>
+      <div class="s3d-set-desc">会把常玩、收藏与待玩游戏提前合成语音；AI 台词 24–48 小时过期，游戏库状态变动（如待玩已开玩/已通关/时长大涨）会自动判定过期并清理重烤。</div>
       <div class="s3d-set-row" style="margin-top:4px">
-        <span class="s3d-set-desc">电脑空闲时自动为游戏库新游戏生成语音（玩游戏立刻暂停并释放显存）</span>
+        <span class="s3d-set-desc">电脑空闲时自动为游戏库新游戏生成语音并清理过期音频（玩游戏立刻暂停并释放显存）</span>
         <button type="button" class="s3d-switch ${idleOn ? "on" : ""}" id="s3dSwitchIdleBake" role="switch" aria-checked="${idleOn ? "true" : "false"}"></button>
       </div>
     ` : ""}
@@ -1934,6 +1989,34 @@ function renderVoicePackPanel() {
       if (typeof window.pollTasksNow === "function") window.pollTasksNow();
     } catch (e) {
       if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
+    }
+  });
+
+  panel.querySelector("#s3dBtnPruneDyn")?.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/rinne/voice-pack/prune", { method: "POST" });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.detail || "校验失败");
+      const pr = j.pruned || {};
+      const rem = Number(pr.removed_entries || 0);
+      const delF = Number(pr.deleted_files || 0);
+      const val = Number(pr.valid_entries || 0);
+      if (j.voice_pack && voicePresetsMeta) {
+        voicePresetsMeta.voice_pack = j.voice_pack;
+        renderVoicePackPanel();
+      } else {
+        loadVoicePresetsList();
+      }
+      refreshBakedDynamicPool();
+      if (typeof window.toast === "function") {
+        if (rem > 0 || delF > 0) {
+          window.toast(`已清理 ${rem} 条过期专属语音（删除 ${delF} 个旧音频），当前保留 ${val} 条有效语音`);
+        } else {
+          window.toast(`校验完成：当前 ${val} 条专属语音均在有效期内且与游戏库一致`);
+        }
+      }
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message || "校验失败", true);
     }
   });
 
@@ -1978,6 +2061,40 @@ function spawnTouchSpark(xPx, yPx, symbol = "✦", isHeart = false) {
   setTimeout(() => el.remove(), 980);
 }
 
+function handleStagePointerDown(e) {
+  if (!stageEl || document.hidden) return;
+  // Only left mouse button (or touch primary contact) initiates petting / hair strokes
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  refreshStageRect();
+  stagePointerDown = true;
+  stageDragTotal = 0;
+  suppressNextStageClick = false;
+  lastPetX = e.clientX;
+  lastPetY = e.clientY;
+  lastPetAt = performance.now();
+  try { stageEl.setPointerCapture(e.pointerId); } catch { }
+}
+
+function endStagePointer(e) {
+  if (!stagePointerDown) return;
+  stagePointerDown = false;
+  if (stageDragTotal > 8) suppressNextStageClick = true;
+  petStrokeAccum = 0;
+  bangsStrokeAccum = 0;
+  braidSwingAccum = 0;
+  cloakStrokeAccum = 0;
+  handStrokeAccum = 0;
+  cheekStrokeAccum = 0;
+  claspStrokeAccum = 0;
+  earStrokeAccum = 0;
+  if (stageEl) stageEl.classList.remove("petting");
+  if (e && e.pointerId != null && stageEl) {
+    try {
+      if (stageEl.hasPointerCapture(e.pointerId)) stageEl.releasePointerCapture(e.pointerId);
+    } catch { }
+  }
+}
+
 function handleStagePointerMove(e) {
   if (!stageEl || document.hidden) return;
   const r = cachedStageRect || refreshStageRect();
@@ -1989,11 +2106,19 @@ function handleStagePointerMove(e) {
   stageEl.classList.toggle("zone-headpat", zone === "headpat" || zone === "bangs" || zone === "braid");
   stageEl.classList.toggle("zone-delicate", zone === "ear" || zone === "cheek" || zone === "clasp");
 
+  // Require left mouse button pressed while moving (prevents accidental triggers on passive hover!)
+  const primaryHeld = stagePointerDown && (e.pointerType !== "mouse" || (e.buttons & 1) === 1);
+  if (!primaryHeld) {
+    if (stagePointerDown) endStagePointer(e);
+    return;
+  }
+
   const now = performance.now();
   const dtMove = lastPetAt ? (now - lastPetAt) : 999;
   const dx = dtMove < 380 ? (e.clientX - lastPetX) : (e.movementX || 0);
   const dy = dtMove < 380 ? (e.clientY - lastPetY) : (e.movementY || 0);
   const dist = Math.hypot(dx, dy);
+  stageDragTotal += dist;
 
   if (zone === "headpat") {
     if (dtMove < 380 && dist > 1.8 && dist < 72) {
@@ -2016,15 +2141,17 @@ function handleStagePointerMove(e) {
         const isH = Math.random() < 0.65;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, isH ? "♡" : "✦", isH);
       }
-      if (petStrokeAccum > 145 && now - lastPetSpeakAt > 4600) {
+      if (petStrokeAccum > 130 && now - lastPetSpeakAt > 4600) {
         petStrokeAccum = 0;
         lastPetSpeakAt = now;
         triggerDialogue(pickNextLine("touch_headpat"));
+        _recordRinneInteraction("headpat");
       }
     }
   } else if (zone === "bangs") {
     // True articulated 2.5D bangs lift & parting over clean hand-drawn forehead!
     if (dist > 1.6 && dist < 80) {
+      stageEl.classList.add("petting");
       bangsFocusX = Math.max(0.32, Math.min(0.60, ux));
       spBangsSwing.impulse(Math.max(-2.6, Math.min(2.6, dx * 0.095)));
       spBangsLift.impulse(Math.max(-0.6, Math.min(2.6, -dy * 0.10 + Math.abs(dx) * 0.038)));
@@ -2036,29 +2163,117 @@ function handleStagePointerMove(e) {
         lastSparkAt = now;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "✨", false);
       }
-      if (bangsStrokeAccum > 155 && now - lastBangsSpeakAt > 5200) {
+      if (bangsStrokeAccum > 140 && now - lastBangsSpeakAt > 5200) {
         bangsStrokeAccum = 0;
         lastBangsSpeakAt = now;
         triggerDialogue(pickNextLine("zone:bangs"));
+        _recordRinneInteraction("bangs");
       }
     }
   } else if (zone === "braid") {
     // True articulated side-braid pendulum flick & lift over spotless dark cloak!
     if (dist > 1.8 && dist < 80) {
+      stageEl.classList.add("petting");
       spBraidSwingX.impulse(Math.max(-3.0, Math.min(3.0, dx * 0.11)));
       spBraidLiftY.impulse(Math.max(-0.6, Math.min(2.2, -dy * 0.065 + Math.abs(dx) * 0.035)));
       spHairX.impulse(Math.max(-1.2, Math.min(1.2, -dx * 0.035)));
       braidSwingAccum += dist;
-      if (braidSwingAccum > 160 && now - lastBraidSpeakAt > 5200) {
+      if (braidSwingAccum > 145 && now - lastBraidSpeakAt > 5200) {
         braidSwingAccum = 0;
         lastBraidSpeakAt = now;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "♪", false);
         triggerDialogue(pickNextLine("zone:braid"));
+        _recordRinneInteraction("braid");
       }
     }
-  } else if (zone === "cloak" && dist > 3.5 && dist < 60) {
+  } else if (zone === "cloak" && dist > 1.8 && dist < 75) {
+    // Crisp, subtle cloth tug (no jelly wobble) + genuine shy/startled reaction!
+    stageEl.classList.add("petting");
     cloakUv = { x: ux, y: 1.0 - uy };
-    spCloakRipple.impulse(Math.min(1.4, dist * 0.04));
+    spCloakRipple.impulse(Math.min(0.45, dist * 0.014));
+    spHeadZ.impulse(Math.max(-0.08, Math.min(0.08, -dx * 0.003)));
+    spLeanZ.impulse(-0.025);
+    cloakStrokeAccum += dist;
+    if (now - lastSparkAt > 320) {
+      lastSparkAt = now;
+      spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "❄", false);
+    }
+    if (cloakStrokeAccum > 95 && now - lastCloakSpeakAt > 4500) {
+      cloakStrokeAccum = 0;
+      lastCloakSpeakAt = now;
+      earBlushTimer = Math.max(earBlushTimer, 2.8);
+      spHeadZ.impulse(ux < 0.5 ? 0.22 : -0.22);
+      const reactExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "pout");
+      triggerDialogue(pickNextLine("zone:cloak"), reactExpr);
+      _recordRinneInteraction("cloak");
+    }
+  } else if (zone === "clasp" && dist > 1.5 && dist < 70) {
+    stageEl.classList.add("petting");
+    spClaspGlow.impulse(Math.min(1.6, dist * 0.08));
+    claspStrokeAccum += dist;
+    if (now - lastSparkAt > 260) {
+      lastSparkAt = now;
+      spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "☾", false);
+    }
+    if (claspStrokeAccum > 70 && now - lastClaspSpeakAt > 4500) {
+      claspStrokeAccum = 0;
+      lastClaspSpeakAt = now;
+      spClaspGlow.impulse(3.8);
+      triggerDialogue(pickNextLine("zone:clasp"));
+      _recordRinneInteraction("clasp");
+    }
+  } else if (zone === "hand" && dist > 1.6 && dist < 75) {
+    stageEl.classList.add("petting");
+    spHeadZ.impulse(Math.max(-0.06, Math.min(0.06, dx * 0.0025)));
+    handStrokeAccum += dist;
+    if (now - lastSparkAt > 260) {
+      lastSparkAt = now;
+      spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "♡", true);
+    }
+    if (handStrokeAccum > 85 && now - lastHandSpeakAt > 4500) {
+      handStrokeAccum = 0;
+      lastHandSpeakAt = now;
+      earBlushTimer = Math.max(earBlushTimer, 2.4);
+      const warmExpr = pickExpressionForMood(Math.random() < 0.6 ? "warm" : "shy");
+      triggerDialogue(pickNextLine("zone:hand"), warmExpr);
+      _recordRinneInteraction("hand");
+    }
+  } else if (zone === "cheek" && dist > 1.5 && dist < 70) {
+    stageEl.classList.add("petting");
+    pokeUv = { x: ux, y: uy };
+    spPokeX.impulse(Math.max(-1.6, Math.min(1.6, dx * 0.08)));
+    spHeadZ.impulse(Math.max(-0.08, Math.min(0.08, -dx * 0.004)));
+    earBlushTimer = Math.max(earBlushTimer, 2.2);
+    cheekStrokeAccum += dist;
+    if (now - lastSparkAt > 280) {
+      lastSparkAt = now;
+      spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "✿", true);
+    }
+    if (cheekStrokeAccum > 80 && now - lastCheekSpeakAt > 4500) {
+      cheekStrokeAccum = 0;
+      lastCheekSpeakAt = now;
+      const shyExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "pout");
+      triggerDialogue(pickNextLine("touch_cheek"), shyExpr);
+      _recordRinneInteraction("cheek");
+    }
+  } else if (zone === "ear" && dist > 1.4 && dist < 70) {
+    stageEl.classList.add("petting");
+    earBlushTimer = Math.max(earBlushTimer, 3.8);
+    spHeadZ.impulse(-0.12);
+    earStrokeAccum += dist;
+    if (now - lastSparkAt > 260) {
+      lastSparkAt = now;
+      spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "///", true);
+    }
+    if (earStrokeAccum > 65 && now - lastEarSpeakAt > 4500) {
+      earStrokeAccum = 0;
+      lastEarSpeakAt = now;
+      spHeadZ.impulse(-0.40);
+      spHeadY.impulse(-0.20);
+      const shyExpr = pickExpressionForMood("shy");
+      triggerDialogue(pickNextLine("zone:ear"), shyExpr);
+      _recordRinneInteraction("ear");
+    }
   }
 
   lastPetX = e.clientX;
@@ -2068,12 +2283,17 @@ function handleStagePointerMove(e) {
 
 function handleStageClick(e) {
   if (!stageEl) return;
+  if (suppressNextStageClick) {
+    suppressNextStageClick = false;
+    return;
+  }
   const r = refreshStageRect() || stageEl.getBoundingClientRect();
   const ux = (e.clientX - r.left) / Math.max(1, r.width);
   const uy = (e.clientY - r.top) / Math.max(1, r.height);
   const px = e.clientX - r.left;
   const py = e.clientY - r.top;
   const zone = detectHitZone(ux, uy);
+  _recordRinneInteraction(zone || "");
 
   if (zone === "headpat") {
     isPetting = true;
@@ -2165,10 +2385,12 @@ function handleStageClick(e) {
   }
   if (zone === "cloak") {
     cloakUv = { x: ux, y: 1.0 - uy };
-    spCloakRipple.impulse(3.2);
-    spSquish.impulse(0.45);
+    spCloakRipple.impulse(0.65);
+    spHeadZ.impulse(ux < 0.5 ? 0.18 : -0.18);
+    earBlushTimer = Math.max(earBlushTimer, 2.4);
     spawnTouchSpark(px, py, "❄", false);
-    triggerDialogue(pickNextLine("zone:cloak"));
+    const reactExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "pout");
+    triggerDialogue(pickNextLine("zone:cloak"), reactExpr);
     return;
   }
   if (zone === "hand") {
@@ -2423,7 +2645,10 @@ window.playRinneAwakeningCinematic = (isReplay = false) => {
     timers.push(setTimeout(() => overlay.classList.add("act-open"), 1750));
     timers.push(setTimeout(() => {
       overlay.classList.add("act-reveal");
-      if (!isReplay || voiceEnabled) speakLineVoice(firstLine, "", false);
+      if (!isReplay || voiceEnabled) {
+        speakLineVoice(firstLine, "", false);
+        if (voiceEnabled) _recordRinneLangHeard(voiceLang);
+      }
     }, 2650));
     timers.push(setTimeout(cleanup, 6400));
   });
@@ -2618,7 +2843,7 @@ function ensureDockDom() {
         <button type="button" class="s3d-ico" id="s3dBtnLang" title="切换配音语言（普通话 / 日语）">中</button>
         <button type="button" class="s3d-ico" id="s3dBtnSize" title="切换窗口尺寸">⤢</button>
         <button type="button" class="s3d-ico" id="s3dBtnWidget" title="无框透明挂件模式">🪟</button>
-        <button type="button" class="s3d-ico" id="s3dBtnSettings" title="声线试听、AI 灵感与外观设置">⚙</button>
+        <button type="button" class="s3d-ico" id="s3dBtnSettings" title="语音包、AI 灵感与外观设置">⚙</button>
         <button type="button" class="s3d-ico" id="s3dBtnClose" title="收起">✕</button>
       </div>
     </div>
@@ -2637,11 +2862,6 @@ function ensureDockDom() {
         <button type="button" class="s3d-switch" id="s3dSwitchAi" role="switch" aria-checked="false"></button>
       </div>
       <div class="s3d-divider"></div>
-      <div class="s3d-set-label">
-        <span class="s3d-set-title">🎙 声线选择与试听（单一固定声色）</span>
-        <span class="s3d-set-desc">点击行切换声线，点右侧「试听」即时听取中/日语效果</span>
-      </div>
-      <div class="s3d-voice-list" id="s3dVoiceList"></div>
       <div class="s3d-vp-panel" id="s3dVoicePackPanel"></div>
       <div class="s3d-divider"></div>
       <div class="s3d-set-row">
@@ -2724,12 +2944,13 @@ function ensureDockDom() {
   }, { passive: true });
 
   stageEl.addEventListener("pointerenter", () => { refreshStageRect(); }, { passive: true });
+  stageEl.addEventListener("pointerdown", handleStagePointerDown);
   stageEl.addEventListener("pointermove", handleStagePointerMove, { passive: true });
-  stageEl.addEventListener("pointerleave", () => {
+  stageEl.addEventListener("pointerup", endStagePointer);
+  stageEl.addEventListener("pointercancel", endStagePointer);
+  stageEl.addEventListener("pointerleave", (e) => {
     hoverZone = "";
-    petStrokeAccum = 0;
-    bangsStrokeAccum = 0;
-    braidSwingAccum = 0;
+    endStagePointer(e);
     stageEl.classList.remove("zone-headpat", "zone-delicate", "petting");
   });
   stageEl.addEventListener("click", handleStageClick);

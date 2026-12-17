@@ -327,7 +327,7 @@
             </button>
             <div class="spacer"></div>
             <div class="gc-menu-wrap">
-              <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入 ▾</button>
+              <button type="button" class="btn btn-outline gc-menu-trigger" id="btnGamesImportMenu">📥 导入 ▾</button>
               <div class="gc-menu-panel">
                 <div class="gc-menu-group-lbl">本机</div>
                 <button type="button" class="gc-menu-item" id="btnOpenSteamModal">🖥️ 扫描 PC 游戏</button>
@@ -784,7 +784,7 @@
                 <div class="spacer"></div>
                 <button type="button" class="btn btn-sm btn-accent" id="btnSettingsBatchRatings">刷新评分</button>
               </div>
-              <div class="field-hint" style="margin-bottom:8px">默认使用 Steam / Metacritic / Xbox / Bangumi 公开数据，缺失项由 AI 联网补充。以下凭证可选。</div>
+              <div class="field-hint" style="margin-bottom:8px">默认聚合 Metacritic / OpenCritic / IGN / GameSpot / Fami通 / Edge / Steam / Bangumi / 豆瓣 / 主机商店等 20 个权威来源，自动评定 UR~D 7 档口碑；缺失项由 AI 联网补充。以下凭证可选。</div>
               <div class="form-grid-2">
                 <div>
                   <label class="field-label">IGDB Client ID <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener noreferrer" style="float:right;color:var(--accent)">获取 ↗</a></label>
@@ -2364,6 +2364,21 @@
             <label class="field-label">限定游玩状态（可选）</label>
             <select id="colRuleStatus" class="input input-sm" onchange="updateCollectionRulePreview()">
               <option value="">不限状态</option>
+            </select>
+          </div>
+          <div class="span-2">
+            <label class="field-label">限定口碑档位（可选）</label>
+            <select id="colRuleRarity" class="input input-sm" onchange="updateCollectionRulePreview()">
+              <option value="">不限口碑档位</option>
+              <option value="UR,SSR">UR + SSR 必玩与传世神作</option>
+              <option value="UR">UR 传世神作</option>
+              <option value="SSR">SSR 必玩神作</option>
+              <option value="SR">SR 精品佳作</option>
+              <option value="R">R 合格良作</option>
+              <option value="N">N 平庸之作</option>
+              <option value="C">C 褒贬不一</option>
+              <option value="D">D 避雷雷作</option>
+              <option value="none">未定级</option>
             </select>
           </div>
           <div>

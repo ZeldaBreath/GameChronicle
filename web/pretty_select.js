@@ -2,7 +2,7 @@
    GameChronicle · PrettySelect (Global Theme-Aware Custom Dropdowns)
    Upgrades native <select> elements into sleek theme-matched dropdowns with:
    - Real brand SVG icons for Platforms (Steam / PS / Switch / Xbox / Epic / ...)
-   - Colored Rarity chips (UR / SSR / SR / R / N)
+   - Colored Rarity chips (UR / SSR / SR / R / N / C / D)
    - Status dots & icons, smart Tag category icons + right-aligned count pills
    - Built-in live filter search for long option lists (>= 10 options)
    - Two-way sync with native <select> (.value setter + MutationObserver)
@@ -65,7 +65,7 @@
     if (/platform/i.test(id) && !/sub/i.test(id)) return "platform";
     if (/subplatform/i.test(id)) return "subplatform";
     if (/status/i.test(id)) return "status";
-    if (id === "gameFilterRarity") return "rarity";
+    if (id === "gameFilterRarity" || /rarity/i.test(id)) return "rarity";
     if (id === "gameFilterTag") return "tag";
     if (id === "gameSortKey") return "sort";
     if (/pagesize/i.test(id) || sel.classList.contains("lib-pager-size") || sel.classList.contains("pager-size-select")) return "pagesize";
@@ -115,8 +115,9 @@
     if (kind === "rarity") {
       if (!val) return `<span class="ps-ico ps-ico-em">✨</span><span class="ps-lbl">${_e(rawText || "全部稀有度")}</span>`;
       if (val === "none") return `<span class="ps-rar-mini rar-none">—</span><span class="ps-lbl">${_e(rawText)}</span>`;
-      const tier = val.replace(/\+$/, "");
-      return `<span class="ps-rar-mini rar-${_e(tier)}">${_e(tier)}</span><span class="ps-lbl">${_e(rawText)}</span>`;
+      const tier = val.split(",")[0].replace(/\+$/, "");
+      const chipLbl = val.includes(",") ? `${tier}+` : tier;
+      return `<span class="ps-rar-mini rar-${_e(tier)}">${_e(chipLbl)}</span><span class="ps-lbl">${_e(rawText)}</span>`;
     }
 
     if (kind === "tag") {

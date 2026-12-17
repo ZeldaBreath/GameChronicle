@@ -89,6 +89,14 @@
     return games.filter((g) => !hideDemos || typeof window.isDemoOrTrialGame !== "function" || !window.isDemoOrTrialGame(g.name));
   }
 
+  function _isRetroGame(g) {
+    if (!g) return false;
+    if (g.platform === "模拟器" || g.platform === "掌机实机") return true;
+    if (Array.isArray(g.all_platforms) && g.all_platforms.some((p) => p === "模拟器" || p === "掌机实机")) return true;
+    if (Array.isArray(g.platform_breakdown) && g.platform_breakdown.some((b) => b && (b.platform === "模拟器" || b.platform === "掌机实机"))) return true;
+    return false;
+  }
+
   function _esc(v) {
     return typeof window.esc === "function"
       ? window.esc(v)
@@ -673,11 +681,20 @@
       const gid = Number(el.dataset.gid || 0);
       const g = byId.get(gid);
       if (!g) return;
-      el.classList.remove("card-ssr", "card-sr");
-      if (g.status === "perfect" || Number(g.rating || 0) >= 9.5) {
+      el.classList.remove("card-ur", "card-ssr", "card-sr");
+      const rar = String(g.gc_rarity || "").toUpperCase();
+      if (rar === "UR") {
+        el.classList.add("card-ur");
+      } else if (rar === "SSR") {
         el.classList.add("card-ssr");
-      } else if (g.status === "completed") {
+      } else if (rar === "SR") {
         el.classList.add("card-sr");
+      } else if (!rar) {
+        if (g.status === "perfect" || Number(g.rating || 0) >= 9.5) {
+          el.classList.add("card-ssr");
+        } else if (g.status === "completed") {
+          el.classList.add("card-sr");
+        }
       }
     });
   };
@@ -718,10 +735,14 @@
   /* =====================================================================
      5. 🎰 GACHA MACHINE ("今日命运扭蛋机 / 吃灰救星")
      ===================================================================== */
+  const GACHA_QUOTES_UR = [
+    "🌈 虹光破空！殿堂级传世神作降临，今晚什么都别想，直接开启史诗之旅！",
+    "👑 满格欧气爆发！这部公认天花板级的传奇神作，注定照亮你的整个夜晚！",
+  ];
   const GACHA_QUOTES_SSR = [
     "✨ 金光降临！命运的指针已经指向它了，今晚就开启这段难忘冒险吧！",
     "🌟 传说级出货！它在游戏库里等了你这么久，绝对是今晚最对味的选择！",
-    "💫 彩虹扭蛋裂开啦！泡杯热饮，戴上耳机，今晚完全沉浸在这个世界里！",
+    "💫 金色扭蛋裂开啦！泡杯热饮，戴上耳机，今晚完全沉浸在这个世界里！",
   ];
   const GACHA_QUOTES_SR = [
     "🎲 命运共振！非常适合今晚轻松推进一两章的宝藏作品。",
@@ -744,7 +765,7 @@
       }
       if (mode === "backlog") return g.status === "wishlist" || Number(g.total_seconds || 0) < 600;
       if (mode === "unfinished") return g.status !== "completed" && g.status !== "perfect" && g.status !== "dropped";
-      if (mode === "retro") return g.platform === "模拟器" || g.platform === "掌机实机" || Boolean(g.sub_platform);
+      if (mode === "retro") return _isRetroGame(g);
       return true;
     });
   }
@@ -786,7 +807,8 @@
       [copy[i], copy[j]] = [copy[j], copy[i]];
       picks.push(copy[i]);
     }
-    const hasTop = picks.some((g) => g.gc_rarity === "UR" || g.gc_rarity === "SSR");
+    const hasUr = picks.some((g) => g.gc_rarity === "UR");
+    const hasTop = hasUr || picks.some((g) => g.gc_rarity === "SSR");
     window.playAnimeSfx("gacha_tick");
     stage.innerHTML = `
       <div class="gacha-summon-anim">
@@ -816,8 +838,13 @@
     setTimeout(() => {
       const cap = document.getElementById("gachaLiveCap");
       const txt = document.getElementById("gachaSummonTxt");
-      if (cap && hasTop) cap.classList.add("stage-ssr");
-      if (txt) txt.textContent = hasTop ? "🌟 彩光迸发！！命运之作降临！！" : "✨ 命运星轨已锁定！";
+      if (cap && hasUr) cap.classList.add("stage-ur");
+      else if (cap && hasTop) cap.classList.add("stage-ssr");
+      if (txt) {
+        txt.textContent = hasUr
+          ? "🌈 虹光破空！！传世 UR 命运之作降临！！"
+          : (hasTop ? "🌟 金光迸发！！必玩 SSR 命运之作降临！！" : "✨ 命运星轨已锁定！");
+      }
     }, 680);
 
     setTimeout(async () => {
@@ -833,19 +860,22 @@
         D: "D 避雷雷作",
       };
       window.playAnimeSfx(hasTop ? "gacha_ssr" : "gacha_tick");
-      _fireConfetti(hasTop ? (count > 1 ? 85 : 55) : 24);
+      _fireConfetti(hasUr ? (picks.length > 1 ? 105 : 75) : (hasTop ? (picks.length > 1 ? 85 : 55) : 24));
       if (window.gcRecordEvent) {
-        window.gcRecordEvent("gacha_pulls", count);
+        window.gcRecordEvent("gacha_pulls", picks.length);
         if (hasTop) window.gcRecordEvent("gacha_ssr", 1);
       }
 
       stage.innerHTML = `<div class="gacha-results-grid${picks.length === 1 ? " is-single" : ""}">${picks.map((g, idx) => {
         // Real rarity from the calibrated 7-tier reputation score (unrated games show 未定级)
-        const rarity = g.gc_rarity || "";
-        const isSsr = rarity === "UR" || rarity === "SSR";
+        const rarity = String(g.gc_rarity || "").toUpperCase();
         const isLow = rarity === "C" || rarity === "D";
-        const rCls = rarity === "UR" ? "rarity-ssr rarity-ur" : (rarity === "SSR" ? "rarity-ssr" : (rarity === "SR" ? "rarity-sr" : ""));
-        const tagCls = rarity ? rarity.toLowerCase() : "r";
+        const rCls = rarity === "UR" ? "rarity-ur"
+          : (rarity === "SSR" ? "rarity-ssr"
+            : (rarity === "SR" ? "rarity-sr"
+              : (rarity === "C" ? "rarity-c"
+                : (rarity === "D" ? "rarity-d" : ""))));
+        const tagCls = rarity ? rarity.toLowerCase() : "unrated";
         const tagTxt = rarity ? `${RAR_TAG[rarity] || rarity}${g.gc_score != null ? ` · ${Math.round(Number(g.gc_score))}` : ""}` : "未定级";
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
         const covHtml = cov
@@ -854,15 +884,16 @@
         const platHtml = typeof window.renderPlatformBadgeHtml === "function"
           ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
           : `<span class="badge">${_esc(g.platform)}</span>`;
-        const quotes = isSsr ? GACHA_QUOTES_SSR : (isLow ? GACHA_QUOTES_LOW : GACHA_QUOTES_SR);
+        const quotes = rarity === "UR" ? GACHA_QUOTES_UR : (rarity === "SSR" ? GACHA_QUOTES_SSR : (isLow ? GACHA_QUOTES_LOW : GACHA_QUOTES_SR));
         const quote = quotes[(g.id + idx) % quotes.length];
         const retryBtn = picks.length === 1
           ? `<button type="button" class="btn btn-sm btn-ghost" onclick="triggerGachaPull(1)">🎲 再抽</button>`
           : "";
         const ls = launchMap[g.id] || launchMap[String(g.id)] || {};
-        // Only show Launch when this PC/Emulator game actually has a verified, configured launch path!
-        const actsHtml = ls.can_launch
-          ? `<button type="button" class="btn btn-sm btn-accent" style="flex:1" onclick="gachaLaunchGame(${g.id})">🚀 启动开玩</button>
+        // Only show Launch when this PC/Emulator/PC XGP game is platform-launchable AND has a locally verified launch path!
+        const canLaunch = ls.platform_launchable !== false && Boolean(ls.can_launch);
+        const actsHtml = canLaunch
+          ? `<button type="button" class="btn btn-sm btn-accent" style="flex:1" title="${_esc(ls.launch_label || "启动开玩")}" onclick="gachaLaunchGame(${g.id})">🚀 启动开玩</button>
              <button type="button" class="btn btn-sm btn-outline" onclick="closeModal('gachaModal');openGameDetail(${g.id})">详情</button>
              ${retryBtn}`
           : `<button type="button" class="btn btn-sm btn-outline" style="flex:1" onclick="closeModal('gachaModal');openGameDetail(${g.id})">查看详情</button>
@@ -904,7 +935,7 @@
   };
 
   /* =====================================================================
-     6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 42 ACHIEVEMENTS
+     6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 72 ACHIEVEMENTS
      ===================================================================== */
   const _shownAchBannerIds = new Set();
   let _achBannerBusyUntil = 0;
@@ -1003,7 +1034,7 @@
       achT += Number(g.achievements_total || 0);
       rare += Number(g.rare_achievements || 0);
       reviews += Number(g.review_count || 0);
-      if (g.platform === "模拟器" || g.platform === "掌机实机" || g.sub_platform) retroCnt += 1;
+      if (_isRetroGame(g)) retroCnt += 1;
       const bd = typeof window._getGameBreakdown === "function" ? window._getGameBreakdown(g) : [{ platform: g.platform, seconds: sec }];
       for (const b of bd) {
         if (b.platform && (b.seconds > 0 || vis.length < 30)) platSet.add(b.platform);
@@ -1124,7 +1155,7 @@
     const builtTot = gd ? gd.builtin_total : 200;
     const aiCnt = gd ? (gd.ai_titles || []).length : 0;
     const swUnl = gd ? gd.achievements_unlocked : 0;
-    const swTot = gd ? gd.achievements_total : 42;
+    const swTot = gd ? gd.achievements_total : 72;
 
     const tabsHtml = `
       <div class="guild-tabs-bar">
@@ -1268,7 +1299,8 @@
         innerHtml = `<div class="empty-state">正在加载软件成就陈列馆...</div>`;
       } else {
         const achs = gd.achievements || [];
-        const acats = ["ALL", "时光行者", "全平台制霸", "收藏与通关", "影像与创作", "二次元互动"];
+        const acats = ["ALL", "时光行者", "全平台制霸", "收藏与通关", "影像与创作", "二次元互动", "秘密街机厅"];
+        if (gd.rinne_unlocked) acats.push("凛音雪窗");
         const curACat = fxRuntime.guildAchCat || "ALL";
         const filtered = achs
           .filter((a) => curACat === "ALL" || a.category === curACat)
@@ -1289,8 +1321,12 @@
           <div class="guild-ach-grid">
             ${filtered.map((a) => {
               const rarCls = `rar-${(a.rarity || "R").toLowerCase()}`;
+              const isSecretLocked = Boolean(a.secret && !a.unlocked);
+              const footTxt = a.unlocked
+                ? `✓ ${String(a.unlocked_at || "").slice(0, 10) || "已解锁"}`
+                : (isSecretLocked ? "隐藏试炼 · 未揭晓" : `${a.current} / ${a.target}`);
               return `
-                <div class="guild-ach-card ${rarCls}${a.unlocked ? " unlocked" : " locked"}">
+                <div class="guild-ach-card ${rarCls}${a.unlocked ? " unlocked" : " locked"}${isSecretLocked ? " secret-locked" : ""}">
                   <div class="gac-ico">${_esc(a.icon || "🏆")}</div>
                   <div class="gac-body">
                     <div class="gac-head">
@@ -1299,8 +1335,8 @@
                     </div>
                     <div class="gac-desc">${_esc(a.desc)}</div>
                     <div class="gac-foot">
-                      <div class="gac-bar"><div class="gac-fill" style="width:${a.progress_pct}%"></div></div>
-                      <span class="muted">${a.unlocked ? `✓ ${String(a.unlocked_at || "").slice(0, 10) || "已解锁"}` : `${a.current} / ${a.target}`}</span>
+                      <div class="gac-bar"><div class="gac-fill" style="width:${isSecretLocked ? 0 : a.progress_pct}%"></div></div>
+                      <span class="muted">${_esc(footTxt)}</span>
                     </div>
                   </div>
                 </div>
@@ -1357,6 +1393,7 @@
       if (res && res.guild) {
         fxRuntime.guildData = res.guild;
         _enqueueUnlockedBanners(res.guild.newly_unlocked);
+        _checkRinneSecretUnlockFromGuild(res.guild);
       }
       fxRuntime.guildTitleCat = "AI_CUSTOM";
       const cnt = (res && res.added && res.added.length) || 0;
@@ -1573,7 +1610,8 @@
     if (sub === "FC" || sub === "NES") return 1980;
     if (["SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "街机 ARCADE"].includes(sub)) return 1990;
     if (["PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII"].includes(sub)) return 2000;
-    if (["3DS", "WII U", "PSV", "PS3"].includes(sub)) return 2010;
+    if (["3DS", "WII U", "PSV", "PS3", "PS4", "XBOX ONE", "XBOX 360"].includes(sub)) return 2010;
+    if (["PS5", "XSX", "NS2", "SWITCH", "PC XGP"].includes(sub)) return 2020;
     if (g.platform === "Switch / NS2") return 2020;
     return 0;
   }

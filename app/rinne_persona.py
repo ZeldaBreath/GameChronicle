@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import datetime
 import random
+import re
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -78,11 +80,17 @@ _LIB_CTX_TTL: float = 45.0
 
 
 def invalidate_library_context() -> None:
-    """Clear the cached library context so the next call refreshes immediately."""
+    """Clear the cached library context (and live voice-expiry DB snapshot) so the next call refreshes immediately."""
     global _LIB_CTX_CACHE, _LIB_CTX_TS
     with _LIB_CTX_LOCK:
         _LIB_CTX_CACHE = None
         _LIB_CTX_TS = 0.0
+    baker_mod = sys.modules.get("app.rinne_voice_baker")
+    if baker_mod is not None and hasattr(baker_mod, "invalidate_live_db_snapshot"):
+        try:
+            baker_mod.invalidate_live_db_snapshot()
+        except Exception:
+            pass
 
 
 def get_all_lines() -> list[dict[str, Any]]:
@@ -183,8 +191,8 @@ def get_library_context(force: bool = False) -> dict[str, Any]:
         # Mid-progress unfinished games (played 3~45h, not completed/dropped)
         if 2.5 <= hrs <= 50.0 and status in ("playing", "paused", ""):
             unfinished_pool.append((hrs, item))
-        # Retro / emulator classics
-        if (plat == "模拟器" or sub) and (score >= 76 or hrs < 1.0):
+        # Retro / emulator classics (strictly retro emulators/handhelds, NEVER modern PS5/PS4/XSX/NS2 sub-platforms!)
+        if plat in ("模拟器", "掌机实机") and (score >= 76 or hrs < 1.0):
             retro_pool.append((score if score > 0 else 75.0, item))
 
     recent_pool.sort(key=lambda x: (x[0] != "", x[0], x[1]), reverse=True)
@@ -204,7 +212,7 @@ def get_library_context(force: bool = False) -> dict[str, Any]:
         "backlog_gems": [x[1] for x in backlog_pool[:24]],
         "unfinished": [x[1] for x in unfinished_pool[:16]],
         "retro_gems": [x[1] for x in retro_pool[:18]],
-        "platforms": top_platforms or ["Steam", "Switch", "PlayStation"],
+        "platforms": top_platforms or ["Steam", "Switch / NS2", "PlayStation"],
         "top_genres": top_genres or ["角色扮演", "动作冒险"],
     }
     with _LIB_CTX_LOCK:
@@ -298,6 +306,12 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
             return []
 
         out: list[dict[str, Any]] = []
+        now_ts = time.time()
+        today_day = datetime.datetime.now().strftime("%Y-%m-%d")
+        realtime_re = re.compile(
+            r"(今天|今晚|昨晚|昨天|明天|最近|刚刚|刚出|新番|新片|上映|发售|新闻|热议|这周|本周|周末|本月|天气"
+            r"|今日|今夜|昨日|明日|新作|発売|公開|ニュース|今週|今月|最新|話題)"
+        )
         for idx, item in enumerate(raw_lines[:8]):
             if not isinstance(item, dict):
                 continue
@@ -308,6 +322,7 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
                 continue
             if mood not in _VALID_MOODS:
                 mood = "warm"
+            ttl_sec = (24 * 3600) if realtime_re.search(f"{zh} {ja}") else (48 * 3600)
             out.append({
                 "id": f"ai_{idx}_{random.randint(1000, 9999)}",
                 "zh": zh,
@@ -315,6 +330,11 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
                 "mood": mood,
                 "cat": "live_ai",
                 "ephemeral": True,
+                "source_type": "ai",
+                "created_at": round(now_ts, 1),
+                "ttl_sec": ttl_sec,
+                "expires_at": round(now_ts + ttl_sec, 1),
+                "generated_day": today_day,
             })
         return out
     except Exception:

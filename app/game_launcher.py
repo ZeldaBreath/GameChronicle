@@ -1,7 +1,7 @@
 """Universal Game Direct Launcher, Multi-Server / Platform Launcher, Emulator Resolver & Auto-Configurator (Windows).
 
 Supports:
-- Strict platform gating: pure non-PC consoles (Switch / NS2, PlayStation, PS4/PS5, handhelds)
+- Strict platform gating: pure non-PC consoles (Switch / NS2, PlayStation, PS4/PS5, Xbox Series X/One, handhelds)
   are marked `platform_launchable=False` so UI never shows bogus launch / config-launch buttons.
 - Only truly ready, locally verified launch targets set `can_launch=True` (uninstalled Steam cloud
   games or unconfigured emulators/launchers are NEVER falsely advertised as launchable).
@@ -46,6 +46,9 @@ _NON_PC_CONSOLE_PLATFORMS: set[str] = {
     "Xbox 360",
     "Xbox One",
     "Xbox Series",
+    "XSX",
+    "Xbox",
+    "NS2",
     "掌机实机",
     "3DS",
     "NDS",
@@ -55,6 +58,14 @@ _NON_PC_CONSOLE_PLATFORMS: set[str] = {
     "Wii",
     "Wii U",
     "Switch",
+}
+
+_XBOX_CONSOLE_ONLY_SUBS: set[str] = {
+    "xsx",
+    "xbox one",
+    "xbox 360",
+    "xbox series",
+    "xbox",
 }
 
 _PC_LAUNCHABLE_PLATFORMS: set[str] = {
@@ -495,7 +506,7 @@ def _find_first_existing_dir(rels: list[str]) -> str:
 
 
 def is_platform_launchable(game: dict[str, Any]) -> bool:
-    """Return False for pure non-PC consoles (Switch / NS2, PlayStation, PS4/PS5, handhelds) with no PC/Emulator edition."""
+    """Return False for pure non-PC consoles (Switch / NS2, PlayStation, Xbox XSX/One/360, handhelds) with no PC/Emulator edition."""
     # Any local PC/ROM artifact or custom profile overrides
     if str(game.get("launch_cmd") or "").strip():
         return True
@@ -507,22 +518,45 @@ def is_platform_launchable(game: dict[str, Any]) -> bool:
     if any(e.get("rom_path") and Path(str(e["rom_path"])).exists() for e in (game.get("editions") or [])):
         return True
 
-    plats: set[str] = set()
-    if game.get("platform"):
-        plats.add(str(game["platform"]).strip())
-    for p in (game.get("all_platforms") or []):
-        if p:
-            plats.add(str(p).strip())
+    slots: list[tuple[str, str]] = []
+    seen_plats: set[str] = set()
+    prim_p = str(game.get("platform") or "").strip()
+    prim_sub = str(game.get("sub_platform") or "").strip()
+    if prim_p:
+        slots.append((prim_p, prim_sub))
+        seen_plats.add(prim_p)
     for e in (game.get("editions") or []):
-        if e.get("platform"):
-            plats.add(str(e["platform"]).strip())
+        ep = str(e.get("platform") or "").strip()
+        esub = str(e.get("sub_platform") or "").strip()
+        if ep:
+            slots.append((ep, esub))
+            seen_plats.add(ep)
+    for p in (game.get("all_platforms") or []):
+        ps = str(p or "").strip()
+        if ps and ps not in seen_plats:
+            slots.append((ps, ""))
+            seen_plats.add(ps)
 
-    if any(p in _PC_LAUNCHABLE_PLATFORMS for p in plats):
+    def _slot_is_pc_launchable(plat: str, sub: str) -> bool:
+        if plat not in _PC_LAUNCHABLE_PLATFORMS:
+            return False
+        if plat == "Xbox / XGP" and sub.lower() in _XBOX_CONSOLE_ONLY_SUBS:
+            return False
         return True
-    if plats and all(p in _NON_PC_CONSOLE_PLATFORMS for p in plats):
+
+    def _slot_is_non_pc_console(plat: str, sub: str) -> bool:
+        if plat in _NON_PC_CONSOLE_PLATFORMS:
+            return True
+        if plat == "Xbox / XGP" and sub.lower() in _XBOX_CONSOLE_ONLY_SUBS:
+            return True
+        return False
+
+    if any(_slot_is_pc_launchable(p, s) for p, s in slots):
+        return True
+    if slots and all(_slot_is_non_pc_console(p, s) for p, s in slots):
         return False
     # "其它" platform: launchable only if it has a process name or Windows hint
-    if plats == {"其它"}:
+    if seen_plats == {"其它"}:
         return bool(game.get("process_names"))
     return True
 

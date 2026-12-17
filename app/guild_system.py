@@ -1,4 +1,4 @@
-"""GameChronicle Guild System: 200 Built-in Titles, 42 Software Achievements & AI Exclusive Title Generator."""
+"""GameChronicle Guild System: 200 Built-in Titles, 72 Software Achievements & AI Exclusive Title Generator."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any
 
 from app import ai_service, db
-from app.config import is_demo_or_trial_game
+from app.config import DATA_DIR, is_demo_or_trial_game
 
 _NON_CORE_RE = re.compile(r"[^\u4e00-\u9fff\u3040-\u30ffa-zA-Z0-9]+")
 _GUILD_LOCK = threading.RLock()
@@ -142,8 +142,8 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     # --- 4. 经典游戏系列本命彩蛋 (66) ---
     ("t_fr_zelda", "🗡 海拉鲁常驻居民", "系列本命", "SSR", "《塞尔达传说》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"zelda|ゼルダ|塞尔达|萨尔达", 10)),
     ("t_fr_zelda100", "🔺 黄金三角圣剑勇者", "系列本命", "UR", "《塞尔达传说》系列累计游玩 ≥ 100 小时", ("franchise_hours", r"zelda|ゼルダ|塞尔达|萨尔达", 100)),
-    ("t_fr_mario", "🍄 蘑菇王国水管工", "系列本命", "SR", "《马力欧》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"mario|マリオ|马力欧|马里奥", 10)),
-    ("t_fr_poke", "⚡ 冠军之路训练家", "系列本命", "SR", "《宝可梦》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"pok[eé]mon|ポケモン|宝可梦|口袋妖怪", 10)),
+    ("t_fr_mario", "🍄 蘑菇王国水管工", "系列本命", "SR", "《马力欧》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"mario|マリオ|马力欧|马里奥|马力奥", 10)),
+    ("t_fr_poke", "⚡ 冠军之路训练家", "系列本命", "SR", "《宝可梦》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"pok[eé]mon|ポケモン|ポケットモンスター|宝可梦|口袋妖怪", 10)),
     ("t_fr_ac", "🍃 无人岛五星岛主", "系列本命", "SSR", "《动物森友会》累计游玩 ≥ 30 小时", ("franchise_hours", r"动物森友会|どうぶつの森|animal crossing", 30)),
     ("t_fr_xeno", "⚔ 莫纳德预知者", "系列本命", "SR", "《异度神剑》系列累计游玩 ≥ 20 小时", ("franchise_hours", r"xenoblade|异度神剑|ゼノブレイド", 20)),
     ("t_fr_kirby", "🩷 噗噗噗星粉红恶魔", "系列本命", "SR", "《星之卡比》系列累计游玩 ≥ 5 小时", ("franchise_hours", r"kirby|カービィ|星之卡比", 5)),
@@ -151,7 +151,7 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     ("t_fr_metroid", "🚀 宇宙赏金猎人萨姆斯", "系列本命", "SR", "《银河战士》系列累计游玩 ≥ 5 小时", ("franchise_hours", r"metroid|メトロイド|银河战士", 5)),
     ("t_fr_smash", "🥊 终极乱斗命魂斗士", "系列本命", "SR", "《任天堂明星大乱斗》累计游玩 ≥ 15 小时", ("franchise_hours", r"大乱斗|スマッシュブラザーズ|smash bros", 15)),
     ("t_fr_splat", "🦑 蛮颓镇涂地达人", "系列本命", "SR", "《斯普拉遁》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"splatoon|スプラトゥーン|斯普拉遁|喷射战士", 10)),
-    ("t_fr_dk", "🍌 咚奇刚丛林之王", "系列本命", "R", "《咚奇刚》系列累计游玩 ≥ 3 小时", ("franchise_hours", r"donkey kong|ドンキーコング|咚奇刚", 3)),
+    ("t_fr_dk", "🍌 咚奇刚丛林之王", "系列本命", "R", "《咚奇刚》系列累计游玩 ≥ 3 小时", ("franchise_hours", r"donkey kong|ドンキーコング|咚奇刚|大金刚", 3)),
     ("t_fr_hm", "🌾 四季牧场经营者", "系列本命", "SR", "《牧场物语》系列累计游玩 ≥ 15 小时", ("franchise_hours", r"牧场物语|牧場物語|story of seasons|harvest moon", 15)),
     ("t_fr_yokai", "👻 樱花新町妖怪侦探", "系列本命", "R", "《妖怪手表》系列累计游玩 ≥ 5 小时", ("franchise_hours", r"妖怪手表|妖怪ウォッチ|yo-kai watch", 5)),
     ("t_fr_mh", "🐉 苍蓝星老猎人", "系列本命", "SSR", "《怪物猎人》系列累计游玩 ≥ 20 小时", ("franchise_hours", r"monster hunter|モンスターハンター|怪物猎人", 20)),
@@ -184,8 +184,8 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     ("t_fr_tlou", "🔦 火萤末世幸存者", "系列本命", "SR", "《最后生还者》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"last of us|最后生还者", 10)),
     ("t_fr_uncharted", "🧭 德雷克寻宝猎人", "系列本命", "SR", "《神秘海域》系列累计游玩 ≥ 5 小时", ("franchise_hours", r"uncharted|神秘海域", 5)),
     ("t_fr_tomb", "🏹 古墓考古探险家", "系列本命", "SR", "《古墓丽影》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"tomb raider|古墓丽影", 10)),
-    ("t_fr_ac_ubi", "🦅 兄弟会袖剑刺客", "系列本命", "SR", "《刺客信条》系列累计游玩 ≥ 20 小时", ("franchise_hours", r"assassin|刺客信条", 20)),
-    ("t_fr_yakuza", "🐉 神室町堂岛之龙", "系列本命", "SR", "《如龙》系列累计游玩 ≥ 15 小时", ("franchise_hours", r"yakuza|like a dragon|如龙|人中之龙", 15)),
+    ("t_fr_ac_ubi", "🦅 兄弟会袖剑刺客", "系列本命", "SR", "《刺客信条》系列累计游玩 ≥ 20 小时", ("franchise_hours", r"assassin'?s creed|刺客信条", 20)),
+    ("t_fr_yakuza", "🐉 神室町堂岛之龙", "系列本命", "SR", "《如龙》系列累计游玩 ≥ 15 小时", ("franchise_hours", r"yakuza|like a dragon|如龙|人中之龙|人中之龍|龍が如く", 15)),
     ("t_fr_horizon", "🏹 机械兽猎手埃洛伊", "系列本命", "SR", "《地平线》系列累计游玩 ≥ 10 小时", ("franchise_hours", r"horizon|地平线", 10)),
     ("t_fr_spider", "🕷 纽约友善好邻居", "系列本命", "SR", "《漫威蜘蛛侠》系列累计游玩 ≥ 5 小时", ("franchise_hours", r"spider-man|蜘蛛侠", 5)),
     ("t_fr_re", "☣ 浣熊市S.T.A.R.S.队员", "系列本命", "SSR", "《生化危机》系列累计游玩 ≥ 15 小时", ("franchise_hours", r"resident evil|biohazard|生化危机", 15)),
@@ -203,7 +203,7 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     ("t_fr_castlevania", "🦇 恶魔城圣鞭传人", "系列本命", "R", "收录《恶魔城》系列 ≥ 2 款", ("franchise_games", r"castlevania|恶魔城", 2)),
     ("t_fr_megaman", "🤖 蓝色轰炸机洛克人", "系列本命", "R", "收录《洛克人 / Rockman》系列 ≥ 2 款", ("franchise_games", r"mega man|rockman|ロックマン|洛克人", 2)),
     ("t_fr_mslug", "💥 合金弹头重机枪手", "系列本命", "R", "收录《合金弹头 / Metal Slug》系列", ("franchise_games", r"metal slug|mslug|合金弹头", 1)),
-    ("t_fr_fgc", "🥊 格斗搓招连段宗师", "系列本命", "SR", "收录街霸/拳皇/罪恶装备/月华剑士 ≥ 3 款", ("franchise_games", r"street fighter|king of fighters|guilty gear|月华剑士|街霸|拳皇|铁拳", 3)),
+    ("t_fr_fgc", "🥊 格斗搓招连段宗师", "系列本命", "SR", "收录街霸/拳皇/罪恶装备/月华剑士 ≥ 3 款", ("franchise_games", r"street fighter|king of fighters|guilty gear|月华剑士|月華の剣士|街霸|ストリートファイター|拳皇|铁拳|鉄拳", 3)),
     ("t_fr_okami", "🐺 天照大神笔神画师", "系列本命", "R", "收录《大神 Okami》", ("franchise_games", r"[oō]kami|大神", 1)),
     ("t_fr_ace", "✈ 皇牌空战苍穹王牌", "系列本命", "R", "游玩过《皇牌空战》系列", ("franchise_games", r"ace combat|皇牌空战", 1)),
 
@@ -267,7 +267,7 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     ("t_fun_gacha1", "🎰 命运扭蛋初体验", "互动彩蛋", "R", "使用过「今日命运扭蛋机」", ("interaction", "gacha_pulls", 1)),
     ("t_fun_gacha10", "🌟 扭蛋机十连欧皇", "互动彩蛋", "SR", "累计拉动命运扭蛋机 ≥ 10 次", ("interaction", "gacha_pulls", 10)),
     ("t_fun_hof9", "🖼 九宫格神作策展人", "互动彩蛋", "SSR", "填满「人生必玩 3×3 生涯九宫格」全部 9 格", ("hof_filled", 9)),
-    ("t_fun_export", "📸 社交名片设计师", "互动彩蛋", "R", "导出过冒险者公会卡或 3×3 分享图", ("interaction", "exports", 1)),
+    ("t_fun_export", "📸 社交名片设计师", "互动彩蛋", "R", "导出过冒险者公会卡、3×3 分享图或回顾海报", ("interaction", "exports", 1)),
     ("t_fun_mascot", "🐾 看板娘头号挚友", "互动彩蛋", "R", "与二次元看板娘互动 ≥ 5 次", ("interaction", "mascot_pokes", 5)),
     ("t_fun_theme", "🎨 二次元换装达人", "互动彩蛋", "R", "自定义或切换过主题皮肤", ("interaction", "theme_switches", 1)),
     ("t_fun_aititle", "✨ AI冠名天选之人", "互动彩蛋", "SR", "通过 AI 专属称号生成器生成过称号", ("interaction", "ai_title_gens", 1)),
@@ -284,7 +284,7 @@ assert len(BUILTIN_TITLE_CORES) == 200, "Built-in titles contain duplicate norma
 
 
 # =========================================================================
-# 42 PERSISTENT GAMECHRONICLE SOFTWARE ACHIEVEMENTS
+# 72 PERSISTENT GAMECHRONICLE SOFTWARE ACHIEVEMENTS
 # Each item: (id, icon, name, desc, category, rarity, exp_reward, rule)
 # =========================================================================
 _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]]] = [
@@ -325,16 +325,16 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_sess100", "📓", "百场历程记录", "累计记录 100 次游玩会话历程", "影像与创作", "SR", 200, ("sessions", 100)),
     # 二次元互动 (11)
     ("ach_gacha1", "🎰", "初次扭蛋", "第一次拉动「今日命运扭蛋机」", "二次元互动", "R", 80, ("interaction", "gacha_pulls", 1)),
-    ("ach_gacha_ssr", "🌈", "欧皇降临！", "在命运扭蛋机中抽出金色 SSR 命运之作", "二次元互动", "SR", 180, ("interaction", "gacha_ssr", 1)),
+    ("ach_gacha_ssr", "🌈", "欧皇降临！", "在命运扭蛋机中抽出 UR / SSR 命运之作", "二次元互动", "SR", 180, ("interaction", "gacha_ssr", 1)),
     ("ach_gacha10", "🎲", "十连老手", "累计使用命运扭蛋机达到 10 次", "二次元互动", "SR", 220, ("interaction", "gacha_pulls", 10)),
     ("ach_hof9", "🖼", "九宫格策展人", "填满「人生必玩 3×3 生涯九宫格」全部 9 个格位", "二次元互动", "SSR", 300, ("hof_filled", 9)),
-    ("ach_export1", "📸", "名片印制师", "首次导出冒险者公会卡或 3×3 分享图 PNG", "二次元互动", "R", 100, ("interaction", "exports", 1)),
+    ("ach_export1", "📸", "名片印制师", "首次导出冒险者公会卡、3×3 分享图或回顾海报 PNG", "二次元互动", "R", 100, ("interaction", "exports", 1)),
     ("ach_mascot5", "🐾", "星璃的好朋友", "点击角落二次元看板娘互动达到 5 次", "二次元互动", "R", 90, ("interaction", "mascot_pokes", 5)),
     ("ach_aititle1", "✨", "专属冠名", "使用 AI 专属称号生成器定制个人称号", "二次元互动", "SR", 180, ("interaction", "ai_title_gens", 1)),
     ("ach_theme1", "🎨", "百变外观", "切换或自定义过二次元主题皮肤", "二次元互动", "R", 80, ("interaction", "theme_switches", 1)),
     ("ach_night", "🌙", "深夜修仙党", "在凌晨 0:00–5:00 留下过游玩记录", "二次元互动", "SR", 150, ("late_night", 1)),
     ("ach_streak7", "⚡", "七日连肝", "单年内连续 7 天保持游玩活跃", "二次元互动", "SSR", 320, ("streak_days", 7)),
-    ("ach_aimerge", "🤖", "秩序整理师", "使用过 AI 多平台合并分析或防误合并规则", "二次元互动", "R", 120, ("ai_exclusions", 1)),
+    ("ach_aimerge", "🤖", "秩序整理师", "使用过 AI 多平台合并分析、多平台合并或防误合并规则", "二次元互动", "R", 120, ("ai_merge_used", 1)),
     # 秘密街机厅 (20 — 含最高难度 & 丰富音游挑战!)
     ("ach_secret_arcade", "🕹", "里世界访客", "通过隐藏彩蛋发现并进入「秘密街机厅」", "秘密街机厅", "SR", 200, ("interaction", "arcade_plays", 1)),
     ("ach_arcade_master", "🏅", "街机厅高分王", "在秘密街机厅任意小游戏中单局得分达到 1,000 分", "秘密街机厅", "SSR", 350, ("interaction", "arcade_best_score", 1000)),
@@ -347,7 +347,7 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_br_max_clear", "⚡", "极速反射神经", "在「封面打砖块」最高难度（球速 ≥ 2.8x 极速）下通关 1 面封面", "秘密街机厅", "SSR", 450, ("interaction", "breakout_max_clears", 1)),
     ("ach_br_max_flawless", "👑", "光速零失误神手", "在「封面打砖块」最高难度（球速 ≥ 3.0x）且全程不掉命通关", "秘密街机厅", "UR", 750, ("interaction", "breakout_max_flawless", 1)),
     ("ach_rh_clear1", "🎵", "初登音游舞台", "在「音游节拍抓拍手」完整演奏通关任意 1 首曲目", "秘密街机厅", "R", 100, ("interaction", "rhythm_clears", 1)),
-    ("ach_rh_vocal1", "🎹", "纯器乐演奏者", "使用纯器乐模式（免费 MIDI / 内置创作 / 曲库）完整演奏通关 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
+    ("ach_rh_vocal1", "🎹", "纯器乐演奏者", "使用纯器乐模式（内置合成器 / 免费 MIDI / 本地 MIDI / 曲库）完整演奏通关 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
     ("ach_rh_full1", "🎼", "全曲制霸演奏家", "完整演奏通关 1 首免费完整 MIDI 库或本地完整音频/MIDI 曲目", "秘密街机厅", "SR", 260, ("interaction", "rhythm_full_clears", 1)),
     ("ach_rh_combo100", "⚡", "百连音符狂想", "在音游单局达成 100+ MAX COMBO", "秘密街机厅", "SR", 260, ("interaction", "rhythm_best_combo", 100)),
     ("ach_rh_producers3", "🎻", "百变乐器大师", "累计使用 ≥ 3 种不同乐器音色（原曲多乐器/钢琴/吉他/小提琴/八音盒/合成器）完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
@@ -356,11 +356,20 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_rh_hard_s", "👑", "困难 S 级演奏大师", "在最高难度（🔥 困难）下达成 S 或 SS 评级（≥ 95% 且 0 MISS）", "秘密街机厅", "SSR", 520, ("interaction", "rhythm_hard_s", 1)),
     ("ach_rh_hard_hispeed", "🚀", "极速读谱神手", "在最高难度（🔥 困难）且流速 ≥ 1.8x 下通关（准确率 ≥ 80%）", "秘密街机厅", "SSR", 540, ("interaction", "rhythm_hard_hispeed", 1)),
     ("ach_rh_hard_ss", "💎", "绝对音感 SS 传奇", "在最高难度（🔥 困难）下达成 SS 评级（≥ 99% 且 0 MISS）", "秘密街机厅", "UR", 900, ("interaction", "rhythm_hard_ss", 1)),
-    # 终极隐藏传说成就 (1)
-    ("ach_rinne_window", "❄️", "推开雪窗之人", "通过霜月试炼，在风雪之后推开了藏着凛音的秘密雪窗", "二次元互动", "UR", 1200, ("interaction", "rinne_unlocked", 1)),
+    # 凛音雪窗 · 专属互动成就 (10)
+    ("ach_rinne_window", "❄️", "推开雪窗之人", "通过霜月试炼，在风雪之后推开了藏着凛音的秘密雪窗", "凛音雪窗", "UR", 1200, ("interaction", "rinne_unlocked", 1)),
+    ("ach_rinne_hello", "💬", "雪窗初语", "首次与凛音进行互动并倾听她的回应", "凛音雪窗", "R", 80, ("interaction", "rinne_talks", 1)),
+    ("ach_rinne_headpat", "🤍", "摸头杀专家", "按住左键轻抚凛音的头顶累计达到 5 次", "凛音雪窗", "R", 120, ("interaction", "rinne_headpats", 5)),
+    ("ach_rinne_hair", "✨", "银发造型师", "轻抚凛音的刘海或拨动侧麻花辫累计达到 5 次", "凛音雪窗", "R", 120, ("interaction", "rinne_hair_touches", 5)),
+    ("ach_rinne_clasp", "🌙", "霜月微光", "轻触并点亮凛音领口的银色月牙胸针累计 3 次", "凛音雪窗", "SR", 160, ("interaction", "rinne_clasp_touches", 3)),
+    ("ach_rinne_shy", "🌸", "耳尖泛红", "触碰凛音的脸颊、耳朵或斗篷引发害羞反应累计 5 次", "凛音雪窗", "SR", 180, ("interaction", "rinne_shy_touches", 5)),
+    ("ach_rinne_bilingual", "🎙", "双语雪夜", "在雪窗下分别听过凛音的中文与日语语音陪伴", "凛音雪窗", "SR", 200, ("interaction", "rinne_langs_count", 2)),
+    ("ach_rinne_zones", "💫", "心有灵犀", "探索触发凛音身上至少 7 种不同部位的专属互动", "凛音雪窗", "SSR", 360, ("interaction", "rinne_zones_count", 7)),
+    ("ach_rinne_bond50", "💎", "冬窗知己", "与凛音累计互动达到 50 次", "凛音雪窗", "SSR", 420, ("interaction", "rinne_talks", 50)),
+    ("ach_rinne_all_zones", "👑", "霜月全默契", "探索触发凛音全部 10 处部位的专属互动（头顶/刘海/麻花辫/脸颊/耳朵/眼睛/嘴角/胸针/手部/斗篷）", "凛音雪窗", "UR", 680, ("interaction", "rinne_zones_count", 10)),
 ]
 
-assert len(_RAW_ACHIEVEMENTS) == 63
+assert len(_RAW_ACHIEVEMENTS) == 72
 BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     {"id": aid, "icon": ico, "name": nm, "desc": desc, "category": cat, "rarity": rar, "exp": exp, "rule": rule}
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
@@ -378,15 +387,15 @@ def _infer_era_decade(g: dict[str, Any]) -> int:
     if 1975 <= yr <= 2035:
         return (yr // 10) * 10
     sub = str(g.get("sub_platform") or "").upper()
-    if sub in ("FC", "NES"):
+    if sub in ("FC", "NES", "ATARI / 其它"):
         return 1980
-    if sub in ("SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "街机 ARCADE"):
+    if sub in ("SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "GB / GBC", "PCE", "街机 ARCADE"):
         return 1990
-    if sub in ("PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII"):
+    if sub in ("PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII", "XBOX / 360"):
         return 2000
     if sub in ("3DS", "WII U", "PSV", "PS3", "PS4", "XBOX ONE", "XBOX 360"):
         return 2010
-    if sub in ("PS5", "XSX", "NS2", "SWITCH", "PC XGP"):
+    if sub in ("PS5", "XSX", "NS2", "SWITCH", "SWITCH 模拟", "PC XGP"):
         return 2020
     if g.get("platform") == "Switch / NS2":
         return 2020
@@ -394,7 +403,7 @@ def _infer_era_decade(g: dict[str, Any]) -> int:
 
 
 def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Compute real live library & interactive metrics for evaluating all 200 titles and 42 achievements."""
+    """Compute real live library & interactive metrics for evaluating all 200 titles and 72 achievements."""
     settings = db.get_all_settings()
     hide_demos = bool(settings.get("hide_demo_games", True))
     all_games = db.list_games()
@@ -410,6 +419,7 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     genre_sec: dict[str, int] = defaultdict(int)
     era_games: dict[int, int] = defaultdict(int)
     emu_games = 0
+    multi_plat_games = 0
     completed = 0
     perfect = 0
     ach_unlocked = 0
@@ -440,18 +450,23 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
         p = str(g.get("platform") or "Windows")
         sub = str(g.get("sub_platform") or "")
-        if p in ("模拟器", "掌机实机"):
-            emu_games += 1
-            if sub:
-                emu_sub_set.add(sub)
-
         bd = g.get("platform_breakdown") or [{"platform": p, "sub_platform": sub, "seconds": sec}]
+        has_emu = (p in ("模拟器", "掌机实机")) or any(
+            str(b.get("platform") or "") in ("模拟器", "掌机实机") for b in bd
+        )
+        if has_emu:
+            emu_games += 1
+        if p in ("模拟器", "掌机实机") and sub:
+            emu_sub_set.add(sub)
+
         seen_p: set[str] = set()
         seen_s: set[str] = set()
+        seen_slots: set[tuple[str, str]] = set()
         for b in bd:
             bp = str(b.get("platform") or p)
             bs = str(b.get("sub_platform") or "")
             bsec = int(b.get("seconds") or 0)
+            seen_slots.add((bp, bs))
             plat_sec[bp] += bsec
             if bp not in seen_p:
                 seen_p.add(bp)
@@ -463,6 +478,8 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
                     sub_games[bs] += 1
                 if bp in ("模拟器", "掌机实机"):
                     emu_sub_set.add(bs)
+        if len(seen_slots) >= 2 or (str(g.get("playtime_source") or "") == "多平台合计" and int(g.get("edition_count") or 0) >= 2):
+            multi_plat_games += 1
 
         for gn in (g.get("genres") or []):
             genre_sec[str(gn)] += sec
@@ -510,19 +527,23 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
     hof = settings.get("hall_of_fame_ids") or []
     valid_ids = {int(g["id"]) for g in vis_games}
-    hof_filled = 0
+    hof_seen: set[int] = set()
     for x in (hof if isinstance(hof, list) else []):
         if x is None or isinstance(x, bool):
             continue
         try:
-            if int(x) in valid_ids:
-                hof_filled += 1
+            xid = int(x)
+            if xid in valid_ids:
+                hof_seen.add(xid)
         except (TypeError, ValueError):
             continue
+    hof_filled = len(hof_seen)
     inter = settings.get("gc_interaction_stats") or {}
     if not isinstance(inter, dict):
         inter = {}
     excl_cnt = len(settings.get("ai_merge_exclusions") or []) if isinstance(settings.get("ai_merge_exclusions"), list) else 0
+    has_ai_merge_cache = 1 if (DATA_DIR / "ai_merge_cache.json").exists() else 0
+    ai_merge_used = excl_cnt + multi_plat_games + has_ai_merge_cache + int(inter.get("ai_merge_runs") or 0)
 
     metrics = {
         "total_hours": total_sec / 3600.0,
@@ -554,6 +575,8 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "hof_filled": hof_filled,
         "interactions": inter,
         "ai_exclusions": excl_cnt,
+        "multi_plat_games": multi_plat_games,
+        "ai_merge_used": ai_merge_used,
         "vis_games": vis_games,
         "game_name_secs": game_name_secs,
     }
@@ -568,7 +591,7 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
     if kind in ("total_hours", "max_single_hours", "active_plats", "emu_games", "emu_subs", "all_5_eras",
                 "ach_unlocked", "rare_ach", "completed", "perfect", "total_games", "reviews",
                 "screenshots", "highlights", "videos", "sessions", "year_2026_hours", "year_2026_games",
-                "late_night", "streak_days", "hof_filled", "ai_exclusions"):
+                "late_night", "streak_days", "hof_filled", "ai_exclusions", "multi_plat_games", "ai_merge_used"):
         cur = float(m.get(kind, 0) or 0)
         tgt = float(rule[1])
         return cur >= tgt, cur, tgt
@@ -614,7 +637,7 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
 
 
 def evaluate_guild_state(silent_init: bool = False) -> dict[str, Any]:
-    """Evaluate all 200 built-in titles, AI/custom titles, and 45 persistent software achievements."""
+    """Evaluate all 200 built-in titles, AI/custom titles, and 72 persistent software achievements."""
     with _GUILD_LOCK:
         return _evaluate_guild_state_locked(silent_init=silent_init)
 
@@ -644,7 +667,7 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
             }
         )
 
-    # 2. Evaluate 42 persistent software achievements
+    # 2. Evaluate 72 persistent software achievements
     saved_ach = settings.get("gc_unlocked_achievements") or {}
     if not isinstance(saved_ach, dict):
         saved_ach = {}
@@ -654,6 +677,7 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
     ach_out: list[dict[str, Any]] = []
     ach_exp_total = 0
 
+    rinne_is_open = bool(settings.get("rinne_unlocked", False)) or bool(saved_ach.get("ach_rinne_window"))
     changed_ach = False
     for a in BUILTIN_ACHIEVEMENTS:
         ok, cur, tgt = _eval_rule(a["rule"], metrics)
@@ -677,13 +701,15 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         if is_unlocked:
             ach_exp_total += int(a["exp"])
         pct = 100 if is_unlocked else int(min(99, round((cur / max(1.0, tgt)) * 100)))
-        is_secret = (a["id"] == "ach_rinne_window")
+        is_rinne_cat = (a["category"] == "凛音雪窗")
+        is_secret = (a["id"] == "ach_rinne_window") or (is_rinne_cat and not rinne_is_open)
+        hide_meta = is_secret and not is_unlocked and (a["id"] == "ach_rinne_window" or not rinne_is_open)
         ach_out.append(
             {
                 "id": a["id"],
-                "icon": a["icon"] if (is_unlocked or not is_secret) else "🔒",
-                "name": a["name"] if (is_unlocked or not is_secret) else "？？？",
-                "desc": a["desc"] if (is_unlocked or not is_secret) else "隐藏传说试炼 · 完成鲜为人知的霜月密约后揭晓",
+                "icon": a["icon"] if not hide_meta else "🔒",
+                "name": a["name"] if not hide_meta else "？？？",
+                "desc": a["desc"] if not hide_meta else "隐藏传说试炼 · 推开霜月雪窗后揭晓",
                 "category": a["category"],
                 "rarity": a["rarity"],
                 "exp": a["exp"],
@@ -710,7 +736,7 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         or int(inter.get("snake_best_len") or 0) >= 28
         or int(inter.get("snake_best_score") or 0) >= 1500
     )
-    ach_unlocked_other = sum(1 for a in ach_out if a["unlocked"] and a["id"] != "ach_rinne_window")
+    ach_unlocked_other = sum(1 for a in ach_out if a["unlocked"] and a["category"] != "凛音雪窗")
     path_b = (
         (
             float(metrics.get("total_hours") or 0) >= 500
@@ -752,15 +778,18 @@ def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
     """Record interactive counters or high-score peaks and evaluate achievements atomically."""
     additive = {
         "gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens", "arcade_plays",
+        "ai_merge_runs",
         "breakout_clears", "breakout_max_clears", "breakout_max_flawless",
         "rhythm_clears", "rhythm_vocal_clears", "rhythm_full_clears", "rhythm_fc_clears",
         "rhythm_hard_clears", "rhythm_hard_s", "rhythm_hard_hispeed", "rhythm_hard_ss",
         "rinne_unlocked",
+        "rinne_talks", "rinne_headpats", "rinne_hair_touches", "rinne_shy_touches", "rinne_clasp_touches",
     }
     max_keys = {
         "arcade_best_score", "quiz_best_streak",
         "snake_best_score", "snake_best_len",
         "rhythm_best_combo", "rhythm_producers_count",
+        "rinne_zones_count", "rinne_langs_count",
     }
     with _GUILD_LOCK:
         if event_key not in additive and event_key not in max_keys:

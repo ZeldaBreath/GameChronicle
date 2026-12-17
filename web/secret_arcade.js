@@ -23,15 +23,20 @@
     } catch { return {}; }
   }
 
-  function saveBestScore(gameId, score) {
+  let _lastReportedArcadeBest = 0;
+
+  function saveBestScore(gameId, score, opts = {}) {
     const s = Math.max(0, Math.floor(Number(score) || 0));
     const map = loadBestScores();
     if (s > (map[gameId] || 0)) {
       map[gameId] = s;
       try { localStorage.setItem(SCORES_KEY, JSON.stringify(map)); } catch { }
     }
-    if (s > 0 && window.gcRecordEvent) {
+    const crossedMaster = _lastReportedArcadeBest < 1000 && s >= 1000;
+    if (s > _lastReportedArcadeBest && (opts.flush || crossedMaster) && window.gcRecordEvent) {
+      _lastReportedArcadeBest = s;
       window.gcRecordEvent("arcade_best_score", s);
+      if (crossedMaster) setTimeout(refreshArcadeAchPanel, 450);
     }
     return map[gameId] || s;
   }
@@ -154,19 +159,32 @@
       if (!box) return;
       if (!_saAchOpen) { box.style.display = "none"; return; }
       box.style.display = "grid";
-      box.innerHTML = list.map((a) => `
-        <div style="padding:8px 10px;border-radius:10px;border:1px solid ${a.unlocked ? "rgba(250,204,21,0.45)" : "rgba(148,163,184,0.18)"};background:${a.unlocked ? "rgba(250,204,21,0.08)" : "rgba(15,23,42,0.55)"};opacity:${a.unlocked ? "1" : "0.72"};display:flex;align-items:flex-start;gap:8px">
+      box.innerHTML = list.map((a) => {
+        const rar = String(a.rarity || "R").toUpperCase();
+        const rarStyle = rar === "UR"
+          ? "background:linear-gradient(90deg,#f59e0b,#f472b6,#38bdf8);color:#1a0b00"
+          : (rar === "SSR"
+            ? "background:rgba(251,191,36,0.2);color:#fbbf24"
+            : (rar === "SR"
+              ? "background:rgba(192,132,252,0.2);color:#c084fc"
+              : "background:rgba(56,189,248,0.18);color:#38bdf8"));
+        const progTxt = !a.unlocked && Number(a.target || 0) > 1
+          ? `<span style="font-size:10px;color:#94a3b8;margin-left:auto">${a.current}/${a.target}</span>`
+          : "";
+        return `
+        <div style="padding:8px 10px;border-radius:10px;border:1px solid ${a.unlocked ? "rgba(250,204,21,0.45)" : "rgba(148,163,184,0.18)"};background:${a.unlocked ? "rgba(250,204,21,0.08)" : "rgba(15,23,42,0.55)"};opacity:${a.unlocked ? "1" : "0.78"};display:flex;align-items:flex-start;gap:8px">
           <span style="font-size:18px;line-height:1.1">${a.icon || "🏆"}</span>
           <div style="min-width:0;flex:1">
             <div style="font-size:12px;font-weight:800;color:${a.unlocked ? "#fde047" : "#e2e8f0"};display:flex;align-items:center;gap:5px;flex-wrap:wrap">
               <span>${_esc(a.name)}</span>
-              <span style="font-size:10px;padding:1px 5px;border-radius:99px;background:rgba(148,163,184,0.18);color:${a.rarity === "UR" ? "#f472b6" : (a.rarity === "SSR" ? "#fbbf24" : "#38bdf8")}">${_esc(a.rarity || "R")}</span>
-              ${a.unlocked ? `<span style="font-size:10px;color:#4ade80">✓ 已解锁</span>` : ""}
+              <span style="font-size:10px;padding:1px 5px;border-radius:99px;font-weight:800;${rarStyle}">${_esc(rar)}</span>
+              ${a.unlocked ? `<span style="font-size:10px;color:#4ade80">✓ 已解锁</span>` : progTxt}
             </div>
             <div style="font-size:11px;color:#94a3b8;margin-top:2px;line-height:1.4">${_esc(a.desc)}</div>
           </div>
         </div>
-      `).join("");
+      `;
+      }).join("");
     } catch { }
   }
 
@@ -226,8 +244,11 @@
     addCleanup(clearQuizTimer);
 
     const recordQuizProgress = () => {
-      best = saveBestScore("quiz", score);
-      if (streak > 0 && window.gcRecordEvent) window.gcRecordEvent("quiz_best_streak", streak);
+      best = saveBestScore("quiz", score, { flush: true });
+      if (streak > 0 && window.gcRecordEvent) {
+        window.gcRecordEvent("quiz_best_streak", streak);
+        if (streak === 5 || streak === 10) setTimeout(refreshArcadeAchPanel, 450);
+      }
     };
 
     const renderHud = () => `
@@ -494,6 +515,7 @@
     let snake = [], dir = { x: 1, y: 0 }, dirQueue = [];
     let food = null, score = 0, running = false, paused = false, gameOver = false, deadAt = 0;
     let stepMs = 125, lastTick = 0, rafId = 0;
+    let repSn500 = false, repSn1500 = false, repSnLen28 = false;
 
     stage.innerHTML = `
       <div class="sa-hud">
@@ -539,6 +561,9 @@
       paused = false;
       gameOver = false;
       running = true;
+      repSn500 = false;
+      repSn1500 = false;
+      repSnLen28 = false;
       food = spawnFood();
       lastTick = performance.now();
       updateHud();
@@ -623,7 +648,7 @@
           gameOver = true;
           running = false;
           deadAt = performance.now();
-          best = saveBestScore("snake", score);
+          best = saveBestScore("snake", score, { flush: true });
           if (window.gcRecordEvent) {
             if (score > 0) window.gcRecordEvent("snake_best_score", score);
             if (snake.length >= 4) window.gcRecordEvent("snake_best_len", snake.length);
@@ -638,8 +663,11 @@
             score += pts;
             best = saveBestScore("snake", score);
             if (window.gcRecordEvent) {
-              if (score >= 500) window.gcRecordEvent("snake_best_score", score);
-              if (snake.length >= 28) window.gcRecordEvent("snake_best_len", snake.length);
+              let hitMilestone = false;
+              if (!repSn500 && score >= 500) { repSn500 = true; window.gcRecordEvent("snake_best_score", score); hitMilestone = true; }
+              if (!repSn1500 && score >= 1500) { repSn1500 = true; window.gcRecordEvent("snake_best_score", score); hitMilestone = true; }
+              if (!repSnLen28 && snake.length >= 28) { repSnLen28 = true; window.gcRecordEvent("snake_best_len", snake.length); hitMilestone = true; }
+              if (hitMilestone) setTimeout(refreshArcadeAchPanel, 450);
             }
             stepMs = Math.max(76, 125 - Math.floor(snake.length * 1.4));
             playTone(food.kind === "trophy" ? 988 : (food.kind === "star" ? 784 : 523), 0.09, "triangle", 0.15);
@@ -750,7 +778,7 @@
           <div class="sa-stat"><span>BEST</span><strong id="saBrBest" style="color:#fbbf24">${best}</strong></div>
         </div>
         <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-          <div class="sa-br-speed-box" title="自由拖动调整球速：0.8x 悠闲慢速 → 3.2x 极速挑战（支持局中实时生效）">
+          <div class="sa-br-speed-box" title="自由拖动调整球速：0.8x 悠闲 → 3.2x 极速（≥2.8x 极速 / ≥3.0x 零失误通关可解锁高难成就）">
             <span style="font-size:11.5px;color:#94a3b8;font-weight:700">球速</span>
             <input type="range" class="sa-br-speed-slider" id="saBrSpeed" min="0.8" max="3.2" step="0.1" value="${speedFactor.toFixed(1)}" />
             <span class="sa-br-speed-tag" id="saBrSpeedTag" style="color:${initMeta.color}">${initMeta.icon} ${initMeta.label} ${speedFactor.toFixed(1)}x</span>
@@ -905,6 +933,8 @@
           updateHud();
           if (lives <= 0) {
             gameOver = true; running = false;
+            best = saveBestScore("breakout", score, { flush: true });
+            setTimeout(refreshArcadeAchPanel, 450);
             playTone(165, 0.28, "sawtooth", 0.14);
           } else {
             const spd = _baseBallSpeed();
@@ -914,11 +944,11 @@
         if (bricks.every((br) => !br.alive)) {
           cleared = true;
           score += 500;
-          best = saveBestScore("breakout", score);
+          best = saveBestScore("breakout", score, { flush: true });
           if (window.gcRecordEvent) {
             window.gcRecordEvent("breakout_clears", 1);
-            if (speedFactor >= 2.8) window.gcRecordEvent("breakout_max_clears", 1);
-            if (speedFactor >= 3.0 && !stageLostLife) window.gcRecordEvent("breakout_max_flawless", 1);
+            if (speedFactor >= 2.799) window.gcRecordEvent("breakout_max_clears", 1);
+            if (speedFactor >= 2.999 && !stageLostLife) window.gcRecordEvent("breakout_max_flawless", 1);
           }
           setTimeout(refreshArcadeAchPanel, 450);
           updateHud();
@@ -1160,6 +1190,7 @@
     let decodingMsg = "";
     let best = loadBestScores().rhythm || 0;
     let notes = [], score = 0, combo = 0, maxCombo = 0, fever = 0;
+    let reportedCombo100 = false;
     // 6-tier precision rhythm judgment counters + live hit-error tracker
     let hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
     let hitErrors = []; // { ms, color, t }
@@ -1738,9 +1769,11 @@
       const hasRawAudio = Boolean(customSong && customSong.buffer && !customSong.isPureOnly && (sourceMode === "search" || sourceMode === "local"));
       if (tip) {
         if (hasRawAudio) {
-          tip.textContent = "🎧 当前正在播放原曲音频并实时踩点；切到「免费完整 MIDI 库」或本地 .mid 时，可在上方选择「原曲多乐器」或单乐器独奏重演。";
+          tip.textContent = "🎧 当前正在播放原曲音频并实时踩点；切到「免费完整 MIDI 库」、内置曲目或本地 .mid 时，上方「MIDI / 演奏音色」将即时生效。";
         } else if (sourceMode === "synth" || !customSong) {
-          tip.textContent = "🎹 当前为内置合成器曲目（自带独立编曲与鼓组）；切到「免费完整 MIDI 库」或本地 .mid 时，上方「MIDI / 演奏音色」将即时生效。";
+          tip.textContent = leadInstId === "auto"
+            ? "🎹 当前为内置合成器曲目（原曲自带主奏与鼓组）；在上方切换钢琴 / 吉他 / 小提琴 / 八音盒 / 合成器即可实时更换主奏音色。"
+            : `✨ 内置曲目已切换为「${instInfo.name}」主奏重演（选回「原曲多乐器」恢复内置合成器原音色）。`;
         } else if (leadInstId === "auto") {
           tip.textContent = "🎼 当前启用「原曲多乐器」全音轨复调还原：保留 MIDI 原曲全部乐器声部、和声与原版鼓组。";
         } else {
@@ -1769,7 +1802,9 @@
 
       if (sourceMode === "synth" || !customSong) {
         const tr = TRACKS[trackIdx] || TRACKS[0];
-        const badge = `<span class="sa-rh-deck-badge inst">🎹 纯器乐</span>`;
+        const badge = leadInstId === "auto"
+          ? `<span class="sa-rh-deck-badge inst">🎹 纯器乐</span>`
+          : `<span class="sa-rh-deck-badge inst">${_esc(instInfo.name)}</span>`;
         bar.innerHTML = `
           <span class="sa-rh-deck-title" title="${_esc(tr.name)}">🎵 ${_esc(tr.name)}</span>
           ${badge}
@@ -2048,8 +2083,8 @@
           key: tr.musical_key || (tr.score && tr.score.key) || "",
           duration: Number(tr.duration || (tr.score && tr.score.duration) || 60),
           is_instrumental: true,
-          lead_instrument: tr.lead_instrument || (tr.score && tr.score.lead_instrument) || "piano",
-          source_kind: tr.kind || "ai_arrange",
+          lead_instrument: tr.lead_instrument || (tr.score && tr.score.lead_instrument) || ((tr.score && tr.score.is_poly_midi) ? "auto" : "piano"),
+          source_kind: tr.kind || ((tr.score && tr.score.is_poly_midi) ? "midi" : "audio_pure"),
         };
         if (pScore.lead_instrument && LEAD_INST_PROFILES[pScore.lead_instrument]) {
           leadInstId = pScore.lead_instrument;
@@ -2628,12 +2663,16 @@
       const chord = tr.chords[bar];
       const bassMidi = tr.bass[bar];
 
-      // 1. Pure Instrumental Melody Lead
+      // 1. Pure Instrumental Melody Lead (honors user's chosen lead instrument in real time!)
       const leadMidi = tr.lead[mod64];
       if (leadMidi) {
         const nextRest = tr.lead[(mod64 + 1) % 64] === 0;
         const noteDur = nextRest ? stepSec * 1.88 : stepSec * 0.94;
-        schedLead(ac, at, leadMidi, noteDur, tr);
+        if (leadInstId && leadInstId !== "auto" && GCV.schedLeadInstrumentNote) {
+          GCV.schedLeadInstrumentNote(ac, _activeBgmDest(), at, leadMidi, noteDur, leadInstId);
+        } else {
+          schedLead(ac, at, leadMidi, noteDur, tr);
+        }
       }
 
       // 2. Chord arpeggio
@@ -2742,7 +2781,7 @@
       }
     }
 
-    function computeOsuAccuracy() {
+    function computeRhythmAccuracy() {
       const total = hits.max + hits.perfect + hits.great + hits.good + hits.bad + hits.miss;
       if (!total) return 100.0;
       const weighted = hits.max * 300 + hits.perfect * 300 + hits.great * 200 + hits.good * 100 + hits.bad * 50;
@@ -2757,7 +2796,7 @@
       const b = document.getElementById("saRhBest");
       if (s) s.textContent = String(score);
       if (c) c.textContent = String(combo);
-      if (a) a.textContent = `${computeOsuAccuracy().toFixed(1)}%`;
+      if (a) a.textContent = `${computeRhythmAccuracy().toFixed(1)}%`;
       if (f) f.textContent = fever >= 100 ? "MAX ×2!" : `${Math.round(fever)}%`;
       if (b) b.textContent = String(best);
     }
@@ -2945,6 +2984,7 @@
         runBgmGain.connect(bgmGain);
       }
       score = 0; combo = 0; maxCombo = 0; fever = 0;
+      reportedCombo100 = false;
       hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
       hitErrors = [];
       errSumMs = 0; errCount = 0;
@@ -3041,6 +3081,10 @@
     }
 
     function stopTrack() {
+      if (started && !finished) {
+        if (score > 0) best = saveBestScore("rhythm", score, { flush: true });
+        if (maxCombo > 0 && window.gcRecordEvent) window.gcRecordEvent("rhythm_best_combo", maxCombo);
+      }
       playSeq += 1;
       stopScheduler();
       started = false;
@@ -3052,7 +3096,7 @@
     }
 
     /* ---------- Precision 6-Tier Judgment Engine (Earliest-Note Rule) ---------- */
-    const OSU_WIN = { max: 22, perfect: 48, great: 82, good: 115, bad: 148, earlyMiss: 188 };
+    const JUDGE_WIN = { max: 22, perfect: 48, great: 82, good: 115, bad: 148, earlyMiss: 188 };
 
     function hitLane(lane) {
       laneFlash[lane] = 1.0;
@@ -3066,8 +3110,8 @@
       for (const n of notes) {
         if (n.judged || n.lane !== lane) continue;
         const errMs = (elapsed - n.time) * 1000; // <0 = EARLY/FAST, >0 = LATE/SLOW
-        if (errMs < -OSU_WIN.earlyMiss) break; // notes are sorted by time; no earlier candidate
-        if (errMs <= OSU_WIN.bad) {
+        if (errMs < -JUDGE_WIN.earlyMiss) break; // notes are sorted by time; no earlier candidate
+        if (errMs <= JUDGE_WIN.bad) {
           target = { note: n, errMs, absMs: Math.abs(errMs) };
           break;
         }
@@ -3089,7 +3133,7 @@
         errCount += 1;
       };
 
-      if (absMs <= OSU_WIN.max) {
+      if (absMs <= JUDGE_WIN.max) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.max += 1;
         fever = Math.min(100, fever + 10);
@@ -3098,7 +3142,7 @@
         recordErr("#38f9ff");
         popups.push({ text: fever >= 100 ? "MAX ×2!" : "MAX 300g", sub: "", color: "#38f9ff", lane, life: 1 });
         playHitSfx("perfect", lane);
-      } else if (absMs <= OSU_WIN.perfect) {
+      } else if (absMs <= JUDGE_WIN.perfect) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.perfect += 1;
         fever = Math.min(100, fever + 7);
@@ -3107,7 +3151,7 @@
         recordErr("#fde047");
         popups.push({ text: "PERFECT", sub: dirTag, color: "#fde047", lane, life: 1 });
         playHitSfx("perfect", lane);
-      } else if (absMs <= OSU_WIN.great) {
+      } else if (absMs <= JUDGE_WIN.great) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.great += 1;
         fever = Math.min(100, fever + 3);
@@ -3116,7 +3160,7 @@
         recordErr("#60a5fa");
         popups.push({ text: "GREAT", sub: dirTag, color: "#60a5fa", lane, life: 1 });
         playHitSfx("great", lane);
-      } else if (absMs <= OSU_WIN.good) {
+      } else if (absMs <= JUDGE_WIN.good) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.good += 1;
         fever = Math.min(100, fever + 1);
@@ -3125,7 +3169,7 @@
         recordErr("#4ade80");
         popups.push({ text: "GOOD", sub: dirTag, color: "#4ade80", lane, life: 1 });
         playHitSfx("great", lane);
-      } else if (absMs <= OSU_WIN.bad) {
+      } else if (absMs <= JUDGE_WIN.bad) {
         // 50/BAD preserves combo while reducing accuracy & fever
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.bad += 1;
@@ -3143,6 +3187,11 @@
         recordErr("#ef4444");
         popups.push({ text: "MISS", sub: dirTag, color: "#ef4444", lane, life: 1 });
         playHitSfx("empty", lane);
+      }
+      if (!reportedCombo100 && maxCombo >= 100 && window.gcRecordEvent) {
+        reportedCombo100 = true;
+        window.gcRecordEvent("rhythm_best_combo", maxCombo);
+        setTimeout(refreshArcadeAchPanel, 450);
       }
       updateHud();
     }
@@ -3243,7 +3292,7 @@
       // Live Hit-Error Bar directly beneath the judgment line (FAST ◄──|──► SLOW)
       if (started && !finished) {
         const barW = 240, barH = 7, barX = (W - barW) / 2, barY = JUDGE_Y + 20;
-        const maxSpan = OSU_WIN.bad; // +/-148ms
+        const maxSpan = JUDGE_WIN.bad; // +/-148ms
         const drawZone = (ms, col) => {
           const w = (ms / maxSpan) * barW;
           ctx.fillStyle = col;
@@ -3251,11 +3300,11 @@
         };
         ctx.save();
         ctx.globalAlpha = 0.42;
-        drawZone(OSU_WIN.bad, "#fb923c");
-        drawZone(OSU_WIN.good, "#4ade80");
-        drawZone(OSU_WIN.great, "#60a5fa");
-        drawZone(OSU_WIN.perfect, "#fde047");
-        drawZone(OSU_WIN.max, "#38f9ff");
+        drawZone(JUDGE_WIN.bad, "#fb923c");
+        drawZone(JUDGE_WIN.good, "#4ade80");
+        drawZone(JUDGE_WIN.great, "#60a5fa");
+        drawZone(JUDGE_WIN.perfect, "#fde047");
+        drawZone(JUDGE_WIN.max, "#38f9ff");
         ctx.globalAlpha = 0.9;
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(W / 2 - 1, barY - 4, 2, barH + 8);
@@ -3351,7 +3400,7 @@
         for (const n of notes) {
           if (n.judged) continue;
           const dt = n.time - elapsed;
-          if (dt < -(OSU_WIN.bad / 1000)) {
+          if (dt < -(JUDGE_WIN.bad / 1000)) {
             n.judged = true;
             combo = 0;
             fever = Math.max(0, fever - 18);
@@ -3373,16 +3422,39 @@
         if (elapsed >= activeDuration) {
           finished = true;
           stopScheduler();
+          // Flush any trailing unjudged notes past song end as misses so accuracy & 0-MISS checks are exact
+          for (const n of notes) {
+            if (!n.judged && n.time <= elapsed) {
+              n.judged = true;
+              hits.miss += 1;
+              combo = 0;
+            }
+          }
           const stopBtn = document.getElementById("saRhStop");
           if (stopBtn) stopBtn.style.display = "none";
-          best = saveBestScore("rhythm", score);
-          // Evaluate & persist Rhythm Game achievements
-          const finAcc = computeOsuAccuracy();
-          const isInstrumentalRun = Boolean(sourceMode === "synth" || activePureScore);
+          best = saveBestScore("rhythm", score, { flush: true });
+          // Evaluate & persist Rhythm Game achievements across ALL play paths
+          const totalJudged = hits.max + hits.perfect + hits.great + hits.good + hits.bad + hits.miss;
+          const hasNotes = notes.length > 0 && totalJudged > 0;
+          const finAcc = hasNotes ? computeRhythmAccuracy() : 0;
+          const isLocalMidi = Boolean(
+            sourceMode === "local" && (activePureScore || (customSong && (customSong.isPureOnly || !customSong.buffer)))
+          );
+          const isInstrumentalRun = Boolean(
+            sourceMode === "synth"
+            || sourceMode === "midi"
+            || sourceMode === "library"
+            || isLocalMidi
+            || activePureScore
+          );
+          const scoreKind = (activePureScore && activePureScore.source_kind)
+            || (customSong && customSong.pureScore && customSong.pureScore.source_kind)
+            || "";
           const isFullScoreRun = Boolean(
             sourceMode === "midi"
             || sourceMode === "local"
-            || (activePureScore && activePureScore.source_kind === "midi")
+            || scoreKind === "midi"
+            || (scoreKind === "audio_pure" && activeDuration >= 55)
           );
           if (activeLibraryTrackId) {
             api(`/api/arcade/music/library/${activeLibraryTrackId}`, {
@@ -3391,22 +3463,25 @@
               body: JSON.stringify({ play_inc: 1, best_score: score }),
             }).then(() => refreshMusicLibrary()).catch(() => { });
           }
-          if (window.gcRecordEvent) {
+          if (window.gcRecordEvent && hasNotes) {
             window.gcRecordEvent("rhythm_clears", 1);
             if (maxCombo > 0) window.gcRecordEvent("rhythm_best_combo", maxCombo);
             if (isInstrumentalRun) {
               window.gcRecordEvent("rhythm_vocal_clears", 1);
               try {
-                const used = new Set(JSON.parse(localStorage.getItem("gc_sa_rh_instruments") || "[]"));
+                const rawInst = JSON.parse(localStorage.getItem("gc_sa_rh_instruments") || "[]");
+                const used = new Set(Array.isArray(rawInst) ? rawInst : []);
                 used.add(leadInstId || "auto");
                 localStorage.setItem("gc_sa_rh_instruments", JSON.stringify([...used]));
                 window.gcRecordEvent("rhythm_producers_count", used.size);
-              } catch { }
+              } catch {
+                window.gcRecordEvent("rhythm_producers_count", 1);
+              }
             }
             if (isFullScoreRun) window.gcRecordEvent("rhythm_full_clears", 1);
             if (hits.miss === 0 && notes.length >= 40) window.gcRecordEvent("rhythm_fc_clears", 1);
             if (difficulty === "hard" && finAcc >= 85) window.gcRecordEvent("rhythm_hard_clears", 1);
-            if (difficulty === "hard" && scrollMul >= 1.8 && finAcc >= 80) window.gcRecordEvent("rhythm_hard_hispeed", 1);
+            if (difficulty === "hard" && scrollMul >= 1.799 && finAcc >= 80) window.gcRecordEvent("rhythm_hard_hispeed", 1);
             if (difficulty === "hard" && finAcc >= 95 && hits.miss === 0) window.gcRecordEvent("rhythm_hard_s", 1);
             if (difficulty === "hard" && finAcc >= 99 && hits.miss === 0) window.gcRecordEvent("rhythm_hard_ss", 1);
           }
@@ -3448,8 +3523,8 @@
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
           ctx.fillText(decodingMsg, W / 2, H / 2 + 20);
         } else if (finished) {
-          const acc = computeOsuAccuracy();
-          const rank = acc >= 99.9 && hits.miss === 0 ? "SS ✦"
+          const acc = computeRhythmAccuracy();
+          const rank = acc >= 99 && hits.miss === 0 ? "SS ✦"
             : (acc >= 95 && hits.miss === 0 ? "S ★"
               : (acc >= 90 ? "A" : (acc >= 80 ? "B" : (acc >= 70 ? "C" : "D"))));
           const avgErr = errCount > 0 ? Math.round(errSumMs / errCount) : 0;
@@ -3679,7 +3754,10 @@
   window.openSecretArcade = (initialTab = "quiz", discoveryMsg = "") => {
     const firstTime = localStorage.getItem(UNLOCK_KEY) !== "1";
     revealMascotShortcut();
-    if (window.gcRecordEvent) window.gcRecordEvent("arcade_plays", 1);
+    if (window.gcRecordEvent) {
+      window.gcRecordEvent("arcade_plays", 1);
+      setTimeout(refreshArcadeAchPanel, 450);
+    }
     if (typeof window.openModal === "function") window.openModal("secretArcadeModal");
     const sub = document.getElementById("saHeaderSub");
     if (sub && discoveryMsg) sub.textContent = discoveryMsg;

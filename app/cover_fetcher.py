@@ -1,7 +1,7 @@
 """Game Cover Search & Downloader with dedicated Retro/Emulator + Modern PC/Console pipelines.
 
 Zero API key required.
-- Retro / Emulator games (`platform == "模拟器"` or non-empty `sub_platform`):
+- Retro / Emulator games (`platform in ("模拟器", "掌机实机")`):
   1. Local Pegasus Frontend G authentic boxart index (`data/pegasus_catalog.json`, offline & instant!)
   2. Official Libretro Thumbnails CDN (`raw.githubusercontent.com/libretro-thumbnails/.../Named_Boxarts/`)
      covering PS1/PS2/PS3/PSP/PSV/SS/DC/MD/FC/SFC/GB/GBC/GBA/NDS/3DS/N64/NGC/Wii/Wii U/Xbox/Arcade

@@ -32,7 +32,7 @@
           </div>
           <label class="so-opt">
             <input type="checkbox" id="soPlatform" checked />
-            <div><b>平台数据</b><span>全量多路并发拉取评分和 Steam 玩家投票 / Bangumi 社区标签（无需 AI）</span></div>
+            <div><b>平台数据</b><span>全量多路并发拉取 Steam / MC / Bangumi / Xbox 等公开口碑与玩家投票标签（无需 AI）</span></div>
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiTags" checked />
@@ -40,7 +40,7 @@
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiRatings" checked />
-            <div><b>AI 补全评分</b><span>Steam / MC 都缺失时联网检索 MC、OpenCritic、PS 商店等评分</span></div>
+            <div><b>AI 补全评分</b><span>补全 Metacritic / OpenCritic / IGN / Fami通 / Edge / 商店与社区等 20 源口碑并评定 UR~D 7 档</span></div>
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiAliases" checked />
@@ -48,7 +48,7 @@
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiDescriptions" checked />
-            <div><b>AI 补全游戏简介 <em>推荐</em></b><span>多路并发生成精炼无剧透的中文游戏简介，展示在游戏详情页顶部</span></div>
+            <div><b>AI 补全游戏简介 <em>推荐</em></b><span>多路并发拉取官方商店介绍并生成精炼无剧透的中文导读，展示在游戏详情页顶部</span></div>
           </label>
           <label class="so-opt">
             <input type="checkbox" id="soAutoLaunch" checked />
@@ -82,12 +82,20 @@
       </div>`;
     document.body.appendChild(m);
     m.addEventListener("click", (e) => {
-      if (e.target === m || e.target.closest("[data-so-close]")) closeModal("smartOrganizeModal");
-      if (e.target.closest("[data-so-goto-ai]")) { closeModal("smartOrganizeModal"); gotoAiSettings(); }
+      if (e.target === m || e.target.closest("[data-so-close]")) {
+        closeModal("smartOrganizeModal");
+        resumeOnboardingIfPaused();
+      }
+      if (e.target.closest("[data-so-goto-ai]")) {
+        closeModal("smartOrganizeModal");
+        pausedForOrganize = false;
+        gotoAiSettings();
+      }
     });
     m.querySelector("#soStart").addEventListener("click", start);
     m.querySelector("#soOpenMerge").addEventListener("click", () => {
       closeModal("smartOrganizeModal");
+      pausedForOrganize = false;
       if (typeof openAiMergeModal === "function") openAiMergeModal();
     });
     return m;
@@ -158,6 +166,7 @@
     if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
     organizeSubmitting = true;
     closeModal("smartOrganizeModal");
+    resumeOnboardingIfPaused(true);
     try {
       if (platform || aiTags || aiRatings || aiAliases || aiDescriptions || autoLaunch) {
         const res = await api("/api/smart-organize", {
@@ -184,14 +193,31 @@
     }
   }
 
-  /* ---------------- 新手引导（3D 看板娘主持的 7 步全系统导览） ---------------- */
+  /* ---------------- 新手引导（3D 看板娘主持的 8 步全系统导览） ---------------- */
   let stepIdx = 0;
   let aiSetupOpened = false;
+  let pausedForOrganize = false;
+  const AI_STEP_INDEX = 3;
+
+  function resumeOnboardingIfPaused(advance = false) {
+    if (!pausedForOrganize) return;
+    pausedForOrganize = false;
+    const ov = document.getElementById("gcOnboard");
+    if (!ov) return;
+    ov.style.display = "";
+    if (advance) stepIdx = Math.min(getSteps().length - 1, stepIdx + 1);
+    renderStep();
+  }
 
   function hasAiKeyConfigured() {
+    const s = (window.state && window.state.settings) || {};
+    const prov = String(document.getElementById("setAiProvider")?.value || s.ai_provider_type || "").trim().toLowerCase();
+    const wprov = String(document.getElementById("setWriterProvider")?.value || s.ai_writer_provider_type || "").trim().toLowerCase();
+    if (prov === "ollama" || wprov === "ollama") return true;
     const inp = document.getElementById("setApiKey");
     if (inp && inp.value.trim()) return true;
-    const s = (window.state && window.state.settings) || {};
+    const winp = document.getElementById("setWriterKey");
+    if (winp && winp.value.trim()) return true;
     return Boolean((s.ai_api_key || "").trim() || (s.ai_writer_api_key || "").trim());
   }
 
@@ -216,28 +242,28 @@
     return [
       {
         icon: "🌸", title: `你好呀！我是 ${mName}，欢迎来到 GameChronicle`,
-        body: `很高兴陪你开启专属游戏编年史！我先花 1 分钟带你熟悉整套系统的核心能力：
+        body: `很高兴陪你开启专属游戏编年史！花 1 分钟带你熟悉整套系统的核心能力：
           <div class="gco-chips">
-            <div class="gco-chip"><b>⏱ 全平台自动记录</b>PC / 主机 / 模拟器时长汇总，游戏时纯窗口免注入定时截屏 + 热键抓高光</div>
-            <div class="gco-chip"><b>🧠 AI 历程与深度评测</b>结合你的高光截图与全网口碑，自动写冒险日志、专业长评与 LOL 战绩复盘</div>
-            <div class="gco-chip"><b>🗂 全库智能整理</b>多路并发补全实体盒绘、权威口碑分、中/英/日搜索别名、简介与平台合并</div>
-            <div class="gco-chip"><b>✨ 阶段回顾 & 个性装扮</b>年度热力图、3×3 神作殿堂、RPG 公会卡、命运扭蛋与自定义二次元主题</div>
+            <div class="gco-chip"><b>⏱ 自动 / 手动双模式追踪</b>PC / 主机 / 模拟器全平台汇总，纯窗口免注入定时截屏 + 热键抓高光</div>
+            <div class="gco-chip"><b>🧠 多模型 AI 历程与长评</b>支持 13 家主流大模型与在线拉取选型，自动写冒险日志、深度长评与 LOL 复盘</div>
+            <div class="gco-chip"><b>🗂 智能整理 & 实体盒绘</b>多路并发补全 20 源 UR~D 七档口碑、AI 标签、简介、搜索别名与同世代盒绘</div>
+            <div class="gco-chip"><b>✨ 阶段回顾 & 博物绘卷主题</b>年度热力图、3×3 神作殿堂、RPG 公会卡、命运扭蛋与 4 套原创手绘博物主题</div>
           </div>`,
       },
       {
         icon: "📐", title: "总览面板 · 自由拖拽布局与历程分页",
         target: "#btnToggleDashLayoutEdit", view: "dashboard",
-        body: `「总览面板」聚合了各平台时长占比、年度游玩热力图、人生必玩 3×3 九宫格和分页展示的「最近游玩历程」。
+        body: `「总览面板」聚合了各平台（含细分机型）时长占比、年度游玩热力图、人生必玩 3×3 九宫格和分页展示的「最近游玩历程」。
           <div class="gco-sub">💡 点击右上角 <b>「🎛 自定义布局」</b> 时，所有卡片会自动折叠成精简拖拽条，方便你轻松跨屏拖排序、切换整行/半宽或隐藏不需要的模块！</div>`,
       },
       {
         icon: "📥", title: "导入全平台游戏 & AI 模拟器中心",
-        target: "#view-games .gc-menu-wrap .gc-menu-trigger", view: "games",
-        body: `在「游戏库」点 <b>「导入」</b>，一键扫描 Steam / Epic / Xbox / Ubisoft / GOG / EA 本机游戏，同步 PlayStation / Switch / Xbox 云端时长，并自动扫描 FC / SFC / GBA / PS1 / PS2 / DC / NS 等复古模拟器 ROM。
-          <div class="gco-sub">🕹 缺模拟器或想换更好的版本？直接在「导入」里打开 <b>「AI 模拟器推荐安装」</b>，自动识别平台并下载到你指定的目录。</div>`,
+        target: "#btnGamesImportMenu", fallbackTarget: "#view-games .gc-menu-wrap .gc-menu-trigger", view: "games",
+        body: `在「游戏库」点 <b>「导入」</b>，一键扫描 Steam / Epic / GOG / Xbox / Ubisoft / EA / 战网本机游戏，同步 PlayStation (PS5/PS4/PSV) / Switch (NS2) / Xbox 云端库与成就，并扫描 FC / SFC / GBA / PS1 / PS2 / SS / DC 等复古模拟器 ROM。
+          <div class="gco-sub">🕹 缺模拟器或想换更好的版本？直接在「导入」里打开 <b>「AI 推荐/安装模拟器」</b>，自动识别机种并绿色解压到你指定的目录。</div>`,
       },
       {
-        icon: "🤖", title: "配置 AI 大模型（解锁全部灵魂功能）",
+        icon: "🤖", title: "多模型 AI 配置（解锁全部灵魂功能）",
         dockCorner: inAiStep,
         action: inAiStep
           ? { label: "定位 API Key", secondary: true, fn: () => gotoAiSettings(true) }
@@ -251,32 +277,50 @@
             },
         body: inAiStep
           ? (hasKey
-              ? `已检测到 API Key ✓！你可以在上方继续切换厂商（支持 Gemini / DeepSeek / GPT / Claude / OpenRouter / SiliconFlow / Ollama）并拉取模型列表，保存后点「下一步」继续导览。`
-              : `请在上方选择 AI 厂商、填入 API Key 并拉取模型列表，再点右下角 <b>「保存全部设置」</b>；配置好后点「下一步」继续！`)
-          : `支持 Gemini / DeepSeek / GPT / Claude / 硅基流动 / 本地 Ollama 等主流模型，可自由配置「视觉识图模型」与「旗舰写作模型」：
+              ? `已检测到可用 AI 配置 ✓！你可以在上方随时切换 13 家厂商、用 <b>「▾ / ↻ 拉取列表」</b> 搜索筛选全部在线模型，保存后点「下一步」继续导览。`
+              : `请在上方选择 AI 厂商、填入 API Key 并用 <b>「↻ 拉取列表」</b> 挑选模型（本地 Ollama 免 Key），再点底部 <b>「保存全部设置」</b>；配好后点「下一步」继续！`)
+          : `支持 Gemini / OpenAI / Claude / DeepSeek / 通义千问 / Kimi / 硅基流动 / OpenRouter / 本地 Ollama 等 13 家厂商，内置搜索式在线模型选择器，可自由混搭「视觉识图模型」与「旗舰写作模型」：
             <div class="gco-chips">
-              <div class="gco-chip"><b>🏷 精准标签与口碑分</b>基于 Steam / MC / PS / Xbox 权威数据精修分类与避雷/神作评级</div>
-              <div class="gco-chip"><b>📖 简介与跨语言搜索</b>自动补齐游戏简介、中/英/日多语言别名，搜简称也能秒出</div>
+              <div class="gco-chip"><b>⭐ 20 源口碑 & UR~D 评级</b>聚合 MC / OpenCritic / IGN / Fami通 / Edge / Steam / 豆瓣等 20 源，精确评定 UR~D 七档</div>
+              <div class="gco-chip"><b>📖 官方简介 & 跨语言搜索</b>自动拉取官方商店介绍并生成导读，补全中/英/日别名，搜简称也能秒出</div>
             </div>`,
         strong: true,
       },
       {
-        icon: "✨", title: "一键 AI 智能整理",
+        icon: "✨", title: "统一「智能整理」& 实体盒绘刷新",
         target: "#btnSmartOrganize", view: "games", menu: true,
-        action: { label: "立即打开智能整理", fn: () => { finish(); openSmartOrganize(); } },
-        body: `在「整理」菜单里点击 <b>「智能整理」</b>，支持多路并发一次性全量执行：权威口碑补全、AI 精修标签、游戏简介、跨语言搜索索引、自动配置启动路径以及多平台版本智能去重（自动区分移植版与重制版）。`,
+        action: {
+          label: "立即打开智能整理",
+          fn: () => {
+            const ov = document.getElementById("gcOnboard");
+            if (ov) {
+              clearRing();
+              pausedForOrganize = true;
+              ov.style.display = "none";
+            }
+            openSmartOrganize();
+          },
+        },
+        body: `在「整理」菜单里点击 <b>「✨ 智能整理」</b>，支持多路并发一次性全量执行：20 源 UR~D 权威口碑补全、AI 精修分类、官方商店介绍 + 中文简介、中/英/日搜索索引、自动匹配 PC/模拟器启动路径，以及多平台合并（自动区分移植复刻与完全重制版）。
+          <div class="gco-sub">🖼 同菜单的 <b>「🖼 补全 / 刷新封面」</b> 支持为全库按当前世代批量补全或全量刷新高清实体盒绘，并自动保留你的手动封面。</div>`,
+      },
+      {
+        icon: "🎛", title: "自动 / 手动追踪切换 & 4 套博物绘卷主题",
+        target: "#sbTrackModeSwitch",
+        body: `左侧栏底部可一键切换 <b>「🤖 自动」</b> 与 <b>「🖐 手动」</b> 追踪模式：日常 PC 游戏全自动启停截屏；遇到窗口化模拟器、OBS 采集卡或多开启动器时切「手动」完全由你控停，绝不误录。
+          <div class="gco-sub">🎨 点击左侧栏 <b>「🎨 主题皮肤」</b>，可在 <b>4 套原创手绘博物主题</b>（京都夜樱 · 绘卷 / 冬窗星盘 · 水彩 / 森境图鉴 · 手账 / 蓝染金箔 · 浮世绘）与 6 套经典光影间一键换装，还支持叠加自定义壁纸！</div>`,
       },
       {
         icon: "✦", title: "阶段回顾工作室 & LOL 战绩复盘",
-        view: "recap",
-        body: `在「阶段回顾」里可以按年/月/自定义区间生成你的游戏报告，支持 <b>4 种视觉画风</b> 与 <b>4 种 AI 锐评口吻</b>，也能拖拽自定义卡片排版并导出分享长图。
+        target: "#rsStyleBar", view: "recap",
+        body: `在「阶段回顾」里可按年 / 月 / 自定义区间生成游戏报告，支持 <b>4 种排版布局</b>、<b>5 种视觉画风</b> 与 <b>4 种 AI 锐评口吻</b>，也能开启「拖拽排版」自由调整卡片并导出高清海报。
           <div class="gco-sub">⚔️ 玩《英雄联盟》的玩家可在详情页点击 <b>「拉取近期 LOL 战绩」</b>（纯官方本地只读接口，绝不注入内存、反作弊 100% 安全），一键生成基于真实 KDA / 伤害 / 视野 / 出装的 AI 深度复盘！</div>`,
       },
       {
         icon: "🐾", title: `随时陪伴你的 3D 看板娘`,
-        target: "#gcMascotDock",
+        target: "#gcMascotDock", fallbackTarget: "#btnSidebarOnboarding",
         action: { label: "🎭 切换我的 3D 形象", secondary: true, fn: () => { if (typeof window.cycleMascotPreset === "function") window.cycleMascotPreset(); } },
-        body: `以后我就会常驻在屏幕角落陪你打游戏啦！你可以 <b>按住我的头像把我拖到屏幕任意位置</b>，随时切换内置 3D 形象或上传你喜欢的自定义立绘，也可以从气泡直达「命运扭蛋」和「RPG 公会卡」。
+        body: `以后我就会常驻在屏幕角落陪你打游戏啦！你可以 <b>按住我的头像把我拖到屏幕任意位置</b>，随时切换内置 3D 形象或上传自定义立绘，也可以从气泡直达「命运扭蛋」和「RPG 公会卡」。
           <div class="gco-sub">💡 以后随时可以点击左侧栏 <b>「🧭 新人导览教程」</b> 或我气泡里的 <b>「🧭 教程」</b> 按钮重看这份导览哦～</div>`,
       },
     ];
@@ -288,6 +332,12 @@
     document.querySelectorAll(".gc-menu-wrap.gc-onboard-open").forEach((el) => el.classList.remove("gc-onboard-open"));
   }
 
+  function _isVisibleEl(el) {
+    if (!el || !el.isConnected) return false;
+    const cs = window.getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden";
+  }
+
   window.gcRefreshOnboardingAvatar = () => {
     const ov = document.getElementById("gcOnboard");
     if (!ov) return;
@@ -296,6 +346,21 @@
     if (av) av.innerHTML = host.html;
     const nm = ov.querySelector(".gco-host-name");
     if (nm) nm.textContent = `${host.name} · 专属向导`;
+  };
+
+  window.gcRefreshOnboardingAiState = () => {
+    const ov = document.getElementById("gcOnboard");
+    if (!ov || ov.style.display === "none" || stepIdx !== AI_STEP_INDEX) return;
+    const bEl = ov.querySelector(".gco-body");
+    if (bEl) bEl.innerHTML = getSteps()[AI_STEP_INDEX].body;
+  };
+
+  window.gcOnViewChanged = (view) => {
+    const ov = document.getElementById("gcOnboard");
+    if (!ov || ov.style.display === "none") return;
+    if (stepIdx === AI_STEP_INDEX && aiSetupOpened) {
+      renderStep();
+    }
   };
 
   function renderStep() {
@@ -317,10 +382,20 @@
     } else {
       ringTimer = setTimeout(() => {
         ringTimer = null;
-        const t = st.target ? document.querySelector(st.target) : null;
-        if (t) {
+        let t = st.target ? document.querySelector(st.target) : null;
+        if (st.menu && t) {
+          const w = t.closest(".gc-menu-wrap");
+          if (w) w.classList.add("gc-onboard-open");
+        }
+        if ((!t || !_isVisibleEl(t)) && st.fallbackTarget) {
+          t = document.querySelector(st.fallbackTarget);
+        }
+        if (t && _isVisibleEl(t)) {
           t.classList.add("gc-onboard-ring");
-          if (st.menu) { const w = t.closest(".gc-menu-wrap"); if (w) w.classList.add("gc-onboard-open"); }
+          const pos = window.getComputedStyle(t).position;
+          if (pos !== "fixed" && typeof t.scrollIntoView === "function") {
+            t.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
         }
       }, 120);
     }
@@ -342,7 +417,7 @@
       <div class="gco-body">${st.body}</div>
       <div class="gco-dots">${steps.map((s, i) => `<button type="button" class="${i === stepIdx ? "on" : ""}" data-gco-jump="${i}" title="${_e(s.title)}"></button>`).join("")}</div>
       <div class="gco-acts">
-        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">不看了</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">跳过导览</button>
         <div class="spacer"></div>
         ${stepIdx > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-gco="prev">上一步</button>` : ""}
         ${st.action ? `<button type="button" class="btn btn-sm ${st.action.secondary ? "btn-ghost" : (last || actionPrimary ? "btn-accent" : "btn-outline")}" data-gco="action">${_e(st.action.label)}</button>` : ""}
@@ -353,6 +428,7 @@
   function finish() {
     clearRing();
     aiSetupOpened = false;
+    pausedForOrganize = false;
     const ov = document.getElementById("gcOnboard");
     if (ov) ov.remove();
     try { localStorage.setItem(ONBOARD_KEY, "1"); } catch { /* ignore */ }
@@ -364,6 +440,7 @@
     document.getElementById("gcOnboard")?.remove();
     stepIdx = 0;
     aiSetupOpened = false;
+    pausedForOrganize = false;
     const ov = document.createElement("div");
     ov.id = "gcOnboard";
     ov.className = "gco-wrap";
@@ -407,19 +484,23 @@
     if (b) b.addEventListener("click", () => openSmartOrganize());
     const r = document.getElementById("btnReplayOnboarding");
     if (r) r.addEventListener("click", () => startOnboarding());
-    const ak = document.getElementById("setApiKey");
-    if (ak) {
-      let prevHas = null;
-      ak.addEventListener("input", () => {
-        if (!document.getElementById("gcOnboard") || stepIdx !== 3 || !aiSetupOpened) return;
-        const cur = hasAiKeyConfigured();
-        if (cur !== prevHas) {
-          prevHas = cur;
-          const bEl = document.querySelector("#gcOnboard .gco-body");
-          if (bEl) bEl.innerHTML = getSteps()[3].body;
-        }
-      });
-    }
+    let prevHas = null;
+    const onAiFieldChange = () => {
+      if (!document.getElementById("gcOnboard") || stepIdx !== AI_STEP_INDEX || !aiSetupOpened) return;
+      const cur = hasAiKeyConfigured();
+      if (cur !== prevHas) {
+        prevHas = cur;
+        window.gcRefreshOnboardingAiState();
+      }
+    };
+    ["setApiKey", "setWriterKey"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("input", onAiFieldChange);
+    });
+    ["setAiProvider", "setWriterProvider"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", onAiFieldChange);
+    });
     setTimeout(() => maybeAutoOnboard(), 1200);
   });
 })();

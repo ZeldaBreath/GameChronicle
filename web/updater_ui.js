@@ -393,12 +393,17 @@
     const autoChk = document.getElementById("setUpdateAutoCheck");
     if (autoChk) {
       autoChk.addEventListener("change", () => {
+        const nextVal = autoChk.checked;
+        if (window.state && window.state.settings) window.state.settings.update_auto_check = nextVal;
         api("/api/settings", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ update_auto_check: autoChk.checked }),
-        }).catch(() => { });
-        if (!autoChk.checked) _hideUpdateBanner();
+          body: JSON.stringify({ update_auto_check: nextVal }),
+        }).catch(() => {
+          autoChk.checked = !nextVal;
+          if (window.state && window.state.settings) window.state.settings.update_auto_check = !nextVal;
+        });
+        if (!nextVal) _hideUpdateBanner();
       });
     }
     const drawer = document.getElementById("updRollbackDrawer");

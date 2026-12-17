@@ -2805,7 +2805,7 @@ def api_clear_mascot_image() -> dict[str, Any]:
     return {"ok": True}
 
 
-# --- Guild System: 200 Built-in Titles, AI Exclusive Titles & 42 Software Achievements ---
+# --- Guild System: 200 Built-in Titles, AI Exclusive Titles & 72 Software Achievements ---
 
 @app.get("/api/guild/state")
 def api_guild_state() -> dict[str, Any]:
@@ -3778,6 +3778,18 @@ def api_rinne_bake_dynamic(body: RinneBakeDynamicReq) -> dict[str, Any]:
 def api_rinne_voice_unload() -> dict[str, Any]:
     rinne_voice_baker.unload_worker_vram()
     return rinne_voice_baker.baker.status()
+
+
+@app.post("/api/rinne/voice-pack/prune")
+def api_rinne_voice_prune() -> dict[str, Any]:
+    """Validate all dynamic/AI voice entries against TTL & live game library and delete expired/orphan audio."""
+    rinne_persona.invalidate_library_context()
+    pruned = rinne_voice_baker.baker.prune_expired_dynamic_pool(force_disk_gc=True, force_db=True)
+    return {
+        "ok": True,
+        "pruned": pruned,
+        "voice_pack": rinne_voice_baker.baker.status(),
+    }
 
 
 @app.post("/api/rinne/tts")

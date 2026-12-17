@@ -22,28 +22,28 @@
     "nintendo", "ps_store", "xbox_store", "launchbox", "igdb_user", "ai_web",
   ];
   const SCALE = {
-    steam: { hint: "好评率 %（0-100）", min: 0, max: 100, step: 0.1, cnt: "评测总数" },
-    mc_critic: { hint: "Metascore（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },
-    opencritic: { hint: "Top Critic（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },
-    igdb_critic: { hint: "媒体分（0-100）", min: 0, max: 100, step: 1, cnt: "媒体数" },
-    ign: { hint: "IGN 评分（0-10）", min: 0, max: 10, step: 0.5, cnt: "评测数" },
-    gamespot: { hint: "GameSpot 评分（0-10）", min: 0, max: 10, step: 0.5, cnt: "评测数" },
-    famitsu: { hint: "Fami通总分（0-40）", min: 0, max: 40, step: 1, cnt: "评测数" },
-    edge: { hint: "Edge 评分（0-10）", min: 0, max: 10, step: 1, cnt: "评测数" },
-    mc_user: { hint: "Metacritic 玩家分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
-    bangumi: { hint: "Bangumi 评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
-    douban: { hint: "豆瓣评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
-    gamersky: { hint: "游民星空评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
-    gcores: { hint: "机核评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
-    ps_store: { hint: "PS 商店星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
-    xbox_store: { hint: "Xbox 商店星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
-    nintendo: { hint: "Nintendo 玩家星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
-    backloggd: { hint: "Backloggd 星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "玩家评分数" },
-    launchbox: { hint: "复古社区星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
-    igdb_user: { hint: "玩家分（0-100）", min: 0, max: 100, step: 1, cnt: "评分人数" },
+    steam: { hint: "好评率 %（0-100）", min: 0, max: 100, step: 0.1, cnt: "评测总数", allowZero: true },
+    mc_critic: { hint: "Metascore（1-100）", min: 1, max: 100, step: 1, cnt: "媒体评测数" },
+    opencritic: { hint: "Top Critic（1-100）", min: 1, max: 100, step: 1, cnt: "媒体评测数" },
+    igdb_critic: { hint: "媒体分（1-100）", min: 1, max: 100, step: 1, cnt: "媒体数" },
+    ign: { hint: "IGN 评分（0.5-10）", min: 0.5, max: 10, step: 0.5, cnt: "评测数" },
+    gamespot: { hint: "GameSpot 评分（0.5-10）", min: 0.5, max: 10, step: 0.5, cnt: "评测数" },
+    famitsu: { hint: "Fami通总分（1-40）", min: 1, max: 40, step: 1, cnt: "评测数" },
+    edge: { hint: "Edge 评分（1-10）", min: 1, max: 10, step: 1, cnt: "评测数" },
+    mc_user: { hint: "Metacritic 玩家分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
+    bangumi: { hint: "Bangumi 评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
+    douban: { hint: "豆瓣评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
+    gamersky: { hint: "游民星空评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
+    gcores: { hint: "机核评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
+    ps_store: { hint: "PS 商店星级（0.1-5）", min: 0.01, max: 5, step: 0.01, cnt: "评分人数" },
+    xbox_store: { hint: "Xbox 商店星级（0.1-5）", min: 0.1, max: 5, step: 0.1, cnt: "评分人数" },
+    nintendo: { hint: "Nintendo 玩家星级（0.1-5）", min: 0.1, max: 5, step: 0.1, cnt: "评分人数" },
+    backloggd: { hint: "Backloggd 星级（0.1-5）", min: 0.01, max: 5, step: 0.01, cnt: "玩家评分数" },
+    launchbox: { hint: "复古社区星级（0.1-5）", min: 0.01, max: 5, step: 0.01, cnt: "评分人数" },
+    igdb_user: { hint: "玩家分（1-100）", min: 1, max: 100, step: 1, cnt: "评分人数" },
   };
   const STALE_DAYS = 180;
-  const rs = { gameId: null, data: null, game: null };
+  const rs = { gameId: null, data: null, game: null, showAllMissing: false };
 
   const _e = (s) => (typeof esc === "function"
     ? esc(s)
@@ -111,7 +111,7 @@
     if (["ign", "gamespot", "famitsu", "edge"].includes(r.source)) {
       return _e(r.label || "");
     }
-    return _e(r.label || "");
+    return _e(r.label || (cnt ? `${cnt.toLocaleString()} 人评分` : ""));
   }
 
   function _sourceCard(r, part, meta) {
@@ -140,11 +140,19 @@
     const out = ["mc_critic", "opencritic", "ign", "gamespot", "famitsu", "edge"];
     if (g.steam_appid || plats.has("Steam")) out.push("steam");
     if (plats.has("PlayStation")) out.push("ps_store");
-    if (plats.has("Xbox / XGP")) out.push("xbox_store");
+    if (plats.has("Xbox / XGP") || plats.has("Xbox 主机")) out.push("xbox_store");
     if (plats.has("Switch / NS2")) out.push("nintendo");
-    out.push("mc_user", "bangumi", "douban");
-    return SRC_ORDER.filter((s) => out.includes(s) && !have.has(s));
+    if (plats.has("模拟器") || plats.has("掌机实机")) out.push("launchbox");
+    out.push("mc_user", "backloggd", "bangumi", "douban");
+    const primary = SRC_ORDER.filter((s) => out.includes(s) && !have.has(s));
+    const extra = SRC_ORDER.filter((s) => s !== "ai_web" && !have.has(s) && !out.includes(s));
+    return { primary, extra };
   }
+
+  window.gcToggleAllMissingRatings = () => {
+    rs.showAllMissing = !rs.showAllMissing;
+    renderPanel();
+  };
 
   function renderPanel() {
     const box = document.getElementById("detailRatingPanel");
@@ -156,7 +164,8 @@
     const srcIdx = (s) => { const i = SRC_ORDER.indexOf(s); return i < 0 ? 999 : i; };
     const list = [...(d.ratings || [])].sort((a, b) => srcIdx(a.source) - srcIdx(b.source));
     const have = new Set(list.map((r) => r.source));
-    const missing = _relevantMissing(g, have);
+    const { primary: missingPrimary, extra: missingExtra } = _relevantMissing(g, have);
+    const visibleMissing = rs.showAllMissing ? [...missingPrimary, ...missingExtra] : missingPrimary;
     const days = _ageDays(d.rating_updated_at);
     const gNameKey = String(g.name || "").slice(0, 20);
     const bgTasks = (window.state && window.state.bgTasks) || [];
@@ -182,16 +191,22 @@
         <button type="button" class="btn btn-sm btn-outline" ${running ? "disabled" : ""} onclick="gcRefreshGameRatings(${Number(rs.gameId) || 0})">${running ? "更新中..." : "↻ 更新评分"}</button>
       </div>
       ${list.length ? `<div class="rt-grid">${list.map((r) => _sourceCard(r, parts.get(r.source), (d.sources || {})[r.source])).join("")}</div>` : ""}
-      ${missing.length ? `<div class="rt-missing"><span class="muted">手动录入：</span>${missing.map((s) => `<button type="button" class="rt-add" data-rt-src="${_e(s)}" onclick="gcEditRating(this.dataset.rtSrc)">+ ${_e((d.sources || {})[s]?.label || s)}</button>`).join("")}</div>` : ""}
+      ${(visibleMissing.length || missingExtra.length) ? `<div class="rt-missing"><span class="muted">手动录入：</span>${visibleMissing.map((s) => `<button type="button" class="rt-add" data-rt-src="${_e(s)}" onclick="gcEditRating(this.dataset.rtSrc)">+ ${_e((d.sources || {})[s]?.label || s)}</button>`).join("")}${missingExtra.length ? `<button type="button" class="rt-add" onclick="gcToggleAllMissingRatings()">${rs.showAllMissing ? "收起其它来源 ▴" : `更多来源 (+${missingExtra.length}) ▾`}</button>` : ""}</div>` : ""}
     `;
   }
 
   window.loadGameRatingsPanel = async (gameId, game = null) => {
     const box = document.getElementById("detailRatingPanel");
     if (!box) return;
-    if (rs.gameId !== gameId) box.innerHTML = `<div class="muted">加载评分中...</div>`;
+    if (rs.gameId !== gameId) {
+      rs.showAllMissing = false;
+      box.innerHTML = `<div class="muted">加载评分中...</div>`;
+    }
     rs.gameId = gameId;
-    rs.game = game || ((window.state && window.state.games) || []).find((x) => x.id === gameId) || {};
+    rs.game = game
+      || ((window.state && window.state.games) || []).find((x) => x.id === gameId)
+      || (window.state && window.state.activeGame && window.state.activeGame.id === gameId ? window.state.activeGame : {})
+      || {};
     try {
       const d = await api(`/api/games/${gameId}/ratings`);
       if (rs.gameId !== gameId) return;
@@ -303,8 +318,8 @@
     const sc = SCALE[source] || SCALE.mc_critic;
     const value = parseFloat(document.getElementById("rtEditValue").value);
     if (!Number.isFinite(value)) { toast("请填写评分", true); return; }
-    if (value < sc.min || value > sc.max) {
-      toast(`评分范围应为 ${sc.min} - ${sc.max}`, true);
+    if ((!sc.allowZero && value <= 0) || value < sc.min || value > sc.max) {
+      toast(`评分范围应为 ${sc.allowZero ? `0 - ${sc.max}` : `${sc.min} - ${sc.max}（需大于 0）`}`, true);
       return;
     }
     const count = Math.max(0, parseInt(document.getElementById("rtEditCount").value || "0", 10) || 0);
@@ -363,8 +378,19 @@
 
   function syncGameRow(gameId = rs.gameId, dataObj = rs.data) {
     const comp = (dataObj && dataObj.composite) || {};
+    const applyTo = (g) => {
+      if (!g) return;
+      g.gc_score = comp.score;
+      g.gc_rarity = comp.rarity || "";
+      g.gc_confidence = comp.confidence || "";
+    };
     const g = ((window.state && window.state.games) || []).find((x) => x.id === gameId);
-    if (g) { g.gc_score = comp.score; g.gc_rarity = comp.rarity || ""; g.gc_confidence = comp.confidence || ""; }
+    applyTo(g);
+    if (window.state && window.state.activeGame && window.state.activeGame.id === gameId) {
+      applyTo(window.state.activeGame);
+    }
+    if (window.state) window.state._gamesCardSyncNeeded = true;
+    if (typeof window.renderCollectionsBar === "function") window.renderCollectionsBar();
   }
 
   /* ---------- 游戏库：排序 & 稀有度筛选 ---------- */

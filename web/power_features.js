@@ -89,18 +89,70 @@
     }
   });
 
-  function _applyLaunchInfoUI(info) {
+  const _NON_PC_CONSOLE_PLATFORMS = new Set([
+    "PlayStation", "Switch / NS2", "Xbox 主机", "掌机实机",
+    "PS5", "PS4", "PS3", "PS2", "PS1", "PSV", "PSP",
+    "Xbox 360", "Xbox One", "Xbox Series", "XSX",
+    "Switch", "NS2", "3DS", "NDS", "GBA", "GBC", "GB", "Wii", "Wii U",
+  ]);
+  const _XBOX_CONSOLE_SUBS = new Set(["XSX", "Xbox Series", "Xbox Series X/S", "Xbox One", "Xbox 360", "Xbox"]);
+  const _PC_ONLY_PLATFORMS = new Set([
+    "Steam", "Epic Games", "GOG", "Ubisoft", "EA App", "Battle.net", "WeGame", "Windows", "模拟器", "PC",
+  ]);
+  const _MODERN_CONSOLE_SUBS = new Set(["PS5", "PS4", "XSX", "Xbox One", "NS2", "Switch", "Switch 模拟", "PC XGP"]);
+  const _RARITY_RANK = { UR: 7, SSR: 6, SR: 5, R: 4, N: 3, C: 2, D: 1 };
+
+  function _getGameObjById(gameId) {
+    const gid = Number(gameId || 0);
+    if (!gid) return null;
+    const list = (window.state && window.state.games) || [];
+    const hit = list.find((x) => Number(x.id) === gid);
+    if (hit) return hit;
+    if (window.state && window.state.activeGame && Number(window.state.activeGame.id) === gid) {
+      return window.state.activeGame;
+    }
+    return null;
+  }
+
+  function _isGamePlatformLaunchable(g, info) {
+    if (info && info.platform_launchable === false) return false;
+    if (!g) return info ? info.platform_launchable !== false : false;
+    if (String(g.launch_cmd || "").trim()) return true;
+    if (info && Array.isArray(info.custom_profiles) && info.custom_profiles.length > 0) return true;
+    if (info && info.can_open_dir) return true;
+    const slots = [];
+    if (g.platform) slots.push([String(g.platform).trim(), String(g.sub_platform || "").trim()]);
+    for (const b of (g.platform_breakdown || [])) {
+      if (b && b.platform) slots.push([String(b.platform).trim(), String(b.sub_platform || "").trim()]);
+    }
+    for (const e of (g.editions || [])) {
+      if (e && e.platform) slots.push([String(e.platform).trim(), String(e.sub_platform || "").trim()]);
+    }
+    if (!slots.length) return info ? info.platform_launchable !== false : true;
+    const hasPcSlot = slots.some(([plat, sub]) => (
+      _PC_ONLY_PLATFORMS.has(plat) || (plat === "Xbox / XGP" && !_XBOX_CONSOLE_SUBS.has(sub))
+    ));
+    if (hasPcSlot) return true;
+    const allNonPcConsole = slots.every(([plat, sub]) => (
+      _NON_PC_CONSOLE_PLATFORMS.has(plat) || (plat === "Xbox / XGP" && _XBOX_CONSOLE_SUBS.has(sub))
+    ));
+    if (allNonPcConsole) return false;
+    return info ? info.platform_launchable !== false : true;
+  }
+
+  function _applyLaunchInfoUI(info, gameObj = null) {
     pf.launchInfo = info;
+    const g = gameObj || _getGameObjById((info && info.game_id) || (window.state && window.state.activeGameId));
     const grp = document.getElementById("detailLaunchGroup");
     const btnL = document.getElementById("btnDetailLaunchGame");
     const btnP = document.getElementById("btnDetailLaunchPicker");
     const btnD = document.getElementById("btnDetailOpenDir");
     const opts = (info && info.options) || [];
-    const launchablePlat = info ? info.platform_launchable !== false : false;
+    const launchablePlat = info ? _isGamePlatformLaunchable(g, info) : false;
     const canLaunch = Boolean(info && launchablePlat && info.can_launch);
 
     if (grp) {
-      // Hide launch controls completely for pure non-PC console platforms (Switch / NS2 / PlayStation / handhelds)
+      // Hide launch controls completely for pure non-PC console platforms (PlayStation / Switch / NS2 / Xbox console / handhelds)
       grp.style.display = launchablePlat ? "inline-flex" : "none";
     }
     if (btnL && launchablePlat) {
@@ -130,7 +182,7 @@
     }
   }
 
-  window.refreshDetailLaunchButtons = async (gameId) => {
+  window.refreshDetailLaunchButtons = async (gameId, gameObj = null) => {
     _closeLaunchPop();
     const reqSeq = ++pf.launchReqSeq;
     const grp = document.getElementById("detailLaunchGroup");
@@ -138,15 +190,16 @@
     const btnD = document.getElementById("btnDetailOpenDir");
     if (grp) grp.style.display = "none";
     if (btnL) { btnL.textContent = "🚀 检测启动..."; btnL.disabled = false; }
-    if (btnD) { btnD.style.display = ""; btnD.disabled = true; }
+    if (btnD) { btnD.style.display = "none"; btnD.disabled = true; }
     try {
       const info = await api(`/api/games/${gameId}/launch-info`);
       if (reqSeq !== pf.launchReqSeq || (window.state && window.state.activeGameId !== gameId)) return;
-      _applyLaunchInfoUI(info);
+      _applyLaunchInfoUI(info, gameObj);
     } catch {
       if (reqSeq !== pf.launchReqSeq || (window.state && window.state.activeGameId !== gameId)) return;
       pf.launchInfo = null;
       if (grp) grp.style.display = "none";
+      if (btnD) btnD.style.display = "none";
     }
   };
 
@@ -175,7 +228,7 @@
             </div>`;
         }).join("")
       : `<div class="gc-lp-empty">未自动检测到本机启动项，可在下方手动添加平台 / 分服配置</div>`;
-    const activeGame = (window.state && window.state.games || []).find((x) => x.id === (window.state && window.state.activeGameId)) || null;
+    const activeGame = _getGameObjById(window.state && window.state.activeGameId);
     const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.platform === "掌机实机" || (activeGame.editions || []).some((e) => e.platform === "模拟器" || e.platform === "掌机实机")));
     pop.innerHTML = `
       <div class="gc-lp-head">选择区服 / 平台启动</div>
@@ -191,8 +244,10 @@
     _closeLaunchPop();
     if (typeof closeModal === "function") closeModal("launchProfileModal");
     const gid = window.state && window.state.activeGameId;
-    const g = (window.state && window.state.games || []).find((x) => x.id === gid) || {};
-    const sub = g.sub_platform || ((g.editions || []).find((e) => e.sub_platform)?.sub_platform) || "";
+    const g = _getGameObjById(gid) || {};
+    const emuEd = (g.editions || []).find((e) => (e.platform === "模拟器" || e.platform === "掌机实机") && e.sub_platform);
+    const ownEmuSub = (g.platform === "模拟器" || g.platform === "掌机实机") ? (g.sub_platform || "") : "";
+    const sub = ownEmuSub || (emuEd ? emuEd.sub_platform : "");
     if (typeof window.openEmulatorCenter === "function") {
       window.openEmulatorCenter({ subPlatform: sub, gameId: gid, gameName: g.name || "", autoRecommend: true });
     }
@@ -335,7 +390,7 @@
           </div>`).join("")
       : `<div class="muted" style="font-size:12px;padding:8px 0">暂无自定义分服/平台启动项，可点下方快捷填入或新增。</div>`;
 
-    const activeGame = (window.state && window.state.games || []).find((x) => x.id === (window.state && window.state.activeGameId)) || null;
+    const activeGame = _getGameObjById(window.state && window.state.activeGameId);
     const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.platform === "掌机实机" || (activeGame.editions || []).some((e) => e.platform === "模拟器" || e.platform === "掌机实机")));
     const emuBanner = isEmuGame
       ? `<div class="gc-lpm-sec" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(var(--accent-rgb),0.09);border:1px solid rgba(var(--accent-rgb),0.28);margin-bottom:12px">
@@ -864,6 +919,30 @@
   /* ============================================================================
      4. 🏷️ STEAM-STYLE DYNAMIC COLLECTIONS & AI AUTO-TAGGING
      ============================================================================ */
+  function _describeColRules(col) {
+    if (!col) return "动态分类规则";
+    if (col.kind === "manual") return `手动合集（${(col.game_ids || []).length} 款）`;
+    const r = col.rules || {};
+    const parts = [];
+    if (col.is_builtin && col.name === "待补评测佳作") {
+      return "尚未撰写评测：游玩 ≥ 10h，或已玩/通关的 UR 传世神作，或已通关/白金的 SSR 必玩神作";
+    }
+    if (r.min_hours != null && r.min_hours !== "") parts.push(`时长 ≥ ${r.min_hours}h`);
+    if (r.max_hours != null && r.max_hours !== "") parts.push(`时长 ≤ ${r.max_hours}h`);
+    if (Array.isArray(r.status) && r.status.length) parts.push(`状态：${r.status.join("/")}`);
+    if (Array.isArray(r.platforms) && r.platforms.length) parts.push(`平台：${r.platforms.join("/")}`);
+    if (Array.isArray(r.rarities) && r.rarities.length) parts.push(`口碑：${r.rarities.map((x) => (x === "none" ? "未定级" : x)).join("/")}`);
+    if (r.min_rarity) parts.push(`口碑 ≥ ${r.min_rarity}`);
+    if (r.retro_or_year_max != null) parts.push(`复古模拟器/掌机实机，或 ${r.retro_or_year_max} 年及以前经典作品`);
+    if (r.year_min != null && r.year_min !== "") parts.push(`年份 ≥ ${r.year_min}`);
+    if (r.year_max != null && r.year_max !== "") parts.push(`年份 ≤ ${r.year_max}`);
+    if (r.no_review) parts.push("尚未撰写评测");
+    if (r.only_multiplatform) parts.push("多平台拥有");
+    if (Array.isArray(r.tags) && r.tags.length) parts.push(`标签：${r.tags.join("、")}`);
+    if (r.keyword) parts.push(`关键词：${r.keyword}`);
+    return parts.length ? parts.join(" · ") : "动态分类规则";
+  }
+
   function _gameMatchesRules(g, col) {
     if (!col) return true;
     if (col.kind === "manual") {
@@ -871,25 +950,48 @@
     }
     const r = col.rules || {};
     const hrs = Number(g.total_seconds || 0) / 3600;
-    if (r.min_hours != null && r.min_hours !== "" && hrs < Number(r.min_hours)) return false;
+    const isUnrevMasterpieceBuiltin = Boolean(col.is_builtin && col.name === "待补评测佳作" && r.no_review);
+    if (isUnrevMasterpieceBuiltin) {
+      if (Number(g.review_count || 0) > 0) return false;
+      const minH = r.min_hours != null && r.min_hours !== "" ? Number(r.min_hours) : 10;
+      const rar = String(g.gc_rarity || "");
+      const beaten = g.status === "completed" || g.status === "perfect";
+      const qualifies = hrs >= minH || (rar === "UR" && (hrs >= 1 || beaten)) || (rar === "SSR" && beaten);
+      if (!qualifies) return false;
+    } else {
+      if (r.min_hours != null && r.min_hours !== "" && hrs < Number(r.min_hours)) return false;
+      if (r.no_review && Number(g.review_count || 0) > 0) return false;
+    }
     if (r.max_hours != null && r.max_hours !== "" && hrs > Number(r.max_hours)) return false;
     if (Array.isArray(r.status) && r.status.length && !r.status.includes(g.status)) return false;
     if (Array.isArray(r.platforms) && r.platforms.length) {
       const gps = (g.all_platforms && g.all_platforms.length) ? g.all_platforms : [g.platform];
       if (!r.platforms.some((p) => gps.includes(p))) return false;
     }
+    if (Array.isArray(r.rarities) && r.rarities.length) {
+      const gr = String(g.gc_rarity || "");
+      const matchedRar = r.rarities.some((t) => (t === "none" ? !gr : gr === t));
+      if (!matchedRar) return false;
+    }
+    if (r.min_rarity) {
+      const needRank = _RARITY_RANK[String(r.min_rarity)] || 0;
+      const gotRank = _RARITY_RANK[String(g.gc_rarity || "")] || 0;
+      if (needRank > 0 && gotRank < needRank) return false;
+    }
+    if (r.min_score != null && r.min_score !== "" && !(g.gc_score != null && Number(g.gc_score) >= Number(r.min_score))) return false;
     if (r.retro_or_year_max != null) {
-      const isRetro = g.platform === "模拟器" || g.platform === "掌机实机";
+      const sub = String(g.sub_platform || "").trim();
+      const isRetro = (g.platform === "模拟器" && !_MODERN_CONSOLE_SUBS.has(sub)) || g.platform === "掌机实机";
       const yr = Number(g.release_year || 0);
       if (!isRetro && !(yr > 0 && yr <= Number(r.retro_or_year_max))) return false;
     }
     if (r.year_min != null && r.year_min !== "" && !(Number(g.release_year || 0) >= Number(r.year_min))) return false;
     if (r.year_max != null && r.year_max !== "" && !(Number(g.release_year || 0) > 0 && Number(g.release_year || 0) <= Number(r.year_max))) return false;
-    if (r.no_review && Number(g.review_count || 0) > 0) return false;
     if (r.only_multiplatform) {
       const bd = typeof window._getGameBreakdown === "function" ? window._getGameBreakdown(g) : [];
       const uniqP = new Set(bd.map((x) => x.platform));
-      if (uniqP.size < 2 && Number(g.edition_count || 0) < 2) return false;
+      const allP = new Set(g.all_platforms || []);
+      if (uniqP.size < 2 && allP.size < 2 && Number(g.edition_count || 0) < 2) return false;
     }
     if (Array.isArray(r.tags) && r.tags.length) {
       const hay = [...(g.custom_tags || []), ...(g.genres || [])].map((x) => String(x).toLowerCase());
@@ -938,14 +1040,17 @@
     const bar = document.getElementById("libCollectionsBar");
     if (!bar) return;
     const hideDemos = typeof window.shouldHideDemoGames === "function" && window.shouldHideDemoGames();
-    const games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !/demo|trial|体验版|试玩/i.test(String(g.name || "")));
+    const isDemoFn = typeof window.isDemoOrTrialGame === "function"
+      ? window.isDemoOrTrialGame
+      : (nm) => /demo|trial|体验版|试玩/i.test(String(nm || ""));
+    const games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !isDemoFn(g.name));
 
-    bar.innerHTML = [
+    const nextHtml = [
       `<button type="button" class="col-chip ${!pf.activeColId ? "active" : ""}" onclick="pfSelectCollection(null)">📚 全部游戏 <span class="col-cnt">${games.length}</span></button>`,
       ...pf.collections.map((c) => {
         const cnt = games.filter((g) => _gameMatchesRules(g, c)).length;
         return `
-          <button type="button" class="col-chip ${pf.activeColId === c.id ? "active" : ""}" onclick="pfSelectCollection(${c.id})" title="动态分类规则">
+          <button type="button" class="col-chip ${pf.activeColId === c.id ? "active" : ""}" onclick="pfSelectCollection(${c.id})" title="${_esc(_describeColRules(c))}">
             <span>${_esc(c.icon || "🏷️")} ${_esc(c.name)}</span>
             <span class="col-cnt">${cnt}</span>
             ${!c.is_builtin ? `<span class="col-chip-del" data-pf-del-col-id="${Number(c.id) || 0}" data-pf-del-col-name="${_esc(c.name)}" title="删除此自定义分类">×</span>` : ""}
@@ -954,6 +1059,10 @@
       }),
       `<button type="button" class="col-chip" style="border-style:dashed" onclick="openCreateCollectionModal()">+ 新建动态分类</button>`,
     ].join("");
+    if (bar.dataset._lastHtml !== nextHtml) {
+      bar.innerHTML = nextHtml;
+      bar.dataset._lastHtml = nextHtml;
+    }
     window.refreshLibraryTagDropdown();
   };
 
@@ -1004,6 +1113,7 @@
     const maxH = document.getElementById("colRuleMaxHours")?.value;
     const plat = document.getElementById("colRulePlatform")?.value;
     const status = document.getElementById("colRuleStatus")?.value;
+    const rarityRaw = (document.getElementById("colRuleRarity")?.value || "").trim();
     const tagsRaw = (document.getElementById("colRuleTags")?.value || "").trim();
     const yrMin = document.getElementById("colRuleYearMin")?.value;
     const yrMax = document.getElementById("colRuleYearMax")?.value;
@@ -1012,6 +1122,7 @@
     if (maxH !== "" && maxH != null) rules.max_hours = Number(maxH);
     if (plat) rules.platforms = [plat];
     if (status) rules.status = [status];
+    if (rarityRaw) rules.rarities = rarityRaw.split(",").map((s) => s.trim()).filter(Boolean);
     if (tagsRaw) rules.tags = tagsRaw.split(/[,，、\s]+/).map((s) => s.trim().replace(/^#/, "")).filter(Boolean);
     if (yrMin !== "" && yrMin != null) rules.year_min = Number(yrMin);
     if (yrMax !== "" && yrMax != null) rules.year_max = Number(yrMax);
@@ -1049,6 +1160,8 @@
     if (document.getElementById("colIcon")) document.getElementById("colIcon").value = "🏷️";
     if (pSel) pSel.value = "";
     if (sSel) sSel.value = "";
+    const rSel = document.getElementById("colRuleRarity");
+    if (rSel) rSel.value = "";
     if (document.getElementById("colRuleMulti")) document.getElementById("colRuleMulti").checked = false;
     if (document.getElementById("colRuleNoRev")) document.getElementById("colRuleNoRev").checked = false;
     window.updateCollectionRulePreview();
@@ -1109,7 +1222,7 @@
   /* --- Single-Game Tag Editor Modal --- */
   window.openGameTagsEditor = () => {
     const gid = window.state && window.state.activeGameId;
-    const g = (window.state && window.state.games || []).find((x) => x.id === gid);
+    const g = _getGameObjById(gid);
     if (!g) return;
     const inp = document.getElementById("gameTagsInput");
     if (inp) inp.value = (g.custom_tags || []).join("，");

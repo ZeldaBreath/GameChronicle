@@ -367,14 +367,14 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL DEFAULT '',
-                kind TEXT NOT NULL DEFAULT 'ai_arrange',
-                is_instrumental INTEGER NOT NULL DEFAULT 0,
-                lead_instrument TEXT NOT NULL DEFAULT 'piano',
+                kind TEXT NOT NULL DEFAULT 'audio_pure',
+                is_instrumental INTEGER NOT NULL DEFAULT 1,
+                lead_instrument TEXT NOT NULL DEFAULT 'auto',
                 bpm INTEGER NOT NULL DEFAULT 120,
                 musical_key TEXT NOT NULL DEFAULT '',
                 duration REAL NOT NULL DEFAULT 60.0,
                 producer_style TEXT NOT NULL DEFAULT 'mitchie_m',
-                voice_id TEXT NOT NULL DEFAULT 'miku_classic',
+                voice_id TEXT NOT NULL DEFAULT '',
                 notes_count INTEGER NOT NULL DEFAULT 0,
                 score_json TEXT NOT NULL,
                 play_count INTEGER NOT NULL DEFAULT 0,
@@ -4172,14 +4172,14 @@ def save_arcade_track(payload: dict[str, Any]) -> dict[str, Any]:
             (
                 str(payload.get("title") or "未命名曲目").strip()[:120],
                 str(payload.get("artist") or "").strip()[:120],
-                str(payload.get("kind") or "ai_arrange").strip()[:32],
-                1 if payload.get("is_instrumental") else 0,
-                str(payload.get("lead_instrument") or "piano").strip()[:32],
+                str(payload.get("kind") or "audio_pure").strip()[:32],
+                1 if payload.get("is_instrumental", True) else 0,
+                str(payload.get("lead_instrument") or "auto").strip()[:32],
                 max(55, min(220, int(round(float(payload.get("bpm") or 120))))),
                 str(payload.get("musical_key") or "").strip()[:40],
                 float(payload.get("duration") or 60.0),
                 str(payload.get("producer_style") or "mitchie_m").strip()[:32],
-                str(payload.get("voice_id") or "miku_classic").strip()[:32],
+                str(payload.get("voice_id") or "").strip()[:32],
                 notes_cnt,
                 json.dumps(score_obj, ensure_ascii=False),
                 1 if (payload.get("favorite") or payload.get("is_favorite")) else 0,
@@ -4208,7 +4208,7 @@ def update_arcade_track(track_id: int, patch: dict[str, Any]) -> dict[str, Any] 
         vals.append(1 if patch["is_instrumental"] else 0)
     if "lead_instrument" in patch:
         sets.append("lead_instrument = ?")
-        vals.append(str(patch["lead_instrument"] or "piano").strip()[:32])
+        vals.append(str(patch["lead_instrument"] or "auto").strip()[:32])
     if "bpm" in patch and patch["bpm"] is not None:
         sets.append("bpm = ?")
         vals.append(max(55, min(220, int(round(float(patch["bpm"] or 120))))))
@@ -4223,7 +4223,7 @@ def update_arcade_track(track_id: int, patch: dict[str, Any]) -> dict[str, Any] 
         vals.append(str(patch["producer_style"] or "mitchie_m").strip()[:32])
     if "voice_id" in patch:
         sets.append("voice_id = ?")
-        vals.append(str(patch["voice_id"] or "miku_classic").strip()[:32])
+        vals.append(str(patch["voice_id"] or "").strip()[:32])
     if "score" in patch and isinstance(patch["score"], dict):
         score_obj = patch["score"]
         sets.append("score_json = ?")

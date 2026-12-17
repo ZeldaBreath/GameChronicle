@@ -117,6 +117,66 @@
     return `/api/media/shot/${sh.id}?w=640`;
   }
 
+  function _lookupGameRarity(g) {
+    if (!g) return null;
+    if (g.gc_rarity) return { rarity: String(g.gc_rarity).toUpperCase(), score: g.gc_score };
+    const list = (window.state && Array.isArray(window.state.games)) ? window.state.games : [];
+    const hit = list.find((x) => Number(x.id) === Number(g.id));
+    if (hit && hit.gc_rarity) return { rarity: String(hit.gc_rarity).toUpperCase(), score: hit.gc_score };
+    return null;
+  }
+
+  function _renderRarityBadge(g, opts = {}) {
+    const r = _lookupGameRarity(g);
+    if (!r || !r.rarity) return "";
+    if (typeof window.gcRarityChip === "function") {
+      return window.gcRarityChip(r.rarity, r.score, opts);
+    }
+    const sc = !opts.noScore && r.score != null && Number.isFinite(Number(r.score)) ? `<i>${Math.round(Number(r.score))}</i>` : "";
+    return `<span class="rt-chip rar-${_esc(r.rarity)}">${_esc(r.rarity)}${sc}</span>`;
+  }
+
+  function _formatRecapPlat(platform, subPlatform) {
+    const p = String(platform || "").trim();
+    const s = String(subPlatform || "").trim();
+    if (!s) return p || "PC";
+    if (p === "模拟器" || p === "掌机实机") return `${p} · ${s}`;
+    return s;
+  }
+
+  const _CANVAS_RARITY_COLORS = {
+    UR: ["#ff5f9e", "#ffb347", "#6ee7b7", "#7aa8ff"],
+    SSR: ["#f5b731", "#e0861a"],
+    SR: ["#a66bff", "#7442d8"],
+    R: ["#47a8f5", "#2a73d6"],
+    N: ["#9aa5b1", "#6c7784"],
+    C: ["#ea7835", "#c2410c"],
+    D: ["#ef4444", "#991b1b"],
+  };
+
+  function _drawCanvasRarityPill(ctx, g, x, y, sans, showScore = true) {
+    const r = _lookupGameRarity(g);
+    if (!r || !r.rarity) return 0;
+    const cols = _CANVAS_RARITY_COLORS[r.rarity] || _CANVAS_RARITY_COLORS.N;
+    const hasScore = showScore && r.score != null && Number.isFinite(Number(r.score));
+    const txt = hasScore ? `${r.rarity} ${Math.round(Number(r.score))}` : r.rarity;
+    ctx.save();
+    ctx.font = `900 13px ${sans}`;
+    const w = Math.max(40, Math.ceil(ctx.measureText(txt).width) + 16);
+    const h = 24;
+    roundRectPath(ctx, x, y, w, h, 7);
+    const grd = ctx.createLinearGradient(x, y, x + w, y + h);
+    cols.forEach((c, i) => grd.addColorStop(cols.length > 1 ? i / (cols.length - 1) : 0, c));
+    ctx.fillStyle = grd;
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(txt, x + w / 2, y + h / 2 + 0.5);
+    ctx.restore();
+    return w;
+  }
+
   function getActiveAiBlock(data) {
     const tone = rsState.prefs.tone || "warm";
     const byTone = (data && data.cached_ai_by_tone) || {};
@@ -298,7 +358,10 @@
       `;
     }
     const u = _gameImg(ch);
-    const platLabel = ch.sub_platform ? `${ch.platform} · ${ch.sub_platform}` : ch.platform;
+    const platBadgeHtml = typeof window.renderPlatformBadgeHtml === "function"
+      ? window.renderPlatformBadgeHtml({ platform: ch.platform, sub_platform: ch.sub_platform || "", seconds: ch.seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
+      : `<span class="rs-tag">${_esc(_formatRecapPlat(ch.platform, ch.sub_platform))}</span>`;
+    const rarHtml = _renderRarityBadge(ch);
     const spanTxt = (ch.first_played && ch.last_played && ch.first_played !== ch.last_played)
       ? `${ch.first_played} → ${ch.last_played}`
       : (ch.last_played || data.range_text);
@@ -306,7 +369,10 @@
       <div class="rs-card">
         <div class="rs-card-head">
           <h4 class="rs-card-title">👑 本阶段绝对主角</h4>
-          <span class="rs-tag">${_esc(platLabel || "PC")}</span>
+          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            ${rarHtml}
+            ${platBadgeHtml}
+          </div>
         </div>
         <div class="rs-champ">
           <div class="rs-champ-cover" onclick="openGameDetail(${ch.id})">
@@ -471,16 +537,20 @@
         <div class="rs-top3-grid">
           ${top3.map((g, i) => {
             const u = _gameImg(g);
+            const rarChip = _renderRarityBadge(g, { noScore: true });
             return `
               <div class="rs-t3-card" onclick="openGameDetail(${g.id})">
                 ${u ? `<img src="${u}" loading="lazy" alt="${_esc(g.name)}"/>` : `<div class="game-cover-fallback">${_esc(g.name.slice(0, 2))}</div>`}
-                <span class="badge badge-green" style="position:absolute;top:8px;left:8px;z-index:2">#${i + 1}</span>
+                <div class="rs-t3-badges-tl">
+                  <span class="badge badge-green">#${i + 1}</span>
+                  ${rarChip}
+                </div>
                 <span class="badge" style="position:absolute;top:8px;right:8px;z-index:2;background:rgba(8,14,24,0.82);color:#fff">${g.hours}h</span>
                 <div class="rs-t3-scrim">
                   <div style="font-size:13.5px;font-weight:800;line-height:1.25;margin-bottom:4px">${_esc(g.name)}</div>
                   <div style="display:flex;justify-content:space-between;font-size:11.5px;opacity:0.9">
                     <span>占比 <strong>${g.share_pct}%</strong></span>
-                    <span>${_esc(g.sub_platform || g.platform)}</span>
+                    <span>${_esc(_formatRecapPlat(g.platform, g.sub_platform))}</span>
                   </div>
                 </div>
               </div>
@@ -491,13 +561,17 @@
           <div class="rs-rank-list">
             ${rest.map((g, idx) => {
               const u = _gameImg(g);
+              const rarChip = _renderRarityBadge(g, { noScore: true });
               return `
                 <div class="rs-rank-row" onclick="openGameDetail(${g.id})">
                   <span class="rs-rank-num">${String(idx + 4).padStart(2, "0")}</span>
                   ${u ? `<img class="rs-rank-thumb" src="${u}" loading="lazy" alt=""/>` : `<div class="rs-rank-thumb"></div>`}
                   <div style="min-width:0">
-                    <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(g.name)}</div>
-                    <div style="font-size:11px;color:var(--rs-muted)">${_esc(g.sub_platform || g.platform)}${g.is_first_time ? " · 新入坑" : ""}</div>
+                    <div class="rs-rank-title-row">
+                      <span class="rs-rank-name">${_esc(g.name)}</span>
+                      ${rarChip}
+                    </div>
+                    <div style="font-size:11px;color:var(--rs-muted)">${_esc(_formatRecapPlat(g.platform, g.sub_platform))}${g.is_first_time ? " · 新入坑" : ""}</div>
                   </div>
                   <strong style="font-size:13px;color:var(--rs-accent)">${g.hours}h</strong>
                   <span style="font-size:11.5px;color:var(--rs-muted);min-width:44px;text-align:right">${g.share_pct}%</span>
@@ -789,7 +863,7 @@
             <div>
               <h2 class="rs-story-big" style="font-size:clamp(22px,3vw,32px)">《${_esc(ch.name)}》</h2>
               <div class="rs-story-desc" style="margin-top:10px">你为它倾注了 <strong style="color:#fde047;font-size:22px">${ch.hours} 小时</strong>，占据整个阶段 <strong>${ch.share_pct}%</strong> 的游戏生命。</div>
-              <div style="margin-top:10px;font-size:13px;opacity:0.85">平台：${_esc(ch.sub_platform || ch.platform)}${ch.screenshots ? ` · 留下 ${ch.screenshots} 张画面` : ""}</div>
+              <div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;opacity:0.9">${_renderRarityBadge(ch)}<span>平台：${_esc(_formatRecapPlat(ch.platform, ch.sub_platform))}${ch.screenshots ? ` · 留下 ${ch.screenshots} 张画面` : ""}</span></div>
             </div>
           </div>
         ` : `<div class="rs-story-kicker">CHAPTER 01</div><h2 class="rs-story-big">新的冒险正待启程</h2><div class="rs-story-desc">该时间段暂无游玩时长数据，切换至「今年」或「全部历程」即可观看完整故事！</div>`,
@@ -1561,12 +1635,13 @@
       ctx.font = `800 18px ${sans}`;
       ctx.fillText("👑 本阶段绝对主角 SPOTLIGHT", pad + 26, y + 38);
       drawCoverImage(ctx, imgCache.get(_gameImg(ch)), pad + 26, y + 56, 130, 168, 12);
+      _drawCanvasRarityPill(ctx, ch, pad + 32, y + 62, sans, true);
       ctx.fillStyle = pal.text;
       ctx.font = `900 30px ${sans}`;
       ctx.fillText(ch.name.slice(0, 28), pad + 180, y + 98);
       ctx.fillStyle = pal.muted;
       ctx.font = `600 17px ${sans}`;
-      ctx.fillText(`平台：${ch.sub_platform || ch.platform}  ·  轨迹：${ch.first_played || data.start_date} → ${ch.last_played || data.end_date}`, pad + 180, y + 132);
+      ctx.fillText(`平台：${_formatRecapPlat(ch.platform, ch.sub_platform)}  ·  轨迹：${ch.first_played || data.start_date} → ${ch.last_played || data.end_date}`, pad + 180, y + 132);
       const stats = [[`${ch.hours}h`, "投入时长"], [`${ch.share_pct}%`, "阶段占比"], [String(ch.screenshots || ch.sessions || 0), ch.screenshots ? "珍藏画面" : "游玩次数"]];
       stats.forEach(([v, l], idx) => {
         const sx = pad + 180 + idx * 176;
@@ -1678,6 +1753,7 @@
       top.forEach((g, idx) => {
         const gx = pad + 26 + idx * (cw + 12), gy = y + 58;
         drawCoverImage(ctx, imgCache.get(_gameImg(g)), gx, gy, cw, 210, 10);
+        _drawCanvasRarityPill(ctx, g, gx + 8, gy + 8, sans, false);
         ctx.fillStyle = pal.accent; ctx.font = `900 15px ${sans}`;
         ctx.fillText(`#${idx + 1} · ${g.hours}h`, gx, gy + 232);
         ctx.fillStyle = pal.text; ctx.font = `700 14px ${sans}`;

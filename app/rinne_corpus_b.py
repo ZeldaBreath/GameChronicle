@@ -3,7 +3,7 @@
 Categories:
 - anime: Anime, manga, animation craft, sakuga, classic & modern series vibes
 - cinema: Cinema, cinematography, directors, color grading, film atmosphere
-- music: Music, game OST, rhythm, instruments, synth, lo-fi, vocaloid, vinyl
+- music: Music, game OST, rhythm, instruments, synth, lo-fi, vinyl
 - books: Literature, sci-fi, mystery, poetry, micro-philosophy
 - seasons: Snowy window, weather, time-of-day, seasonal atmosphere
 """
@@ -32,7 +32,7 @@ LINES_PART_B: list[tuple[str, str, str, str]] = [
     ("追了十年的漫画终于完结那天，合上最后一话，感觉自己的一部分青春也毕业了。", "十年追ってた漫画が終わった日、最終話を閉じると自分の青春もひとつ終わった感じするよね。", "warm", "anime"),
     ("要是雪窗外真开过一趟去星空的银河铁道，我肯定顺手帮你买张靠窗票。", "もし外を銀河鉄道が通ったら、君の分の窓際シートもちゃんと押さえとくからね。", "smile", "anime"),
     ("运动番最催泪的其实不是拿冠军，是输了球之后，在走廊里偷偷擦眼泪的背影。", "スポーツアニメで一番泣けるのって優勝より、負けたあと廊下で前向く背中なんだよね。", "warm", "anime"),
-    ("三渲二做得好的时候挺妙的，镜头转得丝滑，线条又留着清爽的手绘味。", "立体の滑らかな動きと手描きっぽい線のスッキリ感が合わさると、けっこういい味出るんだよ。", "cool", "anime"),
+    ("立体镜头做得好的动画挺妙的，运镜转得丝滑，线条又留着清爽的手绘感。", "立体の滑らかな動きと手描きっぽい線のスッキリ感が合わさると、けっこういい味出るんだよ。", "cool", "anime"),
     ("有些三分钟泡面番虽然短，搞笑起来真能把攒了一周的闷气全笑没。", "たった三分のショートアニメなのに、一週間分の疲れをぜんぶ笑い飛ばしてくれるやつあるよね。", "laugh", "anime"),
     ("动画里只要有人说“打完这仗就回老家结婚”，行了，下一秒配乐肯定要变悲情。", "「この戦いが終わったら故郷に帰るんだ」って、もう死亡フラグの殿堂入りでしょ。", "tease", "anime"),
     ("我超爱看漫画单行本折口上的作者吐槽，大师私底下画火柴人哭穷拖稿太逗了。", "単行本のそでの作者コメント好き。すごい先生が締切ヤバいって愚痴ってるの親近感わくじゃん。", "laugh", "anime"),

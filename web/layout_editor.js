@@ -107,6 +107,9 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch { }
+    if (window.state && window.state.settings) {
+      window.state.settings.custom_layouts = payload;
+    }
     if (syncServer && typeof api === "function") {
       if (edState.saveTimer) clearTimeout(edState.saveTimer);
       edState.saveTimer = setTimeout(() => {
@@ -302,7 +305,7 @@
       banner.classList.toggle("is-editing", isEd);
       if (isEd) {
         banner.innerHTML = `
-          <span class="gc-layout-tip">🎛 阶段回顾拖拽排版 · ${isCmp ? "已折叠为精简块，一屏拖动 11 张卡片更轻松" : "拖动卡片重排顺序，支持切换列宽与显隐"}</span>
+          <span class="gc-layout-tip">🎛 阶段回顾拖拽排版 · ${isCmp ? `已折叠为精简块，一屏拖动 ${list.length} 张卡片更轻松` : "拖动卡片重排顺序，支持切换列宽与显隐"}</span>
           <div class="row-inline" style="gap:6px;flex-wrap:wrap">
             <button type="button" class="btn btn-sm btn-outline" id="btnCompactRecapLayout">${isCmp ? "📖 展开内容预览" : "📦 折叠成精简块"}</button>
             <button type="button" class="btn btn-sm btn-ghost" id="btnResetRecapLayout">↺ 恢复默认</button>

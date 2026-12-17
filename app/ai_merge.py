@@ -1102,6 +1102,12 @@ def run_ai_merge_analysis(
         "blocked_groups": blocked_groups,
     }
     _save_cache(payload)
+    try:
+        from app import guild_system
+
+        guild_system.record_interaction_event("ai_merge_runs", 1)
+    except Exception:
+        pass
     _prog(
         100,
         f"分析完成：建议合并 {len(merge_suggestions)} 组 · 拦截重制版/独立作品 {len(blocked_groups)} 组",
@@ -1141,6 +1147,13 @@ def apply_merge_groups(
     cached = load_cached_analysis()
     if cached is not None:
         _save_cache(cached)
+    if merged_groups > 0:
+        try:
+            from app import guild_system
+
+            guild_system.record_interaction_event("ai_merge_runs", 1)
+        except Exception:
+            pass
 
     if progress_cb:
         progress_cb(100, f"合并完成：{merged_groups} 组（共归并 {merged_rows} 条跨平台记录）")

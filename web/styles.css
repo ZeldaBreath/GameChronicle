@@ -230,7 +230,9 @@ body::before {
 
 /* Views */
 .view { display: none; }
-.view.active { display: block; animation: fadeIn 0.2s ease; }
+.view.active { display: block; animation: viewFadeIn 0.12s ease; }
+.view.active.no-anim { animation: none; }
+@keyframes viewFadeIn { from { opacity: 0.94; } to { opacity: 1; } }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* Buttons & Inputs */
@@ -3383,7 +3385,8 @@ html[data-theme="botanical-journal"] .export-item,
 html[data-theme="botanical-journal"] .steam-row,
 html[data-theme="botanical-journal"] .task-item,
 html[data-theme="botanical-journal"] .emu-subbar,
-html[data-theme="botanical-journal"] .sidebar-status {
+html[data-theme="botanical-journal"] .sidebar-status,
+html[data-theme="botanical-journal"] .rt-src {
   background: rgba(252, 250, 243, 0.82);
   border-color: rgba(59, 122, 87, 0.19);
   color: var(--text);
@@ -4639,6 +4642,34 @@ html[data-theme-mode="light"] .hm-l4 { background: var(--accent-dim); box-shadow
 html[data-theme-mode="light"] .settings-sticky-bar {
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 10px 28px rgba(15, 35, 65, 0.14);
+}
+/* Ratings panel high-contrast alignment across light & illustrated museum themes */
+html[data-theme-mode="light"] .rt-conf.rt-conf-high {
+  color: var(--accent-dim);
+  border-color: rgba(var(--accent-rgb), 0.45);
+}
+html[data-theme-mode="light"] .rt-tag.rt-tag-manual {
+  color: var(--accent-dim);
+}
+html[data-theme-mode="light"] .rt-tag.rt-tag-ai {
+  color: #0369a1;
+  border-color: rgba(3, 105, 161, 0.4);
+}
+html[data-theme-mode="light"] .rt-steam.st-good { color: #0369a1; }
+html[data-theme-mode="light"] .rt-steam.st-mixed { color: #a16207; }
+html[data-theme-mode="light"] .rt-steam.st-bad { color: #b91c1c; }
+html[data-theme="botanical-journal"] .rt-tag.rt-tag-ai {
+  color: #7c5416;
+  border-color: rgba(184, 134, 59, 0.42);
+}
+/* Smart Organize 6-column stats row alignment (matches 6 stat cards without orphan wrap) */
+#smartOrganizeModal .so-stats {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@media (max-width: 560px) {
+  #smartOrganizeModal .so-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .settings-sticky-info {
   display: flex;

@@ -6,6 +6,7 @@
 
   const ecState = {
     catalog: [],
+    allCatalogById: new Map(),
     totalCatalogCount: 0,
     platforms: [],
     installedCount: 0,
@@ -58,6 +59,9 @@
     const qs = subPlatform ? `?sub_platform=${encodeURIComponent(subPlatform)}` : "";
     const res = await api(`/api/emulators/install-catalog${qs}`);
     ecState.catalog = res.items || [];
+    for (const it of ecState.catalog) {
+      if (it && it.id) ecState.allCatalogById.set(it.id, it);
+    }
     ecState.totalCatalogCount = Number(res.total_catalog_count || ecState.catalog.length || 0);
     ecState.platforms = res.platforms || [];
     ecState.installedCount = Number(res.installed_count || 0);
@@ -94,7 +98,8 @@
     }
     const r = ecState.aiResult;
     if (!r) return "";
-    const byId = new Map(ecState.catalog.map((x) => [x.id, x]));
+    const byId = new Map(ecState.allCatalogById);
+    for (const x of ecState.catalog) byId.set(x.id, x);
     const recs = (r.recommendations || []).map((rec, idx) => {
       const emu = byId.get(rec.id);
       if (!emu) return "";
@@ -176,6 +181,7 @@
 
       <div class="ec-plat-pills">
         <button type="button" class="ec-plat-pill ${!ecState.filterPlatform ? "active" : ""}" onclick="ecSelectPlatform('')">全部平台 (${ecState.totalCatalogCount || ecState.catalog.length})</button>
+        ${ecState.filterPlatform && !ecState.platforms.includes(ecState.filterPlatform) ? `<button type="button" class="ec-plat-pill active" onclick="ecSelectPlatform('${_e(ecState.filterPlatform)}')">${_e(ecState.filterPlatform)}</button>` : ""}
         ${ecState.platforms.map((p) => `<button type="button" class="ec-plat-pill ${ecState.filterPlatform === p ? "active" : ""}" onclick="ecSelectPlatform('${_e(p)}')">${_e(p)}</button>`).join("")}
       </div>
 
@@ -395,6 +401,8 @@
           body: JSON.stringify({ path: dirPath }),
         });
         if (typeof toast === "function") toast(`已打开目录：${dirPath}`);
+      } else if (typeof toast === "function") {
+        toast(`模拟器目录：${dirPath}`);
       }
     } catch (e) {
       if (typeof toast === "function") toast("打开目录失败：" + e.message, true);
