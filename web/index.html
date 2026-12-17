@@ -256,12 +256,18 @@
               <option value="N">N 普通</option>
               <option value="none">未定级</option>
             </select>
-            <select id="gameSortKey" class="input" style="width:118px" title="排序">
-              <option value="">最近游玩</option>
-              <option value="score">综合评分</option>
-              <option value="time">游玩时长</option>
-              <option value="name">名称</option>
-            </select>
+            <div class="gc-sort-group">
+              <select id="gameSortKey" class="input" style="width:124px" title="排序方式">
+                <option value="">最近游玩</option>
+                <option value="time">游玩时长</option>
+                <option value="score">综合评分</option>
+                <option value="year">发售年份</option>
+                <option value="ach">成就进度</option>
+                <option value="shots">截图数量</option>
+                <option value="name">名称</option>
+              </select>
+              <button type="button" class="btn btn-ghost gc-sort-dir" id="btnGameSortDir" title="切换降序 / 升序" data-dir="desc">↓</button>
+            </div>
             <div class="spacer"></div>
             <div class="gc-menu-wrap">
               <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入 ▾</button>

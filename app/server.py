@@ -1113,7 +1113,11 @@ def api_search_covers(
         if g:
             sub_platform = str(g.get("sub_platform") or "")
             if not platform:
-                platform = str(g.get("platform") or "")
+                platform, resolved_sub = cover_fetcher.resolve_latest_played_platform(g)
+                if not sub_platform:
+                    sub_platform = resolved_sub
+                if platform not in ("Steam", "Windows", ""):
+                    steam_appid = ""
     items = cover_fetcher.search_online_covers(
         query=q,
         steam_appid=steam_appid,

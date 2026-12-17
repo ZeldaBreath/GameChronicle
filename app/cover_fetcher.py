@@ -1350,6 +1350,22 @@ def _search_gog(client: httpx.Client, query: str) -> list[dict[str, Any]]:
     return out
 
 
+def resolve_latest_played_platform(g: dict[str, Any]) -> tuple[str, str]:
+    """For multi-platform merged games, target the most recently played edition's platform for cover lookup."""
+    base_p = str(g.get("platform") or "")
+    base_sub = str(g.get("sub_platform") or "")
+    eds = [e for e in (g.get("editions") or []) if e.get("platform")]
+    if len(eds) <= 1:
+        return base_p, base_sub
+    best = max(
+        eds,
+        key=lambda e: (str(e.get("last_played") or ""), int(e.get("playtime_seconds") or 0)),
+    )
+    if str(best.get("last_played") or "") or int(best.get("playtime_seconds") or 0) > 0:
+        return str(best.get("platform") or base_p), str(best.get("sub_platform") or "")
+    return base_p, base_sub
+
+
 def search_online_covers(
     query: str,
     steam_appid: str = "",
@@ -1826,11 +1842,12 @@ def batch_fetch_missing_covers(
             return "cancelled", g, False
         cli = _thread_client()
         try:
+            eff_plat_t, eff_sub_t = resolve_latest_played_platform(g)
             cands = search_online_covers(
                 query=g["name"],
-                steam_appid=str(g.get("steam_appid") or ""),
-                platform=str(g.get("platform") or ""),
-                sub_platform=str(g.get("sub_platform") or ""),
+                steam_appid=str(g.get("steam_appid") or "") if eff_plat_t in ("Steam", "Windows", "") else "",
+                platform=eff_plat_t,
+                sub_platform=eff_sub_t,
                 editions=g.get("editions") or [],
                 limit=4,
                 batch_mode=True,
@@ -1916,8 +1933,7 @@ def batch_fetch_missing_covers(
 
             pass2_jobs: list[tuple[dict[str, Any], str, str]] = []
             for g in unmatched_for_ai:
-                sub_p = str(g.get("sub_platform") or "")
-                plat = str(g.get("platform") or "")
+                plat, sub_p = resolve_latest_played_platform(g)
                 pk = sub_p or plat
                 rec = ai_aliases.get((pk, g["name"])) or {}
                 en_name = str(rec.get("en") or "").strip()
@@ -1932,8 +1948,7 @@ def batch_fetch_missing_covers(
                 if cancel_check and cancel_check():
                     return False, g, en_name or cn_name
                 cli = _thread_client()
-                sub_p = str(g.get("sub_platform") or "")
-                plat = str(g.get("platform") or "")
+                plat, sub_p = resolve_latest_played_platform(g)
                 try:
                     best_cand = None
                     if sub_p or plat == "模拟器":

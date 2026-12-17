@@ -299,12 +299,42 @@
 
   window.gcSortDisplayList = (list) => {
     const sel = document.getElementById("gameSortKey");
+    const dirBtn = document.getElementById("btnGameSortDir");
     const k = sel ? sel.value : "";
-    const best = (it) => it.members.reduce((acc, m) => Math.max(acc, m.gc_score == null ? -1 : Number(m.gc_score)), -1);
-    if (k === "score") list.sort((a, b) => best(b) - best(a) || (b.sortKey || "").localeCompare(a.sortKey || ""));
-    else if (k === "time") list.sort((a, b) => (b.displaySeconds || 0) - (a.displaySeconds || 0));
-    else if (k === "name") list.sort((a, b) => String(a.primary.name).localeCompare(String(b.primary.name), "zh"));
-    else list.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || ""));
+    const asc = dirBtn ? dirBtn.dataset.dir === "asc" : false;
+    const mul = asc ? -1 : 1;
+
+    const bestScore = (it) => it.members.reduce((acc, m) => Math.max(acc, m.gc_score == null ? -1 : Number(m.gc_score)), -1);
+    const bestYear = (it) => it.members.reduce((acc, m) => Math.max(acc, Number(m.release_year || 0)), 0);
+    const bestAchPct = (it) => it.members.reduce((acc, m) => {
+      const t = Number(m.achievements_total || 0);
+      const u = Number(m.achievements_unlocked || 0);
+      return t > 0 ? Math.max(acc, u / t + u * 1e-6) : acc;
+    }, -1);
+    const cmpNullLast = (va, vb, missing) => {
+      const aMiss = va === missing;
+      const bMiss = vb === missing;
+      if (aMiss && bMiss) return 0;
+      if (aMiss) return 1;
+      if (bMiss) return -1;
+      return (vb - va) * mul;
+    };
+
+    if (k === "score") {
+      list.sort((a, b) => cmpNullLast(bestScore(a), bestScore(b), -1) || (b.sortKey || "").localeCompare(a.sortKey || ""));
+    } else if (k === "time") {
+      list.sort((a, b) => ((b.displaySeconds || 0) - (a.displaySeconds || 0)) * mul || (b.sortKey || "").localeCompare(a.sortKey || ""));
+    } else if (k === "year") {
+      list.sort((a, b) => cmpNullLast(bestYear(a), bestYear(b), 0) || (b.sortKey || "").localeCompare(a.sortKey || ""));
+    } else if (k === "ach") {
+      list.sort((a, b) => cmpNullLast(bestAchPct(a), bestAchPct(b), -1) || (b.displaySeconds || 0) - (a.displaySeconds || 0));
+    } else if (k === "shots") {
+      list.sort((a, b) => ((b.displayScreenshots || 0) - (a.displayScreenshots || 0)) * mul || (b.sortKey || "").localeCompare(a.sortKey || ""));
+    } else if (k === "name") {
+      list.sort((a, b) => String(a.primary.name).localeCompare(String(b.primary.name), "zh") * (asc ? 1 : -1));
+    } else {
+      list.sort((a, b) => (b.sortKey || "").localeCompare(a.sortKey || "") * mul);
+    }
     return list;
   };
 
@@ -325,11 +355,36 @@
         if (saved != null && [...el.options].some((o) => o.value === saved)) el.value = saved;
         el.addEventListener("change", () => {
           localStorage.setItem(`gc_${id}`, el.value);
+          if (id === "gameSortKey") {
+            const db = document.getElementById("btnGameSortDir");
+            if (db) {
+              const defDir = el.value === "name" ? "asc" : "desc";
+              db.dataset.dir = defDir;
+              db.textContent = defDir === "asc" ? "↑" : "↓";
+              localStorage.setItem("gc_gameSortDir", defDir);
+            }
+          }
           state.gamesPage = 1;
           if (typeof renderGamesGrid === "function") renderGamesGrid();
         });
       }
     });
+    const dirBtn = document.getElementById("btnGameSortDir");
+    if (dirBtn) {
+      const applyDir = (d) => {
+        dirBtn.dataset.dir = d;
+        dirBtn.textContent = d === "asc" ? "↑" : "↓";
+        dirBtn.title = d === "asc" ? "当前：升序（点击切换降序）" : "当前：降序（点击切换升序）";
+      };
+      applyDir(localStorage.getItem("gc_gameSortDir") === "asc" ? "asc" : "desc");
+      dirBtn.addEventListener("click", () => {
+        const next = dirBtn.dataset.dir === "asc" ? "desc" : "asc";
+        localStorage.setItem("gc_gameSortDir", next);
+        applyDir(next);
+        state.gamesPage = 1;
+        if (typeof renderGamesGrid === "function") renderGamesGrid();
+      });
+    }
     const b = document.getElementById("btnBatchRatings");
     if (b) b.addEventListener("click", () => gcBatchRefreshRatings());
     const s = document.getElementById("btnSettingsBatchRatings");

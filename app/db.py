@@ -1267,7 +1267,20 @@ def merge_games(
     merged_kws = _union(dst["window_keywords"], src["window_keywords"])
     merged_genres = _union(dst["genres"], src["genres"])
     merged_notes = "\n".join(x for x in (dst.get("notes", "").strip(), src.get("notes", "").strip()) if x)
-    merged_cover = dst.get("cover_path") or src.get("cover_path") or ""
+    dst_lp = max(str(dst.get("platform_last_played") or ""), str(dst.get("last_played_at") or ""))
+    src_lp = max(str(src.get("platform_last_played") or ""), str(src.get("last_played_at") or ""))
+    dst_is_manual_cov = dst.get("cover_source") == "manual" and bool(dst.get("cover_path"))
+    src_is_manual_cov = src.get("cover_source") == "manual" and bool(src.get("cover_path"))
+    src_has_any_cov = bool(src.get("cover_path") or src.get("online_cover_path"))
+    prefer_src_cov = (not dst_is_manual_cov) and (src_is_manual_cov or (src_has_any_cov and src_lp > dst_lp))
+    if prefer_src_cov:
+        merged_cover = src.get("cover_path") or dst.get("cover_path") or ""
+        merged_cover_src = src.get("cover_source") or dst.get("cover_source") or ("local" if merged_cover else "")
+        merged_online_cov = src.get("online_cover_path") or dst.get("online_cover_path") or ""
+    else:
+        merged_cover = dst.get("cover_path") or src.get("cover_path") or ""
+        merged_cover_src = dst.get("cover_source") or src.get("cover_source") or ("local" if merged_cover else "")
+        merged_online_cov = dst.get("online_cover_path") or src.get("online_cover_path") or ""
     same_plat_merge = str(src.get("platform") or "") == str(dst.get("platform") or "")
     merged_steam = dst.get("steam_appid") or (src.get("steam_appid") if (same_plat_merge or dst.get("platform") == "Steam") else "") or ""
     merged_ext = dst.get("external_id") or (src.get("external_id") if same_plat_merge else "") or ""
@@ -1481,8 +1494,8 @@ def merge_games(
                 json.dumps(merged_genres, ensure_ascii=False),
                 merged_notes,
                 merged_cover,
-                (dst.get("cover_source") or src.get("cover_source") or ("local" if merged_cover else "")),
-                (dst.get("online_cover_path") or src.get("online_cover_path") or ""),
+                merged_cover_src,
+                merged_online_cov,
                 merged_steam,
                 merged_ext,
                 merged_year,

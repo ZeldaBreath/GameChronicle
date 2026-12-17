@@ -19,7 +19,7 @@
     dropped:   { color: "#ef4444", icon: "✕" },
   };
 
-  const SORT_ICONS = { "": "🕒", score: "⭐", time: "⏱️", name: "🔤" };
+  const SORT_ICONS = { "": "🕒", time: "⏱️", score: "⭐", year: "📅", ach: "🏆", shots: "📷", name: "🔤" };
 
   const TAG_ICON_RULES = [
     [/魂系|类魂|高难度|boss/i, "💀"],

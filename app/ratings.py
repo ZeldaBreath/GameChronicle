@@ -170,6 +170,8 @@ def _get_json(client: httpx.Client, url: str, retries: int = 1, **kw: Any) -> An
             if r.status_code in (403, 404):
                 return None
             if r.status_code == 429:
+                if "steamspy.com" in host:
+                    _STEAMSPY_GAP[0] = min(1.2, _STEAMSPY_GAP[0] + 0.3)
                 time.sleep(1.2 * (i + 1))
                 continue
         except Exception as exc:
@@ -212,7 +214,7 @@ def _slugify(name: str) -> str:
 
 _STEAMSPY_LOCK = threading.Lock()
 _STEAMSPY_LAST = [0.0]
-_STEAMSPY_GAP = [0.55]  # polite default; widens automatically on HTTP 429
+_STEAMSPY_GAP = [0.28]  # fast polite default; widens automatically on HTTP 429
 
 
 def steam_review_label(pct: float, total: int) -> str:
@@ -351,7 +353,8 @@ def fetch_xbox(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
 
 
 def fetch_bangumi(client: httpx.Client, names: list[str]) -> dict[str, Any] | None:
-    for kw in [n for n in names if n][:2]:
+    dedup_kw = list(dict.fromkeys(str(n or "").strip() for n in names if str(n or "").strip()))[:2]
+    for kw in dedup_kw:
         try:
             r = client.post("https://api.bgm.tv/v0/search/subjects?limit=5", json={"keyword": kw, "filter": {"type": [4]}},
                             headers={"User-Agent": "ZeldaBreath/GameChronicle (https://github.com/ZeldaBreath/GameChronicle)"})
@@ -527,11 +530,14 @@ def refresh_game_ratings(
         name = str(g.get("name") or "")
         en_name = str(g.get("en_name") or "") or (name if re.search(r"[A-Za-z]", name) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name) else "")
 
+        allow_xbox = str(g.get("platform") or "") not in ("模拟器", "掌机实机")
+
         def _fetch_en_sources(en: str) -> None:
             jobs: list[Callable[[], Any]] = []
             if "mc_critic" not in found:
                 jobs.append(lambda: fetch_mc_page(client, en) or fetch_mc_via_steam(client, "", en))
-            jobs.append(lambda: fetch_xbox(client, en))
+            if allow_xbox:
+                jobs.append(lambda: fetch_xbox(client, en))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
                 jobs.append(lambda: fetch_igdb(client, settings, en, g.get("release_year")))
             if settings.get("opencritic_rapidapi_key"):
@@ -561,7 +567,8 @@ def refresh_game_ratings(
         phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name]))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_page(client, en_name))
-            phase1_jobs.append(lambda: fetch_xbox(client, en_name))
+            if allow_xbox:
+                phase1_jobs.append(lambda: fetch_xbox(client, en_name))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
                 phase1_jobs.append(lambda: fetch_igdb(client, settings, en_name, g.get("release_year")))
             if settings.get("opencritic_rapidapi_key"):
@@ -675,15 +682,63 @@ def refresh_game_ratings(
             client.close()
 
 
+def _ai_enrich_batch(batch: list[dict[str, Any]], settings: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Fast batched AI rating/alias enrichment (15 games per LLM call) for bulk batch_refresh."""
+    from app import ai_service
+
+    cfg = ai_service._resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        cfg = ai_service._resolve_provider(settings, tier="writer")
+    if not cfg.get("api_key"):
+        return {}
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+
+    lines = [
+        f"- id={g['id']} | 《{g['name']}》 | 平台:{g.get('platform')}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | 发售年:{g.get('release_year') or '未知'} | 已有:{g.get('_have') or '无'}"
+        for g in batch
+    ]
+    prompt = (
+        "你是严谨的游戏资料编辑。请为以下每款缺失主流评分或英文名的游戏补充信息：\n"
+        "1. en_name：官方英文名（如已是英文可复述）；aliases：1~3 个其它语言译名或简称（中/英/日）。\n"
+        "2. 仅填写你确信的权威评分，不确定务必填 null，严禁瞎编：\n"
+        "   - mc_critic (0-100 整数，Metacritic 媒体分)\n"
+        "   - ps_store (0-5 小数，PS 商店星级，仅 PlayStation 游戏)\n"
+        "   - web_score (0-100 整数，仅当无 Steam/MC 时基于 Fami通/IGN/玩家社区公认口碑给出，不认识的游戏填 null)\n"
+        "3. note：25 字内口碑一句话解读（不认识填 \"\"）；adjust：-3 到 3 整数（通常为 0）。\n\n"
+        "【待补充游戏】\n" + "\n".join(lines) + "\n\n"
+        "返回严格 JSON：\n"
+        '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], "mc_critic": 96, "ps_store": null, "web_score": null, "note": "开放世界魂系巅峰", "adjust": 0}]}'
+    )
+    for attempt in range(2):
+        try:
+            res = ai_service._call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15, use_google_search=False)
+            parsed = ai_service._extract_json(res.get("text") or "") or {}
+            out: dict[int, dict[str, Any]] = {}
+            for it in (parsed.get("items") or []):
+                if isinstance(it, dict) and str(it.get("id") or "").isdigit():
+                    out[int(it["id"])] = it
+            return out
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.2)
+    return {}
+
+
 def batch_refresh(
     game_ids: list[int] | None = None,
     stale_days: int = 30,
     use_ai: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
-    workers: int = 10,
+    workers: int = 12,
     include_untagged: bool = False,
 ) -> dict[str, Any]:
+    """Two-stage high-throughput batch refresh:
+    Stage 1: Pure public APIs at full concurrency (12-way, ~4-6 games/sec, zero AI stalls).
+    Stage 2: Batched AI enrichment (15 games/call, up to 8-way concurrent) ONLY for games still missing Steam/MC or en_name.
+    """
     from app.config import is_demo_or_trial_game
 
     settings = db.get_all_settings()
@@ -698,7 +753,6 @@ def batch_refresh(
             if is_demo_or_trial_game(str(g.get("name") or "")):
                 continue
             ts = str(g.get("rating_updated_at") or "")
-            # Steam games that still lack vote-ranked platform tags are always worth one more pass
             want_tags = include_untagged and g.get("steam_appid") and not (g.get("auto_tags") or []) \
                 and str(g.get("tag_source") or "") in ("", "auto")
             try:
@@ -707,43 +761,61 @@ def batch_refresh(
             except Exception:
                 pass
             pool.append(g)
-        # Played games first
         pool.sort(key=lambda g: -int(g.get("total_seconds") or 0))
     total = len(pool)
-    done = ok = 0
     if not total:
         return {"ok": True, "total": 0, "updated": 0, "summary_text": "所有游戏评分都在有效期内，无需刷新"}
 
-    eff_workers = max(1, min(16, int(workers or 10), total))
+    eff_workers = max(1, min(16, int(workers or 12), total))
     if progress_cb:
-        progress_cb(1, f"({eff_workers}路并发) 准备刷新 {total} 款游戏评分...")
+        progress_cb(1, f"公开评分 ({eff_workers}路并发) 准备刷新 {total} 款游戏...")
 
-    # Each worker thread gets its own persistent httpx.Client (no cross-thread pool contention)
     tls = threading.local()
     all_clients: list[httpx.Client] = []
     clients_lock = threading.Lock()
 
-    def _worker(gid: int) -> dict[str, Any]:
-        if cancel_event and cancel_event.is_set():
-            return {}
+    def _get_cli() -> httpx.Client:
         c = getattr(tls, "client", None)
         if c is None:
-            c = _client(timeout=9.0, connect_timeout=3.5)
+            c = _client(timeout=8.5, connect_timeout=3.5)
             tls.client = c
             with clients_lock:
                 all_clients.append(c)
-        return refresh_game_ratings(gid, use_ai=use_ai, client=c, settings=settings, parallel_sources=False)
+        return c
 
+    def _stage1_worker(gid: int) -> dict[str, Any]:
+        if cancel_event and cancel_event.is_set():
+            return {}
+        return refresh_game_ratings(gid, use_ai=False, client=_get_cli(), settings=settings, parallel_sources=False)
+
+    done = ok = 0
+    stage1_split = 65 if use_ai else 100
+    need_ai_list: list[dict[str, Any]] = []
     abort_exc: BaseException | None = None
+
     try:
-        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings") as ex:
-            futs = {ex.submit(_worker, int(g["id"])): g for g in pool}
+        # -------- Stage 1: Public APIs at full concurrency --------
+        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ratings-p1") as ex:
+            futs = {ex.submit(_stage1_worker, int(g["id"])): g for g in pool}
             for fut in as_completed(futs):
                 g = futs[fut]
                 done += 1
                 try:
-                    if fut.result().get("fetched"):
+                    res = fut.result() or {}
+                    fetched = res.get("fetched") or []
+                    if fetched:
                         ok += 1
+                    if use_ai:
+                        fresh = res.get("game") or g
+                        rs_list = res.get("ratings") or []
+                        srcs = {r["source"] for r in rs_list}
+                        has_en = bool(fresh.get("en_name")) or (
+                            bool(re.search(r"[A-Za-z]", str(fresh.get("name") or "")))
+                            and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(fresh.get("name") or ""))
+                        )
+                        if (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
+                            have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
+                            need_ai_list.append({**fresh, "_have": have_txt})
                 except Exception:
                     pass
                 try:
@@ -751,14 +823,106 @@ def batch_refresh(
                         raise RuntimeError("cancelled")
                     if progress_cb:
                         progress_cb(
-                            int(done / total * 100),
-                            f"({eff_workers}路并发) [{done}/{total}] 已命中 {ok} · 《{g['name'][:20]}》",
+                            int(done / total * stage1_split),
+                            f"公开评分 ({eff_workers}路并发) [{done}/{total}] 已命中 {ok} · 《{g['name'][:18]}》",
                         )
-                except BaseException as exc:  # user cancelled -> drop all queued work immediately
+                except BaseException as exc:
                     abort_exc = exc
                     for f in futs:
                         f.cancel()
                     break
+
+        # -------- Stage 2: Batched AI Enrichment (15 games/call, up to 8-way concurrent) --------
+        if abort_exc is None and use_ai and need_ai_list:
+            chunk_size = 15
+            chunks = [need_ai_list[i : i + chunk_size] for i in range(0, len(need_ai_list), chunk_size)]
+            ai_workers = max(1, min(8, eff_workers, len(chunks)))
+            if progress_cb:
+                progress_cb(stage1_split, f"AI 批量补全 ({ai_workers}路并发)：共 {len(need_ai_list)} 款缺省游戏，分 {len(chunks)} 批...")
+
+            def _stage2_chunk(batch: list[dict[str, Any]]) -> int:
+                if cancel_event and cancel_event.is_set():
+                    return 0
+                cli = _get_cli()
+                ai_map = _ai_enrich_batch(batch, settings)
+                hits = 0
+                for g_item in batch:
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    gid = int(g_item["id"])
+                    ai = ai_map.get(gid)
+                    if not ai:
+                        continue
+                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
+                    manual = {k for k, v in existing.items() if v.get("is_manual")}
+                    en = str(ai.get("en_name") or "").strip()
+                    aliases = [str(x).strip() for x in (ai.get("aliases") or []) if str(x).strip()]
+                    if en and re.search(r"[A-Za-z]", en) and not g_item.get("en_name"):
+                        db.update_game_rating_meta(gid, {"en_name": en[:120]})
+                        aliases.append(en[:120])
+                    if aliases:
+                        try:
+                            db.add_game_aliases(gid, aliases)
+                        except Exception:
+                            pass
+
+                    got_new = False
+                    # If AI gave us an English title and MC is still missing, try real Metacritic page first!
+                    if en and "mc_critic" not in existing and "mc_critic" not in manual:
+                        mc_real = fetch_mc_page(cli, en)
+                        if mc_real and mc_real.get("score100") is not None:
+                            db.upsert_game_rating(gid, mc_real)
+                            existing["mc_critic"] = mc_real
+                            got_new = True
+                    mc_v = ai.get("mc_critic")
+                    if "mc_critic" not in existing and "mc_critic" not in manual and isinstance(mc_v, (int, float)) and 1 <= mc_v <= 100:
+                        db.upsert_game_rating(gid, {"source": "mc_critic", "score100": float(mc_v), "count": 0, "method": "ai", "raw": str(int(mc_v)), "label": "Metascore（AI）"})
+                        got_new = True
+                    ps_v = ai.get("ps_store")
+                    if "ps_store" not in existing and "ps_store" not in manual and isinstance(ps_v, (int, float)) and 0 < ps_v <= 5:
+                        db.upsert_game_rating(gid, {"source": "ps_store", "score100": round(float(ps_v) * 20, 1), "count": 0, "method": "ai", "raw": f"★{float(ps_v):.1f}", "label": "AI 补充"})
+                        got_new = True
+                    ws_v = ai.get("web_score")
+                    if "ai_web" not in existing and isinstance(ws_v, (int, float)) and 1 <= ws_v <= 100:
+                        db.upsert_game_rating(gid, {"source": "ai_web", "score100": float(ws_v), "count": 0, "method": "ai", "raw": str(int(ws_v)), "label": "权威口碑综合"})
+                        got_new = True
+
+                    patch: dict[str, Any] = {}
+                    if ai.get("note"):
+                        patch["gc_score_note"] = str(ai["note"]).strip()[:120]
+                    if "adjust" in ai and ai["adjust"] is not None:
+                        try:
+                            patch["gc_ai_adjust"] = max(-3, min(3, int(round(float(ai["adjust"])))))
+                        except Exception:
+                            pass
+                    if patch:
+                        db.update_game_rating_meta(gid, patch)
+                    if got_new or patch:
+                        recompute_game(gid)
+                        if got_new:
+                            hits += 1
+                return hits
+
+            done_c = 0
+            with ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai") as aex:
+                afuts = {aex.submit(_stage2_chunk, ch): idx for idx, ch in enumerate(chunks, 1)}
+                for fut in as_completed(afuts):
+                    done_c += 1
+                    try:
+                        ok += int(fut.result() or 0)
+                    except Exception:
+                        pass
+                    try:
+                        if cancel_event and cancel_event.is_set():
+                            raise RuntimeError("cancelled")
+                        if progress_cb:
+                            pct = stage1_split + int(done_c / max(1, len(chunks)) * (100 - stage1_split))
+                            progress_cb(pct, f"AI 批量补全 ({ai_workers}路并发) [{done_c}/{len(chunks)}批 · 总命中 {ok}/{total}]")
+                    except BaseException as exc:
+                        abort_exc = exc
+                        for f in afuts:
+                            f.cancel()
+                        break
     finally:
         for c in all_clients:
             try:
@@ -771,7 +935,7 @@ def batch_refresh(
     return {
         "ok": True,
         "total": total,
-        "updated": ok,
+        "updated": min(total, ok),
         "workers": eff_workers,
-        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{ok}/{total} 款游戏获取到评分",
+        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{min(total, ok)}/{total} 款游戏获取到评分",
     }

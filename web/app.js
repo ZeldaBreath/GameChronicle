@@ -3219,9 +3219,37 @@ function renderGamesGrid() {
         displaySeconds = matchedEntries.reduce((acc, b) => acc + b.seconds, 0);
       }
 
-      const bestCoverGame = grp.find((x) => resolveGameCoverUrl(x, null, 360))
-        || siblingPool.find((x) => resolveGameCoverUrl(x, null, 360))
-        || primary;
+      const _memberLatestTs = (x) => {
+        let best = String(x.platform_last_played || x.last_played_at || "");
+        for (const ed of (x.editions || [])) {
+          const elp = String(ed.last_played || "");
+          if (elp > best) best = elp;
+        }
+        return best;
+      };
+      const _pickPlatformCover = (pool) => {
+        const withCov = pool.filter((x) => Boolean(resolveGameCoverUrl(x, null, 360)));
+        if (!withCov.length) return null;
+        // 1. Explicit user-uploaded / user-picked manual cover always wins
+        const man = withCov.find((x) => x.cover_source === "manual");
+        if (man) return man;
+        // 2. When filtering a specific platform, strictly prefer that platform's cover
+        if (fPlat) {
+          const platMatches = withCov.filter((x) => x.platform === fPlat && (!fSub || (x.sub_platform || "") === fSub));
+          if (platMatches.length) {
+            platMatches.sort((a, b) => _memberLatestTs(b).localeCompare(_memberLatestTs(a)) || Number(b.total_seconds || 0) - Number(a.total_seconds || 0));
+            return platMatches[0];
+          }
+        }
+        // 3. Merged multi-platform view: pick the MOST RECENTLY PLAYED platform's cover
+        const sorted = [...withCov].sort((a, b) => {
+          const tCmp = _memberLatestTs(b).localeCompare(_memberLatestTs(a));
+          if (tCmp !== 0) return tCmp;
+          return Number(b.total_seconds || 0) - Number(a.total_seconds || 0);
+        });
+        return sorted[0];
+      };
+      const bestCoverGame = _pickPlatformCover(grp) || _pickPlatformCover(siblingPool) || primary;
       const maxLp = grp.reduce((acc, x) => ((x.last_played_at || x.updated_at || "") > acc ? (x.last_played_at || x.updated_at || "") : acc), "");
 
       displayList.push({
