@@ -758,9 +758,26 @@ def api_sync_epic_unlink() -> dict[str, Any]:
     return {"ok": True}
 
 
+class TrackingModeReq(BaseModel):
+    mode: str = "auto"  # "auto" | "manual"
+
+
 @app.post("/api/tracker/toggle")
 def api_tracker_toggle() -> dict[str, Any]:
     return tracker.toggle_pause()
+
+
+@app.post("/api/tracker/mode")
+def api_tracker_mode(body: TrackingModeReq) -> dict[str, Any]:
+    return tracker.set_tracking_mode(body.mode)
+
+
+@app.post("/api/tracker/takeover-manual")
+def api_tracker_takeover_manual() -> dict[str, Any]:
+    try:
+        return tracker.convert_to_manual()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/api/tracker/start/{game_id}")
@@ -776,8 +793,8 @@ def api_tracker_start(
 
 
 @app.post("/api/tracker/stop")
-def api_tracker_stop(trigger_ai: bool = True) -> dict[str, Any]:
-    return tracker.force_stop_session(trigger_ai=trigger_ai)
+def api_tracker_stop(trigger_ai: bool = True, discard: bool = False) -> dict[str, Any]:
+    return tracker.force_stop_session(trigger_ai=trigger_ai, discard=discard)
 
 
 @app.post("/api/tracker/capture")

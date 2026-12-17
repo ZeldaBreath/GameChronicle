@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "capture_webp_quality": 78,
     "keep_highlight_lossless": False,        # True=PNG for manual highlights, False=high-quality WebP(92)
     "auto_capture_enabled": True,
+    "tracking_mode": "auto",                 # "auto" (automatic detection) | "manual" (manual start/stop fallback)
     "auto_summarize_on_exit": True,
     "hide_demo_games": True,                 # hide Demo / Trial / Beta / 体验版 / 试玩版 across all languages by default
     "min_session_seconds": 60,               # ignore accidental <60s launches
@@ -669,6 +670,16 @@ KNOWN_EMULATOR_EXES: dict[str, tuple[str, str, int]] = {
     "ryujinx.exe": ("Ryujinx", "Switch 模拟", 24),
     "suyu.exe": ("suyu", "Switch 模拟", 24),
     "eden.exe": ("Eden", "Switch 模拟", 24),
+    "citron.exe": ("Citron", "Switch 模拟", 24),
+    "sudachi.exe": ("Sudachi", "Switch 模拟", 24),
+    "vita3k.exe": ("Vita3K", "PSV", 24),
+    "ymir.exe": ("Ymir", "SS", 22),
+    "kronos.exe": ("Kronos", "SS", 22),
+    "rmg.exe": ("RMG", "N64", 22),
+    "mesen.exe": ("Mesen", "SFC", 22),
+    "snes9x.exe": ("Snes9x", "SFC", 22),
+    "snes9x-x64.exe": ("Snes9x", "SFC", 22),
+    "redream.exe": ("Redream", "DC", 0),
 }
 
 STATUS_LABELS = {

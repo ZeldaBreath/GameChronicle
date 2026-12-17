@@ -1865,6 +1865,41 @@ select.input option { background: var(--bg-elev); color: var(--text); }
 .task-item.error { border-color: rgba(229, 83, 83, 0.45); background: rgba(229, 83, 83, 0.12); }
 .task-item.cancelled { border-color: rgba(160, 175, 168, 0.28); opacity: 0.85; }
 .task-item.cancelling .task-bar-fill { background: linear-gradient(90deg, #d99b38, #e5b769); }
+
+/* Sidebar Auto / Manual Tracking Mode Segmented Switch */
+.tracker-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.tracker-mode-switch button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.tracker-mode-switch button:hover {
+  color: var(--text);
+}
+.tracker-mode-switch button.active {
+  background: linear-gradient(135deg, var(--accent), var(--accent-dim));
+  color: var(--accent-ink);
+  box-shadow: 0 2px 8px rgba(var(--accent-rgb), 0.28);
+}
+.pulse-dot.manual {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.55);
+}
 .task-item.stalled { border-color: rgba(245, 158, 11, 0.58); }
 .task-bar-fill.stalled { background: linear-gradient(90deg, #d97706, #fbbf24); }
 .task-elapsed-tag {

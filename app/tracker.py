@@ -85,11 +85,12 @@ _EMU_TELEMETRY_RE = re.compile(
 
 _EMU_SHELL_NOISE_RE = re.compile(
     r"\b(?:pcsx2(?:\s*qt)?|duckstation|dolphin(?:\s*emulator)?|ppsspp|rpcs3|citra|lime3ds|azahar|"
-    r"ryujinx|yuzu|suyu|eden|cemu|flycast|xenia|canary|xemu|mgba|desmume|melonds|retroarch|"
-    r"snes9x|mesen|project64|ares|simple64|bizhawk|emuhawk|sameboy|bgb|medsat|redream|"
-    r"nightly|stable|beta|alpha|dev|debug|release|ltcg|qt|avx2|avx|sse4|sse2|x64|x86|64-?bit|win64|"
-    r"windows|official|master|main|git|build|rev|r\d+|v?\d+(?:\.\d+)+(?:-[a-z0-9_.]+)?|"
-    r"g[0-9a-f]{6,12}|no\s+games|game\s+list)\b",
+    r"ryujinx|yuzu|suyu|eden|citron|sudachi|cemu|flycast|xenia|canary|xemu|mgba|desmume|melonds|retroarch|"
+    r"snes9x|bsnes|mesen|fceux|nestopia|project64|ares|simple64|rmg|bizhawk|emuhawk|sameboy|bgb|medsat|"
+    r"kronos|ymir|redream|vita3k|emulator|emu|"
+    r"nightly|stable|beta|alpha|dev|debug|release|ltcg|qt6?|sdl2?|gtk|avx2|avx|sse4|sse2|x64|x86|arm64|"
+    r"64-?bit|win64|win32|msvc|windows|official|master|main|head|git|build|rev|pr-\d+|r\d+|"
+    r"v?\d+(?:[._-]\d+)*[a-z]?|g?[0-9a-f]{7,12}(?=\b)|no\s+games|game\s+list)\b",
     re.I,
 )
 
@@ -128,9 +129,10 @@ def _is_emulator_idle_shell(exe_l: str, title: str, hwnd: int = 0) -> bool:
         return True
     if _EMU_TELEMETRY_RE.search(t):
         return False
-    # Strip emulator brand, version numbers, build flags & separators; if nothing meaningful remains, it's idle!
+    # Strip emulator brand, version/YYMM-patch numbers (e.g. "Dolphin 2606-13"), build flags & separators.
+    # Require >= 2 non-digit meaningful characters (actual game title) so bare version/date titles ALWAYS count as idle!
     stripped = _EMU_SHELL_NOISE_RE.sub(" ", t)
-    stripped = re.sub(r"[\s\-–—|:;/\\()\[\]{},._+~]+", "", stripped)
+    stripped = re.sub(r"[\s\-–—|:;/\\()\[\]{},._+~0-9]+", "", stripped)
     return len(stripped) < 2
 
 
@@ -174,6 +176,7 @@ class GameTracker:
     """Singleton background tracker that records sessions and auto-captures frames."""
 
     GRACE_MISSING_SECONDS = 12
+    GRACE_EMU_LOBBY_SECONDS = 4
     POLL_SECONDS = 2.0
     WARMUP_SECONDS = 8.0
 
@@ -208,6 +211,8 @@ class GameTracker:
         self._missing_since_mono: float | None = None
         self._unfocused_since_mono: float | None = None
         self._manual_session: bool = False
+        self._manual_bound_hwnd: int = 0
+        self._manual_bound_title: str = ""
 
         # Live telemetry counters
         self._session_captures: int = 0
@@ -306,6 +311,38 @@ class GameTracker:
         with self._lock:
             return self.set_paused(not self._paused)
 
+    def _get_tracking_mode(self, settings: dict[str, Any] | None = None) -> str:
+        s = settings if settings is not None else db.get_all_settings()
+        m = str(s.get("tracking_mode") or "auto").strip().lower()
+        return "manual" if m == "manual" else "auto"
+
+    def set_tracking_mode(self, mode: str) -> dict[str, Any]:
+        m = "manual" if str(mode or "").strip().lower() == "manual" else "auto"
+        db.set_setting("tracking_mode", m)
+        with self._lock:
+            if m == "manual":
+                self._clear_pending_locked()
+                self._unmatched_emulator = None
+                self._paused = False
+                if self._active_session_id is not None and not self._manual_session:
+                    self._manual_session = True
+                    self._last_event = "已切为手动追踪模式（当前会话已转为手动控制，请玩完后手动点击结束）"
+                else:
+                    self._last_event = "已切换为手动追踪模式：不会自动启停，按需点击「手动记录」即可"
+            else:
+                self._paused = False
+                self._last_event = "已切换为自动追踪模式：自动识别已登记游戏启动与退出"
+        return self.get_status()
+
+    def convert_to_manual(self) -> dict[str, Any]:
+        with self._lock:
+            if self._active_session_id is None or not self._active_game:
+                raise ValueError("当前没有进行中的游玩会话")
+            self._manual_session = True
+            self._missing_since_mono = None
+            self._last_event = f"《{self._active_game['name']}》已转为手动接管（结束请点「结束本次」）"
+        return self.get_status()
+
     def get_status(self) -> dict[str, Any]:
         with self._lock:
             settings = db.get_all_settings()
@@ -348,18 +385,21 @@ class GameTracker:
                     "elapsed": min(int(self.WARMUP_SECONDS), p_elapsed),
                     "warmup_total": int(self.WARMUP_SECONDS),
                 }
+            t_mode = self._get_tracking_mode(settings)
             return {
                 "running": bool(self._thread and self._thread.is_alive()),
                 "paused": self._paused,
+                "tracking_mode": t_mode,
                 "active_game": active_game,
                 "pending_game": pending_game,
                 "active_session_id": self._active_session_id,
                 "active_edition_id": self._active_edition_id,
                 "active_edition_label": self._active_edition_label,
-                "unmatched_emulator": self._unmatched_emulator if active_game is None else None,
+                "unmatched_emulator": self._unmatched_emulator if (active_game is None and t_mode == "auto") else None,
                 "elapsed_seconds": elapsed,
                 "effective_interval": effective_interval,
                 "manual_session": self._manual_session,
+                "bound_window_title": self._manual_bound_title if self._manual_session else "",
                 "session_captures": self._session_captures,
                 "session_highlights": self._session_highlights,
                 "session_dedup_skipped": self._session_dedup_skipped,
@@ -375,17 +415,26 @@ class GameTracker:
         hwnd: int | None = None,
         edition_id: int | None = None,
     ) -> dict[str, Any]:
-        """Manually start tracking a game (ideal for OBS / capture cards / windowed emulators / Switch / PS5)."""
+        """Manually start tracking a game (ideal for manual fallback / OBS / capture cards / windowed emulators / Switch / PS5)."""
         game = db.get_game(game_id)
         if not game:
             raise ValueError("Game not found")
         with self._lock:
+            self._paused = False
             if self._active_session_id is not None:
                 self._finalize_active_session_locked(trigger_ai=True)
             self._unmatched_emulator = None
             self._start_session_locked(game, manual=True, edition_id=edition_id)
             if hwnd:
+                self._manual_bound_hwnd = int(hwnd)
                 self._last_matched_hwnd = int(hwnd)
+                try:
+                    for w in capture.list_running_windows(include_shell=False):
+                        if int(w.get("hwnd") or 0) == int(hwnd):
+                            self._manual_bound_title = str(w.get("title") or w.get("exe_name") or "")[:64]
+                            break
+                except Exception:
+                    self._manual_bound_title = ""
                 try:
                     _, pid_val = win32process.GetWindowThreadProcessId(int(hwnd))
                     if pid_val:
@@ -394,10 +443,10 @@ class GameTracker:
                     pass
         return self.get_status()
 
-    def force_stop_session(self, trigger_ai: bool = True) -> dict[str, Any]:
+    def force_stop_session(self, trigger_ai: bool = True, discard: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._active_session_id is not None:
-                self._finalize_active_session_locked(trigger_ai=trigger_ai)
+                self._finalize_active_session_locked(trigger_ai=trigger_ai, force_discard=discard)
         return self.get_status()
 
     def _clear_pending_locked(self) -> None:
@@ -459,6 +508,8 @@ class GameTracker:
         self._missing_since_mono = None
         self._unfocused_since_mono = None
         self._manual_session = manual
+        self._manual_bound_hwnd = 0
+        self._manual_bound_title = ""
         self._session_captures = 0
         self._session_highlights = 0
         self._session_dedup_skipped = 0
@@ -493,7 +544,7 @@ class GameTracker:
             except Exception:
                 self._lol_collector = None
 
-    def _finalize_active_session_locked(self, trigger_ai: bool = True) -> None:
+    def _finalize_active_session_locked(self, trigger_ai: bool = True, force_discard: bool = False) -> None:
         sid = self._active_session_id
         game = self._active_game
         if sid is None or not game:
@@ -529,14 +580,17 @@ class GameTracker:
         self._missing_since_mono = None
         self._unfocused_since_mono = None
         self._manual_session = False
+        self._manual_bound_hwnd = 0
+        self._manual_bound_title = ""
         self._last_matched_hwnd = 0
         self._last_matched_pid = 0
 
         sess_now = db.get_session(sid)
         actual_shots = len((sess_now or {}).get("screenshots") or [])
 
-        # Never keep empty 0-screenshot live tracking sessions or accidental <min_sec launches!
-        if actual_shots == 0 or (not was_manual and duration < min_sec and highlights == 0):
+        # Discard explicitly requested sessions, empty 0-screenshot auto sessions, or accidental <min_sec auto launches.
+        # Note: explicit manual sessions with >=15s playtime are preserved even if 0 screenshots (e.g. console/timer-only tracking!).
+        if force_discard or (not was_manual and (actual_shots == 0 or (duration < min_sec and highlights == 0))) or (was_manual and actual_shots == 0 and duration < 15):
             if sess_now:
                 for sh in sess_now.get("screenshots", []):
                     if not sh.get("external_path") and sh.get("file_path"):
@@ -547,7 +601,9 @@ class GameTracker:
                             except Exception:
                                 pass
             db.delete_session(sid)
-            if actual_shots == 0:
+            if force_discard:
+                self._last_event = f"已丢弃《{game['name']}》本次误录/临时会话"
+            elif actual_shots == 0:
                 self._last_event = f"《{game['name']}》本次未产生任何游戏截图，已自动忽略空历程"
             else:
                 self._last_event = f"《{game['name']}》运行不足 {min_sec} 秒，已自动忽略"
@@ -819,12 +875,26 @@ class GameTracker:
                 with self._lock:
                     self._last_event = f"追踪器警告: {exc}"
 
+    def _has_idle_emulator_shell(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> bool:
+        """Return True if an emulator associated with `game` is currently sitting on its idle ROM-list window."""
+        procs = {p.lower() for p in (game.get("process_names") or []) if p}
+        is_emu_game = (game.get("platform") == "模拟器") or bool(procs & set(config.KNOWN_EMULATOR_EXES))
+        if not is_emu_game:
+            return False
+        for w in windows:
+            exe_l = (w.get("exe_name") or "").lower()
+            if exe_l in config.KNOWN_EMULATOR_EXES and (not procs or exe_l in procs):
+                if _is_emulator_idle_shell(exe_l, w.get("title") or "", int(w.get("hwnd") or 0)):
+                    return True
+        return False
+
     def _tick(self) -> None:
         with self._lock:
             if self._paused:
                 return
 
         settings = db.get_all_settings()
+        t_mode = self._get_tracking_mode(settings)
         games = db.list_games()
         fg = capture.get_foreground_window_info()
         windows = capture.list_running_windows(include_shell=False)
@@ -840,14 +910,31 @@ class GameTracker:
                 self._active_game = fresh
 
                 if self._manual_session:
-                    # Manual sessions stay alive until user stops them; prefer bound OBS/capture hwnd if still valid
-                    alive, hwnd, is_fg = self._is_game_process_alive(fresh, windows)
-                    if not hwnd and self._last_matched_hwnd and capture.get_window_rect(self._last_matched_hwnd):
-                        hwnd = self._last_matched_hwnd
+                    # Manual sessions stay alive until user explicitly stops them!
+                    # Prefer explicit user-bound HWND -> matched real game HWND -> non-GameChronicle/non-idle-emulator foreground!
+                    hwnd = 0
+                    is_fg = False
+                    if self._manual_bound_hwnd and capture.get_window_rect(self._manual_bound_hwnd):
+                        hwnd = self._manual_bound_hwnd
                         is_fg = bool(fg and fg.get("hwnd") == hwnd)
-                    if not hwnd and fg:
-                        hwnd = fg["hwnd"]
-                        is_fg = True
+                    else:
+                        alive, m_hwnd, m_fg = self._is_game_process_alive(fresh, windows)
+                        if alive and m_hwnd:
+                            hwnd, is_fg = m_hwnd, m_fg
+                        elif self._last_matched_hwnd and capture.get_window_rect(self._last_matched_hwnd):
+                            # Verify cached HWND hasn't turned into an idle emulator lobby!
+                            cached_w = next((w for w in windows if int(w.get("hwnd") or 0) == self._last_matched_hwnd), None)
+                            if cached_w and not _is_emulator_idle_shell((cached_w.get("exe_name") or "").lower(), cached_w.get("title") or "", self._last_matched_hwnd):
+                                hwnd = self._last_matched_hwnd
+                                is_fg = bool(fg and fg.get("hwnd") == hwnd)
+                        if not hwnd and fg:
+                            fg_exe = (fg.get("exe_name") or "").lower()
+                            fg_title = str(fg.get("title") or "")
+                            is_gc_ui = "gamechronicle" in fg_title.lower()
+                            is_emu_lobby = _is_emulator_idle_shell(fg_exe, fg_title, int(fg.get("hwnd") or 0))
+                            if not is_gc_ui and not is_emu_lobby:
+                                hwnd = fg["hwnd"]
+                                is_fg = True
                     self._last_matched_hwnd = hwnd
                 else:
                     alive, hwnd, is_fg = self._is_game_process_alive(fresh, windows)
@@ -855,9 +942,12 @@ class GameTracker:
                         self._missing_since_mono = None
                         self._last_matched_hwnd = hwnd
                     else:
+                        # If an emulator explicitly returned to its idle game-list window (e.g. "Dolphin 2606-13"),
+                        # end quickly after 4s grace and stop capturing immediately!
+                        grace = self.GRACE_EMU_LOBBY_SECONDS if self._has_idle_emulator_shell(fresh, windows) else self.GRACE_MISSING_SECONDS
                         if self._missing_since_mono is None:
                             self._missing_since_mono = now_m
-                        elif now_m - self._missing_since_mono >= self.GRACE_MISSING_SECONDS:
+                        elif now_m - self._missing_since_mono >= grace:
                             self._finalize_active_session_locked(trigger_ai=True)
                         return
 
@@ -964,7 +1054,13 @@ class GameTracker:
                             self._session_captures += 1
                 return
 
-            # Case 2: No active session — Smart Warmup Gate before creating any DB session
+            # Case 2: No active session — in Manual Mode, NEVER auto-start or show false emulator popups!
+            if t_mode == "manual":
+                self._clear_pending_locked()
+                self._unmatched_emulator = None
+                return
+
+            # Auto Mode: Smart Warmup Gate before creating any DB session
             matched, hwnd, _is_fg, ed_id, unmatched_emu, blocked_reason = self._find_running_game_window(games, fg, windows)
             if matched:
                 self._unmatched_emulator = None

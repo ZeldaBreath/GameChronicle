@@ -436,6 +436,10 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
     return get_all_settings()
 
 
+def set_setting(key: str, value: Any) -> dict[str, Any]:
+    return update_settings({key: value})
+
+
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
     for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases", "launch_profiles", "dlcs"):

@@ -1095,47 +1095,88 @@ function renderStatus(st) {
   const lDot = $("#liveDot");
   const lBar = $("#liveBar");
   const sbPause = $("#sbPauseBtn");
+  const sbManStart = $("#sbManualStartBtn");
+  const modeSw = $("#sbTrackModeSwitch");
+  const tMode = (st.tracking_mode === "manual") ? "manual" : "auto";
+  if (modeSw) {
+    modeSw.querySelectorAll("button[data-tmode]").forEach((b) => b.classList.toggle("active", b.dataset.tmode === tMode));
+  }
   const cfgHk = state.settings.highlight_hotkey || "Ctrl+Alt+S";
   const hk = st.hotkey_registered ? `热键 ${st.hotkey_registered}` : `热键 ${cfgHk} 冲突(未生效)`;
 
-  if (st.paused) {
+  if (sbPause) sbPause.dataset.action = "pause";
+  if (st.paused && !st.active_game) {
     dot.className = "pulse-dot paused";
     lDot.className = "pulse-dot paused";
     lBar.classList.remove("recording");
     $("#sbStateText").textContent = "追踪已暂停";
-    $("#sbMeta").textContent = "点击下方按钮恢复自动监控";
+    $("#sbMeta").textContent = "可恢复自动监控，或切换为手动模式";
+    sbPause.style.display = "";
     sbPause.textContent = "恢复";
+    if (sbManStart) sbManStart.style.display = "block";
     $("#liveTitle").textContent = "自动游戏追踪已暂停";
     $("#liveSub").textContent = st.last_event || "已暂停进程监听与自动截屏";
-    setLiveRightHtml("paused", `<button class="btn btn-accent" onclick="toggleTrackerPause()">▶ 恢复追踪</button>`);
+    setLiveRightHtml("paused", `
+      <button class="btn btn-accent" onclick="toggleTrackerPause()">▶ 恢复自动追踪</button>
+      <button class="btn btn-outline" onclick="setTrackingMode('manual')">🖐 切为手动模式</button>
+    `);
+    renderUnmatchedEmuBanner(st);
     return;
   }
 
-  sbPause.textContent = "暂停";
   if (st.active_game) {
     dot.className = "pulse-dot active";
     lDot.className = "pulse-dot active";
     lBar.classList.add("recording");
     const g = st.active_game;
     const edTag = st.active_edition_label ? ` [${st.active_edition_label}]` : "";
-    $("#sbStateText").textContent = `记录中：${g.name}${edTag}`;
+    const modeTag = st.manual_session ? "🖐 手动记录" : "🤖 自动追踪";
+    const winTag = st.bound_window_title ? ` · 绑定窗口「${st.bound_window_title}」` : "";
+    $("#sbStateText").textContent = `${st.manual_session ? "手动" : "记录"}中：${g.name}${edTag}`;
     $("#sbMeta").textContent = `每 ${st.effective_interval}s 截屏 · 已拍 ${st.session_captures} 张 (高光 ${st.session_highlights})`;
-    $("#liveTitle").textContent = `正在记录《${g.name}》${edTag} · ${fmtDuration(st.elapsed_seconds)}`;
+    sbPause.style.display = "";
+    sbPause.textContent = st.manual_session ? "⏹ 结束" : "暂停";
+    sbPause.dataset.action = st.manual_session ? "stop" : "pause";
+    if (sbManStart) sbManStart.style.display = "none";
+    $("#liveTitle").textContent = `${modeTag}《${g.name}》${edTag} · ${fmtDuration(st.elapsed_seconds)}`;
     const pf = st.perf_stats || {};
     const pfBits = [];
     if (pf.fps_avg) pfBits.push(`${pf.fps_avg} FPS`);
     if (pf.gpu_util_avg != null) pfBits.push(`GPU ${pf.gpu_util_avg}%${pf.gpu_temp_max != null ? ` ${pf.gpu_temp_max}℃` : ""}`);
     const pfTxt = pfBits.length ? ` · 性能 ${pfBits.join(" / ")}` : "";
-    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）· ${hk}${pfTxt}`;
-    setLiveRightHtml(`active:${g.id}`, `
+    $("#liveSub").textContent = `截屏频率：每 ${st.effective_interval} 秒 · 本次已留存 ${st.session_captures} 帧（去重跳过 ${st.session_dedup_skipped} 帧）${winTag} · ${hk}${pfTxt}`;
+    const takeoverBtn = !st.manual_session
+      ? `<button class="btn btn-outline" onclick="takeoverManualSession()" title="转为手动控制：不再因窗口变动自动结束，由你手动点结束">🖐 转手动接管</button>`
+      : "";
+    setLiveRightHtml(`active:${g.id}:${st.manual_session ? "m" : "a"}`, `
       <button class="btn btn-accent" onclick="triggerHighlight()">📷 抓拍高光</button>
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
-      <button class="btn btn-ghost" onclick="stopActiveSession()">⏹ 结束本次</button>
+      ${takeoverBtn}
+      <button class="btn btn-ghost" onclick="stopActiveSession(false)">⏹ 结束本次</button>
+      <button class="btn btn-ghost" onclick="stopActiveSession(true)" title="丢弃本次误录的会话与临时截图，不计入时长" style="color:#f87171">🗑 丢弃</button>
+    `);
+  } else if (tMode === "manual") {
+    dot.className = "pulse-dot manual";
+    lDot.className = "pulse-dot manual";
+    lBar.classList.remove("recording");
+    const defIv = state.settings.default_capture_interval || 20;
+    $("#sbStateText").textContent = "🖐 手动模式待命";
+    $("#sbMeta").textContent = `已关闭自动监听 · 按需手动启停`;
+    sbPause.style.display = "none";
+    if (sbManStart) sbManStart.style.display = "block";
+    $("#liveTitle").textContent = "🖐 手动追踪模式 · 不自动启停，完全由你控制";
+    $("#liveSub").textContent = `${st.last_event || "绝不误录模拟器主界面或启动器"} · 随时点右侧「▶ 手动开始记录」或在任意游戏详情页点「▶ 手动记录」（默认每 ${defIv}s 截屏）`;
+    setLiveRightHtml("manual_idle", `
+      <button class="btn btn-accent" onclick="openManualTrackModal()">▶ 手动开始记录</button>
+      <button class="btn btn-outline" onclick="setTrackingMode('auto')">🤖 切回自动追踪</button>
     `);
   } else if (st.pending_game) {
     dot.className = "pulse-dot idle";
     lDot.className = "pulse-dot idle";
     lBar.classList.remove("recording");
+    sbPause.style.display = "";
+    sbPause.textContent = "暂停";
+    if (sbManStart) sbManStart.style.display = "none";
     const pg = st.pending_game;
     const edTag = pg.edition_label ? ` [${pg.edition_label}]` : "";
     $("#sbStateText").textContent = `确认启动：${pg.name}`;
@@ -1144,11 +1185,15 @@ function renderStatus(st) {
     $("#liveSub").textContent = `确认成功进入游戏画面且无报错弹窗后再自动开始记录，避免误录空历程 · ${hk}`;
     setLiveRightHtml(`pending:${pg.id}`, `
       <button class="btn btn-outline" onclick="openGameDetail(${pg.id})">查看档案</button>
+      <button class="btn btn-ghost" onclick="setTrackingMode('manual')">🖐 切手动模式</button>
     `);
   } else {
     dot.className = "pulse-dot idle";
     lDot.className = "pulse-dot idle";
     lBar.classList.remove("recording");
+    sbPause.style.display = "";
+    sbPause.textContent = "暂停";
+    if (sbManStart) sbManStart.style.display = "none";
     const defIv = state.settings.default_capture_interval || 20;
     $("#sbStateText").textContent = "自动监控待命";
     $("#sbMeta").textContent = `默认每 ${defIv}s 截屏 · ${hk}`;
@@ -1156,6 +1201,7 @@ function renderStatus(st) {
     $("#liveSub").textContent = `${st.last_event || "纯窗口截图模式（无注入/反作弊安全）"} · 默认每 ${defIv} 秒截屏 + 智能画面去重`;
     setLiveRightHtml("idle", `
       <button class="btn btn-accent" onclick="openAddGameModal()">+ 添加游戏</button>
+      <button class="btn btn-outline" onclick="openManualTrackModal()" title="兜底方案：直接选择游戏与窗口手动开始记录">🖐 手动记录</button>
       <button class="btn btn-outline" onclick="openSteamModal()">扫描全平台 PC 游戏</button>
     `);
   }
@@ -1234,6 +1280,119 @@ window.toggleTrackerPause = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
+window.setTrackingMode = async (mode) => {
+  try {
+    const st = await api("/api/tracker/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+    if (state.settings) state.settings.tracking_mode = st.tracking_mode || mode;
+    renderStatus(st);
+    toast(mode === "manual" ? "🖐 已切换为手动追踪模式（不自动启停）" : "🤖 已切换为自动追踪模式");
+  } catch (e) { toast(e.message, true); }
+};
+
+window.takeoverManualSession = async () => {
+  try {
+    const st = await api("/api/tracker/takeover-manual", { method: "POST" });
+    renderStatus(st);
+    toast("🖐 已转为手动接管！本次会话由你手动点击「结束本次」");
+  } catch (e) { toast(e.message, true); }
+};
+
+function _populateManualTrackGames(filterText = "", preferGameId = null) {
+  const sel = $("#mtGameSelect");
+  if (!sel) return;
+  const q = (filterText || "").trim().toLowerCase();
+  const list = (state.games || []).filter((g) => {
+    if (!q) return true;
+    const hay = `${g.name || ""} ${g.en_name || ""} ${g.platform || ""} ${g.sub_platform || ""} ${(g.aliases || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  }).slice(0, 120);
+  sel.innerHTML = list.map((g) => {
+    const plat = g.sub_platform ? `${g.platform}/${g.sub_platform}` : (g.platform || "");
+    return `<option value="${g.id}">${esc(g.name)} (${esc(plat)})</option>`;
+  }).join("") || `<option value="">未找到匹配游戏</option>`;
+  const targetId = preferGameId || (state.activeView === "game-detail" ? state.activeGameId : null);
+  if (targetId && list.some((g) => Number(g.id) === Number(targetId))) {
+    sel.value = String(targetId);
+  }
+  _syncManualTrackEditions();
+}
+
+function _syncManualTrackEditions() {
+  const sel = $("#mtGameSelect");
+  const row = $("#mtEditionRow");
+  const edSel = $("#mtEditionSelect");
+  if (!sel || !row || !edSel) return;
+  const gid = Number(sel.value || 0);
+  const g = (state.games || []).find((x) => Number(x.id) === gid);
+  const eds = (g && g.editions) || [];
+  if (eds.length > 1) {
+    row.style.display = "";
+    edSel.innerHTML = `<option value="">默认主条目</option>` + eds.map((e) => `<option value="${e.id}">${esc(e.edition_label || e.sub_platform || e.platform)}</option>`).join("");
+  } else {
+    row.style.display = "none";
+    edSel.innerHTML = "";
+  }
+}
+
+window.refreshManualTrackWindows = async () => {
+  const sel = $("#mtWindowSelect");
+  if (!sel) return;
+  try {
+    const wins = await api("/api/windows");
+    const opts = [`<option value="">✨ 自动跟随游戏前台窗口（自动跳过模拟器主界面与本页面）</option>`];
+    for (const w of (wins || [])) {
+      const title = String(w.title || "").trim();
+      const exe = String(w.exe_name || "").trim();
+      if (!title || /gamechronicle/i.test(title)) continue;
+      opts.push(`<option value="${w.hwnd}">[${esc(exe)}] ${esc(title.slice(0, 68))}</option>`);
+    }
+    sel.innerHTML = opts.join("");
+  } catch { }
+};
+
+window.openManualTrackModal = async (preferGameId = null) => {
+  if (!(state.games || []).length) {
+    try { state.games = await api("/api/games"); } catch { }
+  }
+  const inp = $("#mtGameSearch");
+  if (inp) {
+    inp.value = "";
+    if (!inp.dataset.bound) {
+      inp.dataset.bound = "1";
+      inp.addEventListener("input", () => _populateManualTrackGames(inp.value));
+    }
+  }
+  const sel = $("#mtGameSelect");
+  if (sel && !sel.dataset.bound) {
+    sel.dataset.bound = "1";
+    sel.addEventListener("change", _syncManualTrackEditions);
+  }
+  _populateManualTrackGames("", preferGameId);
+  openModal("manualTrackModal");
+  refreshManualTrackWindows();
+};
+
+window.confirmManualTrackStart = async () => {
+  const gid = Number($("#mtGameSelect")?.value || 0);
+  if (!gid) { toast("请先选择一款要记录的游戏", true); return; }
+  const edId = $("#mtEditionSelect")?.value || "";
+  const hwnd = $("#mtWindowSelect")?.value || "";
+  const qs = new URLSearchParams();
+  if (edId) qs.set("edition_id", edId);
+  if (hwnd) qs.set("hwnd", hwnd);
+  const qstr = qs.toString() ? `?${qs.toString()}` : "";
+  try {
+    const st = await api(`/api/tracker/start/${gid}${qstr}`, { method: "POST" });
+    closeModal("manualTrackModal");
+    renderStatus(st);
+    toast("🖐 已开始手动记录本次游玩！");
+  } catch (e) { toast(e.message, true); }
+};
+
 window.triggerHighlight = async (gameId = null) => {
   try {
     const q = gameId ? `?game_id=${gameId}` : "";
@@ -1244,11 +1403,12 @@ window.triggerHighlight = async (gameId = null) => {
   } catch (e) { toast(e.message, true); }
 };
 
-window.stopActiveSession = async () => {
+window.stopActiveSession = async (discard = false) => {
   try {
-    const st = await api("/api/tracker/stop", { method: "POST" });
+    const q = discard ? "?trigger_ai=false&discard=true" : "";
+    const st = await api(`/api/tracker/stop${q}`, { method: "POST" });
     renderStatus(st);
-    toast("本次游玩会话已结束");
+    toast(discard ? "已丢弃本次会话与临时截图" : "本次游玩会话已结束");
     if (state.activeView === "dashboard") loadDashboard();
     if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
   } catch (e) { toast(e.message, true); }
@@ -5625,7 +5785,11 @@ function bindEvents() {
   $("#vpCloseBtn").addEventListener("click", () => closeModal("videoPlayerModal"));
 
   $("#sbCaptureBtn").addEventListener("click", () => triggerHighlight());
-  $("#sbPauseBtn").addEventListener("click", () => toggleTrackerPause());
+  $("#sbPauseBtn").addEventListener("click", () => {
+    const btn = $("#sbPauseBtn");
+    if (btn && btn.dataset.action === "stop") stopActiveSession(false);
+    else toggleTrackerPause();
+  });
   $("#btnRefreshDash").addEventListener("click", loadDashboard);
   $$("#dashGroupToggle .seg-btn").forEach((b) => b.addEventListener("click", () => {
     $$("#dashGroupToggle .seg-btn").forEach((x) => x.classList.remove("active"));

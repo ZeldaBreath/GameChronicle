@@ -72,6 +72,10 @@
       <button type="button" class="sidebar-tour-btn" id="btnSidebarOnboarding" onclick="startOnboarding()" title="随时重新进入由 3D 看板娘主持的完整新手教程">🧭 新人导览教程</button>
 
       <div class="sidebar-tracker" id="sidebarTracker">
+        <div class="tracker-mode-switch" id="sbTrackModeSwitch" title="自动模式：自动识别已登记游戏启停；手动模式：完全由你手动开始/结束，绝不误录模拟器主界面或启动器">
+          <button type="button" class="active" data-tmode="auto" onclick="setTrackingMode('auto')">🤖 自动</button>
+          <button type="button" data-tmode="manual" onclick="setTrackingMode('manual')">🖐 手动</button>
+        </div>
         <div class="tracker-dot-row">
           <span class="pulse-dot idle" id="sbDot"></span>
           <span id="sbStateText">自动监控待命</span>
@@ -81,6 +85,7 @@
           <button class="btn btn-sm btn-accent" id="sbCaptureBtn" title="立即抓拍高光瞬间">📷 高光</button>
           <button class="btn btn-sm btn-ghost" id="sbPauseBtn">暂停</button>
         </div>
+        <button type="button" class="btn btn-sm btn-outline" id="sbManualStartBtn" onclick="openManualTrackModal()" style="display:none;width:100%;margin-top:6px" title="选择任意游戏与目标窗口，立即进入手动记录">▶ 选择游戏手动记录</button>
         <label class="checkbox-label" style="margin-top:8px;font-size:11.5px;color:var(--text-muted)" title="控制每次退出游戏后是否自动调用 AI 总结本次历程">
           <input type="checkbox" id="sbAutoSumToggle" checked /> 退出后自动 AI 总结
         </label>
@@ -2410,6 +2415,41 @@
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-close="aiTagModal">取消</button>
         <button type="button" class="btn btn-accent" onclick="runAiBatchTagging()">✦ 启动后台 AI 识别</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: QUICK MANUAL TRACKING PICKER (FALLBACK / EMULATOR / CONSOLE) -->
+  <div class="modal-backdrop" id="manualTrackModal">
+    <div class="modal modal-sm" style="max-width:520px">
+      <div class="modal-head">
+        <h3>🖐 手动开始记录游戏历程</h3>
+        <button class="icon-btn" data-close="manualTrackModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin-top:0;font-size:12.5px">手动记录完全由你控制启停，不会因模拟器切换窗口、启动器残留或全屏闪退而误停/误录。</p>
+        <div class="form-row">
+          <label class="field-label">1. 选择要记录的游戏</label>
+          <input type="text" id="mtGameSearch" class="input input-sm" placeholder="输入游戏名或平台快速筛选..." style="margin-bottom:6px" />
+          <select id="mtGameSelect" class="input input-sm"></select>
+        </div>
+        <div class="form-row" id="mtEditionRow" style="display:none">
+          <label class="field-label">2. 游玩版本（可选）</label>
+          <select id="mtEditionSelect" class="input input-sm"></select>
+        </div>
+        <div class="form-row">
+          <div class="row-inline" style="justify-content:space-between;margin-bottom:4px">
+            <label class="field-label" style="margin:0">目标截图窗口（可选，推荐绑定具体游戏/模拟器/OBS窗口）</label>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="refreshManualTrackWindows()" style="padding:2px 8px;font-size:11.5px">↻ 刷新窗口</button>
+          </div>
+          <select id="mtWindowSelect" class="input input-sm">
+            <option value="">✨ 自动跟随游戏前台窗口（自动跳过模拟器主界面）</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="manualTrackModal">取消</button>
+        <button type="button" class="btn btn-accent" onclick="confirmManualTrackStart()">▶ 立即开始手动记录</button>
       </div>
     </div>
   </div>
