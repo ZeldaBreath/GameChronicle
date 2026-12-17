@@ -634,8 +634,15 @@
     const W = 560, H = 410;
     let best = loadBestScores().breakout || 0;
     let score = 0, lives = 3, level = 1, running = false, cleared = false, gameOver = false;
-    let speedPreset = localStorage.getItem("gc_sa_br_spd") || "normal"; // slow | normal | fast
-    const SPEED_MUL = { slow: 0.72, normal: 1.0, fast: 1.32 };
+    let speedFactor = Math.max(0.8, Math.min(3.2, Number(localStorage.getItem("gc_sa_br_spd_v2") || "1.6") || 1.6));
+    const speedMeta = (v) => {
+      if (v <= 1.15) return { icon: "🐢", label: "悠闲", color: "#4ade80" };
+      if (v <= 1.65) return { icon: "🎯", label: "标准", color: "#38bdf8" };
+      if (v <= 2.25) return { icon: "🔥", label: "疾风", color: "#fb923c" };
+      if (v <= 2.75) return { icon: "⚡", label: "狂暴", color: "#f472b6" };
+      return { icon: "💀", label: "极速", color: "#ef4444" };
+    };
+    const initMeta = speedMeta(speedFactor);
     let paddle = { x: W / 2 - 56, w: 112, h: 12 };
     let balls = [];
     let bricks = [];
@@ -652,12 +659,12 @@
           <div class="sa-stat"><span>LIVES</span><strong id="saBrLives" style="color:#4ade80">❤❤❤</strong></div>
           <div class="sa-stat"><span>BEST</span><strong id="saBrBest" style="color:#fbbf24">${best}</strong></div>
         </div>
-        <div class="row-inline" style="gap:8px">
-          <select id="saBrSpeed" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="调整球速（已锁定 60fps 物理时间步，高刷屏不再加速）">
-            <option value="slow" ${speedPreset === "slow" ? "selected" : ""}>🐢 休闲慢速</option>
-            <option value="normal" ${speedPreset === "normal" ? "selected" : ""}>🎯 标准球速</option>
-            <option value="fast" ${speedPreset === "fast" ? "selected" : ""}>🔥 疾风挑战</option>
-          </select>
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+          <div class="sa-br-speed-box" title="自由拖动调整球速：0.8x 悠闲慢速 → 3.2x 极速挑战（支持局中实时生效）">
+            <span style="font-size:11.5px;color:#94a3b8;font-weight:700">球速</span>
+            <input type="range" class="sa-br-speed-slider" id="saBrSpeed" min="0.8" max="3.2" step="0.1" value="${speedFactor.toFixed(1)}" />
+            <span class="sa-br-speed-tag" id="saBrSpeedTag" style="color:${initMeta.color}">${initMeta.icon} ${initMeta.label} ${speedFactor.toFixed(1)}x</span>
+          </div>
           <button type="button" class="sa-btn primary" id="saBrRestart">↻ 换新封面重开</button>
         </div>
       </div>
@@ -682,8 +689,7 @@
     }
 
     function _baseBallSpeed() {
-      const mul = SPEED_MUL[speedPreset] || 1.0;
-      return Math.min(5.2, 3.25 + (level - 1) * 0.35) * mul;
+      return Math.min(13.8, (3.85 + (level - 1) * 0.42) * speedFactor);
     }
 
     function initStage(newGame = false) {
@@ -725,43 +731,58 @@
       lastFrameTs = ts;
 
       if (running && !cleared && !gameOver) {
-        if (keys.left) paddle.x = Math.max(8, paddle.x - 7.0 * dtScale);
-        if (keys.right) paddle.x = Math.min(W - paddle.w - 8, paddle.x + 7.0 * dtScale);
+        const padSpd = 7.5 + Math.max(0, speedFactor - 1.0) * 2.4;
+        if (keys.left) paddle.x = Math.max(8, paddle.x - padSpd * dtScale);
+        if (keys.right) paddle.x = Math.min(W - paddle.w - 8, paddle.x + padSpd * dtScale);
 
-        for (let i = balls.length - 1; i >= 0; i--) {
-          const b = balls[i];
-          b.x += b.vx * dtScale; b.y += b.vy * dtScale;
-          if (b.x - b.r < 0) { b.x = b.r; b.vx = Math.abs(b.vx); }
-          if (b.x + b.r > W) { b.x = W - b.r; b.vx = -Math.abs(b.vx); }
-          if (b.y - b.r < 0) { b.y = b.r; b.vy = Math.abs(b.vy); }
-          // Paddle collision
-          const py = H - 30;
-          if (b.vy > 0 && b.y + b.r >= py && b.y - b.r <= py + paddle.h && b.x >= paddle.x - 4 && b.x <= paddle.x + paddle.w + 4) {
-            const rel = (b.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
-            const speed = Math.hypot(b.vx, b.vy);
-            const angle = rel * 1.12;
-            b.vx = Math.sin(angle) * speed;
-            b.vy = -Math.abs(Math.cos(angle) * speed);
-            playTone(440, 0.05, "triangle", 0.12);
-          }
-          // Brick collision
-          for (const br of bricks) {
-            if (!br.alive) continue;
-            if (b.x + b.r > br.x && b.x - b.r < br.x + br.w && b.y + b.r > br.y && b.y - b.r < br.y + br.h) {
-              br.alive = false;
-              b.vy = -b.vy;
-              score += 40;
-              best = saveBestScore("breakout", score);
-              playTone(620 + Math.random() * 240, 0.06, "sine", 0.12);
-              if (Math.random() < 0.18) {
-                const kinds = ["wide", "multi", "life"];
-                drops.push({ x: br.x + br.w / 2, y: br.y + br.h / 2, vy: 2.3, kind: kinds[Math.floor(Math.random() * kinds.length)] });
-              }
-              updateHud();
-              break;
+        // Sub-stepping prevents high-speed balls (up to 3.2x) from ever tunneling through paddles or bricks
+        let maxBallStep = 0;
+        for (const b of balls) maxBallStep = Math.max(maxBallStep, Math.hypot(b.vx, b.vy) * dtScale);
+        const subSteps = Math.max(1, Math.min(6, Math.ceil(maxBallStep / 4.2)));
+        const subDt = dtScale / subSteps;
+
+        for (let sIdx = 0; sIdx < subSteps; sIdx++) {
+          for (let i = balls.length - 1; i >= 0; i--) {
+            const b = balls[i];
+            b.x += b.vx * subDt; b.y += b.vy * subDt;
+            if (b.x - b.r < 0) { b.x = b.r; b.vx = Math.abs(b.vx); }
+            if (b.x + b.r > W) { b.x = W - b.r; b.vx = -Math.abs(b.vx); }
+            if (b.y - b.r < 0) { b.y = b.r; b.vy = Math.abs(b.vy); }
+            // Paddle collision
+            const py = H - 30;
+            if (b.vy > 0 && b.y + b.r >= py && b.y - b.r <= py + paddle.h && b.x >= paddle.x - 4 && b.x <= paddle.x + paddle.w + 4) {
+              const rel = (b.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);
+              const speed = Math.hypot(b.vx, b.vy);
+              const angle = Math.max(-1.18, Math.min(1.18, rel * 1.12));
+              b.vx = Math.sin(angle) * speed;
+              b.vy = -Math.abs(Math.cos(angle) * speed);
+              b.y = py - b.r - 0.5;
+              playTone(440, 0.05, "triangle", 0.12);
             }
+            // Brick collision
+            for (const br of bricks) {
+              if (!br.alive) continue;
+              if (b.x + b.r > br.x && b.x - b.r < br.x + br.w && b.y + b.r > br.y && b.y - b.r < br.y + br.h) {
+                br.alive = false;
+                const overlapL = (b.x + b.r) - br.x;
+                const overlapR = (br.x + br.w) - (b.x - b.r);
+                const overlapT = (b.y + b.r) - br.y;
+                const overlapB = (br.y + br.h) - (b.y - b.r);
+                if (Math.min(overlapL, overlapR) < Math.min(overlapT, overlapB)) b.vx = -b.vx;
+                else b.vy = -b.vy;
+                score += 40;
+                best = saveBestScore("breakout", score);
+                playTone(620 + Math.random() * 240, 0.06, "sine", 0.12);
+                if (Math.random() < 0.18) {
+                  const kinds = ["wide", "multi", "life"];
+                  drops.push({ x: br.x + br.w / 2, y: br.y + br.h / 2, vy: 2.3 + Math.min(1.6, speedFactor * 0.45), kind: kinds[Math.floor(Math.random() * kinds.length)] });
+                }
+                updateHud();
+                break;
+              }
+            }
+            if (b.y - b.r > H) balls.splice(i, 1);
           }
-          if (b.y - b.r > H) balls.splice(i, 1);
         }
 
         // Power-up drops
@@ -894,18 +915,23 @@
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     document.getElementById("saBrRestart").addEventListener("click", () => initStage(true));
-    const spdSel = document.getElementById("saBrSpeed");
-    if (spdSel) {
-      spdSel.addEventListener("change", () => {
-        speedPreset = spdSel.value || "normal";
-        try { localStorage.setItem("gc_sa_br_spd", speedPreset); } catch { }
+    const spdInp = document.getElementById("saBrSpeed");
+    const spdTag = document.getElementById("saBrSpeedTag");
+    if (spdInp) {
+      spdInp.addEventListener("input", () => {
+        speedFactor = Math.max(0.8, Math.min(3.2, Number(spdInp.value || 1.6) || 1.6));
+        try { localStorage.setItem("gc_sa_br_spd_v2", speedFactor.toFixed(1)); } catch { }
+        const m = speedMeta(speedFactor);
+        if (spdTag) {
+          spdTag.textContent = `${m.icon} ${m.label} ${speedFactor.toFixed(1)}x`;
+          spdTag.style.color = m.color;
+        }
         const targetSpd = _baseBallSpeed();
         for (const b of balls) {
           const cur = Math.hypot(b.vx, b.vy) || 1;
           b.vx = (b.vx / cur) * targetSpd;
           b.vy = (b.vy / cur) * targetSpd;
         }
-        spdSel.blur();
       });
     }
     addCleanup(() => {
@@ -1118,6 +1144,7 @@
       return {
         id: `gen_${genSongSeq}`,
         name: `🎲 ${tpl.tag} #${genSongSeq} (${bpm} BPM)`,
+        removable: true,
         bpm,
         speed: Math.round(250 + (bpm - 110) * 2.6),
         duration: 42,
@@ -1166,6 +1193,7 @@
             ${TRACKS.map((t, i) => `<option value="${i}">${t.name}</option>`).join("")}
           </select>
           <button type="button" class="sa-btn" id="saRhGenTrack" title="随机创作一首全新二次元曲目并生成谱面">🎲 生成新曲</button>
+          <button type="button" class="sa-btn" id="saRhDelTrack" style="display:none;border-color:rgba(248,113,113,0.45);color:#fca5a5" title="删除当前选中的随机生成曲目">🗑 删除此曲</button>
         </div>
         <input type="file" id="saRhLocalFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" style="display:none" />
       </div>
@@ -1173,8 +1201,8 @@
       <div class="sa-rh-vocal-bar" id="saRhVocalBar">
         <div class="row-inline" style="gap:8px;flex-wrap:wrap">
           <div class="sa-mode-switch" id="saRhSynthStyleSwitch">
-            <button type="button" class="${synthStyle === "rhythm" ? "active" : ""}" data-vstyle="rhythm">🥁 节奏器乐</button>
-            <button type="button" class="${synthStyle === "vocal" ? "active" : ""}" data-vstyle="vocal">🎤 虚拟歌姬人声</button>
+            <button type="button" class="${synthStyle === "rhythm" ? "active" : ""}" data-vstyle="rhythm" id="saRhStyleBtnRhythm">🥁 节奏器乐</button>
+            <button type="button" class="${synthStyle === "vocal" ? "active" : ""}" data-vstyle="vocal" id="saRhStyleBtnVocal">🎤 虚拟歌姬人声</button>
           </div>
           <div id="saRhVoiceControls" class="row-inline" style="gap:6px;flex-wrap:wrap;${synthStyle === "vocal" ? "" : "display:none"}">
             <select id="saRhVoice" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(57,197,187,0.45)" title="选择虚拟歌姬声线（默认初音 Classic，含初音多版本声线与开源 UTAU 风格）">
@@ -1184,7 +1212,7 @@
           </div>
         </div>
         <span class="sa-rh-vocal-tip" id="saRhVocalTip">
-          ${synthStyle === "vocal" ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）" : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱模式"}
+          ${synthStyle === "vocal" ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）" : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱（支持内置/搜歌/本地完整音频翻唱）"}
         </span>
       </div>
 
@@ -1447,6 +1475,234 @@
       return { notes: out, bpm, speed: preset.speed };
     }
 
+    /* ---------- Real-Time DSP Melody Pitch Extraction (YIN) + Karaoke Vocal-Suppressor for Vocaloid Covers ---------- */
+    function extractVocalMelodyFromAudio(audioBuffer, bpm) {
+      const sr = audioBuffer.sampleRate;
+      const len = audioBuffer.length;
+      const nCh = audioBuffer.numberOfChannels;
+      const dec = Math.max(1, Math.round(sr / 11025));
+      const dsr = sr / dec;
+      const dLen = Math.floor(len / dec);
+      if (dLen < 512) return [];
+
+      // Downsample & center-focus vocal band (170Hz - 2200Hz)
+      const sig = new Float32Array(dLen);
+      if (nCh >= 2) {
+        const c0 = audioBuffer.getChannelData(0);
+        const c1 = audioBuffer.getChannelData(1);
+        for (let i = 0; i < dLen; i++) sig[i] = (c0[i * dec] + c1[i * dec]) * 0.5;
+      } else {
+        const c0 = audioBuffer.getChannelData(0);
+        for (let i = 0; i < dLen; i++) sig[i] = c0[i * dec];
+      }
+      // Simple 1-pole highpass (~170Hz) & lowpass (~2200Hz) to isolate vocal melody over kick/hats
+      const aHp = Math.exp(-2 * Math.PI * 170 / dsr);
+      const aLp = Math.exp(-2 * Math.PI * 2200 / dsr);
+      let prevX = 0, hpY = 0, lpY = 0;
+      let rmsSum = 0;
+      for (let i = 0; i < dLen; i++) {
+        const x = sig[i];
+        hpY = aHp * (hpY + x - prevX);
+        prevX = x;
+        lpY = aLp * lpY + (1 - aLp) * hpY;
+        sig[i] = lpY;
+        rmsSum += lpY * lpY;
+      }
+      const globalRms = Math.sqrt(rmsSum / dLen);
+      if (globalRms < 1e-4) return [];
+
+      const stepSec = Math.max(0.11, Math.min(0.24, (60 / Math.max(70, bpm || 120)) / 2));
+      const hop = Math.max(256, Math.round(dsr * stepSec));
+      const win = 256;
+      const minTau = Math.max(8, Math.floor(dsr / 980));   // ~B5
+      const maxTau = Math.min(win - 2, Math.ceil(dsr / 170)); // ~F3
+      const diff = new Float32Array(maxTau + 1);
+      const frames = [];
+
+      for (let pos = 0; pos + win + maxTau < dLen; pos += hop) {
+        let e = 0, zcr = 0;
+        for (let j = 0; j < win; j++) {
+          const v = sig[pos + j];
+          e += v * v;
+          if (j > 0 && ((v >= 0) !== (sig[pos + j - 1] >= 0))) zcr += 1;
+        }
+        const rms = Math.sqrt(e / win);
+        if (rms < globalRms * 0.42) {
+          frames.push({ t: pos / dsr, midi: 0, bright: 0 });
+          continue;
+        }
+
+        // YIN cumulative mean normalized difference
+        diff[0] = 0;
+        let runSum = 0;
+        let bestTau = 0, bestVal = 1.0;
+        for (let tau = 1; tau <= maxTau; tau++) {
+          let sum = 0;
+          for (let j = 0; j < win; j++) {
+            const delta = sig[pos + j] - sig[pos + j + tau];
+            sum += delta * delta;
+          }
+          runSum += sum;
+          const cmnd = runSum > 1e-9 ? (sum * tau) / runSum : 1.0;
+          diff[tau] = cmnd;
+          if (tau >= minTau) {
+            if (cmnd < 0.28 && cmnd < bestVal) {
+              bestVal = cmnd;
+              bestTau = tau;
+              // Local valley check
+              if (tau > minTau && diff[tau] > diff[tau - 1]) { bestTau = tau - 1; break; }
+            } else if (!bestTau && cmnd < bestVal) {
+              bestVal = cmnd;
+              bestTau = tau;
+            }
+          }
+        }
+        if (bestTau >= minTau && bestVal < 0.42) {
+          // Parabolic refinement around valley
+          let rTau = bestTau;
+          if (bestTau > minTau && bestTau < maxTau) {
+            const s0 = diff[bestTau - 1], s1 = diff[bestTau], s2 = diff[bestTau + 1];
+            const denom = 2 * (2 * s1 - s2 - s0);
+            if (Math.abs(denom) > 1e-6) rTau += (s2 - s0) / denom;
+          }
+          const hz = dsr / Math.max(minTau, rTau);
+          let midi = Math.round(69 + 12 * Math.log2(hz / 440));
+          while (midi < 60) midi += 12;
+          while (midi > 84) midi -= 12;
+          frames.push({ t: pos / dsr, midi, bright: zcr / win });
+        } else {
+          frames.push({ t: pos / dsr, midi: 0, bright: 0 });
+        }
+      }
+
+      // 3-frame median filter to eliminate isolated pitch spikes
+      const smooth = frames.map((f, idx) => {
+        if (!f.midi) return 0;
+        const a = idx > 0 ? frames[idx - 1].midi : f.midi;
+        const b = f.midi;
+        const c = idx + 1 < frames.length ? frames[idx + 1].midi : f.midi;
+        if (a && c) return [a, b, c].sort((x, y) => x - y)[1];
+        return b;
+      });
+
+      // Merge adjacent matching notes into singable phrases with vowel mapping
+      const vocalNotes = [];
+      const VOWELS = ["u", "o", "a", "e", "i"];
+      let sylIdx = 0;
+      let cur = null;
+      for (let i = 0; i < frames.length; i++) {
+        const m = smooth[i];
+        const t = frames[i].t;
+        if (!m) {
+          if (cur) { vocalNotes.push(cur); cur = null; }
+          continue;
+        }
+        if (cur && Math.abs(cur.midi - m) <= 1 && (t - cur.time) < 1.35) {
+          cur.dur = Math.min(1.5, (t - cur.time) + stepSec * 0.95);
+        } else {
+          if (cur) vocalNotes.push(cur);
+          const vIdx = Math.max(0, Math.min(4, Math.floor((frames[i].bright || 0.12) * 14)));
+          const syl = SING_SYLLABLES[sylIdx % SING_SYLLABLES.length];
+          sylIdx += 1;
+          cur = { time: t, dur: stepSec * 0.95, midi: m, v: VOWELS[vIdx] || syl.v, txt: syl.txt };
+        }
+      }
+      if (cur) vocalNotes.push(cur);
+      return vocalNotes;
+    }
+
+    function createKaraokeBackingBuffer(ac, audioBuffer) {
+      const sr = audioBuffer.sampleRate;
+      const len = audioBuffer.length;
+      const nCh = audioBuffer.numberOfChannels;
+      const out = ac.createBuffer(Math.min(2, nCh), len, sr);
+      if (nCh >= 2) {
+        const L = audioBuffer.getChannelData(0);
+        const R = audioBuffer.getChannelData(1);
+        // Check whether track actually has stereo width before subtracting center vocals
+        let sideE = 0, midE = 0;
+        const step = Math.max(1, Math.floor(len / 8000));
+        for (let i = 0; i < len; i += step) {
+          const s = L[i] - R[i];
+          const m = L[i] + R[i];
+          sideE += s * s;
+          midE += m * m;
+        }
+        const stereoRatio = Math.sqrt(sideE / Math.max(1e-9, midE));
+        const oL = out.getChannelData(0);
+        const oR = out.getChannelData(1);
+        const aBass = Math.exp(-2 * Math.PI * 240 / sr);
+        let bassLp = 0;
+        if (stereoRatio > 0.20) {
+          // True Karaoke DSP: preserve center bass (<240Hz) + stereo side instruments while attenuating center lead vocal!
+          for (let i = 0; i < len; i++) {
+            const mid = (L[i] + R[i]) * 0.5;
+            const side = (L[i] - R[i]) * 0.5;
+            bassLp = aBass * bassLp + (1 - aBass) * mid;
+            const midHi = mid - bassLp;
+            const bL = (bassLp * 0.85 + side * 0.92 + midHi * 0.16) * 0.72;
+            const bR = (bassLp * 0.85 - side * 0.92 + midHi * 0.16) * 0.72;
+            oL[i] = Math.max(-0.98, Math.min(0.98, bL));
+            oR[i] = Math.max(-0.98, Math.min(0.98, bR));
+          }
+        } else {
+          // Near-mono source: gently soften overall backing so virtual singer sits clearly on top
+          for (let i = 0; i < len; i++) {
+            oL[i] = L[i] * 0.42;
+            oR[i] = R[i] * 0.42;
+          }
+        }
+      } else {
+        const src = audioBuffer.getChannelData(0);
+        const dst = out.getChannelData(0);
+        for (let i = 0; i < len; i++) dst[i] = src[i] * 0.42;
+      }
+      return out;
+    }
+
+    function ensureCustomVocalPrepared(ac) {
+      if (!customSong || !customSong.buffer) return;
+      if (!customSong.vocalTrack) {
+        customSong.vocalTrack = extractVocalMelodyFromAudio(customSong.buffer, customSong.bpm);
+      }
+      if (!customSong.backingBuffer && ac) {
+        customSong.backingBuffer = createKaraokeBackingBuffer(ac, customSong.buffer);
+      }
+    }
+
+    function refreshVocalBarLabels() {
+      const btnR = document.getElementById("saRhStyleBtnRhythm");
+      const btnV = document.getElementById("saRhStyleBtnVocal");
+      const tip = document.getElementById("saRhVocalTip");
+      const isCustom = sourceMode === "search" || sourceMode === "local";
+      if (btnR) btnR.textContent = isCustom ? "🎧 原唱原曲" : "🥁 节奏器乐";
+      if (btnV) btnV.textContent = isCustom ? "🎤 虚拟歌姬翻唱" : "🎤 虚拟歌姬人声";
+      if (tip) {
+        if (isCustom) {
+          tip.textContent = synthStyle === "vocal"
+            ? "✨ 实时提取主旋律 + 原曲消音伴奏，由所选初音/UTAU声线翻唱（本地完整音频支持全曲翻唱！）"
+            : "切换「🎤 虚拟歌姬翻唱」可将搜到的曲目或本地完整歌曲转为初音多声线翻唱版";
+        } else {
+          tip.textContent = synthStyle === "vocal"
+            ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）"
+            : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱（支持内置/搜歌/本地完整音频翻唱）";
+        }
+      }
+    }
+
+    function syncTrackSelect() {
+      const sel = document.getElementById("saRhTrack");
+      const delBtn = document.getElementById("saRhDelTrack");
+      trackIdx = Math.max(0, Math.min(TRACKS.length - 1, trackIdx));
+      if (sel) {
+        sel.innerHTML = TRACKS.map((t, i) => `<option value="${i}" ${i === trackIdx ? "selected" : ""}>${_esc(t.name)}</option>`).join("");
+        sel.value = String(trackIdx);
+      }
+      if (delBtn) {
+        delBtn.style.display = (TRACKS[trackIdx] && TRACKS[trackIdx].removable) ? "inline-flex" : "none";
+      }
+    }
+
     function updateNowBar() {
       const bar = document.getElementById("saRhNowBar");
       if (!bar) return;
@@ -1463,6 +1719,10 @@
         bar.innerHTML = `<span>🎵 当前曲目：<strong>${_esc(tr.name)}</strong></span><span>${modeBadge} · ${DIFF_PRESETS[difficulty]?.label || "标准"}</span>`;
       } else {
         const durTxt = `${Math.round(customSong.duration)}s`;
+        const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
+        const coverTag = synthStyle === "vocal"
+          ? `<span style="color:${vp.color};font-weight:700">🎤 ${_esc(vp.short)} 翻唱</span>`
+          : `<span style="color:#94a3b8">🎧 原唱</span>`;
         const swapBtn = sourceMode === "search"
           ? `<button type="button" class="sa-rh-chip" id="saRhToggleSearch" style="padding:2px 8px;font-size:11px">🔍 换歌</button>`
           : "";
@@ -1471,6 +1731,7 @@
             🎵 <strong>${_esc(customSong.title)}</strong>${customSong.artist ? ` · ${_esc(customSong.artist)}` : ""}
           </span>
           <span class="row-inline" style="gap:8px;white-space:nowrap">
+            ${coverTag}
             <span style="color:#38bdf8">${customSong.bpm} BPM · ${customSong.noteCount} 音符 · ${durTxt}</span>
             ${swapBtn}
           </span>
@@ -1570,6 +1831,7 @@
         const sp = document.getElementById("saRhSearchPanel");
         if (sp) sp.style.display = "none";
         renderSearchResults();
+        refreshVocalBarLabels();
         updateNowBar();
         startTrack();
       } catch (e) {
@@ -1603,6 +1865,7 @@
         };
         sourceMode = "local";
         decodingMsg = "";
+        refreshVocalBarLabels();
         updateNowBar();
         startTrack();
       } catch (e) {
@@ -2062,12 +2325,35 @@
         activeDuration = customSong.duration;
         const leadIn = 1.5;
         countInSec = leadIn;
+        const useVocalCover = synthStyle === "vocal";
+        if (useVocalCover) ensureCustomVocalPrepared(ac);
         songStartAudioTime = ac.currentTime + leadIn;
         const src = ac.createBufferSource();
-        src.buffer = customSong.buffer;
+        src.buffer = (useVocalCover && customSong.backingBuffer) ? customSong.backingBuffer : customSong.buffer;
         src.connect(bgmGain);
         src.start(songStartAudioTime);
         activeAudioSrc = src;
+        if (useVocalCover && customSong.vocalTrack && customSong.vocalTrack.length) {
+          let nextVIdx = 0;
+          const vNotes = customSong.vocalTrack;
+          const runCoverVocal = () => {
+            if (!started || finished || !_saAudioCtx) return;
+            const now = _saAudioCtx.currentTime;
+            const lookahead = 0.22;
+            while (nextVIdx < vNotes.length) {
+              const vn = vNotes[nextVIdx];
+              const at = songStartAudioTime + vn.time;
+              if (at > now + lookahead) break;
+              if (at >= now - 0.05) {
+                schedVocalNote(_saAudioCtx, Math.max(now, at), vn.midi, Math.max(0.11, vn.dur), voiceId, vn.v, prevVocalMidi);
+                prevVocalMidi = vn.midi;
+              }
+              nextVIdx += 1;
+            }
+          };
+          runCoverVocal();
+          schedTimer = setInterval(runCoverVocal, 30);
+        }
         updateNowBar();
       } else {
         sourceMode = "synth";
@@ -2213,30 +2499,39 @@
 
       if (started && !finished) {
         // Time progress bar
-        ctx.fillStyle = synthStyle === "vocal" && sourceMode === "synth"
+        ctx.fillStyle = synthStyle === "vocal"
           ? ((VOCAL_PROFILES[voiceId] && VOCAL_PROFILES[voiceId].color) || "#39c5bb")
           : "#f472b6";
         ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / Math.max(1, activeDuration))), 4);
 
-        // Live Vocaloid Karaoke Syllable Banner when singing in Vocal Mode
-        if (sourceMode === "synth" && synthStyle === "vocal" && elapsed >= 0) {
-          const tr = TRACKS[trackIdx];
+        // Live Vocaloid Karaoke Syllable Banner when singing in Vocal Mode (synth OR searched/local cover!)
+        if (synthStyle === "vocal" && elapsed >= 0) {
           const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
-          const stepSec = 60 / tr.bpm / 2;
-          const curStep = Math.floor(elapsed / stepSec);
-          const mod64 = ((curStep % 64) + 64) % 64;
-          const activeSyl = tr.lead[mod64] ? getStepSyllable(tr, mod64).txt : "♪";
+          let activeSyl = "♪";
+          if (sourceMode === "synth") {
+            const tr = TRACKS[trackIdx];
+            const stepSec = 60 / tr.bpm / 2;
+            const curStep = Math.floor(elapsed / stepSec);
+            const mod64 = ((curStep % 64) + 64) % 64;
+            activeSyl = tr.lead[mod64] ? getStepSyllable(tr, mod64).txt : "♪";
+          } else if (customSong && customSong.vocalTrack && customSong.vocalTrack.length) {
+            for (let vi = 0; vi < customSong.vocalTrack.length; vi++) {
+              const vn = customSong.vocalTrack[vi];
+              if (elapsed >= vn.time && elapsed <= vn.time + vn.dur) { activeSyl = vn.txt; break; }
+              if (vn.time > elapsed) break;
+            }
+          }
           ctx.save();
           ctx.fillStyle = "rgba(6, 13, 28, 0.72)";
           ctx.strokeStyle = vp.color || "#39c5bb";
           ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.roundRect ? ctx.roundRect(W / 2 - 115, 14, 230, 30, 15) : ctx.fillRect(W / 2 - 115, 14, 230, 30);
+          ctx.roundRect ? ctx.roundRect(W / 2 - 122, 14, 244, 30, 15) : ctx.fillRect(W / 2 - 122, 14, 244, 30);
           ctx.fill(); ctx.stroke();
           ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillStyle = vp.color || "#39c5bb";
           ctx.font = "800 13px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(`🎤 ${vp.short}  「 ${activeSyl} 」`, W / 2, 29);
+          ctx.fillText(`🎤 ${vp.short}${sourceMode !== "synth" ? " 翻唱" : ""}  「 ${activeSyl} 」`, W / 2, 29);
           ctx.restore();
         }
 
@@ -2353,6 +2648,8 @@
       sourceMode = "synth";
       prevVocalMidi = 0;
       trSel.blur();
+      syncTrackSelect();
+      refreshVocalBarLabels();
       updateNowBar();
       if (started && !finished) startTrack();
     });
@@ -2363,13 +2660,8 @@
       trackIdx = TRACKS.length - 1;
       sourceMode = "synth";
       prevVocalMidi = 0;
-      if (trSel) {
-        const opt = document.createElement("option");
-        opt.value = String(trackIdx);
-        opt.textContent = fresh.name;
-        trSel.appendChild(opt);
-        trSel.value = String(trackIdx);
-      }
+      syncTrackSelect();
+      refreshVocalBarLabels();
       updateNowBar();
       startTrack();
       if (typeof toast === "function") {
@@ -2377,9 +2669,19 @@
         toast(`已生成全新曲目：${fresh.name}${synthStyle === "vocal" ? `（${vp.short} 演唱）` : ""}`);
       }
     });
+    const delBtn = document.getElementById("saRhDelTrack");
+    if (delBtn) delBtn.addEventListener("click", () => {
+      const cur = TRACKS[trackIdx];
+      if (!cur || !cur.removable) return;
+      stopTrack();
+      TRACKS.splice(trackIdx, 1);
+      trackIdx = Math.max(0, trackIdx - 1);
+      syncTrackSelect();
+      updateNowBar();
+      if (typeof toast === "function") toast(`已删除生成曲目：${cur.name}`);
+    });
     const vStyleSw = document.getElementById("saRhSynthStyleSwitch");
     const vCtrlBox = document.getElementById("saRhVoiceControls");
-    const vTipEl = document.getElementById("saRhVocalTip");
     if (vStyleSw) {
       vStyleSw.querySelectorAll("button[data-vstyle]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -2387,13 +2689,13 @@
           try { localStorage.setItem("gc_sa_rhythm_vstyle", synthStyle); } catch { }
           vStyleSw.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.vstyle === synthStyle));
           if (vCtrlBox) vCtrlBox.style.display = synthStyle === "vocal" ? "inline-flex" : "none";
-          if (vTipEl) {
-            vTipEl.textContent = synthStyle === "vocal"
-              ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）"
-              : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱模式";
-          }
+          refreshVocalBarLabels();
           updateNowBar();
-          if (synthStyle === "vocal" && !started) previewSelectedVoice();
+          if (started && !finished && (sourceMode === "search" || sourceMode === "local") && customSong) {
+            startTrack();
+          } else if (synthStyle === "vocal" && !started) {
+            previewSelectedVoice();
+          }
         });
       });
     }
@@ -2433,10 +2735,9 @@
           }
           sourceMode = m;
           modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
-          const vocalBar = document.getElementById("saRhVocalBar");
           if (searchPanel) searchPanel.style.display = m === "search" ? "flex" : "none";
           if (synthPicker) synthPicker.style.display = m === "synth" ? "inline-flex" : "none";
-          if (vocalBar) vocalBar.style.display = m === "synth" ? "flex" : "none";
+          refreshVocalBarLabels();
           updateNowBar();
           if (m === "search") {
             const qi = document.getElementById("saRhSongQuery");
@@ -2452,8 +2753,8 @@
         if (modeSwitch) modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === "local"));
         if (searchPanel) searchPanel.style.display = "none";
         if (synthPicker) synthPicker.style.display = "none";
-        const vb = document.getElementById("saRhVocalBar");
-        if (vb) vb.style.display = "none";
+        sourceMode = "local";
+        refreshVocalBarLabels();
         loadLocalAudioFile(f);
       });
     }

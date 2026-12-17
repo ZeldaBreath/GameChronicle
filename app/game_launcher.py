@@ -988,6 +988,28 @@ def get_batch_launch_status(game_ids: list[int]) -> dict[int, dict[str, Any]]:
     return out
 
 
+def _spawn_exe_with_uac_fallback(cmd: list[str], cwd: str | None, flags: int) -> subprocess.Popen | None:
+    """Spawn a Windows executable; if UAC elevation is required (WinError 740, e.g. WeGame), fall back to ShellExecuteW."""
+    try:
+        return subprocess.Popen(cmd, cwd=cwd, creationflags=flags)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 740 or os.name != "nt":
+            raise
+        import ctypes
+
+        exe = str(cmd[0])
+        params = subprocess.list2cmdline(cmd[1:]) if len(cmd) > 1 else None
+        # Try ShellExecuteW with "open" (honors exe manifest UAC) then "runas"
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", exe, params, cwd or None, 1)
+        if rc <= 32:
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, cwd or None, 1)
+        if rc <= 32:
+            if rc == 5:
+                raise RuntimeError("权限被拒绝或取消了 Windows 管理员授权，未启动程序。") from exc
+            raise RuntimeError(f"以管理员权限唤起程序失败（ShellExecute 错误码 {rc}）。") from exc
+        return None
+
+
 def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
     """Launch the chosen server/platform profile or default game target cleanly on Windows."""
     info = resolve_launch_info(game_id)
@@ -1031,12 +1053,12 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
                 cmd = [str(emu_p), *args, target]
             else:
                 cmd = [str(emu_p), target, *args]
-            proc = subprocess.Popen(cmd, cwd=str(emu_p.parent), creationflags=flags)
+            proc = _spawn_exe_with_uac_fallback(cmd, cwd=str(emu_p.parent), flags=flags)
         elif kind in ("launcher", "exe"):
             exe_p = Path(target.strip('"'))
             if not exe_p.is_file():
                 raise RuntimeError(f"启动程序不存在：{exe_p}")
-            proc = subprocess.Popen([str(exe_p), *args], cwd=str(exe_p.parent), creationflags=flags)
+            proc = _spawn_exe_with_uac_fallback([str(exe_p), *args], cwd=str(exe_p.parent), flags=flags)
         elif kind == "custom":
             if "://" in target or target.lower().endswith((".lnk", ".url")):
                 os.startfile(target)  # type: ignore[attr-defined]
@@ -1049,7 +1071,7 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
                 if not exe_p.exists():
                     raise RuntimeError(f"找不到可执行文件：{exe_str}")
                 cwd = str(exe_p.parent) if exe_p.is_file() else (opt.get("install_dir") or info.get("install_dir") or None)
-                proc = subprocess.Popen([exe_str, *parts[1:], *args], cwd=cwd, creationflags=flags)
+                proc = _spawn_exe_with_uac_fallback([exe_str, *parts[1:], *args], cwd=cwd, flags=flags)
     except OSError as exc:
         raise RuntimeError(f"启动失败：{exc}") from exc
 

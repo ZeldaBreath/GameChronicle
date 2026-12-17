@@ -203,7 +203,7 @@
             <div class="gco-chip"><b>⏱ 全平台自动记录</b>PC / 主机 / 模拟器时长汇总，游戏时纯窗口免注入定时截屏 + 热键抓高光</div>
             <div class="gco-chip"><b>🧠 AI 历程与深度评测</b>结合你的高光截图与全网口碑，自动写冒险日志、专业长评与 LOL 战绩复盘</div>
             <div class="gco-chip"><b>🗂 全库智能整理</b>多路并发补全实体盒绘、权威口碑分、中/英/日搜索别名、简介与平台合并</div>
-            <div class="gco-chip"><b>✨ 阶段回顾 & 隐藏彩蛋</b>年度热力图、3×3 神作殿堂、RPG 公会卡、扭蛋机与秘密街机厅</div>
+            <div class="gco-chip"><b>✨ 阶段回顾 & 个性装扮</b>年度热力图、3×3 神作殿堂、RPG 公会卡、命运扭蛋与自定义二次元主题</div>
           </div>`,
       },
       {
@@ -255,11 +255,11 @@
           <div class="gco-sub">⚔️ 玩《英雄联盟》的玩家可在详情页点击 <b>「拉取近期 LOL 战绩」</b>（纯官方本地只读接口，绝不注入内存、反作弊 100% 安全），一键生成基于真实 KDA / 伤害 / 视野 / 出装的 AI 深度复盘！</div>`,
       },
       {
-        icon: "🐾", title: `随时陪伴你的 3D 看板娘 & 隐藏彩蛋`,
+        icon: "🐾", title: `随时陪伴你的 3D 看板娘`,
         target: "#gcMascotDock",
         action: { label: "🎭 切换我的 3D 形象", secondary: true, fn: () => { if (typeof window.cycleMascotPreset === "function") window.cycleMascotPreset(); } },
-        body: `以后我就会常驻在屏幕角落陪你打游戏啦！你可以 <b>按住我的头像把我拖到屏幕任意位置</b>，随时切换内置 3D 形象或上传你喜欢的自定义立绘。
-          <div class="gco-sub">🤫 悄悄告诉你：连续戳我头像 <b>8 次</b> 会打开「秘密街机厅」（内置贪吃蛇、打砖块和支持 <b>初音未来多声线人声模式 & 搜歌生谱</b> 的四轨音游！）。以后随时可点左侧栏 <b>「🧭 新人导览教程」</b> 再次呼唤我重看本教程哦～</div>`,
+        body: `以后我就会常驻在屏幕角落陪你打游戏啦！你可以 <b>按住我的头像把我拖到屏幕任意位置</b>，随时切换内置 3D 形象或上传你喜欢的自定义立绘，也可以从气泡直达「命运扭蛋」和「RPG 公会卡」。
+          <div class="gco-sub">💡 以后随时可以点击左侧栏 <b>「🧭 新人导览教程」</b> 或我气泡里的 <b>「🧭 教程」</b> 按钮重看这份导览哦～</div>`,
       },
     ];
   }
@@ -321,7 +321,7 @@
       <div class="gco-body">${st.body}</div>
       <div class="gco-dots">${steps.map((s, i) => `<button type="button" class="${i === stepIdx ? "on" : ""}" data-gco-jump="${i}" title="${_e(s.title)}"></button>`).join("")}</div>
       <div class="gco-acts">
-        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">暂不看了</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">不看了</button>
         <div class="spacer"></div>
         ${stepIdx > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-gco="prev">上一步</button>` : ""}
         ${st.action ? `<button type="button" class="btn btn-sm ${st.action.secondary ? "btn-ghost" : (last || actionPrimary ? "btn-accent" : "btn-outline")}" data-gco="action">${_e(st.action.label)}</button>` : ""}
