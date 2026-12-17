@@ -1457,6 +1457,10 @@ def _import_item_into_library(
         status = "playing" if (item.get("playtime_seconds") or item.get("save_path") or item.get("play_count")) else "wishlist"
         g_data = {
             "name": item["title"],
+            "en_name": item.get("en_name") or "",
+            "aliases": item.get("aliases") or [],
+            "genres": item.get("genres") or [],
+            "release_year": item.get("release_year"),
             "platform": "模拟器",
             "sub_platform": item.get("sub_platform") or "",
             "status": status,
@@ -1491,6 +1495,28 @@ def _import_item_into_library(
             patch["sub_platform"] = item["sub_platform"]
         if patch:
             target = db.update_game(target["id"], patch) or target
+
+    # Enrich multilingual search aliases / en_name / genres / release_year when AI smart scan provided them
+    if item.get("aliases"):
+        try:
+            db.add_game_aliases(int(target["id"]), item["aliases"])
+        except Exception:
+            pass
+    if item.get("en_name") and not target.get("en_name"):
+        try:
+            db.update_game_rating_meta(int(target["id"]), {"en_name": item["en_name"]})
+        except Exception:
+            pass
+    tag_meta_kwargs: dict[str, Any] = {}
+    if item.get("genres") and not (target.get("genres") or []):
+        tag_meta_kwargs["genres"] = item["genres"]
+    if item.get("release_year") and not target.get("release_year"):
+        tag_meta_kwargs["release_year"] = item["release_year"]
+    if tag_meta_kwargs:
+        try:
+            db.update_game_tags(int(target["id"]), **tag_meta_kwargs)
+        except Exception:
+            pass
 
         # Ensure an existing non-emulator master game (e.g. Steam / Switch) also gets an edition row for itself
         # before attaching a new emulator edition, so both versions show independent progress side-by-side!
@@ -1575,15 +1601,27 @@ def import_catalog_items(catalog_ids: list[str]) -> dict[str, Any]:
 def scan_emulator_libraries(
     roots: list[str] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
+    use_ai: bool = False,
+    workers: int = 8,
+    cancel_event: Any = None,
 ) -> dict[str, Any]:
     """Run tiered scan across configured Pegasus G & standalone emulator directories (serialized by lock)."""
     with _EMU_SCAN_LOCK:
-        return _scan_emulator_libraries_locked(roots=roots, progress_cb=progress_cb)
+        return _scan_emulator_libraries_locked(
+            roots=roots,
+            progress_cb=progress_cb,
+            use_ai=use_ai,
+            workers=workers,
+            cancel_event=cancel_event,
+        )
 
 
 def _scan_emulator_libraries_locked(
     roots: list[str] | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
+    use_ai: bool = False,
+    workers: int = 8,
+    cancel_event: Any = None,
 ) -> dict[str, Any]:
     def _rep(pct: int, msg: str) -> None:
         if progress_cb:
@@ -1632,9 +1670,20 @@ def _scan_emulator_libraries_locked(
         _rep(78, f"正在保存天马 ROM 图鉴索引（{len(all_catalog_items)} 款去重 ROM）...")
         _save_pegasus_catalog(all_catalog_items, pegasus_meta)
 
-    _rep(82, f"正在对 {len(all_import_items)} 条记录执行重复资源去重与多版本聚合...")
+    _rep(74, f"正在对 {len(all_import_items)} 条记录执行重复资源去重与多版本聚合...")
     deduped = _deduplicate_scanned_items(all_import_items)
     duplicates_collapsed = max(0, len(all_import_items) - len(deduped))
+
+    ai_stats = {"cleaned": 0, "filtered": 0}
+    if use_ai and deduped:
+        from app import ai_service
+        _rep(76, f"AI 智能识别清洗 {len(deduped)} 款模拟器游戏（{workers}路并发）...")
+        deduped, ai_stats = ai_service.ai_clean_emulator_items(
+            deduped,
+            workers=workers,
+            progress_cb=lambda p, d: _rep(int(76 + p * 0.14), d),
+            cancel_event=cancel_event,
+        )
 
     existing_by_canon: dict[str, dict[str, Any]] = {}
     for g in db.list_games():
@@ -1647,8 +1696,11 @@ def _scan_emulator_libraries_locked(
     total_editions_synced = 0
     n_dedup = max(1, len(deduped))
     for i, it in enumerate(deduped):
+        if cancel_event and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("任务已被用户撤销")
         if i % 15 == 0:
-            _rep(int(84 + i * 15 / n_dedup), f"正在写入游戏库与独立版本进度 ({i + 1}/{n_dedup})...")
+            _rep(int(90 + i * 9 / n_dedup), f"正在写入游戏库与独立版本进度 ({i + 1}/{n_dedup})...")
         _, is_new, _ = _import_item_into_library(it, existing_by_canon)
         total_editions_synced += 1
         if is_new:
@@ -1657,9 +1709,15 @@ def _scan_emulator_libraries_locked(
             merged_multi_editions += 1
 
     cat_hint = f" · 图鉴收录 {len(all_catalog_items)} 款" if all_catalog_items else ""
+    ai_hint = ""
+    if use_ai:
+        if ai_stats.get("skipped_no_key"):
+            ai_hint = " · 未配置 AI Key（已按常规扫描）"
+        else:
+            ai_hint = f" · AI 规范 {ai_stats.get('cleaned', 0)} 款" + (f"/过滤 {ai_stats.get('filtered', 0)} 项非游戏" if ai_stats.get("filtered") else "")
     summary = (
         f"新增 {created_games} 款主游戏 · 聚合 {merged_multi_editions} 个多版本 · "
-        f"去重 {duplicates_collapsed} 项重复资源{cat_hint}"
+        f"去重 {duplicates_collapsed} 项重复资源{ai_hint}{cat_hint}"
     )
     _rep(100, summary)
     return {
@@ -1671,6 +1729,7 @@ def _scan_emulator_libraries_locked(
         "created_games": created_games,
         "merged_multi_editions": merged_multi_editions,
         "catalog_total": len(all_catalog_items),
+        "ai_stats": ai_stats,
         "source_reports": source_reports,
         "summary_text": summary,
     }

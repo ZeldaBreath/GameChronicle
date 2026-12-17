@@ -250,8 +250,8 @@
             <select id="gameFilterRarity" class="input" style="width:132px" title="按综合口碑稀有度筛选">
               <option value="">全部稀有度</option>
               <option value="UR">UR 传说</option>
-              <option value="SSR+">SSR 及以上</option>
-              <option value="SR+">SR 及以上</option>
+              <option value="SSR">SSR 神作</option>
+              <option value="SR">SR 佳作</option>
               <option value="R">R 良作</option>
               <option value="N">N 普通</option>
               <option value="none">未定级</option>
@@ -320,7 +320,11 @@
         <div class="detail-back-row">
           <button class="btn btn-sm btn-ghost" id="btnBackGames">← 返回上一页</button>
           <div class="spacer"></div>
-          <button class="btn btn-sm btn-accent" id="btnDetailLaunchGame" onclick="launchActiveGame()" title="直接启动游戏并自动挂载记录">🚀 启动游戏</button>
+          <div class="gc-launch-group" id="detailLaunchGroup">
+            <button class="btn btn-sm btn-accent gc-launch-main" id="btnDetailLaunchGame" onclick="launchActiveGame()" title="启动游戏">🚀 启动游戏</button>
+            <button class="btn btn-sm btn-accent gc-launch-caret" id="btnDetailLaunchPicker" type="button" onclick="toggleLaunchPopover(event)" title="切换分服 / 管理平台启动项">▾</button>
+            <div class="gc-launch-pop" id="detailLaunchPop" style="display:none"></div>
+          </div>
           <button class="btn btn-sm btn-outline" id="btnDetailOpenDir" onclick="openActiveGameDir()" title="在资源管理器中定位安装目录或 ROM 文件">📂 定位目录</button>
           <button class="btn btn-sm btn-outline" id="btnDetailStartTrack">▶ 手动记录</button>
           <div class="gc-menu-wrap">
@@ -1197,6 +1201,17 @@
       </div>
       <div class="modal-body">
         <div id="steamScanStatus" class="muted" style="margin-bottom:10px">正在扫描本机所有 PC 游戏平台...</div>
+        <div class="interval-box" style="margin-bottom:10px;padding:10px 12px">
+          <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+            <span style="font-weight:700;font-size:12.5px">✨ AI 智能扫描任意游戏文件夹</span>
+            <span class="muted" style="font-size:11.5px">识别硬盘免安装/独立/非平台游戏，自动过滤工具与非游戏并匹配主进程</span>
+          </div>
+          <div class="row-inline" style="gap:8px;margin-top:8px">
+            <input type="text" id="libAiScanDir" class="input input-sm" style="flex:1" placeholder="输入或浏览硬盘游戏目录，例如：F:\Games 或 D:\单机游戏" />
+            <button type="button" class="btn btn-sm btn-outline" id="btnLibAiBrowse">📂 浏览</button>
+            <button type="button" class="btn btn-sm btn-accent" id="btnLibAiScan">✨ AI 智能扫描</button>
+          </div>
+        </div>
         <div class="row-inline" style="margin-bottom:10px;flex-wrap:wrap">
           <div id="libPlatformPills" class="genre-chips"></div>
           <div class="spacer"></div>
@@ -1809,6 +1824,10 @@
         </div>
 
         <div id="emuScanCatSummary" class="muted" style="margin-top:6px"></div>
+        <label class="checkbox-label" style="margin-top:10px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-soft,rgba(127,127,127,0.06))">
+          <input type="checkbox" id="emuScanUseAi" checked />
+          <span><strong>✨ 启用 AI 智能扫描识别</strong>（多路并发清洗杂乱 ROM 名称、过滤 BIOS/非游戏、自动补全中英日搜索名与类型）</span>
+        </label>
       </div>
       <div class="modal-foot">
         <button class="btn btn-outline" id="btnJumpEmuCatalog">📚 打开天马 ROM 图鉴</button>

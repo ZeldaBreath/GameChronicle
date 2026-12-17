@@ -30,70 +30,323 @@
   }
 
   /* ============================================================================
-     1. 🚀 DIRECT GAME LAUNCH & EXPLORER DIRECTORY LOCATOR
+     1. 🚀 DIRECT GAME LAUNCH, MULTI-SERVER / PLATFORM PICKER & EXPLORER LOCATOR
      ============================================================================ */
+  function _closeLaunchPop() {
+    const pop = document.getElementById("detailLaunchPop");
+    if (pop) pop.style.display = "none";
+  }
+
+  document.addEventListener("click", (e) => {
+    const grp = document.getElementById("detailLaunchGroup");
+    if (grp && !grp.contains(e.target)) _closeLaunchPop();
+  });
+
+  function _applyLaunchInfoUI(info) {
+    pf.launchInfo = info;
+    const btnL = document.getElementById("btnDetailLaunchGame");
+    const btnP = document.getElementById("btnDetailLaunchPicker");
+    const btnD = document.getElementById("btnDetailOpenDir");
+    const opts = (info && info.options) || [];
+    if (btnL) {
+      btnL.textContent = info && info.can_launch ? (info.launch_label || "🚀 启动游戏") : "🚀 配置启动";
+      btnL.title = info && info.can_launch
+        ? `启动方式：${info.launch_target}${opts.length > 1 ? `（共 ${opts.length} 个分服/平台启动项，点右侧 ▾ 切换）` : ""}`
+        : "未自动检测到本机启动路径，点击可配置平台或分服启动项";
+    }
+    if (btnP) {
+      btnP.innerHTML = opts.length > 1 ? `<span class="gc-launch-cnt">${opts.length}</span>▾` : "▾";
+      btnP.title = opts.length > 1
+        ? `共 ${opts.length} 个分服 / 平台启动项，点击切换或管理`
+        : "配置平台 / 分服启动项";
+    }
+    if (btnD) {
+      btnD.disabled = !(info && info.can_open_dir);
+      btnD.title = info && info.can_open_dir
+        ? `打开位置：${info.open_dir_target}`
+        : "暂未定位到此游戏的本机安装目录或 ROM 文件";
+    }
+  }
+
   window.refreshDetailLaunchButtons = async (gameId) => {
+    _closeLaunchPop();
     const btnL = document.getElementById("btnDetailLaunchGame");
     const btnD = document.getElementById("btnDetailOpenDir");
-    if (btnL) { btnL.textContent = "🚀 检测启动方式..."; btnL.disabled = false; }
+    if (btnL) { btnL.textContent = "🚀 检测启动..."; btnL.disabled = false; }
     if (btnD) { btnD.disabled = false; }
     try {
       const info = await api(`/api/games/${gameId}/launch-info`);
-      pf.launchInfo = info;
-      if (btnL) {
-        btnL.textContent = info.can_launch ? (info.launch_label || "🚀 启动游戏") : "🚀 配置启动";
-        btnL.title = info.can_launch
-          ? `直接启动：${info.launch_target}`
-          : "未自动检测到本机启动路径，点击可打开编辑设置手动填写安装目录或启动命令";
-      }
-      if (btnD) {
-        btnD.disabled = !info.can_open_dir;
-        btnD.title = info.can_open_dir
-          ? `打开位置：${info.open_dir_target}`
-          : "暂未定位到此游戏的本机安装目录或 ROM 文件";
-      }
+      _applyLaunchInfoUI(info);
     } catch {
       pf.launchInfo = null;
       if (btnL) btnL.textContent = "🚀 启动游戏";
     }
   };
 
-  window.launchActiveGame = async () => {
+  window.toggleLaunchPopover = (ev) => {
+    if (ev) ev.stopPropagation();
+    const pop = document.getElementById("detailLaunchPop");
+    if (!pop) return;
+    if (pop.style.display !== "none") { _closeLaunchPop(); return; }
+    const info = pf.launchInfo || {};
+    const opts = info.options || [];
+    const activeId = info.active_option_id || "";
+    const rowsHtml = opts.length
+      ? opts.map((o) => {
+          const isAct = o.id === activeId;
+          const sub = [o.server, o.platform, o.auto ? "自动检测" : "自定义"].filter(Boolean).join(" · ");
+          const dirBtn = (o.install_dir || o.rom_path)
+            ? `<button type="button" class="gc-lp-dir" title="打开此分服/版本目录：${_esc(o.rom_path || o.install_dir)}" onclick="event.stopPropagation();openActiveGameDir('', '${_esc(o.id)}')">📂</button>`
+            : "";
+          return `
+            <div class="gc-lp-row ${isAct ? "active" : ""}" onclick="launchActiveGame('${_esc(o.id)}')">
+              <div class="gc-lp-main">
+                <div class="gc-lp-lbl">${isAct ? '<span class="gc-lp-check">✓</span>' : ""}${_esc(o.label)}</div>
+                <div class="gc-lp-sub">${_esc(sub || o.target)}</div>
+              </div>
+              ${dirBtn}
+            </div>`;
+        }).join("")
+      : `<div class="gc-lp-empty">未自动检测到本机启动项，可在下方手动添加平台 / 分服配置</div>`;
+    pop.innerHTML = `
+      <div class="gc-lp-head">选择区服 / 平台启动</div>
+      <div class="gc-lp-list">${rowsHtml}</div>
+      <div class="gc-lp-foot">
+        <button type="button" class="gc-lp-manage" onclick="openLaunchProfileManager()">⚙ 管理分服 / 平台启动项</button>
+      </div>`;
+    pop.style.display = "block";
+  };
+
+  window.launchActiveGame = async (profileId = "") => {
+    _closeLaunchPop();
     const gid = window.state && window.state.activeGameId;
     if (!gid) return;
-    if (pf.launchInfo && pf.launchInfo.game_id === gid && !pf.launchInfo.can_launch) {
-      toast("暂未自动检测到启动路径，请在此处填写「安装目录」或「自定义启动命令」");
-      if (typeof openEditGameModal === "function") openEditGameModal(gid);
+    if (!profileId && pf.launchInfo && pf.launchInfo.game_id === gid && !pf.launchInfo.can_launch) {
+      openLaunchProfileManager();
       return;
     }
     const btn = document.getElementById("btnDetailLaunchGame");
     const old = btn ? btn.textContent : "";
     if (btn) { btn.disabled = true; btn.textContent = "启动中..."; }
     try {
-      const res = await api(`/api/games/${gid}/launch?auto_track=true`, { method: "POST" });
-      toast(res.message || "已启动游戏并挂载自动记录！");
+      const res = await api(`/api/games/${gid}/launch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile_id: profileId || "", auto_track: true }),
+      });
+      if (res && res.info) _applyLaunchInfoUI(res.info);
+      toast(res.message || "已启动游戏！");
       if (window.playAnimeSfx) window.playAnimeSfx("nav");
     } catch (e) {
       toast(e.message, true);
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = old || "🚀 启动游戏"; }
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = (pf.launchInfo && pf.launchInfo.can_launch && pf.launchInfo.launch_label) || old || "🚀 启动游戏";
+      }
     }
   };
 
-  window.openActiveGameDir = async (explicitPath = "") => {
+  window.openActiveGameDir = async (explicitPath = "", profileId = "") => {
+    _closeLaunchPop();
     const gid = window.state && window.state.activeGameId;
     if (!gid) return;
+    const pid = profileId || (pf.launchInfo && pf.launchInfo.game_id === gid ? (pf.launchInfo.active_option_id || "") : "");
     try {
       const res = await api(`/api/games/${gid}/open-dir`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: explicitPath || "" }),
+        body: JSON.stringify({ path: explicitPath || "", profile_id: explicitPath ? "" : pid }),
       });
-      toast(`已在资源管理器中定位：${res.opened || "游戏目录"}`);
+      toast(`已在资源管理器打开：${res.opened || "游戏目录"}`);
     } catch (e) {
       toast(e.message, true);
     }
   };
+
+  /* --- Launch Profiles / Multi-Server Manager Modal --- */
+  function _ensureLaunchProfileModal() {
+    let m = document.getElementById("launchProfileModal");
+    if (m) return m;
+    m = document.createElement("div");
+    m.className = "modal-backdrop";
+    m.id = "launchProfileModal";
+    m.innerHTML = `
+      <div class="modal modal-lg" style="max-width:680px">
+        <div class="modal-head">
+          <h3>🚀 平台与分服启动项管理</h3>
+          <button class="icon-btn" type="button" onclick="closeModal('launchProfileModal')">✕</button>
+        </div>
+        <div class="modal-body" id="launchProfileBody"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-sm btn-ghost" onclick="closeModal('launchProfileModal')">取消</button>
+          <button type="button" class="btn btn-sm btn-accent" id="btnSaveLaunchProfiles">💾 保存启动配置</button>
+        </div>
+      </div>`;
+    document.body.appendChild(m);
+    m.addEventListener("click", (e) => { if (e.target === m) closeModal("launchProfileModal"); });
+    m.querySelector("#btnSaveLaunchProfiles").addEventListener("click", _saveLaunchProfiles);
+    return m;
+  }
+
+  let _lpmDraft = [];
+  let _lpmDefaultId = "";
+
+  function _renderLaunchProfileModal() {
+    const body = document.getElementById("launchProfileBody");
+    if (!body) return;
+    const info = pf.launchInfo || {};
+    const autoOpts = (info.options || []).filter((o) => o.auto);
+    const launchers = info.installed_launchers || [];
+
+    const autoHtml = autoOpts.length
+      ? `<div class="gc-lpm-sec">
+          <div class="gc-lpm-title">已自动识别的启动项</div>
+          <div class="gc-lpm-auto-list">
+            ${autoOpts.map((o) => `
+              <div class="gc-lpm-auto-item ${_lpmDefaultId === o.id ? "active" : ""}">
+                <div style="min-width:0;flex:1">
+                  <strong>${_esc(o.label)}</strong>
+                  <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_esc(o.target)}${o.args && o.args.length ? " " + _esc(o.args.join(" ")) : ""}</div>
+                </div>
+                <button type="button" class="btn btn-sm ${_lpmDefaultId === o.id ? "btn-accent" : "btn-outline"}" onclick="pfPickDefaultLaunch('${_esc(o.id)}')">${_lpmDefaultId === o.id ? "✓ 默认" : "设为默认"}</button>
+              </div>`).join("")}
+          </div>
+        </div>`
+      : "";
+
+    const quickHtml = launchers.length
+      ? `<div class="gc-lpm-quick">
+          <span class="muted" style="font-size:11.5px">快捷填入本机平台：</span>
+          ${launchers.map((l) => `<button type="button" class="chip-btn" onclick="pfQuickAddLauncher('${_esc(l.id)}')">+ ${_esc(l.label)}</button>`).join("")}
+        </div>`
+      : "";
+
+    const customHtml = _lpmDraft.length
+      ? _lpmDraft.map((p, i) => `
+          <div class="gc-lpm-card" data-idx="${i}">
+            <div class="gc-lpm-row2">
+              <input type="text" class="input input-sm" value="${_esc(p.label || "")}" placeholder="名称（如：国服 · WeGame / 台服 · Riot）" oninput="pfEditLaunchDraft(${i},'label',this.value)" />
+              <input type="text" class="input input-sm" value="${_esc(p.server || "")}" placeholder="区服标签（如：国服/亚服/国际服）" style="max-width:160px" oninput="pfEditLaunchDraft(${i},'server',this.value)" />
+              <select class="input input-sm" style="max-width:120px" onchange="pfEditLaunchDraft(${i},'kind',this.value)">
+                <option value="launcher" ${p.kind === "launcher" ? "selected" : ""}>平台启动器</option>
+                <option value="uri" ${p.kind === "uri" ? "selected" : ""}>URI 协议</option>
+                <option value="exe" ${p.kind === "exe" ? "selected" : ""}>游戏 EXE</option>
+                <option value="custom" ${p.kind === "custom" ? "selected" : ""}>自定义命令</option>
+              </select>
+            </div>
+            <div class="gc-lpm-row2">
+              <input type="text" class="input input-sm" value="${_esc(p.target || "")}" placeholder="启动器 EXE 路径或协议（如 E:\\WeGame\\wegame.exe / steam://...）" oninput="pfEditLaunchDraft(${i},'target',this.value)" />
+              <button type="button" class="btn btn-sm btn-outline" onclick="pfBrowseLaunchExe(${i})">📄 选程序</button>
+            </div>
+            <div class="gc-lpm-row2">
+              <input type="text" class="input input-sm" value="${_esc(Array.isArray(p.args) ? p.args.join(" ") : (p.args || ""))}" placeholder="可选启动参数（如 --launch-product=league_of_legends --launch-patchline=live）" oninput="pfEditLaunchDraft(${i},'args',this.value)" />
+            </div>
+            <div class="gc-lpm-row2">
+              <input type="text" class="input input-sm" value="${_esc(p.install_dir || "")}" placeholder="对应游戏安装目录（点击「定位目录」时打开此文件夹）" oninput="pfEditLaunchDraft(${i},'install_dir',this.value)" />
+              <button type="button" class="btn btn-sm btn-outline" onclick="pfBrowseLaunchDir(${i})">📂 选目录</button>
+              <button type="button" class="btn btn-sm ${_lpmDefaultId === p.id ? "btn-accent" : "btn-ghost"}" onclick="pfPickDefaultLaunch('${_esc(p.id)}')">${_lpmDefaultId === p.id ? "✓ 默认" : "设默认"}</button>
+              <button type="button" class="btn btn-sm btn-ghost" style="color:var(--danger,#ef4444)" onclick="pfRemoveLaunchDraft(${i})">删除</button>
+            </div>
+          </div>`).join("")
+      : `<div class="muted" style="font-size:12px;padding:8px 0">暂无自定义分服/平台启动项，可点下方快捷填入或新增。</div>`;
+
+    body.innerHTML = `
+      ${autoHtml}
+      <div class="gc-lpm-sec">
+        <div class="row-inline" style="justify-content:space-between;margin-bottom:8px">
+          <div class="gc-lpm-title" style="margin:0">自定义分服 / 平台启动项</div>
+          <button type="button" class="btn btn-sm btn-outline" onclick="pfAddBlankLaunchDraft()">+ 新增分服启动项</button>
+        </div>
+        ${quickHtml}
+        <div class="gc-lpm-list">${customHtml}</div>
+      </div>`;
+  }
+
+  window.openLaunchProfileManager = async () => {
+    _closeLaunchPop();
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    _ensureLaunchProfileModal();
+    if (!pf.launchInfo || pf.launchInfo.game_id !== gid) {
+      try { pf.launchInfo = await api(`/api/games/${gid}/launch-info`); } catch { }
+    }
+    const info = pf.launchInfo || {};
+    _lpmDraft = JSON.parse(JSON.stringify(info.custom_profiles || [])).map((p, idx) => ({
+      id: p.id || `custom:${Date.now()}_${idx}`,
+      label: p.label || "",
+      server: p.server || "",
+      platform: p.platform || "",
+      kind: p.kind || "launcher",
+      target: p.target || "",
+      args: Array.isArray(p.args) ? p.args.join(" ") : (p.args || ""),
+      install_dir: p.install_dir || "",
+    }));
+    _lpmDefaultId = info.active_option_id || "";
+    _renderLaunchProfileModal();
+    openModal("launchProfileModal");
+  };
+
+  window.pfPickDefaultLaunch = (id) => { _lpmDefaultId = id; _renderLaunchProfileModal(); };
+  window.pfEditLaunchDraft = (idx, key, val) => { if (_lpmDraft[idx]) _lpmDraft[idx][key] = val; };
+  window.pfRemoveLaunchDraft = (idx) => { _lpmDraft.splice(idx, 1); _renderLaunchProfileModal(); };
+  window.pfAddBlankLaunchDraft = () => {
+    const id = `custom:${Date.now()}`;
+    _lpmDraft.push({ id, label: "", server: "", platform: "", kind: "launcher", target: "", args: "", install_dir: "" });
+    _renderLaunchProfileModal();
+  };
+  window.pfQuickAddLauncher = (lid) => {
+    const l = ((pf.launchInfo && pf.launchInfo.installed_launchers) || []).find((x) => x.id === lid);
+    if (!l) return;
+    const id = `custom:${lid}_${Date.now()}`;
+    const srv = lid === "wegame" || lid === "hoyoplay_cn" ? "国服" : (lid === "riot" || lid === "hoyoplay_global" ? "国际服" : "");
+    _lpmDraft.push({
+      id,
+      label: srv ? `${srv} · ${l.label}` : `${l.label} 启动`,
+      server: srv,
+      platform: l.label,
+      kind: "launcher",
+      target: l.exe,
+      args: "",
+      install_dir: (pf.launchInfo && pf.launchInfo.install_dir) || "",
+    });
+    _lpmDefaultId = id;
+    _renderLaunchProfileModal();
+  };
+  window.pfBrowseLaunchExe = async (idx) => {
+    try {
+      const r = await api("/api/system/browse-exe", { method: "POST" });
+      if (r && r.ok && r.path && _lpmDraft[idx]) {
+        _lpmDraft[idx].target = r.path;
+        _renderLaunchProfileModal();
+      }
+    } catch (e) { toast(e.message, true); }
+  };
+  window.pfBrowseLaunchDir = async (idx) => {
+    try {
+      const r = await api("/api/sources/browse", { method: "POST" });
+      if (r && r.ok && r.path && _lpmDraft[idx]) {
+        _lpmDraft[idx].install_dir = r.path;
+        _renderLaunchProfileModal();
+      }
+    } catch (e) { toast(e.message, true); }
+  };
+
+  async function _saveLaunchProfiles() {
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    const clean = _lpmDraft.filter((p) => (p.target || "").trim());
+    try {
+      const res = await api(`/api/games/${gid}/launch-profiles`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ launch_profiles: clean, default_launch_id: _lpmDefaultId }),
+      });
+      if (res && res.info) _applyLaunchInfoUI(res.info);
+      closeModal("launchProfileModal");
+      toast("启动与分服配置已保存");
+    } catch (e) { toast(e.message, true); }
+  }
 
   /* ============================================================================
      2. 🏆 ACHIEVEMENTS / TROPHIES DETAIL BROWSER (Game Tab + Global Overview)

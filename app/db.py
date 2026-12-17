@@ -336,9 +336,11 @@ def init_db() -> None:
             ("games", "gc_score_note", "TEXT NOT NULL DEFAULT ''"),
             ("games", "gc_ai_adjust", "REAL NOT NULL DEFAULT 0"),
             ("games", "rating_updated_at", "TEXT NOT NULL DEFAULT ''"),
-        ("games", "auto_tags", "TEXT NOT NULL DEFAULT '[]'"),
-        ("games", "tag_source", "TEXT NOT NULL DEFAULT ''"),
-        ("games", "aliases", "TEXT NOT NULL DEFAULT '[]'"),
+            ("games", "auto_tags", "TEXT NOT NULL DEFAULT '[]'"),
+            ("games", "tag_source", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "aliases", "TEXT NOT NULL DEFAULT '[]'"),
+            ("games", "launch_profiles", "TEXT NOT NULL DEFAULT '[]'"),
+            ("games", "default_launch_id", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -410,7 +412,7 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases"):
+    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases", "launch_profiles"):
         if field not in d:
             continue
         try:
@@ -419,6 +421,7 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
             d[field] = []
     d["install_dir"] = str(d.get("install_dir") or "")
     d["launch_cmd"] = str(d.get("launch_cmd") or "")
+    d["default_launch_id"] = str(d.get("default_launch_id") or "")
     d["auto_capture"] = bool(d["auto_capture"])
     d["capture_in_background"] = bool(d.get("capture_in_background", 0))
     d["use_platform_playtime"] = bool(d.get("use_platform_playtime", 1))
@@ -802,20 +805,27 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
     cov_p = data.get("cover_path") or ""
     cov_src = str(data.get("cover_source") or ("local" if cov_p else ""))
     online_cov = str(data.get("online_cover_path") or "")
+    aliases = [str(a).strip() for a in (data.get("aliases") or []) if str(a).strip()][:16]
+    install_dir = str(data.get("install_dir") or "").strip()
+    launch_cmd = str(data.get("launch_cmd") or "").strip()
+    en_name = str(data.get("en_name") or "").strip()
 
     with get_db() as conn:
         cur = conn.execute(
             """
             INSERT INTO games (
-                name, process_names, window_keywords, platform, sub_platform, genres, release_year,
+                name, en_name, aliases, process_names, window_keywords, platform, sub_platform, genres, release_year,
                 status, rating, capture_interval, auto_capture, capture_in_background,
                 capture_crop, cover_path, cover_source, online_cover_path, steam_appid, external_id,
+                install_dir, launch_cmd,
                 achievements_unlocked, achievements_total, rare_achievements, notes,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["name"].strip(),
+                en_name,
+                json.dumps(aliases, ensure_ascii=False),
                 json.dumps(proc, ensure_ascii=False),
                 json.dumps(kw, ensure_ascii=False),
                 data.get("platform") or "Windows",
@@ -833,6 +843,8 @@ def create_game(data: dict[str, Any]) -> dict[str, Any]:
                 online_cov,
                 str(data.get("steam_appid") or ""),
                 str(data.get("external_id") or ""),
+                install_dir,
+                launch_cmd,
                 int(data.get("achievements_unlocked") or 0),
                 int(data.get("achievements_total") or 0),
                 int(data.get("rare_achievements") or 0),
@@ -872,6 +884,7 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "platform_first_played",
         "install_dir",
         "launch_cmd",
+        "default_launch_id",
         "en_name",
         "gc_score_note",
         "gc_ai_adjust",
@@ -913,6 +926,10 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
                 ctags.append(s[:24])
         fields.append("custom_tags = ?")
         values.append(json.dumps(ctags[:20], ensure_ascii=False))
+    if "launch_profiles" in patch:
+        profs = patch["launch_profiles"] if isinstance(patch["launch_profiles"], list) else []
+        fields.append("launch_profiles = ?")
+        values.append(json.dumps(profs[:20], ensure_ascii=False))
     if "capture_interval" in patch:
         v = patch["capture_interval"]
         v = None if v in ("", None, 0) else max(3, int(v))
@@ -3435,3 +3452,27 @@ def add_game_aliases(game_id: int, new_aliases: list[str]) -> None:
                 changed = True
         if changed:
             conn.execute("UPDATE games SET aliases = ? WHERE id = ?", (json.dumps(existing[:16], ensure_ascii=False), game_id))
+
+
+def update_game_launch_prefs(
+    game_id: int,
+    launch_profiles: list[dict[str, Any]] | None = None,
+    default_launch_id: str | None = None,
+    install_dir: str | None = None,
+) -> None:
+    """Persist launch profiles / active server selection WITHOUT bumping updated_at."""
+    sets: list[str] = []
+    vals: list[Any] = []
+    if launch_profiles is not None:
+        sets.append("launch_profiles = ?")
+        vals.append(json.dumps(launch_profiles[:20], ensure_ascii=False))
+    if default_launch_id is not None:
+        sets.append("default_launch_id = ?")
+        vals.append(str(default_launch_id or "")[:120])
+    if install_dir is not None:
+        sets.append("install_dir = ?")
+        vals.append(str(install_dir or "").strip())
+    if not sets:
+        return
+    with get_db() as conn:
+        conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", [*vals, game_id])

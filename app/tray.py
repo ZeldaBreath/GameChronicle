@@ -28,7 +28,11 @@ def _make_tray_icon() -> Image.Image:
     return img
 
 
-def run_tray(port: int = PORT, on_exit: Callable[[], None] | None = None) -> None:
+def run_tray(
+    port: int = PORT,
+    on_exit: Callable[[], None] | None = None,
+    on_restart: Callable[[], None] | None = None,
+) -> None:
     url = f"http://{HOST}:{port}"
 
     def open_ui(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
@@ -46,6 +50,11 @@ def run_tray(port: int = PORT, on_exit: Callable[[], None] | None = None) -> Non
         except Exception:
             pass
 
+    def restart_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        icon.stop()
+        if on_restart:
+            on_restart()
+
     def quit_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         icon.stop()
         if on_exit:
@@ -55,14 +64,18 @@ def run_tray(port: int = PORT, on_exit: Callable[[], None] | None = None) -> Non
         st = tracker.get_status()
         return "恢复自动追踪" if st.get("paused") else "暂停自动追踪"
 
-    menu = pystray.Menu(
+    menu_items = [
         pystray.MenuItem("打开 GameChronicle 面板", open_ui, default=True),
         pystray.MenuItem("立即抓拍高光 (Ctrl+Alt+S)", capture_hl),
         pystray.MenuItem(pause_label, toggle_pause),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开数据与导出目录", open_data),
-        pystray.MenuItem("退出 GameChronicle", quit_app),
-    )
+    ]
+    if on_restart:
+        menu_items.append(pystray.MenuItem("重启后台服务", restart_app))
+    menu_items.append(pystray.MenuItem("退出 GameChronicle", quit_app))
+
+    menu = pystray.Menu(*menu_items)
 
     icon = pystray.Icon(
         name="GameChronicle",

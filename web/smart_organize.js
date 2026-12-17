@@ -38,6 +38,10 @@
             <div><b>AI 补全评分</b><span>Steam / MC 都缺失时联网检索 MC、OpenCritic、PS 商店等评分</span></div>
           </label>
           <label class="so-opt so-ai">
+            <input type="checkbox" id="soAiAliases" checked />
+            <div><b>AI 跨语言搜索索引 <em>推荐</em></b><span>多路并发为全库游戏建立中/英/日译名与常见简称索引，搜中文秒找英文/日文游戏</span></div>
+          </label>
+          <label class="so-opt so-ai">
             <input type="checkbox" id="soAiMerge" />
             <div><b>AI 多平台合并</b><span>多路并发识别同一游戏的多平台版本，分析完由你确认后才合并</span></div>
           </label>
@@ -97,12 +101,12 @@
       box.innerHTML = `
         <div><b>${s.total}</b><span>游戏</span></div>
         <div><b>${t.ai || 0}</b><span>AI 分类</span></div>
-        <div><b>${t.auto || 0}</b><span>仅平台标签</span></div>
-        <div><b>${(t.none || 0)}</b><span>未分类</span></div>
-        <div><b>${s.rated || 0}</b><span>已评分</span></div>`;
+        <div><b>${t.auto || 0}</b><span>平台标签</span></div>
+        <div><b>${s.rated || 0}</b><span>已评分</span></div>
+        <div><b>${s.aliased || 0}</b><span>搜索索引</span></div>`;
       const warn = document.getElementById("soAiWarn");
       warn.style.display = s.has_ai ? "none" : "";
-      ["soAiTags", "soAiRatings", "soAiMerge"].forEach((id) => {
+      ["soAiTags", "soAiRatings", "soAiAliases", "soAiMerge"].forEach((id) => {
         const el = document.getElementById(id);
         el.disabled = !s.has_ai;
         if (!s.has_ai) el.checked = false;
@@ -123,17 +127,25 @@
     const platform = document.getElementById("soPlatform").checked;
     const aiTags = document.getElementById("soAiTags").checked;
     const aiRatings = document.getElementById("soAiRatings").checked;
+    const aiAliases = document.getElementById("soAiAliases").checked;
     const aiMerge = document.getElementById("soAiMerge").checked;
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
-    if (!platform && !aiTags && !aiMerge) { toast("请至少勾选一项", true); return; }
+    if (!platform && !aiTags && !aiAliases && !aiMerge) { toast("请至少勾选一项", true); return; }
     closeModal("smartOrganizeModal");
     try {
-      if (platform || aiTags) {
+      if (platform || aiTags || aiAliases) {
         const res = await api("/api/smart-organize", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ platform_data: platform, ai_tags: aiTags, ai_ratings: aiRatings && platform, scope, workers }),
+          body: JSON.stringify({
+            platform_data: platform,
+            ai_tags: aiTags,
+            ai_ratings: aiRatings && platform,
+            ai_aliases: aiAliases,
+            scope,
+            workers,
+          }),
         });
         if (res && res.task && attachSubmittedTask(res.task, true)) toast(`智能整理（${workers}路并发）已在后台开始`);
       }

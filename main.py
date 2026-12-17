@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -47,9 +49,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=PORT, help=f"Local HTTP port (default {PORT})")
     parser.add_argument("--headless", action="store_true", help="Run without Windows system tray icon")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser on start")
+    parser.add_argument("--wait-port", type=float, default=0.0, help="Wait up to N seconds for port release on restart")
     args = parser.parse_args()
 
     url = f"http://{HOST}:{args.port}"
+    if args.wait_port > 0:
+        deadline = time.time() + float(args.wait_port)
+        while time.time() < deadline and _is_port_in_use(HOST, args.port):
+            time.sleep(0.2)
     if _is_port_in_use(HOST, args.port):
         print(f"GameChronicle is already running at {url}")
         if not args.no_browser:
@@ -82,16 +89,53 @@ def main() -> None:
         srv_thread = threading.Thread(target=server.run, name="UvicornServer", daemon=True)
         srv_thread.start()
 
+        restarting = threading.Event()
+
         def _shutdown() -> None:
             tracker.stop()
             server.should_exit = True
 
+        def _restart() -> None:
+            if restarting.is_set():
+                return
+            restarting.set()
+            _shutdown()
+            try:
+                srv_thread.join(timeout=2.5)
+            except Exception:
+                pass
+            cmd = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--port",
+                str(args.port),
+                "--no-browser",
+                "--wait-port",
+                "15",
+            ]
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            try:
+                subprocess.Popen(
+                    cmd,
+                    cwd=str(Path(__file__).resolve().parent),
+                    creationflags=flags,
+                    close_fds=True,
+                )
+            except Exception as exc:
+                print(f"Restart failed: {exc}")
+
         from app.tray import run_tray
 
         try:
-            run_tray(port=args.port, on_exit=_shutdown)
+            run_tray(port=args.port, on_exit=_shutdown, on_restart=_restart)
         finally:
             _shutdown()
+            if restarting.is_set():
+                try:
+                    srv_thread.join(timeout=2.0)
+                except Exception:
+                    pass
+                os._exit(0)
 
 
 if __name__ == "__main__":

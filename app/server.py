@@ -158,8 +158,9 @@ class SmartOrganizeReq(BaseModel):
     platform_data: bool = True   # ratings + Steam / Bangumi tags (no AI needed)
     ai_tags: bool = True         # AI refines tags on top of platform tags
     ai_ratings: bool = True      # AI grounded search fills missing ratings
+    ai_aliases: bool = True      # AI builds CN/EN/JP cross-language search aliases
     scope: str = "pending"       # pending | all
-    workers: int = 8             # concurrent workers for both ratings & AI tagging
+    workers: int = 8             # concurrent workers for ratings, tagging & aliases
 
 
 class PlatformSyncReq(BaseModel):
@@ -236,6 +237,13 @@ class EmulatorRootsReq(BaseModel):
 
 class EmulatorScanReq(BaseModel):
     roots: list[str] | None = None
+    use_ai: bool = False
+    workers: int = 8
+
+
+class PcAiScanReq(BaseModel):
+    folder_path: str
+    workers: int = 6
 
 
 class CatalogImportReq(BaseModel):
@@ -309,6 +317,10 @@ class SteamImportItem(BaseModel):
     external_id: str = ""
     platform: str = "Steam"
     name: str
+    en_name: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    install_dir: str = ""
+    release_year: int | None = None
     process_names: list[str] = Field(default_factory=list)
     genres: list[str] = Field(default_factory=list)
     cover_source: str = ""
@@ -428,6 +440,17 @@ class ModToggleReq(BaseModel):
 
 class OpenDirReq(BaseModel):
     path: str = ""
+    profile_id: str = ""
+
+
+class LaunchGameReq(BaseModel):
+    profile_id: str = ""
+    auto_track: bool = True
+
+
+class LaunchProfilesReq(BaseModel):
+    launch_profiles: list[dict[str, Any]] = Field(default_factory=list)
+    default_launch_id: str | None = None
 
 
 class RatingManualReq(BaseModel):
@@ -968,6 +991,8 @@ def api_set_emulator_roots(body: EmulatorRootsReq) -> dict[str, Any]:
 @app.post("/api/emulators/scan")
 def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = True) -> dict[str, Any]:
     roots = body.roots if (body and body.roots is not None) else None
+    use_ai = bool(body.use_ai) if body else False
+    workers = max(1, min(12, int(body.workers or 8))) if body else 8
     if roots is not None:
         emulator_scanner.set_configured_emulator_roots(roots)
     if async_mode:
@@ -975,11 +1000,14 @@ def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = T
             return emulator_scanner.scan_emulator_libraries(
                 roots=roots,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                use_ai=use_ai,
+                workers=workers,
+                cancel_event=rep.cancel_event,
             )
 
         task = task_manager.submit(
             kind="emulator_scan",
-            title="扫描模拟器目录与天马 ROM 图鉴",
+            title="AI 智能扫描模拟器库与 ROM 图鉴" if use_ai else "扫描模拟器目录与天马 ROM 图鉴",
             fn=_job,
             detail="正在解析独立模拟器与天马 G 游玩/存档记录...",
             indeterminate=False,
@@ -987,7 +1015,7 @@ def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = T
             dedup_key="emulator_scan",
         )
         return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
-    return emulator_scanner.scan_emulator_libraries(roots=roots)
+    return emulator_scanner.scan_emulator_libraries(roots=roots, use_ai=use_ai, workers=workers)
 
 
 @app.get("/api/emulators/catalog")
@@ -1323,6 +1351,20 @@ def api_library_scan() -> dict[str, Any]:
     )
 
 
+@app.post("/api/library/ai-scan")
+def api_library_ai_scan(body: PcAiScanReq) -> dict[str, Any]:
+    games = db.list_games()
+    ex_names = {g["name"] for g in games} | {g["en_name"] for g in games if g.get("en_name")}
+    try:
+        return library_scanner.ai_scan_custom_folder(
+            folder_path=body.folder_path,
+            existing_names=ex_names,
+            workers=max(1, min(8, int(body.workers or 6))),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/library/import")
 def api_library_import(body: SteamImportReq) -> dict[str, Any]:
     games = db.list_games()
@@ -1346,6 +1388,10 @@ def api_library_import(body: SteamImportReq) -> dict[str, Any]:
         g = db.create_game(
             {
                 "name": item.name,
+                "en_name": item.en_name,
+                "aliases": item.aliases,
+                "install_dir": item.install_dir,
+                "release_year": item.release_year,
                 "process_names": item.process_names,
                 "genres": item.genres,
                 "platform": item.platform or "Windows",
@@ -2570,10 +2616,16 @@ def api_game_launch_info(game_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/games/{game_id}/launch")
-def api_launch_game(game_id: int, auto_track: bool = True) -> dict[str, Any]:
+def api_launch_game(game_id: int, auto_track: bool = True, body: LaunchGameReq | None = None) -> dict[str, Any]:
     try:
-        res = game_launcher.launch_game(game_id)
-        if auto_track:
+        pid = (body.profile_id if body else "") or ""
+        want_track = (body.auto_track if body is not None else auto_track)
+        res = game_launcher.launch_game(game_id, profile_id=pid)
+        # Only attach manual tracking when launch succeeded AND the game genuinely needs manual
+        # attachment (e.g. emulator ROM or EXE without monitored process_names). Platform launchers
+        # (WeGame / Riot Client / Steam / Epic / Battle.net / HoYoPlay) & monitored EXEs are picked
+        # up automatically by the background tracker when the real game starts — zero empty sessions!
+        if want_track and res.get("should_manual_track"):
             try:
                 tracker.start_manual_session(game_id)
             except Exception:
@@ -2583,13 +2635,45 @@ def api_launch_game(game_id: int, auto_track: bool = True) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.put("/api/games/{game_id}/launch-profiles")
+def api_save_launch_profiles(game_id: int, body: LaunchProfilesReq) -> dict[str, Any]:
+    if not db.get_game(game_id):
+        raise HTTPException(status_code=404, detail="游戏不存在")
+    db.update_game_launch_prefs(
+        game_id,
+        launch_profiles=body.launch_profiles,
+        default_launch_id=body.default_launch_id,
+    )
+    return {"ok": True, "info": game_launcher.resolve_launch_info(game_id)}
+
+
 @app.post("/api/games/{game_id}/open-dir")
 def api_open_game_dir(game_id: int, body: OpenDirReq | None = None) -> dict[str, Any]:
     try:
         explicit = (body.path if body else "") or ""
-        return game_launcher.open_game_directory(game_id, explicit_path=explicit)
+        pid = (body.profile_id if body else "") or ""
+        return game_launcher.open_game_directory(game_id, explicit_path=explicit, profile_id=pid)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/system/browse-exe")
+def api_browse_exe() -> dict[str, Any]:
+    """Open Windows file picker for selecting a game or platform launcher executable."""
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        p = filedialog.askopenfilename(
+            title="选择游戏或平台启动器程序",
+            filetypes=[("可执行程序 / 快捷方式", "*.exe *.lnk *.bat *.cmd *.url"), ("所有文件", "*.*")],
+        )
+        root.destroy()
+        return {"ok": bool(p), "path": str(Path(p)) if p else ""}
+    except Exception as exc:
+        return {"ok": False, "path": "", "error": str(exc)}
 
 
 # --- Game MOD Manager & Safe Importer ---
@@ -2821,36 +2905,64 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
 
 @app.post("/api/smart-organize")
 def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
-    """One-click library organizer: platform data (ratings + vote-ranked tags) first, then AI refinement on top."""
-    if not (body.platform_data or body.ai_tags):
+    """One-click library organizer: platform data -> AI tags -> AI cross-language search index."""
+    if not (body.platform_data or body.ai_tags or body.ai_aliases):
         raise HTTPException(status_code=400, detail="请至少勾选一项")
     pending = body.scope != "all"
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         parts: list[str] = []
-        split = 60 if (body.platform_data and body.ai_tags) else 100
+        weights = [
+            ("platform", 45 if body.platform_data else 0),
+            ("tags", 30 if body.ai_tags else 0),
+            ("aliases", 25 if body.ai_aliases else 0),
+        ]
+        total_w = max(1, sum(w for _, w in weights))
+        cursor = 0.0
         w_rt = max(1, min(16, int(body.workers or 8)))
-        w_ai = max(1, min(12, int(body.workers or 6)))
+        w_ai = max(1, min(12, int(body.workers or 8)))
+
+        def _slice_cb(span: float, prefix: str = ""):
+            base = cursor
+            def _cb(p: int, d: str) -> None:
+                pct = min(99, int(base + (max(0, min(100, int(p))) / 100.0) * span))
+                rep.update(progress=pct, detail=f"{prefix}{d}" if prefix else d)
+            return _cb
+
         if body.platform_data:
+            span = (45.0 / total_w) * 100.0
             r = ratings.batch_refresh(
                 stale_days=30 if pending else 0,
                 use_ai=body.ai_ratings,
-                progress_cb=lambda p, d: rep.update(progress=int(p * split / 100), detail=f"平台数据 {d}"),
+                progress_cb=_slice_cb(span, "平台数据 "),
                 cancel_event=rep.cancel_event,
                 workers=w_rt,
                 include_untagged=True,
             )
+            cursor += span
             parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
         if body.ai_tags:
-            base = split if body.platform_data else 0
+            span = (30.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(
                 only_untagged=pending,
                 max_games=0,
-                progress_cb=lambda p, d: rep.update(progress=base + int(p * (100 - base) / 100), detail=d),
+                progress_cb=_slice_cb(span),
                 cancel_event=rep.cancel_event,
                 workers=w_ai,
             )
+            cursor += span
             parts.append(f"AI 分类 {r2.get('tagged', 0)} 款")
+        if body.ai_aliases:
+            span = (25.0 / total_w) * 100.0
+            r3 = ai_service.batch_build_search_aliases(
+                only_missing=pending,
+                progress_cb=_slice_cb(span),
+                cancel_event=rep.cancel_event,
+                workers=w_ai,
+            )
+            cursor += span
+            parts.append(f"搜索索引 {r3.get('indexed', 0)} 款")
+        rep.update(progress=100, detail="智能整理完成")
         return {"ok": True, "summary_text": "智能整理完成：" + "，".join(parts)}
 
     task = task_manager.submit(
@@ -2875,9 +2987,10 @@ def api_smart_organize_stats() -> dict[str, Any]:
             src = "ai"
         by_src[src or "none"] = by_src.get(src or "none", 0) + 1
     rated = sum(1 for g in games if g.get("gc_rarity"))
+    aliased = sum(1 for g in games if g.get("aliases"))
     s = db.get_all_settings()
     has_ai = bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
-    return {"total": len(games), "tags": by_src, "rated": rated, "has_ai": has_ai}
+    return {"total": len(games), "tags": by_src, "rated": rated, "aliased": aliased, "has_ai": has_ai}
 
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
@@ -2910,11 +3023,18 @@ def serve_index() -> HTMLResponse:
         ("href", "recap_studio.css"),
         ("href", "secret_arcade.css"),
         ("href", "power_features.css"),
+        ("href", "ratings_ui.css"),
+        ("href", "ux_extras.css"),
+        ("href", "pretty_select.css"),
         ("src", "app.js"),
         ("src", "anime_fx.js"),
         ("src", "recap_studio.js"),
         ("src", "secret_arcade.js"),
         ("src", "power_features.js"),
+        ("src", "ratings_ui.js"),
+        ("src", "smart_organize.js"),
+        ("src", "pretty_select.js"),
+        ("src", "multilang_search.js"),
     ):
         fpath = WEB_DIR / fname
         ver = int(fpath.stat().st_mtime) if fpath.exists() else 1

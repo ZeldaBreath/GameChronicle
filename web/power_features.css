@@ -372,3 +372,171 @@ html[data-theme-mode="light"] .mr-time { color: var(--accent-dim); }
 }
 .mr-phase strong { font-size: 11.5px; color: var(--text-muted); }
 .mr-foot { font-size: 11px; text-align: right; }
+
+/* --- Multi-Server / Platform Launch Split Button & Popover --- */
+.gc-launch-group {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+.gc-launch-main {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+}
+.gc-launch-caret {
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+  border-left: 1px solid rgba(255, 255, 255, 0.25) !important;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.gc-launch-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(0, 0, 0, 0.22);
+}
+.gc-launch-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 280px;
+  max-width: 360px;
+  z-index: 60;
+  border-radius: 12px;
+  background: var(--bg-modal, var(--bg-elevated, #151e30));
+  border: 1px solid var(--border-strong, var(--border));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+  overflow: hidden;
+  color: var(--text);
+}
+html[data-theme-mode="light"] .gc-launch-pop {
+  background: #ffffff;
+}
+.gc-lp-head {
+  padding: 9px 12px 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+.gc-lp-list {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 6px 6px;
+  gap: 3px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.gc-lp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.gc-lp-row:hover { background: var(--bg-soft, rgba(127, 127, 127, 0.1)); }
+.gc-lp-row.active {
+  background: rgba(var(--accent-rgb), 0.12);
+}
+.gc-lp-main { flex: 1; min-width: 0; }
+.gc-lp-lbl {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.gc-lp-check { color: var(--accent); font-weight: 900; }
+.gc-lp-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.gc-lp-dir {
+  border: 1px solid var(--border);
+  background: var(--bg-card-2, transparent);
+  color: var(--text);
+  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.gc-lp-dir:hover { border-color: var(--accent); }
+.gc-lp-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.gc-lp-foot {
+  border-top: 1px solid var(--border);
+  padding: 6px;
+}
+.gc-lp-manage {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+.gc-lp-manage:hover { background: rgba(var(--accent-rgb), 0.1); }
+html[data-theme-mode="light"] .gc-lp-manage { color: var(--accent-dim, var(--accent)); }
+
+.gc-lpm-sec { margin-bottom: 14px; }
+.gc-lpm-title { font-size: 12.5px; font-weight: 800; color: var(--text); margin-bottom: 8px; }
+.gc-lpm-auto-list, .gc-lpm-list { display: flex; flex-direction: column; gap: 8px; }
+.gc-lpm-auto-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--border);
+}
+.gc-lpm-auto-item.active { border-color: var(--accent); }
+.gc-lpm-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.gc-lpm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.07));
+  border: 1px solid var(--border);
+}
+.gc-lpm-row2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gc-lpm-row2 > .input { flex: 1; min-width: 0; }

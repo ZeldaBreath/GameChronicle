@@ -1461,7 +1461,7 @@
             }
             const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
             const covHtml = cov
-              ? `<div class="gacha-cov-bg" style="background-image:url('${cov}')"></div><img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" alt="" />`
+              ? `<img class="hof-slot-img" src="${cov}" loading="lazy" decoding="async" alt="" />`
               : `<div class="hof-slot-fallback">${_esc(g.name.slice(0, 2))}</div>`;
             return `
               <div class="hof-slot filled" onclick="openGameDetail(${g.id})" title="${_esc(g.name)} · 点击查看详情">

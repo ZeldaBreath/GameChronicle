@@ -348,16 +348,16 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
 .hof-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(7px, 1.1vw, 12px);
-  max-width: min(860px, 100%);
+  gap: clamp(10px, 1.4vw, 18px);
+  max-width: min(940px, 100%);
   margin: 0 auto;
 }
 @media (max-width: 640px) {
   .hof-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 }
 .hof-slot {
-  aspect-ratio: 16 / 10;
-  border-radius: 12px;
+  aspect-ratio: 356 / 236;
+  border-radius: 6px;
   border: 1.5px dashed var(--border);
   background: var(--bg-card-2);
   overflow: hidden;
@@ -372,16 +372,20 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   border-color: var(--accent);
 }
 .hof-slot.filled {
-  border-style: solid;
-  border-color: var(--border-strong);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  border: 2px solid rgba(var(--accent-rgb), 0.54);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+.hof-slot.filled:hover {
+  border-color: var(--accent);
+  box-shadow: 0 8px 22px rgba(var(--accent-rgb), 0.22);
 }
 .hof-slot img.hof-slot-img {
   position: relative;
   z-index: 1;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
+  object-position: center;
   display: block;
 }
 .hof-slot-fallback {
@@ -389,7 +393,7 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   height: 100%;
   display: grid;
   place-items: center;
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 900;
   color: var(--text-muted);
   background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.18), rgba(var(--cyan-rgb), 0.14));
@@ -410,28 +414,30 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   position: absolute;
   inset: auto 0 0 0;
   z-index: 2;
-  padding: 18px 9px 7px;
-  background: linear-gradient(180deg, transparent, rgba(5, 10, 18, 0.88) 72%);
-  color: #f8fafc;
+  padding: 26px 11px 8px;
+  background: linear-gradient(180deg, transparent, rgba(5, 10, 18, 0.90) 76%);
+  color: #ffffff;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 .hof-slot-title {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 800;
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 .hof-slot-hrs {
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #fde047;
   font-weight: 700;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 .hof-slot-idx {
   position: absolute;
@@ -439,14 +445,21 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   left: 6px;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
-  background: var(--bg-inset);
+  border-radius: 5px;
+  background: rgba(10, 15, 28, 0.74);
   color: #f8fafc;
   font-size: 10.5px;
   font-weight: 800;
   display: grid;
   place-items: center;
-  z-index: 2;
+  z-index: 3;
+  transition: opacity 0.15s ease;
+}
+.hof-slot.filled .hof-slot-idx {
+  opacity: 0;
+}
+.hof-slot.filled:hover .hof-slot-idx {
+  opacity: 1;
 }
 .hof-slot-edit {
   position: absolute;

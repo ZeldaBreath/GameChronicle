@@ -4393,28 +4393,55 @@ window.openEditGameModal = (gameId) => {
   else api(`/api/games/${gameId}`).then((fg) => { populateGameModal(fg); openModal("gameModal"); });
 };
 
-/* --- Universal PC Library Scanner Modal (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net) --- */
+/* --- Universal PC Library Scanner Modal (Steam / Epic / GOG / Xbox / Ubisoft / EA / Battle.net + AI Folder Scan) --- */
+function _renderLibPlatformPills() {
+  const platforms = [...new Set(state.steamScanItems.map((g) => g.platform))];
+  const aiCount = state.steamScanItems.filter((g) => g.ai_identified).length;
+  $("#libPlatformPills").innerHTML = [
+    `<button type="button" class="genre-chip ${state.libFilterPlatform === "" ? "active" : ""}" data-plat="">全部 (${state.steamScanItems.length})</button>`,
+    ...(aiCount ? [`<button type="button" class="genre-chip ${state.libFilterPlatform === "__ai__" ? "active" : ""}" data-plat="__ai__">✨ AI 识别 (${aiCount})</button>`] : []),
+    ...platforms.map((p) => {
+      const cnt = state.steamScanItems.filter((x) => x.platform === p).length;
+      return `<button type="button" class="genre-chip ${state.libFilterPlatform === p ? "active" : ""}" data-plat="${esc(p)}">${esc(p)} (${cnt})</button>`;
+    }),
+  ].join("");
+  $$("#libPlatformPills .genre-chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$("#libPlatformPills .genre-chip").forEach((x) => x.classList.remove("active"));
+      btn.classList.add("active");
+      state.libFilterPlatform = btn.dataset.plat;
+      renderLibraryScanList();
+    });
+  });
+}
+
 function renderLibraryScanList() {
   const q = ($("#libScanSearch").value || "").trim().toLowerCase();
   const fp = state.libFilterPlatform;
   const rows = state.steamScanItems
     .map((g, idx) => ({ g, idx }))
     .filter(({ g }) => {
-      if (fp && g.platform !== fp) return false;
-      if (q && !g.name.toLowerCase().includes(q) && !(g.process_names || []).join(" ").toLowerCase().includes(q)) return false;
+      if (fp === "__ai__") {
+        if (!g.ai_identified) return false;
+      } else if (fp && g.platform !== fp) {
+        return false;
+      }
+      if (q && !`${g.name || ""} ${g.en_name || ""} ${(g.aliases || []).join(" ")} ${(g.process_names || []).join(" ")}`.toLowerCase().includes(q)) return false;
       return true;
     });
 
   $("#steamScanList").innerHTML = rows.map(({ g, idx }) => `
     <label class="steam-row">
-      <input type="checkbox" class="steam-chk" data-idx="${idx}" ${g.already_imported ? "disabled" : ""} />
-      <div style="flex:1">
-        <div style="font-weight:700">
-          <span class="badge badge-cyan" style="margin-right:6px">${esc(g.platform)}</span>
-          ${esc(g.name)}
-          ${g.already_imported ? `<span class="badge badge-green" style="margin-left:6px">已导入</span>` : ""}
+      <input type="checkbox" class="steam-chk" data-idx="${idx}" ${g.already_imported ? "disabled" : (g._precheck ? "checked" : "")} />
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:700;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span class="badge badge-cyan">${esc(g.platform)}</span>
+          ${g.ai_identified ? `<span class="badge badge-gold">✨ AI 识别</span>` : ""}
+          <span>${esc(g.name)}</span>
+          ${g.release_year ? `<span class="muted" style="font-size:11.5px;font-weight:500">(${esc(g.release_year)})</span>` : ""}
+          ${g.already_imported ? `<span class="badge badge-green">已导入</span>` : ""}
         </div>
-        <div class="muted">进程: ${esc((g.process_names || []).join(", ") || "待手动补充")}${g.install_dir ? ` · ${esc(g.install_dir)}` : ""}</div>
+        <div class="muted">进程: ${esc((g.process_names || []).join(", ") || "待手动补充")}${(g.genres || []).length ? ` · ${esc(g.genres.join(" / "))}` : ""}${g.install_dir ? ` · ${esc(g.install_dir)}` : ""}</div>
       </div>
     </label>
   `).join("") || `<div class="empty-state">当前筛选条件下没有发现未导入的游戏</div>`;
@@ -4434,24 +4461,8 @@ window.openSteamModal = async () => {
     const summaryParts = Object.entries(counts).map(([k, v]) => `${k} ${v} 款`);
     $("#steamScanStatus").textContent = state.steamScanItems.length
       ? `共扫描到 ${state.steamScanItems.length} 款本机 PC 游戏（${summaryParts.join(" · ")}）：`
-      : "未自动检测到已安装的 PC 平台游戏，你仍可点击「+ 添加游戏」手动录入任意单机/模拟器/OBS采集卡游戏。";
-
-    const platforms = [...new Set(state.steamScanItems.map((g) => g.platform))];
-    $("#libPlatformPills").innerHTML = [
-      `<button type="button" class="genre-chip active" data-plat="">全部 (${state.steamScanItems.length})</button>`,
-      ...platforms.map((p) => {
-        const cnt = state.steamScanItems.filter((x) => x.platform === p).length;
-        return `<button type="button" class="genre-chip" data-plat="${esc(p)}">${esc(p)} (${cnt})</button>`;
-      }),
-    ].join("");
-    $$("#libPlatformPills .genre-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        $$("#libPlatformPills .genre-chip").forEach((x) => x.classList.remove("active"));
-        btn.classList.add("active");
-        state.libFilterPlatform = btn.dataset.plat;
-        renderLibraryScanList();
-      });
-    });
+      : "未自动检测到主流平台已安装游戏，可使用下方「✨ AI 智能扫描」扫描硬盘游戏文件夹。";
+    _renderLibPlatformPills();
     renderLibraryScanList();
   } catch (e) {
     $("#steamScanStatus").textContent = "扫描失败：" + e.message;
@@ -6664,8 +6675,49 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
-  // Universal PC Library Import
+  // Universal PC Library Import + AI Custom Folder Scan
   $("#libScanSearch").addEventListener("input", renderLibraryScanList);
+  if ($("#btnLibAiBrowse")) {
+    $("#btnLibAiBrowse").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/sources/browse", { method: "POST" });
+        if (res.ok && res.path) $("#libAiScanDir").value = res.path;
+      } catch (e) { toast(e.message, true); }
+    });
+  }
+  if ($("#btnLibAiScan")) {
+    $("#btnLibAiScan").addEventListener("click", async () => {
+      const dir = ($("#libAiScanDir").value || "").trim().replace(/^"|"$/g, "");
+      if (!dir) return toast("请先输入或浏览选择要扫描的游戏文件夹", true);
+      const btn = $("#btnLibAiScan");
+      const old = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "AI 识别中...";
+      $("#steamScanStatus").textContent = `正在对「${dir}」执行多路并发 AI 智能扫描（过滤工具/非游戏并识别主进程）...`;
+      try {
+        const res = await api("/api/library/ai-scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder_path: dir, workers: 6 }),
+        });
+        const aiGames = (res.games || []).map((g) => ({ ...g, _precheck: !g.already_imported }));
+        const existingKeys = new Set(state.steamScanItems.map((x) => (x.install_dir || x.name || "").toLowerCase()));
+        const fresh = aiGames.filter((g) => !existingKeys.has((g.install_dir || g.name || "").toLowerCase()));
+        state.steamScanItems = [...fresh, ...state.steamScanItems];
+        state.libFilterPlatform = fresh.length ? "__ai__" : "";
+        _renderLibPlatformPills();
+        renderLibraryScanList();
+        $("#steamScanStatus").textContent = `AI 扫描「${res.folder}」完成：检查 ${res.scanned_folders} 个目录，识别 ${aiGames.length} 款游戏（自动过滤 ${res.filtered_non_games} 个非游戏/工具目录）`;
+        toast(`AI 识别出 ${aiGames.length} 款游戏，勾选后点右下角导入`);
+      } catch (e) {
+        $("#steamScanStatus").textContent = "AI 智能扫描失败：" + e.message;
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = old;
+      }
+    });
+  }
   $("#btnSteamSelectAll").addEventListener("click", () => {
     $$(".steam-chk:not(:disabled)").forEach((c) => { c.checked = true; });
   });
@@ -7495,15 +7547,18 @@ function bindEvents() {
   });
   $("#btnRunEmuScan").addEventListener("click", async () => {
     if (!state.emuRoots.length) return toast("请至少添加一个模拟器目录", true);
+    const useAi = Boolean($("#emuScanUseAi") && $("#emuScanUseAi").checked);
     try {
       const res = await api("/api/emulators/scan?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roots: state.emuRoots }),
+        body: JSON.stringify({ roots: state.emuRoots, use_ai: useAi, workers: 8 }),
       });
       closeModal("emuScanModal");
       if (res.async && res.task) {
-        if (attachSubmittedTask(res.task, true)) toast("已开始后台扫描模拟器游戏库与图鉴，可在右下角查看进度");
+        if (attachSubmittedTask(res.task, true)) {
+          toast(useAi ? "已开始后台 AI 智能扫描模拟器库与图鉴，可在右下角查看进度或撤销" : "已开始后台扫描模拟器游戏库与图鉴，可在右下角查看进度");
+        }
       }
     } catch (e) { toast(e.message, true); }
   });

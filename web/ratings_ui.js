@@ -351,7 +351,11 @@
     ["gameFilterRarity", "gameSortKey"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) {
-        const saved = localStorage.getItem(`gc_${id}`);
+        let saved = localStorage.getItem(`gc_${id}`);
+        if (id === "gameFilterRarity" && saved && saved.endsWith("+")) {
+          saved = saved.slice(0, -1);
+          localStorage.setItem(`gc_${id}`, saved);
+        }
         if (saved != null && [...el.options].some((o) => o.value === saved)) el.value = saved;
         el.addEventListener("change", () => {
           localStorage.setItem(`gc_${id}`, el.value);

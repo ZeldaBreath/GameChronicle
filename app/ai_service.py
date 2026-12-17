@@ -1919,3 +1919,371 @@ def expand_search_query(query: str) -> list[str]:
         _SEARCH_EXPAND_CACHE.clear()
     _SEARCH_EXPAND_CACHE[key] = terms
     return terms
+
+
+def batch_build_search_aliases(
+    game_ids: list[int] | None = None,
+    only_missing: bool = True,
+    workers: int = 8,
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Build CN / EN / JP official names & common nicknames for the whole library concurrently."""
+    from app.config import is_demo_or_trial_game
+
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="writer")
+    if not cfg.get("api_key"):
+        raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再构建跨语言搜索索引。")
+
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+
+    all_games = db.list_games()
+    hide_demos = bool(settings.get("hide_demo_games", True))
+    if game_ids:
+        wanted = {int(x) for x in game_ids}
+        pool = [g for g in all_games if int(g["id"]) in wanted]
+    else:
+        pool = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
+        if only_missing:
+            pool = [g for g in pool if not (g.get("aliases") or [])]
+        pool.sort(key=lambda g: (-int(g.get("total_seconds") or 0), -int(g.get("screenshot_count") or 0), int(g["id"])))
+
+    if not pool:
+        if progress_cb:
+            progress_cb(100, "所有游戏均已建立跨语言搜索索引")
+        return {"ok": True, "indexed": 0, "total_candidates": 0, "summary_text": "所有游戏均已建立跨语言搜索索引"}
+
+    chunk_size = 40
+    chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
+    eff_workers = max(1, min(12, int(workers or 8), len(chunks)))
+    if progress_cb:
+        progress_cb(1, f"跨语言搜索索引（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批启动...")
+
+    def _run_chunk(batch: list[dict[str, Any]]) -> int:
+        if cancel_event and cancel_event.is_set():
+            return 0
+        lines = [
+            f"- id={g['id']} | 《{g['name']}》"
+            + (f" | en:{g['en_name']}" if g.get("en_name") else "")
+            + f" | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''}"
+            for g in batch
+        ]
+        prompt = (
+            "你是精通中、英、日全平台电子游戏的数据库编辑。请为以下每款游戏生成跨语言搜索索引（aliases），让玩家无论搜中文名、英文名、日文名还是常见简称都能秒搜到。\n"
+            "规则：\n"
+            "1. 每款游戏给出 2~6 个最实用的其它语言译名/原名与常见简称（简体中文官译/俗称、英文原名、日文原名、高频缩写如 老头环/野炊/大表哥2/怪猎/阿卡姆骑士/BOTW/MHXX/P5R）。\n"
+            "2. 同时在 en 字段给出规范英文名（不确定填空串）。\n"
+            "3. 不要把与原名完全一致的词重复放进 aliases；不确定冷门作品时仅给稳妥译名/罗马音，切勿胡编无关系列名。\n\n"
+            "【待索引游戏列表】\n" + "\n".join(lines) + "\n\n"
+            "仅返回严格 JSON：\n"
+            '{"items": [{"id": 123, "en": "Batman: Arkham Knight", "aliases": ["蝙蝠侠：阿卡姆骑士", "阿卡姆骑士", "蝙蝠侠阿甘骑士", "バットマン アーカム・ナイト"]}]}'
+        )
+        res = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            if cancel_event and cancel_event.is_set():
+                return 0
+            try:
+                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+        if res is None:
+            raise last_exc or RuntimeError("AI 请求失败")
+        parsed = _extract_json(res.get("text") or "") or {}
+        items = parsed.get("items") if isinstance(parsed, dict) else None
+        if not isinstance(items, list):
+            return 0
+        by_id = {int(g["id"]): g for g in batch}
+        ok_n = 0
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            try:
+                gid = int(it.get("id"))
+            except Exception:
+                continue
+            g = by_id.get(gid)
+            if not g:
+                continue
+            en = str(it.get("en") or "").strip()[:120]
+            raw_aliases = it.get("aliases") or []
+            clean: list[str] = []
+            if en:
+                clean.append(en)
+            for a in raw_aliases:
+                s = str(a or "").strip()
+                if s and len(s) <= 100 and s not in clean:
+                    clean.append(s)
+            if en and not g.get("en_name"):
+                try:
+                    db.update_game_rating_meta(gid, {"en_name": en})
+                except Exception:
+                    pass
+            if clean:
+                db.add_game_aliases(gid, clean[:12])
+                ok_n += 1
+        return ok_n
+
+    indexed_count = 0
+    done_chunks = 0
+    failed_chunks = 0
+    last_err: Exception | None = None
+    abort_exc: BaseException | None = None
+
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-alias") as ex:
+        futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+        for fut in as_completed(futs):
+            done_chunks += 1
+            try:
+                indexed_count += int(fut.result() or 0)
+            except Exception as exc:
+                failed_chunks += 1
+                last_err = exc
+            try:
+                if cancel_event and cancel_event.is_set():
+                    from app.task_manager import TaskCancelledError
+                    raise TaskCancelledError("任务已被用户撤销")
+                if progress_cb:
+                    progress_cb(
+                        int(done_chunks / max(1, len(chunks)) * 100),
+                        f"跨语言搜索索引（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已索引 {indexed_count}/{len(pool)} 款]",
+                    )
+            except BaseException as exc:
+                abort_exc = exc
+                for f in futs:
+                    f.cancel()
+                break
+
+    if abort_exc is not None:
+        from app.task_manager import TaskCancelledError
+        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+    if indexed_count == 0 and last_err is not None:
+        raise last_err
+
+    summary = f"跨语言搜索索引完成（{eff_workers}路并发）：已索引 {indexed_count}/{len(pool)} 款" + (f"（{failed_chunks} 批失败）" if failed_chunks else "")
+    if progress_cb:
+        progress_cb(100, summary)
+    return {
+        "ok": True,
+        "indexed": indexed_count,
+        "total_candidates": len(pool),
+        "failed_batches": failed_chunks,
+        "workers": eff_workers,
+        "summary_text": summary,
+    }
+
+
+def ai_identify_pc_folders(
+    candidates: list[dict[str, Any]],
+    workers: int = 6,
+) -> dict[int, dict[str, Any]]:
+    """Concurrently classify arbitrary PC folders using AI: filter non-games & extract title/exe/aliases/genres."""
+    from app.config import GENRE_PRESETS
+
+    if not candidates:
+        return {}
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="writer")
+    if not cfg.get("api_key"):
+        raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再使用 AI 智能扫描。")
+
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+
+    preset_genres_str = "、".join(GENRE_PRESETS)
+    chunk_size = 25
+    chunks = [candidates[i : i + chunk_size] for i in range(0, len(candidates), chunk_size)]
+    eff_workers = max(1, min(8, int(workers or 6), len(chunks)))
+
+    def _run(batch: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+        lines = []
+        for c in batch:
+            exe_txt = ", ".join(c.get("exes") or []) or "无"
+            lines.append(
+                f"- idx={c['idx']} | 文件夹名: {c['folder_name']} | 候选EXE: [{exe_txt}] | 约 {c.get('size_mb', 0)} MB"
+            )
+        prompt = (
+            "你是资深 PC 游戏库识别专家。以下是用户本地硬盘扫描到的文件夹列表，请逐条判断哪些是**真正的 PC 电子游戏**，并提取规范信息。\n"
+            "严格过滤规则（is_game=false）：\n"
+            "- 游戏启动器/平台客户端（Steam/WeGame/Epic/GOG/Riot/战网/启动器）\n"
+            "- 模拟器本体/纯 ROM 整合包/前端（RetroArch/PCSX2/Ryujinx/天马G 等）\n"
+            "- 工具软件/修改器/驱动/运行库/存档备份/攻略/相册/视频/下载临时目录\n"
+            "对于真正的游戏（is_game=true）：\n"
+            "- name：规范中文常用名（无公认中文名则用规范英文名），去掉版本号/破解组/压缩包后缀（如 v1.16 / Build / CHS / Repack）\n"
+            "- en_name：官方英文名\n"
+            "- aliases：2~4 个中/英/日译名或常见简称\n"
+            "- main_exe：从候选EXE中选最像游戏主程序的一个（忽略 crashhandler / unins / setup / config / launcher），若都不像则填空串\n"
+            f"- genres：从 [{preset_genres_str}] 中选 1~2 个\n"
+            "- release_year：整数发行年份（不确定填 null）\n\n"
+            "【待识别目录】\n" + "\n".join(lines) + "\n\n"
+            "仅返回严格 JSON：\n"
+            '{"items": [{"idx": 0, "is_game": true, "name": "艾尔登法环", "en_name": "ELDEN RING", "aliases": ["老头环", "エルデンリング"], "main_exe": "eldenring.exe", "genres": ["角色扮演", "动作冒险"], "release_year": 2022}]}'
+        )
+        res = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15)
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(1.2 * (attempt + 1))
+        if res is None:
+            raise last_exc or RuntimeError("AI 智能扫描请求失败")
+        parsed = _extract_json(res.get("text") or "") or {}
+        out: dict[int, dict[str, Any]] = {}
+        for it in (parsed.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            try:
+                idx = int(it.get("idx"))
+            except Exception:
+                continue
+            out[idx] = it
+        return out
+
+    merged: dict[int, dict[str, Any]] = {}
+    last_err: Exception | None = None
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-pcscan") as ex:
+        futs = [ex.submit(_run, b) for b in chunks]
+        for fut in as_completed(futs):
+            try:
+                merged.update(fut.result() or {})
+            except Exception as exc:
+                last_err = exc
+    if not merged and last_err is not None:
+        raise last_err
+    return merged
+
+
+def ai_clean_emulator_items(
+    items: list[dict[str, Any]],
+    workers: int = 8,
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Concurrently clean messy ROM titles, filter non-games/BIOS, and attach multilingual aliases & metadata."""
+    from app.config import GENRE_PRESETS
+
+    if not items:
+        return items, {"cleaned": 0, "filtered": 0}
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="writer")
+    if not cfg.get("api_key"):
+        return items, {"cleaned": 0, "filtered": 0, "skipped_no_key": 1}
+
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+
+    preset_genres_str = "、".join(GENRE_PRESETS)
+    chunk_size = 35
+    indexed = list(enumerate(items))
+    chunks = [indexed[i : i + chunk_size] for i in range(0, len(indexed), chunk_size)]
+    eff_workers = max(1, min(10, int(workers or 8), len(chunks)))
+
+    def _run_chunk(batch: list[tuple[int, dict[str, Any]]]) -> dict[int, dict[str, Any]]:
+        if cancel_event and cancel_event.is_set():
+            return {}
+        lines = []
+        for idx, it in batch:
+            rom_name = Path(str(it.get("rom_path") or "")).name if it.get("rom_path") else ""
+            lines.append(
+                f"- idx={idx} | 标题:{it.get('title', '')} | 平台:{it.get('sub_platform', '')} | ROM:{rom_name or '无'}"
+            )
+        prompt = (
+            "你是精通全世代经典主机与掌机（FC/SFC/MD/GB/GBA/NDS/3DS/PS1/PS2/PSP/DC/SS/N64/NGC/Wii/Switch/街机）的 ROM 档案整理专家。\n"
+            "请检查以下扫描到的模拟器游戏条目：\n"
+            "1. 过滤非游戏条目（is_game=false）：BIOS、固件、系统工具盘、金手指工具、纯测试 ROM、无意义坏档。\n"
+            "2. 若原标题是编号/乱码/缩写/夹杂大量杂乱标签（如 SLUS-20312、0452 - xxx (U)(Trashman)、mhp3hd），在 clean_title 给出规范中文常用名（或原标准名）；若原标题已经清晰准确，clean_title 填空串保持原样。\n"
+            "3. 给出 en_name（英文官方名）、aliases（2~4 个中/英/日译名及简称）、genres（从 [" + preset_genres_str + "] 选 1~2 个）、release_year（整数或 null）。\n\n"
+            "【待识别条目】\n" + "\n".join(lines) + "\n\n"
+            "仅返回严格 JSON：\n"
+            '{"items": [{"idx": 0, "is_game": true, "clean_title": "", "en_name": "Castlevania: Symphony of the Night", "aliases": ["恶魔城：月下夜想曲", "月下夜想曲", "悪魔城ドラキュラX 月下の夜想曲"], "genres": ["动作冒险"], "release_year": 1997}]}'
+        )
+        res = None
+        for attempt in range(3):
+            if cancel_event and cancel_event.is_set():
+                return {}
+            try:
+                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.15)
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(1.3 * (attempt + 1))
+        if res is None:
+            return {}
+        parsed = _extract_json(res.get("text") or "") or {}
+        out: dict[int, dict[str, Any]] = {}
+        for it in (parsed.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            try:
+                out[int(it.get("idx"))] = it
+            except Exception:
+                continue
+        return out
+
+    ai_map: dict[int, dict[str, Any]] = {}
+    done = 0
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-emu") as ex:
+        futs = {ex.submit(_run_chunk, ch): i for i, ch in enumerate(chunks, 1)}
+        for fut in as_completed(futs):
+            done += 1
+            try:
+                ai_map.update(fut.result() or {})
+            except Exception:
+                pass
+            if cancel_event and cancel_event.is_set():
+                for f in futs:
+                    f.cancel()
+                from app.task_manager import TaskCancelledError
+                raise TaskCancelledError("任务已被用户撤销")
+            if progress_cb:
+                progress_cb(
+                    int(done / max(1, len(chunks)) * 100),
+                    f"AI 智能识别清洗 ROM（{eff_workers}路并发）[{done}/{len(chunks)}批]",
+                )
+
+    kept: list[dict[str, Any]] = []
+    cleaned = 0
+    filtered = 0
+    for idx, orig in indexed:
+        info = ai_map.get(idx)
+        if info and info.get("is_game") is False:
+            filtered += 1
+            continue
+        it = dict(orig)
+        if info:
+            ct = str(info.get("clean_title") or "").strip()
+            if ct and len(ct) <= 100:
+                it["title"] = ct
+                cleaned += 1
+            en = str(info.get("en_name") or "").strip()[:120]
+            if en:
+                it["en_name"] = en
+            als = [str(a).strip() for a in (info.get("aliases") or []) if str(a).strip()][:10]
+            if als:
+                it["aliases"] = als
+            gs = [str(g).strip() for g in (info.get("genres") or []) if str(g).strip() in GENRE_PRESETS]
+            if gs:
+                it["genres"] = gs[:3]
+            ry = info.get("release_year")
+            if isinstance(ry, int) and 1975 <= ry <= 2030:
+                it["release_year"] = ry
+        kept.append(it)
+    return kept, {"cleaned": cleaned, "filtered": filtered}

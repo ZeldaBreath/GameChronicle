@@ -580,3 +580,168 @@ def copy_local_cover(cover_source: str, slug: str) -> str:
         return dest_name
     except Exception:
         return ""
+
+
+_AI_SCAN_SKIP_DIRS = {
+    "$recycle.bin",
+    "system volume information",
+    "windows",
+    "programdata",
+    "recovery",
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".vscode",
+    "redist",
+    "_commonredist",
+    "directx",
+    "vcredist",
+    "dotnet",
+}
+
+
+def ai_scan_custom_folder(
+    folder_path: str,
+    existing_names: set[str] | None = None,
+    workers: int = 6,
+) -> dict[str, Any]:
+    """Scan any user-specified PC folder and use concurrent AI to identify real games, main EXEs & metadata."""
+    from app import ai_service
+
+    root = Path(str(folder_path or "").strip().strip('"'))
+    if not root.exists() or not root.is_dir():
+        raise ValueError(f"目录不存在：{folder_path}")
+
+    ex_names = {n.strip().lower() for n in (existing_names or set()) if n}
+    candidates: list[dict[str, Any]] = []
+
+    def _collect_dir(d: Path) -> dict[str, Any] | None:
+        if d.name.startswith(".") or d.name.lower() in _AI_SCAN_SKIP_DIRS:
+            return None
+        exes: list[tuple[int, str]] = []
+        total_bytes = 0
+        try:
+            for pat in ("*.exe", "*/*.exe", "*/*/*.exe"):
+                for fp in d.glob(pat):
+                    if not fp.is_file():
+                        continue
+                    try:
+                        sz = fp.stat().st_size
+                    except OSError:
+                        sz = 0
+                    exes.append((sz, fp.name))
+                    total_bytes += sz
+                    if len(exes) >= 24:
+                        break
+                if len(exes) >= 24:
+                    break
+        except OSError:
+            return None
+        if not exes:
+            return None
+        exes.sort(key=lambda x: -x[0])
+        uniq_exes: list[str] = []
+        for _, nm in exes:
+            if nm.lower() not in {u.lower() for u in uniq_exes}:
+                uniq_exes.append(nm)
+        return {
+            "idx": len(candidates),
+            "folder_name": d.name,
+            "path": os.path.normpath(str(d)),
+            "exes": uniq_exes[:10],
+            "size_mb": round(total_bytes / (1024 * 1024), 1),
+            "cover_source": _find_local_art(d),
+        }
+
+    # Scan immediate subdirectories (and 1 level deeper for grouping folders with no direct exe)
+    try:
+        entries = sorted([p for p in root.iterdir() if p.is_dir()], key=lambda x: x.name.lower())
+    except OSError as exc:
+        raise ValueError(f"无法读取目录：{exc}") from exc
+
+    for sub in entries:
+        if len(candidates) >= 180:
+            break
+        if sub.name.startswith(".") or sub.name.lower() in _AI_SCAN_SKIP_DIRS:
+            continue
+        item = _collect_dir(sub)
+        if item:
+            candidates.append(item)
+        else:
+            # Might be a category subfolder (e.g. F:\Games\RPG\GameA)
+            try:
+                for child in sorted([p for p in sub.iterdir() if p.is_dir()], key=lambda x: x.name.lower()):
+                    if len(candidates) >= 180:
+                        break
+                    c_item = _collect_dir(child)
+                    if c_item:
+                        candidates.append(c_item)
+            except OSError:
+                continue
+
+    if not candidates:
+        return {
+            "ok": True,
+            "folder": str(root),
+            "scanned_folders": 0,
+            "filtered_non_games": 0,
+            "games": [],
+        }
+
+    ai_res = ai_service.ai_identify_pc_folders(candidates, workers=workers)
+    games: list[dict[str, Any]] = []
+    filtered_non_games = 0
+    seen_titles: set[str] = set()
+
+    for c in candidates:
+        info = ai_res.get(c["idx"])
+        if not info or not info.get("is_game"):
+            filtered_non_games += 1
+            continue
+        name = str(info.get("name") or "").strip() or c["folder_name"]
+        if is_non_game_or_launcher(name=name, process_names=c["exes"]):
+            filtered_non_games += 1
+            continue
+        nl = name.lower()
+        if nl in seen_titles:
+            continue
+        seen_titles.add(nl)
+        en_name = str(info.get("en_name") or "").strip()
+        aliases = [str(a).strip() for a in (info.get("aliases") or []) if str(a).strip()][:10]
+        main_exe = str(info.get("main_exe") or "").strip()
+        procs: list[str] = []
+        if main_exe and main_exe.lower().endswith(".exe"):
+            procs.append(main_exe.lower())
+        for ex in steam_import._find_candidate_exes(Path(c["path"])):
+            if ex.lower() not in procs:
+                procs.append(ex.lower())
+        if not procs and c["exes"]:
+            procs.append(c["exes"][0].lower())
+        ry = info.get("release_year")
+        games.append(
+            {
+                "platform": "Windows",
+                "external_id": f"aiscan:{c['path'].lower()}",
+                "steam_appid": "",
+                "name": name,
+                "en_name": en_name,
+                "aliases": aliases,
+                "genres": [str(g).strip() for g in (info.get("genres") or []) if str(g).strip()][:3],
+                "release_year": int(ry) if isinstance(ry, int) and 1975 <= ry <= 2030 else None,
+                "install_dir": c["path"],
+                "process_names": procs[:4],
+                "cover_source": c["cover_source"],
+                "last_played": 0,
+                "ai_identified": True,
+                "already_imported": (nl in ex_names) or (en_name.lower() in ex_names if en_name else False),
+            }
+        )
+
+    games.sort(key=lambda g: (g["already_imported"], g["name"].lower()))
+    return {
+        "ok": True,
+        "folder": str(root),
+        "scanned_folders": len(candidates),
+        "filtered_non_games": filtered_non_games,
+        "games": games,
+    }
