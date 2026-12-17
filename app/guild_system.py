@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import defaultdict
 from datetime import date
 from typing import Any
@@ -11,6 +12,7 @@ from app import ai_service, db
 from app.config import is_demo_or_trial_game
 
 _NON_CORE_RE = re.compile(r"[^\u4e00-\u9fff\u3040-\u30ffa-zA-Z0-9]+")
+_GUILD_LOCK = threading.RLock()
 
 
 def normalize_title_core(text: str) -> str:
@@ -567,7 +569,12 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
 
 
 def evaluate_guild_state(silent_init: bool = False) -> dict[str, Any]:
-    """Evaluate all 200 built-in titles, AI/custom titles, and 42 persistent software achievements."""
+    """Evaluate all 200 built-in titles, AI/custom titles, and 45 persistent software achievements."""
+    with _GUILD_LOCK:
+        return _evaluate_guild_state_locked(silent_init=silent_init)
+
+
+def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
     settings = db.get_all_settings()
     metrics, _ = _collect_metrics()
 
@@ -669,22 +676,23 @@ def evaluate_guild_state(silent_init: bool = False) -> dict[str, Any]:
 
 
 def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
-    """Record interactive counters or high-score peaks and evaluate achievements."""
+    """Record interactive counters or high-score peaks and evaluate achievements atomically."""
     additive = {"gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens", "arcade_plays"}
     max_keys = {"arcade_best_score", "quiz_best_streak"}
-    if event_key not in additive and event_key not in max_keys:
-        return evaluate_guild_state()
-    settings = db.get_all_settings()
-    inter = settings.get("gc_interaction_stats") or {}
-    if not isinstance(inter, dict):
-        inter = {}
-    clamped = max(0, min(10_000_000, int(inc)))
-    if event_key in max_keys:
-        inter[event_key] = max(int(inter.get(event_key) or 0), clamped)
-    else:
-        inter[event_key] = int(inter.get(event_key) or 0) + max(1, clamped)
-    db.update_settings({"gc_interaction_stats": inter})
-    return evaluate_guild_state()
+    with _GUILD_LOCK:
+        if event_key not in additive and event_key not in max_keys:
+            return _evaluate_guild_state_locked()
+        settings = db.get_all_settings()
+        inter = settings.get("gc_interaction_stats") or {}
+        if not isinstance(inter, dict):
+            inter = {}
+        clamped = max(0, min(10_000_000, int(inc)))
+        if event_key in max_keys:
+            inter[event_key] = max(int(inter.get(event_key) or 0), clamped)
+        else:
+            inter[event_key] = int(inter.get(event_key) or 0) + max(1, clamped)
+        db.update_settings({"gc_interaction_stats": inter})
+        return _evaluate_guild_state_locked()
 
 
 def generate_ai_guild_titles(style_hint: str = "") -> dict[str, Any]:

@@ -762,9 +762,23 @@
   /* =====================================================================
      6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 42 ACHIEVEMENTS
      ===================================================================== */
+  const _shownAchBannerIds = new Set();
+  let _achBannerBusyUntil = 0;
+  let _eventSerialChain = Promise.resolve();
+
   function _enqueueUnlockedBanners(list) {
     if (!Array.isArray(list) || !list.length) return;
-    list.forEach((a, idx) => {
+    const fresh = list.filter((a) => {
+      if (!a || !a.id) return false;
+      if (_shownAchBannerIds.has(a.id)) return false;
+      _shownAchBannerIds.add(a.id);
+      return true;
+    });
+    if (!fresh.length) return;
+    const now = Date.now();
+    let baseDelay = Math.max(0, _achBannerBusyUntil - now);
+    fresh.forEach((a, idx) => {
+      const delay = baseDelay + idx * 1450;
       setTimeout(() => {
         window.triggerAchievementUnlock(
           `${a.name} (+${a.exp || 100} EXP)`,
@@ -772,8 +786,9 @@
           a.icon || "🏆",
           `SOFTWARE ACHIEVEMENT · ${a.rarity || "SR"}`
         );
-      }, idx * 1400);
+      }, delay);
     });
+    _achBannerBusyUntil = now + baseDelay + fresh.length * 1450;
   }
 
   window.gcCheckAchievements = async () => {
@@ -791,21 +806,26 @@
     }
   };
 
-  window.gcRecordEvent = async (eventKey, inc = 1) => {
-    try {
-      const data = await window.api("/api/guild/event", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event_key: eventKey, inc }),
-      });
-      if (data && data.ok) {
-        fxRuntime.guildData = data;
-        _enqueueUnlockedBanners(data.newly_unlocked);
+  window.gcRecordEvent = (eventKey, inc = 1) => {
+    // Strictly serialize event calls so simultaneous triggers (e.g. gacha_pulls + gacha_ssr) never race!
+    const run = async () => {
+      try {
+        const data = await window.api("/api/guild/event", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ event_key: eventKey, inc }),
+        });
+        if (data && data.ok) {
+          fxRuntime.guildData = data;
+          _enqueueUnlockedBanners(data.newly_unlocked);
+        }
+        return data;
+      } catch {
+        return null;
       }
-      return data;
-    } catch {
-      return null;
-    }
+    };
+    _eventSerialChain = _eventSerialChain.then(run, run);
+    return _eventSerialChain;
   };
 
   function _computeGuildProfile() {

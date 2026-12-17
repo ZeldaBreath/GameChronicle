@@ -1,0 +1,740 @@
+/* ============================================================================
+   GameChronicle Power Features:
+   1. 🏆 Steam / PlayStation / Xbox Achievements & Trophies Browser
+   2. 🚀 Game Direct Launch & Windows Explorer Directory Locator
+   3. 🧩 MOD Scanner, Manager & Safe ZIP/File Importer
+   4. 🏷️ Steam-Style Dynamic Collections & AI Auto-Tagging
+   ============================================================================ */
+(() => {
+  const pf = {
+    collections: [],
+    activeColId: null,
+    activeTagFilter: "",
+    achState: { gameId: null, items: [], filter: "all", plat: "", q: "" },
+    modsState: { gameId: null, mods: [], modDirs: [], installDir: "", workshopDir: "" },
+    launchInfo: null,
+  };
+
+  function _esc(s) {
+    if (typeof esc === "function") return esc(s);
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function _fmtBytes(b) {
+    const n = Number(b || 0);
+    if (n <= 0) return "0 B";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+
+  /* ============================================================================
+     1. 🚀 DIRECT GAME LAUNCH & EXPLORER DIRECTORY LOCATOR
+     ============================================================================ */
+  window.refreshDetailLaunchButtons = async (gameId) => {
+    const btnL = document.getElementById("btnDetailLaunchGame");
+    const btnD = document.getElementById("btnDetailOpenDir");
+    if (btnL) { btnL.textContent = "🚀 检测启动方式..."; btnL.disabled = false; }
+    if (btnD) { btnD.disabled = false; }
+    try {
+      const info = await api(`/api/games/${gameId}/launch-info`);
+      pf.launchInfo = info;
+      if (btnL) {
+        btnL.textContent = info.can_launch ? (info.launch_label || "🚀 启动游戏") : "🚀 配置启动";
+        btnL.title = info.can_launch
+          ? `直接启动：${info.launch_target}`
+          : "未自动检测到本机启动路径，点击可打开编辑设置手动填写安装目录或启动命令";
+      }
+      if (btnD) {
+        btnD.disabled = !info.can_open_dir;
+        btnD.title = info.can_open_dir
+          ? `打开位置：${info.open_dir_target}`
+          : "暂未定位到此游戏的本机安装目录或 ROM 文件";
+      }
+    } catch {
+      pf.launchInfo = null;
+      if (btnL) btnL.textContent = "🚀 启动游戏";
+    }
+  };
+
+  window.launchActiveGame = async () => {
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    if (pf.launchInfo && pf.launchInfo.game_id === gid && !pf.launchInfo.can_launch) {
+      toast("暂未自动检测到启动路径，请在此处填写「安装目录」或「自定义启动命令」");
+      if (typeof openEditGameModal === "function") openEditGameModal(gid);
+      return;
+    }
+    const btn = document.getElementById("btnDetailLaunchGame");
+    const old = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "启动中..."; }
+    try {
+      const res = await api(`/api/games/${gid}/launch?auto_track=true`, { method: "POST" });
+      toast(res.message || "已启动游戏并挂载自动记录！");
+      if (window.playAnimeSfx) window.playAnimeSfx("nav");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = old || "🚀 启动游戏"; }
+    }
+  };
+
+  window.openActiveGameDir = async (explicitPath = "") => {
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    try {
+      const res = await api(`/api/games/${gid}/open-dir`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: explicitPath || "" }),
+      });
+      toast(`已在资源管理器中定位：${res.opened || "游戏目录"}`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+
+  /* ============================================================================
+     2. 🏆 ACHIEVEMENTS / TROPHIES DETAIL BROWSER (Game Tab + Global Overview)
+     ============================================================================ */
+  function _trophyBadgeHtml(a) {
+    const t = String(a.trophy_type || "").toLowerCase();
+    if (t === "platinum") return `<span class="pf-trophy-badge platinum">🏆 白金杯</span>`;
+    if (t === "gold") return `<span class="pf-trophy-badge gold">🥇 金杯</span>`;
+    if (t === "silver") return `<span class="pf-trophy-badge silver">🥈 银杯</span>`;
+    if (t === "bronze") return `<span class="pf-trophy-badge bronze">🥉 铜杯</span>`;
+    if (t === "xbox" && a.gamerscore > 0) return `<span class="pf-trophy-badge xbox">🟢 ${a.gamerscore}G</span>`;
+    return "";
+  }
+
+  function renderGameAchievementsUI() {
+    const root = document.getElementById("detailAchievementsRoot");
+    if (!root) return;
+    const { gameId, items, filter, plat, q } = pf.achState;
+    const badge = document.getElementById("detailAchTabBadge");
+    const unlockedCnt = items.filter((a) => a.unlocked).length;
+    if (badge) {
+      if (items.length > 0) {
+        badge.style.display = "inline-flex";
+        badge.textContent = `${unlockedCnt}/${items.length}`;
+      } else {
+        badge.style.display = "none";
+      }
+    }
+
+    const plats = [...new Set(items.map((a) => a.platform).filter(Boolean))];
+    const qLow = (q || "").trim().toLowerCase();
+    const filtered = items.filter((a) => {
+      if (plat && a.platform !== plat) return false;
+      if (filter === "unlocked" && !a.unlocked) return false;
+      if (filter === "locked" && a.unlocked) return false;
+      if (filter === "rare" && !(a.rarity_pct != null && a.rarity_pct <= 10 || ["gold", "platinum"].includes(String(a.trophy_type || "").toLowerCase()))) return false;
+      if (qLow && !`${a.title} ${a.description}`.toLowerCase().includes(qLow)) return false;
+      return true;
+    });
+
+    const pct = items.length ? Math.round((unlockedCnt / items.length) * 100) : 0;
+    const rareCnt = items.filter((a) => a.unlocked && ((a.rarity_pct != null && a.rarity_pct <= 10) || ["gold", "platinum"].includes(String(a.trophy_type || "").toLowerCase()))).length;
+
+    root.innerHTML = `
+      <div class="panel">
+        <div class="pf-ach-header">
+          <div>
+            <h3 style="margin:0">🏆 成就 / 奖杯进度明细</h3>
+            <div class="muted" style="font-size:12px;margin-top:2px">
+              ${items.length ? `已解锁 <strong>${unlockedCnt}</strong> / ${items.length} 项（${pct}%）${rareCnt ? ` · 稀有/金白金 ${rareCnt} 项` : ""}` : "支持实时同步 Steam 成就、PlayStation 奖杯（铜/银/金/白金）、Xbox 成就及本机 GOG Galaxy 缓存"}
+            </div>
+          </div>
+          <div class="row-inline" style="gap:8px">
+            <button type="button" class="btn btn-sm btn-accent" id="btnSyncGameAch" onclick="syncGameAchievementsNow(${gameId})">↻ 同步此游戏成就 / 奖杯</button>
+          </div>
+        </div>
+        ${items.length ? `
+          <div class="pf-ach-progress-bar"><div class="pf-ach-progress-fill" style="width:${pct}%"></div></div>
+          <div class="pf-ach-filters">
+            <div class="period-pills">
+              <button type="button" class="pill ${filter === "all" ? "active" : ""}" onclick="pfSetAchFilter('all')">全部 (${items.length})</button>
+              <button type="button" class="pill ${filter === "unlocked" ? "active" : ""}" onclick="pfSetAchFilter('unlocked')">已解锁 (${unlockedCnt})</button>
+              <button type="button" class="pill ${filter === "locked" ? "active" : ""}" onclick="pfSetAchFilter('locked')">未解锁 (${items.length - unlockedCnt})</button>
+              <button type="button" class="pill ${filter === "rare" ? "active" : ""}" onclick="pfSetAchFilter('rare')">✨ 稀有 / 金白金</button>
+            </div>
+            ${plats.length > 1 ? `
+              <select class="input input-sm" style="width:130px" onchange="pfSetAchPlat(this.value)">
+                <option value="">全部平台</option>
+                ${plats.map((p) => `<option value="${_esc(p)}" ${plat === p ? "selected" : ""}>${_esc(p)}</option>`).join("")}
+              </select>
+            ` : ""}
+            <input type="text" class="input input-sm" style="flex:1;min-width:170px;max-width:280px" placeholder="搜索成就名称或解锁条件..." value="${_esc(q)}" oninput="pfSetAchSearch(this.value)" />
+          </div>
+          <div class="pf-ach-grid">
+            ${filtered.map((a) => {
+              const isRare = (a.rarity_pct != null && a.rarity_pct <= 10) || ["gold", "platinum"].includes(String(a.trophy_type || "").toLowerCase());
+              const icoUrl = a.unlocked ? (a.icon_url || a.icon_gray_url) : (a.icon_gray_url || a.icon_url);
+              const icoHtml = icoUrl
+                ? `<img class="pf-ach-icon" src="${_esc(icoUrl)}" loading="lazy" referrerpolicy="no-referrer" alt="" />`
+                : `<div class="pf-ach-icon">${a.unlocked ? "🏆" : "🔒"}</div>`;
+              const descTxt = (!a.unlocked && a.hidden && !a.description) ? "隐藏成就（解锁后揭晓详情）" : (a.description || "暂无描述");
+              return `
+                <div class="pf-ach-card ${a.unlocked ? "" : "locked"} ${a.unlocked && isRare ? "rare" : ""}">
+                  ${icoHtml}
+                  <div style="min-width:0">
+                    <div class="pf-ach-title">
+                      <span>${_esc(a.title)}</span>
+                      ${_trophyBadgeHtml(a)}
+                    </div>
+                    <div class="pf-ach-desc">${_esc(descTxt)}</div>
+                    <div class="pf-ach-meta">
+                      <span>${a.unlocked ? `✅ ${a.unlocked_at ? a.unlocked_at.slice(0, 16) : "已解锁"}` : "🔒 未解锁"}</span>
+                      ${a.rarity_pct != null ? `<span>全球解锁率 ${a.rarity_pct}%</span>` : ""}
+                      <span class="badge" style="font-size:10px;padding:1px 6px">${_esc(a.platform)}</span>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("") || `<div class="empty-state" style="grid-column:1/-1">没有符合筛选条件的成就 / 奖杯</div>`}
+          </div>
+        ` : `<div class="empty-state">暂未缓存该游戏的逐条成就明细。点击上方「↻ 同步此游戏成就 / 奖杯」即可从 Steam / PlayStation / Xbox / 本机 GOG Galaxy 拉取完整列表！</div>`}
+      </div>
+    `;
+  }
+
+  window.pfSetAchFilter = (f) => { pf.achState.filter = f; renderGameAchievementsUI(); };
+  window.pfSetAchPlat = (p) => { pf.achState.plat = p; renderGameAchievementsUI(); };
+  window.pfSetAchSearch = (q) => { pf.achState.q = q; renderGameAchievementsUI(); };
+
+  window.loadGameAchievementsTab = async (gameId) => {
+    pf.achState.gameId = gameId;
+    pf.achState.filter = "all";
+    pf.achState.plat = "";
+    pf.achState.q = "";
+    const root = document.getElementById("detailAchievementsRoot");
+    if (root) root.innerHTML = `<div class="panel"><div class="empty-state">正在加载成就与奖杯记录...</div></div>`;
+    try {
+      const res = await api(`/api/games/${gameId}/achievements`);
+      pf.achState.items = res.achievements || [];
+      renderGameAchievementsUI();
+    } catch (e) {
+      if (root) root.innerHTML = `<div class="panel"><div class="empty-state">加载失败：${_esc(e.message)}</div></div>`;
+    }
+  };
+
+  window.syncGameAchievementsNow = async (gameId) => {
+    const btn = document.getElementById("btnSyncGameAch");
+    const old = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "同步中..."; }
+    try {
+      const res = await api(`/api/games/${gameId}/achievements/sync`, { method: "POST" });
+      pf.achState.items = res.achievements || [];
+      if (res.game && typeof syncCachedGame === "function") syncCachedGame(res.game);
+      renderGameAchievementsUI();
+      const msg = (res.messages || []).join("；") || `已同步 ${res.synced_count || 0} 项成就`;
+      toast(msg, res.synced_count === 0 && !pf.achState.items.length);
+    } catch (e) {
+      toast("同步失败：" + e.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = old || "↻ 同步此游戏成就 / 奖杯"; }
+    }
+  };
+
+  window.openGlobalAchievementsModal = async () => {
+    if (typeof openModal === "function") openModal("globalAchModal");
+    const body = document.getElementById("globalAchBody");
+    if (!body) return;
+    body.innerHTML = `<div class="empty-state">正在汇总全平台成就与奖杯档案...</div>`;
+    try {
+      const d = await api("/api/achievements/overview");
+      const pct = d.total_available > 0 ? ((d.total_unlocked / d.total_available) * 100).toFixed(1) : "0.0";
+      body.innerHTML = `
+        <div class="pf-gach-kpis">
+          <div class="pf-gach-kpi"><strong>${Number(d.total_unlocked || 0).toLocaleString()}</strong><span>全平台已解锁成就 / 奖杯</span></div>
+          <div class="pf-gach-kpi"><strong>${Number(d.total_rare || 0).toLocaleString()}</strong><span>稀有 / 金白金奖杯</span></div>
+          <div class="pf-gach-kpi"><strong>${Number(d.perfect_games || 0)}</strong><span>完美白金 / 全成就游戏</span></div>
+          <div class="pf-gach-kpi"><strong>${pct}%</strong><span>平均收集完成度 (${d.detailed_cached_games || 0} 款已缓存明细)</span></div>
+        </div>
+        ${(d.recent_unlocked || []).length ? `
+          <div style="margin-bottom:14px">
+            <h4 style="margin:0 0 8px">✨ 最近解锁的成就 / 奖杯明细</h4>
+            <div class="pf-ach-grid">
+              ${d.recent_unlocked.slice(0, 12).map((a) => `
+                <div class="pf-ach-card" style="cursor:pointer" onclick="closeModal('globalAchModal'); openGameDetailToTab(${a.game_id}, 'achievements')">
+                  ${a.icon_url ? `<img class="pf-ach-icon" src="${_esc(a.icon_url)}" loading="lazy" referrerpolicy="no-referrer"/>` : `<div class="pf-ach-icon">🏆</div>`}
+                  <div style="min-width:0">
+                    <div class="pf-ach-title">${_esc(a.title)} ${_trophyBadgeHtml(a)}</div>
+                    <div class="pf-ach-desc">${_esc(a.game_name)} · ${_esc(a.description || "")}</div>
+                    <div class="pf-ach-meta"><span>${_esc((a.unlocked_at || "").slice(0, 16) || "已解锁")}</span>${a.rarity_pct != null ? `<span>${a.rarity_pct}%</span>` : ""}</div>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
+        <div>
+          <h4 style="margin:0 0 8px">🎮 成就 / 奖杯大户榜（点击任意游戏直达成就明细与同步）</h4>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;max-height:42vh;overflow-y:auto">
+            ${(d.top_games || []).map((g) => {
+              const cov = (typeof resolveGameCoverUrl === "function") ? resolveGameCoverUrl(g, null, 240) : "";
+              const gp = g.achievements_total > 0 ? Math.round((g.achievements_unlocked / g.achievements_total) * 100) : 0;
+              return `
+                <div class="pf-gach-game-row" onclick="closeModal('globalAchModal'); openGameDetailToTab(${g.id}, 'achievements')">
+                  ${cov ? `<img src="${cov}" loading="lazy" alt=""/>` : `<div style="width:44px;height:56px;border-radius:7px;background:var(--bg-soft);display:grid;place-items:center;font-weight:900">${_esc(g.name.slice(0, 2))}</div>`}
+                  <div style="min-width:0">
+                    <div style="font-weight:800;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(g.name)}</div>
+                    <div class="muted" style="font-size:11px">${_esc(g.platform)}${g.rare_achievements ? ` · 稀有 ${g.rare_achievements}` : ""}</div>
+                  </div>
+                  <strong style="color:var(--accent);font-size:13px">${g.achievements_unlocked}/${g.achievements_total}</strong>
+                  <span class="badge ${gp >= 100 ? "badge-gold" : ""}">${gp}%</span>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    } catch (e) {
+      body.innerHTML = `<div class="empty-state">加载失败：${_esc(e.message)}</div>`;
+    }
+  };
+
+  window.openGameDetailToTab = async (gameId, tabName) => {
+    await openGameDetail(gameId);
+    const btn = document.querySelector(`#detailSubtabs .subtab[data-sub="${tabName}"]`);
+    if (btn) btn.click();
+  };
+
+  /* ============================================================================
+     3. 🧩 MOD SCANNER, MANAGER & SAFE IMPORTER
+     ============================================================================ */
+  function renderGameModsUI() {
+    const root = document.getElementById("detailModsRoot");
+    if (!root) return;
+    const { gameId, mods, modDirs, installDir, workshopDir } = pf.modsState;
+    const badge = document.getElementById("detailModTabBadge");
+    if (badge) {
+      if (mods.length > 0) {
+        badge.style.display = "inline-flex";
+        badge.textContent = String(mods.length);
+      } else {
+        badge.style.display = "none";
+      }
+    }
+
+    const srcLabels = { workshop: "Steam 创意工坊", local: "游戏目录 MOD", imported: "手动导入", managed: "托管目录" };
+
+    root.innerHTML = `
+      <div class="panel">
+        <div class="pf-ach-header">
+          <div>
+            <h3 style="margin:0">🧩 MOD 展示与一键管理</h3>
+            <div class="muted" style="font-size:12px;margin-top:2px">
+              自动扫描 Steam 创意工坊与常见 MOD 目录（Mods / BepInEx / UE4SS / Paks/~mods / nativePC / REFramework），支持导入 ZIP / 单文件与无损启停
+            </div>
+          </div>
+          <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" onclick="loadGameModsTab(${gameId}, true)">↻ 重新扫描 MOD</button>
+            <button type="button" class="btn btn-sm btn-accent" onclick="triggerImportModPicker(${gameId})">⬆ 导入 MOD (ZIP / 文件)</button>
+          </div>
+        </div>
+
+        <div class="pf-mod-dirs">
+          ${installDir ? `<button type="button" class="btn btn-sm btn-ghost" onclick="openActiveGameDir('${_esc(installDir.replace(/\\/g, "\\\\"))}')">📂 游戏根目录</button>` : `<span class="badge">未检测到本机安装目录（可在编辑设置中手动指定）</span>`}
+          ${workshopDir ? `<button type="button" class="btn btn-sm btn-ghost" onclick="openActiveGameDir('${_esc(workshopDir.replace(/\\/g, "\\\\"))}')">🛠️ 创意工坊目录</button>` : ""}
+          ${modDirs.map((d, i) => `<button type="button" class="btn btn-sm btn-ghost" onclick="openActiveGameDir('${_esc(d.replace(/\\/g, "\\\\"))}')">📁 MOD 目录 #${i + 1}</button>`).join("")}
+        </div>
+
+        <input type="file" id="pfModFileInput" style="display:none" accept=".zip,.pak,.dll,.asi,.esp,.esm,.esl,.bsa,.ba2,.lua,.jar,.vpk,.mod,.scs,.package,.ips,.bps,.xdelta" />
+
+        ${mods.length ? `
+          <div class="pf-mod-list">
+            ${mods.map((m) => `
+              <div class="pf-mod-row ${m.enabled ? "" : "disabled"}">
+                <label class="checkbox-label" title="${m.source === "workshop" ? "创意工坊 MOD 由 Steam 客户端托管" : "切换启用或无损禁用"}">
+                  <input type="checkbox" ${m.enabled ? "checked" : ""} ${m.source === "workshop" ? "disabled" : ""} onchange="pfToggleMod(${m.id}, this.checked)" />
+                </label>
+                <div style="min-width:0">
+                  <div class="pf-mod-title">
+                    <span>${_esc(m.name)}</span>
+                    <span class="badge ${m.source === "workshop" ? "badge-cyan" : "badge-green"}" style="font-size:10.5px">${_esc(srcLabels[m.source] || m.source)}</span>
+                    ${m.version ? `<span class="badge" style="font-size:10.5px">v${_esc(m.version)}</span>` : ""}
+                    ${!m.enabled ? `<span class="badge badge-gold" style="font-size:10.5px">已禁用</span>` : ""}
+                  </div>
+                  <div class="pf-mod-meta">
+                    ${m.author ? `作者：${_esc(m.author)} · ` : ""}大小：${_fmtBytes(m.size_bytes)}${m.description ? ` · ${_esc(m.description)}` : ""}
+                  </div>
+                  <div class="pf-mod-meta" style="opacity:0.75">${_esc(m.enabled ? m.mod_path : (m.disabled_path || m.mod_path))}</div>
+                </div>
+                <div class="row-inline" style="gap:6px">
+                  <button type="button" class="btn btn-sm btn-ghost" onclick="openActiveGameDir('${_esc((m.enabled ? m.mod_path : (m.disabled_path || m.mod_path)).replace(/\\/g, "\\\\"))}')" title="在资源管理器中定位此 MOD">📂</button>
+                  ${m.source !== "workshop" ? `<button type="button" class="btn btn-sm btn-danger" onclick="pfDeleteMod(${m.id}, '${_esc(m.name)}')" title="移除或卸载此 MOD">✕</button>` : ""}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div class="empty-state">暂未扫描到已安装的 MOD。你可以点击上方「⬆ 导入 MOD」直接上传 .zip 压缩包或 .pak / .dll / .esp 等单文件 MOD！</div>`}
+      </div>
+    `;
+
+    const fileIn = document.getElementById("pfModFileInput");
+    if (fileIn) {
+      fileIn.addEventListener("change", async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        const fd = new FormData();
+        fd.append("file", f);
+        toast(`正在导入并安装 MOD「${f.name}」...`);
+        try {
+          const res = await api(`/api/games/${gameId}/mods/import`, { method: "POST", body: fd });
+          toast(`MOD「${res.mod.name}」已安装到 ${res.target_dir}`);
+          await window.loadGameModsTab(gameId, true);
+        } catch (err) {
+          toast("MOD 导入失败：" + err.message, true);
+        } finally {
+          fileIn.value = "";
+        }
+      });
+    }
+  }
+
+  window.triggerImportModPicker = () => {
+    const inp = document.getElementById("pfModFileInput");
+    if (inp) inp.click();
+  };
+
+  window.loadGameModsTab = async (gameId, scan = true) => {
+    pf.modsState.gameId = gameId;
+    const root = document.getElementById("detailModsRoot");
+    if (root) root.innerHTML = `<div class="panel"><div class="empty-state">正在扫描游戏目录与 Steam 创意工坊 MOD...</div></div>`;
+    try {
+      const res = await api(`/api/games/${gameId}/mods?scan=${scan ? "true" : "false"}`);
+      pf.modsState = {
+        gameId,
+        mods: res.mods || [],
+        modDirs: res.mod_dirs || [],
+        installDir: res.install_dir || "",
+        workshopDir: res.workshop_dir || "",
+      };
+      renderGameModsUI();
+    } catch (e) {
+      if (root) root.innerHTML = `<div class="panel"><div class="empty-state">扫描失败：${_esc(e.message)}</div></div>`;
+    }
+  };
+
+  window.pfToggleMod = async (modId, enabled) => {
+    try {
+      await api(`/api/mods/${modId}/toggle`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      toast(enabled ? "已启用 MOD" : "已无损禁用 MOD（随时可重新开启）");
+      if (pf.modsState.gameId) await window.loadGameModsTab(pf.modsState.gameId, false);
+    } catch (e) {
+      toast(e.message, true);
+      if (pf.modsState.gameId) await window.loadGameModsTab(pf.modsState.gameId, false);
+    }
+  };
+
+  window.pfDeleteMod = async (modId, name) => {
+    const ok = await showConfirm(`确定移除 MOD「${name}」并删除其本地文件吗？（创意工坊 MOD 不会被删除）`, {
+      title: "卸载 MOD",
+      okText: "确认卸载并清理文件",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/mods/${modId}?delete_files=true`, { method: "DELETE" });
+      toast(`已卸载 MOD「${name}」`);
+      if (pf.modsState.gameId) await window.loadGameModsTab(pf.modsState.gameId, true);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+
+  /* ============================================================================
+     4. 🏷️ STEAM-STYLE DYNAMIC COLLECTIONS & AI AUTO-TAGGING
+     ============================================================================ */
+  function _gameMatchesRules(g, col) {
+    if (!col) return true;
+    if (col.kind === "manual") {
+      return (col.game_ids || []).map(Number).includes(Number(g.id));
+    }
+    const r = col.rules || {};
+    const hrs = Number(g.total_seconds || 0) / 3600;
+    if (r.min_hours != null && r.min_hours !== "" && hrs < Number(r.min_hours)) return false;
+    if (r.max_hours != null && r.max_hours !== "" && hrs > Number(r.max_hours)) return false;
+    if (Array.isArray(r.status) && r.status.length && !r.status.includes(g.status)) return false;
+    if (Array.isArray(r.platforms) && r.platforms.length) {
+      const gps = (g.all_platforms && g.all_platforms.length) ? g.all_platforms : [g.platform];
+      if (!r.platforms.some((p) => gps.includes(p))) return false;
+    }
+    if (r.retro_or_year_max != null) {
+      const isRetro = g.platform === "模拟器" || g.platform === "掌机实机" || Boolean(g.sub_platform);
+      const yr = Number(g.release_year || 0);
+      if (!isRetro && !(yr > 0 && yr <= Number(r.retro_or_year_max))) return false;
+    }
+    if (r.year_min != null && r.year_min !== "" && !(Number(g.release_year || 0) >= Number(r.year_min))) return false;
+    if (r.year_max != null && r.year_max !== "" && !(Number(g.release_year || 0) > 0 && Number(g.release_year || 0) <= Number(r.year_max))) return false;
+    if (r.no_review && Number(g.review_count || 0) > 0) return false;
+    if (r.only_multiplatform) {
+      const bd = typeof window._getGameBreakdown === "function" ? window._getGameBreakdown(g) : [];
+      const uniqP = new Set(bd.map((x) => x.platform));
+      if (uniqP.size < 2 && Number(g.edition_count || 0) < 2) return false;
+    }
+    if (Array.isArray(r.tags) && r.tags.length) {
+      const hay = [...(g.custom_tags || []), ...(g.genres || [])].map((x) => String(x).toLowerCase());
+      if (!r.tags.some((t) => hay.some((h) => h.includes(String(t).toLowerCase())))) return false;
+    }
+    if (r.keyword) {
+      const kw = String(r.keyword).toLowerCase();
+      const hay = `${g.name} ${(g.genres || []).join(" ")} ${(g.custom_tags || []).join(" ")} ${g.notes || ""}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  }
+
+  window.matchGameAgainstActiveCollection = (g) => {
+    if (pf.activeTagFilter) {
+      const tf = pf.activeTagFilter.toLowerCase();
+      const hay = [...(g.custom_tags || []), ...(g.genres || [])].map((x) => String(x).toLowerCase());
+      if (!hay.includes(tf)) return false;
+    }
+    if (!pf.activeColId) return true;
+    const col = pf.collections.find((c) => c.id === pf.activeColId);
+    return col ? _gameMatchesRules(g, col) : true;
+  };
+
+  window.refreshLibraryTagDropdown = () => {
+    const sel = document.getElementById("gameFilterTag");
+    if (!sel) return;
+    const games = (window.state && window.state.games) || [];
+    const counts = new Map();
+    for (const g of games) {
+      const seen = new Set();
+      for (const t of [...(g.custom_tags || []), ...(g.genres || [])]) {
+        const s = String(t || "").trim();
+        if (!s || seen.has(s)) continue;
+        seen.add(s);
+        counts.set(s, (counts.get(s) || 0) + 1);
+      }
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60);
+    const cur = pf.activeTagFilter || sel.value || "";
+    sel.innerHTML = `<option value="">全部标签 (${counts.size})</option>` +
+      sorted.map(([t, cnt]) => `<option value="${_esc(t)}" ${cur === t ? "selected" : ""}>#${_esc(t)} (${cnt})</option>`).join("");
+  };
+
+  window.renderCollectionsBar = () => {
+    const bar = document.getElementById("libCollectionsBar");
+    if (!bar) return;
+    const hideDemos = typeof window.shouldHideDemoGames === "function" && window.shouldHideDemoGames();
+    const games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !/demo|trial|体验版|试玩/i.test(String(g.name || "")));
+
+    bar.innerHTML = [
+      `<button type="button" class="col-chip ${!pf.activeColId ? "active" : ""}" onclick="pfSelectCollection(null)">📚 全部游戏 <span class="col-cnt">${games.length}</span></button>`,
+      ...pf.collections.map((c) => {
+        const cnt = games.filter((g) => _gameMatchesRules(g, c)).length;
+        return `
+          <button type="button" class="col-chip ${pf.activeColId === c.id ? "active" : ""}" onclick="pfSelectCollection(${c.id})" title="动态分类规则">
+            <span>${_esc(c.icon || "🏷️")} ${_esc(c.name)}</span>
+            <span class="col-cnt">${cnt}</span>
+            ${!c.is_builtin ? `<span class="col-chip-del" onclick="event.stopPropagation(); pfDeleteCollection(${c.id}, '${_esc(c.name)}')" title="删除此自定义分类">×</span>` : ""}
+          </button>
+        `;
+      }),
+      `<button type="button" class="col-chip" style="border-style:dashed" onclick="openCreateCollectionModal()">+ 新建动态分类</button>`,
+    ].join("");
+    window.refreshLibraryTagDropdown();
+  };
+
+  window.loadCollections = async () => {
+    try {
+      pf.collections = await api("/api/collections");
+      window.renderCollectionsBar();
+    } catch { }
+  };
+
+  window.pfSelectCollection = (colId) => {
+    pf.activeColId = pf.activeColId === colId ? null : colId;
+    if (window.state) window.state.gamesPage = 1;
+    window.renderCollectionsBar();
+    if (typeof renderGamesGrid === "function") renderGamesGrid();
+  };
+
+  window.pfDeleteCollection = async (colId, name) => {
+    const ok = await showConfirm(`确定删除动态分类「${name}」吗？（不会影响任何游戏数据）`, {
+      title: "删除分类",
+      okText: "确认删除",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/collections/${colId}`, { method: "DELETE" });
+      if (pf.activeColId === colId) pf.activeColId = null;
+      await window.loadCollections();
+      if (typeof renderGamesGrid === "function") renderGamesGrid();
+      toast(`已删除分类「${name}」`);
+    } catch (e) { toast(e.message, true); }
+  };
+
+  /* --- Create Dynamic Collection Modal --- */
+  function _collectModalRules() {
+    const rules = {};
+    const minH = document.getElementById("colRuleMinHours")?.value;
+    const maxH = document.getElementById("colRuleMaxHours")?.value;
+    const plat = document.getElementById("colRulePlatform")?.value;
+    const status = document.getElementById("colRuleStatus")?.value;
+    const tagsRaw = (document.getElementById("colRuleTags")?.value || "").trim();
+    const yrMin = document.getElementById("colRuleYearMin")?.value;
+    const yrMax = document.getElementById("colRuleYearMax")?.value;
+    const kw = (document.getElementById("colRuleKeyword")?.value || "").trim();
+    if (minH !== "" && minH != null) rules.min_hours = Number(minH);
+    if (maxH !== "" && maxH != null) rules.max_hours = Number(maxH);
+    if (plat) rules.platforms = [plat];
+    if (status) rules.status = [status];
+    if (tagsRaw) rules.tags = tagsRaw.split(/[,，、\s]+/).map((s) => s.trim().replace(/^#/, "")).filter(Boolean);
+    if (yrMin !== "" && yrMin != null) rules.year_min = Number(yrMin);
+    if (yrMax !== "" && yrMax != null) rules.year_max = Number(yrMax);
+    if (kw) rules.keyword = kw;
+    if (document.getElementById("colRuleMulti")?.checked) rules.only_multiplatform = true;
+    if (document.getElementById("colRuleNoRev")?.checked) rules.no_review = true;
+    return rules;
+  }
+
+  window.updateCollectionRulePreview = () => {
+    const pv = document.getElementById("colRulePreview");
+    if (!pv) return;
+    const rules = _collectModalRules();
+    const games = (window.state && window.state.games) || [];
+    const hits = games.filter((g) => _gameMatchesRules(g, { kind: "dynamic", rules }));
+    const sample = hits.slice(0, 4).map((g) => `《${g.name}》`).join("、");
+    pv.textContent = `实时匹配：共 ${hits.length} 款游戏${sample ? `（含 ${sample}${hits.length > 4 ? " 等" : ""}）` : ""}`;
+  };
+
+  window.openCreateCollectionModal = () => {
+    const pSel = document.getElementById("colRulePlatform");
+    if (pSel && pSel.options.length <= 1) {
+      const plats = (window.state && window.state.presets && window.state.presets.platforms) || [];
+      pSel.innerHTML = `<option value="">不限平台</option>` + plats.map((p) => `<option value="${_esc(p)}">${_esc(p)}</option>`).join("");
+    }
+    const sSel = document.getElementById("colRuleStatus");
+    if (sSel && sSel.options.length <= 1) {
+      const sts = Object.entries((window.state && window.state.presets && window.state.presets.status_labels) || {});
+      sSel.innerHTML = `<option value="">不限状态</option>` + sts.map(([k, v]) => `<option value="${k}">${_esc(v)}</option>`).join("");
+    }
+    ["colName", "colRuleMinHours", "colRuleMaxHours", "colRuleTags", "colRuleYearMin", "colRuleYearMax", "colRuleKeyword"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
+    if (document.getElementById("colIcon")) document.getElementById("colIcon").value = "🏷️";
+    if (pSel) pSel.value = "";
+    if (sSel) sSel.value = "";
+    if (document.getElementById("colRuleMulti")) document.getElementById("colRuleMulti").checked = false;
+    if (document.getElementById("colRuleNoRev")) document.getElementById("colRuleNoRev").checked = false;
+    window.updateCollectionRulePreview();
+    if (typeof openModal === "function") openModal("collectionModal");
+  };
+
+  window.saveNewCollection = async () => {
+    const name = (document.getElementById("colName")?.value || "").trim();
+    if (!name) return toast("请输入动态分类名称", true);
+    const icon = (document.getElementById("colIcon")?.value || "🏷️").trim();
+    const rules = _collectModalRules();
+    try {
+      const created = await api("/api/collections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, icon, kind: "dynamic", rules }),
+      });
+      if (typeof closeModal === "function") closeModal("collectionModal");
+      await window.loadCollections();
+      window.pfSelectCollection(created.id);
+      toast(`已创建动态分类「${created.name}」！`);
+    } catch (e) { toast(e.message, true); }
+  };
+
+  /* --- AI Batch Auto-Tagging Modal --- */
+  window.openAiTagModal = () => {
+    const games = (window.state && window.state.games) || [];
+    const untagged = games.filter((g) => !(g.custom_tags && g.custom_tags.length)).length;
+    const hint = document.getElementById("aiTagStatsHint");
+    if (hint) hint.textContent = `当前游戏库共 ${games.length} 款游戏，其中 ${untagged} 款尚未打上动态标签（将按游玩时长从高到低优先识别）。`;
+    if (typeof openModal === "function") openModal("aiTagModal");
+  };
+
+  window.runAiBatchTagging = async () => {
+    const maxG = Number(document.getElementById("aiTagMaxCount")?.value || 96);
+    const onlyUn = document.getElementById("aiTagOnlyUntagged")?.checked !== false;
+    try {
+      const res = await api("/api/games/ai-tag?async_mode=true", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ only_untagged: onlyUn, max_games: maxG }),
+      });
+      if (typeof closeModal === "function") closeModal("aiTagModal");
+      if (res && res.async && res.task && typeof attachSubmittedTask === "function") {
+        if (attachSubmittedTask(res.task, true)) toast("AI 批量标签识别已转入后台运行，完成后自动更新分类与标签筛选！");
+      }
+    } catch (e) { toast("启动失败：" + e.message, true); }
+  };
+
+  /* --- Single-Game Tag Editor Modal --- */
+  window.openGameTagsEditor = () => {
+    const gid = window.state && window.state.activeGameId;
+    const g = (window.state && window.state.games || []).find((x) => x.id === gid);
+    if (!g) return;
+    const inp = document.getElementById("gameTagsInput");
+    if (inp) inp.value = (g.custom_tags || []).join("，");
+    const ttl = document.getElementById("gameTagsTitle");
+    if (ttl) ttl.textContent = `🏷️ 编辑《${g.name}》动态标签`;
+    if (typeof openModal === "function") openModal("gameTagsModal");
+  };
+
+  window.saveGameTagsEditor = async () => {
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    const raw = (document.getElementById("gameTagsInput")?.value || "").trim();
+    const tags = raw.split(/[,，、;\n]+/).map((s) => s.trim().replace(/^#/, "")).filter(Boolean);
+    try {
+      const updated = await api(`/api/games/${gid}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ custom_tags: tags }),
+      });
+      if (typeof syncCachedGame === "function") syncCachedGame(updated);
+      if (typeof closeModal === "function") closeModal("gameTagsModal");
+      toast("标签已更新！");
+      window.renderCollectionsBar();
+      openGameDetail(gid, { skipHistory: true });
+    } catch (e) { toast(e.message, true); }
+  };
+
+  window.aiTagSingleGame = async () => {
+    const gid = window.state && window.state.activeGameId;
+    if (!gid) return;
+    toast("正在调用 AI 识别该游戏的精准标签...");
+    try {
+      await api("/api/games/ai-tag?async_mode=false", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ game_ids: [gid], only_untagged: false, max_games: 1 }),
+      });
+      const fresh = await api(`/api/games/${gid}`);
+      if (typeof syncCachedGame === "function") syncCachedGame(fresh);
+      const inp = document.getElementById("gameTagsInput");
+      if (inp) inp.value = (fresh.custom_tags || []).join("，");
+      toast(`AI 已识别标签：${(fresh.custom_tags || []).map((t) => `#${t}`).join(" ")}`);
+      window.renderCollectionsBar();
+    } catch (e) { toast("AI 识别失败：" + e.message, true); }
+  };
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const tagSel = document.getElementById("gameFilterTag");
+    if (tagSel) {
+      tagSel.addEventListener("change", () => {
+        pf.activeTagFilter = tagSel.value || "";
+        if (window.state) window.state.gamesPage = 1;
+        if (typeof renderGamesGrid === "function") renderGamesGrid();
+      });
+    }
+    window.loadCollections();
+  });
+})();

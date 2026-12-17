@@ -968,8 +968,27 @@ function pauseAllPageVideos(root = document) {
   });
 }
 
-function switchView(view) {
+const VIEW_LABELS = {
+  dashboard: "总览面板",
+  games: "游戏库",
+  recap: "阶段回顾",
+  reviews: "评测文集",
+  settings: "设置与 AI",
+};
+
+function _updateBackBtnLabel() {
+  const btn = $("#btnBackGames");
+  if (!btn) return;
+  const prev = state.prevView && state.prevView !== "game-detail" ? state.prevView : "games";
+  btn.textContent = `← 返回${VIEW_LABELS[prev] || "上一页"}`;
+}
+
+function switchView(view, opts = {}) {
   pauseAllPageVideos(document);
+  const oldView = state.activeView;
+  if (view === "game-detail" && oldView && oldView !== "game-detail") {
+    state.prevView = oldView;
+  }
   state.activeView = view;
   $$(".view").forEach((v) => v.classList.remove("active"));
   const target = $(`#view-${view}`);
@@ -980,6 +999,20 @@ function switchView(view) {
     const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
     btn.classList.toggle("active", active);
   });
+  _updateBackBtnLabel();
+
+  if (!opts.fromPopState && !opts.skipHistory) {
+    const gid = view === "game-detail" ? state.activeGameId : null;
+    const hash = view === "game-detail" && gid ? `#game/${gid}` : `#${view}`;
+    const curSt = window.history.state || {};
+    const same = curSt.view === view && curSt.gameId === gid && window.location.hash === hash;
+    if (!same) {
+      state._histDepth = (state._histDepth || 0) + 1;
+      try {
+        window.history.pushState({ view, gameId: gid, prevView: state.prevView || "games" }, "", hash);
+      } catch { }
+    }
+  }
 
   if (view === "dashboard") loadDashboard();
   else if (view === "games") loadGames();
@@ -987,6 +1020,30 @@ function switchView(view) {
   else if (view === "reviews") loadAllReviews();
   else if (view === "settings") fillSettingsForm();
 }
+
+window.addEventListener("popstate", (ev) => {
+  // Close open modals cleanly on mouse back button navigation
+  $$(".modal-backdrop.open").forEach((m) => closeModal(m.id));
+  const st = ev.state;
+  if (st && st.view) {
+    if (st.prevView) state.prevView = st.prevView;
+    if (st.view === "game-detail" && st.gameId) {
+      openGameDetail(st.gameId, { fromPopState: true });
+    } else {
+      switchView(st.view, { fromPopState: true });
+    }
+    return;
+  }
+  const h = (window.location.hash || "").replace(/^#/, "");
+  const mGame = /^game\/(\d+)$/.exec(h);
+  if (mGame) {
+    openGameDetail(Number(mGame[1]), { fromPopState: true });
+  } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(h)) {
+    switchView(h, { fromPopState: true });
+  } else {
+    switchView("dashboard", { fromPopState: true });
+  }
+});
 
 function openModal(id) { $(`#${id}`).classList.add("open"); }
 function closeModal(id) {
@@ -1246,53 +1303,69 @@ function renderDashboardOverview() {
 
   const { platRows, emuSubRows, totalSecAll } = _computeDashPlatformStats(visGames);
   const byHoursDesc = [...platRows].sort((a, b) => (b.seconds - a.seconds) || (b.games - a.games));
-  const recSec = visGames.reduce((a, g) => a + Number(g.recorded_seconds || 0), 0);
-  const totalShots = visGames.reduce((a, g) => a + Number(g.screenshot_count || 0), 0);
-  const totalHL = visGames.reduce((a, g) => a + Number(g.highlight_count || 0), 0);
-  const totalReviews = visGames.reduce((a, g) => a + Number(g.review_count || 0), 0);
-  const totalAchUnlocked = visGames.reduce((a, g) => a + Number(g.achievements_unlocked || 0), 0);
-  const totalAchAll = visGames.reduce((a, g) => a + Number(g.achievements_total || 0), 0);
-  const totalRareAch = visGames.reduce((a, g) => a + Number(g.rare_achievements || 0), 0);
-  const completed = visGames.filter((g) => g.status === "completed" || g.status === "perfect").length;
-  const perfect = visGames.filter((g) => g.status === "perfect").length;
-  const playing = visGames.filter((g) => g.status === "playing").length;
+  const selPlat = state.dashSelectedPlatform || "";
+
+  // Scope top 4 KPI cards dynamically when user clicks a specific platform!
+  const scopedGames = selPlat
+    ? visGames.filter((g) => _getGameBreakdown(g).some((b) => b.platform === selPlat))
+    : visGames;
+  const scopedGameIds = new Set(scopedGames.map((g) => g.id));
+  const scopedSessions = selPlat ? sessions.filter((s) => scopedGameIds.has(s.game_id)) : sessions;
+  const selPlatStat = selPlat ? platRows.find((p) => p.platform === selPlat) : null;
+  const kpiSec = selPlat ? (selPlatStat ? selPlatStat.seconds : 0) : totalSecAll;
+  const kpiSharePct = selPlat && totalSecAll > 0 ? ((kpiSec / totalSecAll) * 100).toFixed(1) : "100.0";
+
+  const recSec = scopedGames.reduce((a, g) => a + Number(g.recorded_seconds || 0), 0);
+  const totalShots = scopedGames.reduce((a, g) => a + Number(g.screenshot_count || 0), 0);
+  const totalHL = scopedGames.reduce((a, g) => a + Number(g.highlight_count || 0), 0);
+  const totalReviews = scopedGames.reduce((a, g) => a + Number(g.review_count || 0), 0);
+  const totalAchUnlocked = scopedGames.reduce((a, g) => a + Number(g.achievements_unlocked || 0), 0);
+  const totalAchAll = scopedGames.reduce((a, g) => a + Number(g.achievements_total || 0), 0);
+  const totalRareAch = scopedGames.reduce((a, g) => a + Number(g.rare_achievements || 0), 0);
+  const completed = scopedGames.filter((g) => g.status === "completed" || g.status === "perfect").length;
+  const perfect = scopedGames.filter((g) => g.status === "perfect").length;
+  const playing = scopedGames.filter((g) => g.status === "playing").length;
   const activePlatCount = platRows.filter((p) => p.seconds > 0).length || platRows.length;
-  const videoSessCnt = sessions.filter((s) => Boolean((s.videos && s.videos.length) || s.video_path)).length;
+  const videoSessCnt = scopedSessions.filter((s) => Boolean((s.videos && s.videos.length) || s.video_path)).length;
 
   const top3PlatsTxt = byHoursDesc
     .filter((p) => p.seconds >= 360)
     .slice(0, 3)
     .map((p) => `${getPlatformMeta(p.platform).short} ${fmtHours(p.seconds)}h`)
     .join(" · ");
-  const kpiTimeSub = top3PlatsTxt
-    ? `${top3PlatsTxt}（跨 ${activePlatCount} 平台 · 本机实录 ${fmtHours(recSec)}h）`
-    : `跨 ${visGames.length} 款游戏（本机实录 ${fmtHours(recSec)}h）`;
+  const kpiTimeLabel = selPlat
+    ? `${esc(selPlat)} 累计时长 <button type="button" class="kpi-reset-chip" onclick="event.stopPropagation();selectDashPlatform('')" title="点击恢复全平台总览">× 返回全平台</button>`
+    : "全平台累计时长";
+  const kpiTimeSub = selPlat
+    ? `占全平台 ${kpiSharePct}%（总计 ${fmtHours(totalSecAll)}h · 本机实录 ${fmtHours(recSec)}h）`
+    : (top3PlatsTxt
+      ? `${top3PlatsTxt}（跨 ${activePlatCount} 平台 · 本机实录 ${fmtHours(recSec)}h）`
+      : `跨 ${visGames.length} 款游戏（本机实录 ${fmtHours(recSec)}h）`);
 
   $("#dashKpis").innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-val">${fmtHours(totalSecAll)}h</div>
-      <div class="kpi-label">全平台累计时长</div>
+    <div class="kpi-card ${selPlat ? "kpi-scoped" : ""}">
+      <div class="kpi-val">${fmtHours(kpiSec)}h</div>
+      <div class="kpi-label">${kpiTimeLabel}</div>
       <div class="kpi-sub">${esc(kpiTimeSub)}</div>
     </div>
-    <div class="kpi-card kpi-clickable" onclick="switchView('games')" title="点击进入游戏库">
-      <div class="kpi-val">${visGames.length.toLocaleString()}</div>
-      <div class="kpi-label">游戏库收录</div>
+    <div class="kpi-card kpi-clickable ${selPlat ? "kpi-scoped" : ""}" onclick="${selPlat ? `jumpToGamesByPlatform('${esc(selPlat)}')` : "switchView('games')"}" title="点击进入游戏库">
+      <div class="kpi-val">${scopedGames.length.toLocaleString()}</div>
+      <div class="kpi-label">${selPlat ? `${esc(selPlat)} 收录游戏` : "游戏库收录"}</div>
       <div class="kpi-sub">在玩 ${playing} · 通关/白金 ${completed}${perfect ? `（🏆${perfect}）` : ""}</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card ${selPlat ? "kpi-scoped" : ""}">
       <div class="kpi-val">${totalShots.toLocaleString()}</div>
-      <div class="kpi-label">已记录游戏画面</div>
-      <div class="kpi-sub">${sessions.length} 次历程${videoSessCnt ? ` · ${videoSessCnt} 段录像` : ""}${totalHL ? ` · ★ ${totalHL} 高光` : ""}</div>
+      <div class="kpi-label">${selPlat ? `${esc(selPlat)} 记录画面` : "已记录游戏画面"}</div>
+      <div class="kpi-sub">${scopedSessions.length} 次历程${videoSessCnt ? ` · ${videoSessCnt} 段录像` : ""}${totalHL ? ` · ★ ${totalHL} 高光` : ""}</div>
     </div>
-    <div class="kpi-card kpi-clickable" onclick="${totalAchUnlocked > 0 ? "focusDashRightTab('profile')" : "switchView('reviews')"}" title="${totalAchUnlocked > 0 ? "点击查看成就与收藏画像" : "点击查看评测文集"}">
+    <div class="kpi-card kpi-clickable ${selPlat ? "kpi-scoped" : ""}" onclick="${totalAchUnlocked > 0 ? "openGlobalAchievementsModal()" : "switchView('reviews')"}" title="${totalAchUnlocked > 0 ? "点击打开成就 / 奖杯总览浏览器" : "点击查看评测文集"}">
       <div class="kpi-val">${totalAchUnlocked > 0 ? `🏆 ${totalAchUnlocked.toLocaleString()}` : totalReviews}</div>
-      <div class="kpi-label">${totalAchUnlocked > 0 ? "已解锁成就 / 奖杯" : "AI 评测小作文"}</div>
+      <div class="kpi-label">${totalAchUnlocked > 0 ? (selPlat ? `${esc(selPlat)} 成就 / 奖杯` : "已解锁成就 / 奖杯") : "AI 评测小作文"}</div>
       <div class="kpi-sub">${totalAchUnlocked > 0 ? `共 ${totalAchAll.toLocaleString()} 项${totalRareAch ? ` · 稀有 ${totalRareAch}` : ""} · <span class="kpi-inline-link" onclick="event.stopPropagation();switchView('reviews')" title="点击进入评测文集">评测 ${totalReviews} 篇 →</span>` : "随时把历程沉淀成深度文章"}</div>
     </div>
   `;
 
   // --- Left Bento Panel: Per-Platform Playtime Distribution ---
-  const selPlat = state.dashSelectedPlatform || "";
   if (selPlat && !platRows.some((p) => p.platform === selPlat)) {
     state.dashSelectedPlatform = "";
   }
@@ -2777,6 +2850,7 @@ function setLibMergeMode(active) {
 async function loadGames() {
   try {
     state.games = await api("/api/games");
+    if (window.renderCollectionsBar) window.renderCollectionsBar();
     renderLibMergeBar();
     renderGamesGrid();
   } catch (e) { toast(e.message, true); }
@@ -2976,9 +3050,10 @@ function renderGamesGrid() {
       const subs = g.sub_platforms && g.sub_platforms.length ? g.sub_platforms : (g.sub_platform ? [g.sub_platform] : ["Atari / 其它"]);
       if (!subs.includes(fSub)) return false;
     }
+    if (window.matchGameAgainstActiveCollection && !window.matchGameAgainstActiveCollection(g)) return false;
     if (q) {
       const edTxt = (g.editions || []).map((e) => `${e.edition_label} ${e.sub_platform} ${e.emulator_name}`).join(" ");
-      const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")}`.toLowerCase();
+      const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")} ${(g.custom_tags || []).join(" ")}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -3855,9 +3930,9 @@ async function resetAllAiMergedMultiplat() {
 }
 
 /* --- Game Detail View --- */
-window.openGameDetail = async (gameId) => {
+window.openGameDetail = async (gameId, opts = {}) => {
   state.activeGameId = gameId;
-  switchView("game-detail");
+  switchView("game-detail", opts);
   try {
     const [g, sessions, reviews, linkedSources] = await Promise.all([
       api(`/api/games/${gameId}`),
@@ -3961,9 +4036,27 @@ window.openGameDetail = async (gameId) => {
         <div class="muted">监听规则：进程 [${esc((g.process_names || []).join(", ") || "无")}] · 窗口关键词 [${esc((g.window_keywords || []).join(", ") || "无")}]</div>
         ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
         ${foldersHtml}
+        <div class="pf-tags-strip">
+          ${(g.custom_tags || []).map((t) => `<span class="pf-tag-pill">#${esc(t)}</span>`).join("")}
+          <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="openGameTagsEditor()">${(g.custom_tags || []).length ? "✎ 管理标签" : "+ 添加/AI识别标签"}</button>
+        </div>
         ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:var(--text)">📌 ${esc(g.notes)}</div>` : ""}
       </div>
     `;
+
+    // Reset subtab to timeline when entering detail & refresh launch/dir buttons + tab badges
+    $$("#detailSubtabs .subtab").forEach((b) => b.classList.toggle("active", b.dataset.sub === "timeline"));
+    $$("#view-game-detail .subview").forEach((sv) => sv.classList.toggle("active", sv.id === "subview-timeline"));
+    const achBadge = $("#detailAchTabBadge");
+    if (achBadge) {
+      if (g.achievements_total > 0) {
+        achBadge.style.display = "inline-flex";
+        achBadge.textContent = `${g.achievements_unlocked || 0}/${g.achievements_total}`;
+      } else {
+        achBadge.style.display = "none";
+      }
+    }
+    if (window.refreshDetailLaunchButtons) window.refreshDetailLaunchButtons(g.id);
 
     renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
@@ -4174,6 +4267,8 @@ function populateGameModal(game = null) {
     ? `当前校准来源：${game.playtime_source}${game.playtime_synced_at ? `（${game.playtime_synced_at.slice(0, 16)}）` : ""} · 关闭校准可恢复仅按本机记录计算`
     : "关闭校准将仅按本机记录会话统计；手动填写将锁定为「手动校准」不被自动覆盖";
   $("#gmNotes").value = game ? (game.notes || "") : "";
+  if ($("#gmInstallDir")) $("#gmInstallDir").value = game ? (game.install_dir || "") : "";
+  if ($("#gmLaunchCmd")) $("#gmLaunchCmd").value = game ? (game.launch_cmd || "") : "";
   $("#gmCoverFile").value = "";
 
   const chosen = new Set(game ? (game.genres || []) : []);
@@ -6360,6 +6455,14 @@ function bindEvents() {
   });
 
   // Save Game
+  if ($("#btnGmBrowseDir")) {
+    $("#btnGmBrowseDir").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/sources/browse", { method: "POST" });
+        if (res && res.ok && res.path && $("#gmInstallDir")) $("#gmInstallDir").value = res.path;
+      } catch (e) { toast(e.message, true); }
+    });
+  }
   $("#btnSaveGame").addEventListener("click", async () => {
     const id = $("#gmId").value;
     const name = $("#gmName").value.trim();
@@ -6389,6 +6492,8 @@ function bindEvents() {
       achievements_unlocked: Number($("#gmAchUnlocked").value || 0),
       achievements_total: Number($("#gmAchTotal").value || 0),
       use_platform_playtime: $("#gmUsePlatTime").checked,
+      install_dir: $("#gmInstallDir") ? $("#gmInstallDir").value.trim() : "",
+      launch_cmd: $("#gmLaunchCmd") ? $("#gmLaunchCmd").value.trim() : "",
       notes: $("#gmNotes").value.trim(),
     };
     const newPlatH = ($("#gmPlatHours").value || "").trim();
@@ -6520,7 +6625,13 @@ function bindEvents() {
   });
 
   // Game Detail controls
-  $("#btnBackGames").addEventListener("click", () => switchView("games"));
+  $("#btnBackGames").addEventListener("click", () => {
+    if ((state._histDepth || 0) > 0) {
+      window.history.back();
+    } else {
+      switchView(state.prevView && state.prevView !== "game-detail" ? state.prevView : "games");
+    }
+  });
   $("#btnDetailStartTrack").addEventListener("click", () => startManualTrack(state.activeGameId));
   $("#btnDetailBindFolder").addEventListener("click", () => openAddSourceForGame(state.activeGameId));
   $("#btnDetailMergeGame").addEventListener("click", () => openMergeModal(state.activeGameId));
@@ -6644,12 +6755,40 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
+  // Global grouped popover dropdown menus (click trigger to toggle, click item or outside to close)
+  document.addEventListener("click", (e) => {
+    const trig = e.target.closest && e.target.closest(".gc-menu-trigger");
+    if (trig) {
+      e.stopPropagation();
+      const wrap = trig.closest(".gc-menu-wrap");
+      const willOpen = wrap && !wrap.classList.contains("open");
+      $$(".gc-menu-wrap.open").forEach((w) => w.classList.remove("open"));
+      if (wrap && willOpen) wrap.classList.add("open");
+      return;
+    }
+    const item = e.target.closest && e.target.closest(".gc-menu-item");
+    if (item) {
+      $$(".gc-menu-wrap.open").forEach((w) => w.classList.remove("open"));
+      return;
+    }
+    if (!e.target.closest || !e.target.closest(".gc-menu-wrap")) {
+      $$(".gc-menu-wrap.open").forEach((w) => w.classList.remove("open"));
+    }
+  });
+
   // Detail Subtabs
   $$(".subtab").forEach((t) => t.addEventListener("click", () => {
     $$(".subtab").forEach((x) => x.classList.remove("active"));
     $$(".subview").forEach((x) => x.classList.remove("active"));
     t.classList.add("active");
-    $(`#subview-${t.dataset.sub}`).classList.add("active");
+    const sub = t.dataset.sub;
+    const sv = $(`#subview-${sub}`);
+    if (sv) sv.classList.add("active");
+    if (sub === "achievements" && window.loadGameAchievementsTab && state.activeGameId) {
+      window.loadGameAchievementsTab(state.activeGameId);
+    } else if (sub === "mods" && window.loadGameModsTab && state.activeGameId) {
+      window.loadGameModsTab(state.activeGameId);
+    }
   }));
 
   // Standalone Reviews Hub Composer (direct from folder OR existing game!)
@@ -7723,7 +7862,20 @@ async function init() {
     enhanceSearchSelect("hubRevSourceSelect", "搜索已登记的目录...");
 
     bindEvents();
-    loadDashboard();
+    // Honor initial URL hash route and seed clean History API state for mouse Back/Forward buttons
+    const initHash = (window.location.hash || "").replace(/^#/, "");
+    const mInitGame = /^game\/(\d+)$/.exec(initHash);
+    if (mInitGame) {
+      const initGid = Number(mInitGame[1]);
+      try { window.history.replaceState({ view: "game-detail", gameId: initGid, prevView: "games" }, "", `#game/${initGid}`); } catch { }
+      openGameDetail(initGid, { fromPopState: true });
+    } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(initHash)) {
+      try { window.history.replaceState({ view: initHash, gameId: null }, "", `#${initHash}`); } catch { }
+      switchView(initHash, { fromPopState: true });
+    } else {
+      try { window.history.replaceState({ view: "dashboard", gameId: null }, "", "#dashboard"); } catch { }
+      loadDashboard();
+    }
     pollBgTasks(true);
     setInterval(pollStatus, 3000);
   } catch (e) {

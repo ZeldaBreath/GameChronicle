@@ -100,21 +100,21 @@
     if (typeof topGameCoverUrl === "function" && (g.cover_path !== undefined || g.cover_shot_id !== undefined)) {
       return topGameCoverUrl(g);
     }
-    if (g.cover_shot_id) return `/api/media/thumb/${g.cover_shot_id}?w=640`;
+    if (g.cover_shot_id) return `/api/media/shot/${g.cover_shot_id}?w=640`;
     if (g.cover_path) return _coverUrl(g.cover_path);
     return "";
   }
 
   function _bucketImg(b) {
     if (!b) return "";
-    if (b.top_game_cover_shot_id) return `/api/media/thumb/${b.top_game_cover_shot_id}?w=480`;
+    if (b.top_game_cover_shot_id) return `/api/media/shot/${b.top_game_cover_shot_id}?w=480`;
     if (b.top_game_cover_path) return _coverUrl(b.top_game_cover_path);
     return "";
   }
 
   function _shotThumb(sh) {
     if (!sh) return "";
-    return `/api/media/thumb/${sh.id}?w=640`;
+    return `/api/media/shot/${sh.id}?w=640`;
   }
 
   function getActiveAiBlock(data) {

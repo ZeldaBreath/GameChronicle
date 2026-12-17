@@ -221,6 +221,56 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_editions_game ON game_editions(game_id);
             CREATE INDEX IF NOT EXISTS idx_editions_rom ON game_editions(rom_path);
             CREATE INDEX IF NOT EXISTS idx_pdp_date ON platform_daily_plays(play_date, game_id);
+
+            CREATE TABLE IF NOT EXISTS game_achievements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                platform TEXT NOT NULL DEFAULT 'Steam',
+                api_name TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                icon_url TEXT NOT NULL DEFAULT '',
+                icon_gray_url TEXT NOT NULL DEFAULT '',
+                rarity_pct REAL,
+                trophy_type TEXT NOT NULL DEFAULT '',
+                gamerscore INTEGER NOT NULL DEFAULT 0,
+                unlocked INTEGER NOT NULL DEFAULT 0,
+                unlocked_at TEXT NOT NULL DEFAULT '',
+                hidden INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(game_id, platform, api_name)
+            );
+            CREATE INDEX IF NOT EXISTS idx_gach_game ON game_achievements(game_id, unlocked);
+
+            CREATE TABLE IF NOT EXISTS game_mods (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'local',
+                mod_path TEXT NOT NULL,
+                disabled_path TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                description TEXT NOT NULL DEFAULT '',
+                installed_at TEXT NOT NULL,
+                UNIQUE(game_id, mod_path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_gmods_game ON game_mods(game_id);
+
+            CREATE TABLE IF NOT EXISTS collections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '🏷️',
+                color TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'dynamic',
+                rules_json TEXT NOT NULL DEFAULT '{}',
+                game_ids_json TEXT NOT NULL DEFAULT '[]',
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                created_at TEXT NOT NULL
+            );
             """
         )
         # Safe additive schema migrations for existing DBs
@@ -252,6 +302,9 @@ def init_db() -> None:
             ("recap_ai_cache", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("recap_ai_cache", "persona_title", "TEXT NOT NULL DEFAULT ''"),
             ("recap_ai_cache", "tone", "TEXT NOT NULL DEFAULT 'warm'"),
+            ("games", "install_dir", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "launch_cmd", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "custom_tags", "TEXT NOT NULL DEFAULT '[]'"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -278,6 +331,27 @@ def init_db() -> None:
                 (k, json.dumps(v, ensure_ascii=False)),
             )
 
+        # Seed default Steam-style dynamic collections once (when table is empty)
+        col_cnt = conn.execute("SELECT COUNT(*) FROM collections").fetchone()[0]
+        if col_cnt == 0:
+            ts_seed = now_iso()
+            presets = [
+                ("百小时殿堂", "🔥", "#f59e0b", "dynamic", {"min_hours": 100}, 10),
+                ("吃灰待开坑", "📦", "#8b5cf6", "dynamic", {"max_hours": 0.2}, 20),
+                ("复古黄金时代", "🕹️", "#06b6d4", "dynamic", {"retro_or_year_max": 2005}, 30),
+                ("完美白金殿堂", "🏆", "#eab308", "dynamic", {"status": ["perfect", "completed"]}, 40),
+                ("待补评测佳作", "✍️", "#ec4899", "dynamic", {"min_hours": 10, "no_review": True}, 50),
+                ("多平台真爱", "🌐", "#10b981", "dynamic", {"only_multiplatform": True}, 60),
+            ]
+            for nm, ico, col, knd, rls, so in presets:
+                conn.execute(
+                    """
+                    INSERT INTO collections (name, icon, color, kind, rules_json, game_ids_json, is_builtin, sort_order, created_at)
+                    VALUES (?, ?, ?, ?, ?, '[]', 1, ?, ?)
+                    """,
+                    (nm, ico, col, knd, json.dumps(rls, ensure_ascii=False), so, ts_seed),
+                )
+
 
 def get_all_settings() -> dict[str, Any]:
     res = dict(DEFAULT_SETTINGS)
@@ -302,11 +376,13 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres"):
+    for field in ("process_names", "window_keywords", "genres", "custom_tags"):
         try:
-            d[field] = json.loads(d[field]) if isinstance(d[field], str) else d[field]
+            d[field] = json.loads(d[field]) if isinstance(d[field], str) else (d[field] or [])
         except Exception:
             d[field] = []
+    d["install_dir"] = str(d.get("install_dir") or "")
+    d["launch_cmd"] = str(d.get("launch_cmd") or "")
     d["auto_capture"] = bool(d["auto_capture"])
     d["capture_in_background"] = bool(d.get("capture_in_background", 0))
     d["use_platform_playtime"] = bool(d.get("use_platform_playtime", 1))
@@ -758,6 +834,8 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "playtime_synced_at",
         "platform_last_played",
         "platform_first_played",
+        "install_dir",
+        "launch_cmd",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
@@ -787,6 +865,14 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         genres = [g.strip() for g in patch["genres"] if str(g).strip()]
         fields.append("genres = ?")
         values.append(json.dumps(genres, ensure_ascii=False))
+    if "custom_tags" in patch:
+        ctags = []
+        for t in (patch["custom_tags"] or []):
+            s = str(t or "").strip().lstrip("#")
+            if s and s not in ctags:
+                ctags.append(s[:24])
+        fields.append("custom_tags = ?")
+        values.append(json.dumps(ctags[:20], ensure_ascii=False))
     if "capture_interval" in patch:
         v = patch["capture_interval"]
         v = None if v in ("", None, 0) else max(3, int(v))
@@ -2862,4 +2948,275 @@ def cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, Any]:
             ph = ",".join("?" for _ in to_delete)
             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", to_delete)
     return {"ok": True, "removed": len(to_delete), "session_ids": to_delete}
+
+
+# --- Game Achievements / Trophies Detail CRUD ---
+
+def upsert_game_achievements(game_id: int, platform: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Batch upsert detailed achievements/trophies for a game + platform and refresh game summary counters."""
+    ts = now_iso()
+    plat = (platform or "Steam").strip()
+    count = 0
+    with get_db() as conn:
+        for it in items or []:
+            api_name = str(it.get("api_name") or "").strip()
+            if not api_name:
+                continue
+            conn.execute(
+                """
+                INSERT INTO game_achievements (
+                    game_id, platform, api_name, title, description, icon_url, icon_gray_url,
+                    rarity_pct, trophy_type, gamerscore, unlocked, unlocked_at, hidden, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, platform, api_name) DO UPDATE SET
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE game_achievements.title END,
+                    description = CASE WHEN excluded.description != '' THEN excluded.description ELSE game_achievements.description END,
+                    icon_url = CASE WHEN excluded.icon_url != '' THEN excluded.icon_url ELSE game_achievements.icon_url END,
+                    icon_gray_url = CASE WHEN excluded.icon_gray_url != '' THEN excluded.icon_gray_url ELSE game_achievements.icon_gray_url END,
+                    rarity_pct = COALESCE(excluded.rarity_pct, game_achievements.rarity_pct),
+                    trophy_type = CASE WHEN excluded.trophy_type != '' THEN excluded.trophy_type ELSE game_achievements.trophy_type END,
+                    gamerscore = CASE WHEN excluded.gamerscore > 0 THEN excluded.gamerscore ELSE game_achievements.gamerscore END,
+                    unlocked = MAX(game_achievements.unlocked, excluded.unlocked),
+                    unlocked_at = CASE WHEN excluded.unlocked_at != '' THEN excluded.unlocked_at ELSE game_achievements.unlocked_at END,
+                    hidden = excluded.hidden,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    game_id,
+                    plat,
+                    api_name,
+                    str(it.get("title") or api_name),
+                    str(it.get("description") or ""),
+                    str(it.get("icon_url") or ""),
+                    str(it.get("icon_gray_url") or ""),
+                    float(it["rarity_pct"]) if it.get("rarity_pct") is not None else None,
+                    str(it.get("trophy_type") or ""),
+                    int(it.get("gamerscore") or 0),
+                    1 if it.get("unlocked") else 0,
+                    str(it.get("unlocked_at") or ""),
+                    1 if it.get("hidden") else 0,
+                    ts,
+                ),
+            )
+            count += 1
+        # Update parent game aggregate counters if detailed counts exceed existing
+        agg = conn.execute(
+            """
+            SELECT COUNT(*) AS tot,
+                   SUM(CASE WHEN unlocked = 1 THEN 1 ELSE 0 END) AS unl,
+                   SUM(CASE WHEN unlocked = 1 AND (
+                       (rarity_pct IS NOT NULL AND rarity_pct > 0 AND rarity_pct <= 10.0)
+                       OR lower(trophy_type) IN ('gold', 'platinum')
+                   ) THEN 1 ELSE 0 END) AS rare
+            FROM game_achievements WHERE game_id = ?
+            """,
+            (game_id,),
+        ).fetchone()
+        if agg and int(agg["tot"] or 0) > 0:
+            cur_g = conn.execute(
+                "SELECT achievements_unlocked, achievements_total, rare_achievements FROM games WHERE id = ?",
+                (game_id,),
+            ).fetchone()
+            if cur_g:
+                new_tot = max(int(cur_g["achievements_total"] or 0), int(agg["tot"] or 0))
+                new_unl = max(int(cur_g["achievements_unlocked"] or 0), int(agg["unl"] or 0))
+                new_rare = max(int(cur_g["rare_achievements"] or 0), int(agg["rare"] or 0))
+                conn.execute(
+                    "UPDATE games SET achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?, updated_at = ? WHERE id = ?",
+                    (new_unl, new_tot, new_rare, ts, game_id),
+                )
+    return {"ok": True, "upserted": count}
+
+
+def list_game_achievements(game_id: int | None = None, platform: str = "", unlocked_only: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+    q = """
+        SELECT ga.*, g.name AS game_name, g.cover_path AS game_cover
+        FROM game_achievements ga
+        JOIN games g ON g.id = ga.game_id
+        WHERE 1=1
+    """
+    params: list[Any] = []
+    if game_id is not None:
+        q += " AND ga.game_id = ?"
+        params.append(game_id)
+    if platform:
+        q += " AND ga.platform = ?"
+        params.append(platform)
+    if unlocked_only:
+        q += " AND ga.unlocked = 1"
+    q += " ORDER BY ga.unlocked DESC, CASE WHEN ga.unlocked_at != '' THEN ga.unlocked_at ELSE '0000' END DESC, COALESCE(ga.rarity_pct, 999) ASC, ga.id ASC LIMIT ?"
+    params.append(limit)
+    with get_db() as conn:
+        rows = conn.execute(q, params).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["unlocked"] = bool(d["unlocked"])
+        d["hidden"] = bool(d["hidden"])
+        out.append(d)
+    return out
+
+
+# --- Game MODs CRUD ---
+
+def list_game_mods(game_id: int) -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT * FROM game_mods WHERE game_id = ? ORDER BY enabled DESC, installed_at DESC, id DESC",
+            (game_id,),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["enabled"] = bool(d["enabled"])
+        out.append(d)
+    return out
+
+
+def upsert_game_mod(game_id: int, mod: dict[str, Any]) -> dict[str, Any]:
+    ts = now_iso()
+    mpath = str(mod.get("mod_path") or "").strip()
+    if not mpath:
+        raise ValueError("mod_path 不能为空")
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO game_mods (
+                game_id, name, version, author, source, mod_path, disabled_path, enabled, size_bytes, description, installed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(game_id, mod_path) DO UPDATE SET
+                name = excluded.name,
+                version = CASE WHEN excluded.version != '' THEN excluded.version ELSE game_mods.version END,
+                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE game_mods.author END,
+                source = excluded.source,
+                disabled_path = excluded.disabled_path,
+                enabled = excluded.enabled,
+                size_bytes = excluded.size_bytes,
+                description = CASE WHEN excluded.description != '' THEN excluded.description ELSE game_mods.description END
+            """,
+            (
+                game_id,
+                str(mod.get("name") or Path(mpath).name),
+                str(mod.get("version") or ""),
+                str(mod.get("author") or ""),
+                str(mod.get("source") or "local"),
+                mpath,
+                str(mod.get("disabled_path") or ""),
+                1 if mod.get("enabled", True) else 0,
+                int(mod.get("size_bytes") or 0),
+                str(mod.get("description") or ""),
+                str(mod.get("installed_at") or ts),
+            ),
+        )
+        row = conn.execute("SELECT * FROM game_mods WHERE game_id = ? AND mod_path = ?", (game_id, mpath)).fetchone()
+    d = dict(row)
+    d["enabled"] = bool(d["enabled"])
+    return d
+
+
+def get_game_mod(mod_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM game_mods WHERE id = ?", (mod_id,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["enabled"] = bool(d["enabled"])
+    return d
+
+
+def update_game_mod(mod_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    fields, vals = [], []
+    for k in ("name", "version", "author", "mod_path", "disabled_path", "description", "size_bytes"):
+        if k in patch:
+            fields.append(f"{k} = ?")
+            vals.append(patch[k])
+    if "enabled" in patch:
+        fields.append("enabled = ?")
+        vals.append(1 if patch["enabled"] else 0)
+    if not fields:
+        return get_game_mod(mod_id)
+    vals.append(mod_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE game_mods SET {', '.join(fields)} WHERE id = ?", vals)
+    return get_game_mod(mod_id)
+
+
+def delete_game_mod(mod_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM game_mods WHERE id = ?", (mod_id,))
+        return cur.rowcount > 0
+
+
+# --- Dynamic Collections CRUD ---
+
+def _hydrate_collection(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["rules"] = json.loads(d.pop("rules_json") or "{}")
+    except Exception:
+        d["rules"] = {}
+    try:
+        d["game_ids"] = json.loads(d.pop("game_ids_json") or "[]")
+    except Exception:
+        d["game_ids"] = []
+    d["is_builtin"] = bool(d.get("is_builtin", 0))
+    return d
+
+
+def list_collections() -> list[dict[str, Any]]:
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM collections ORDER BY sort_order ASC, id ASC").fetchall()
+    return [_hydrate_collection(r) for r in rows]
+
+
+def create_collection(
+    name: str,
+    icon: str = "🏷️",
+    color: str = "",
+    kind: str = "dynamic",
+    rules: dict[str, Any] | None = None,
+    game_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    nm = (name or "").strip()[:40]
+    if not nm:
+        raise ValueError("分类名称不能为空")
+    knd = kind if kind in ("dynamic", "manual") else "dynamic"
+    ts = now_iso()
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO collections (name, icon, color, kind, rules_json, game_ids_json, is_builtin, sort_order, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, 100, ?)
+            """,
+            (nm, (icon or "🏷️")[:8], (color or "")[:20], knd, json.dumps(rules or {}, ensure_ascii=False), json.dumps(game_ids or []), ts),
+        )
+        row = conn.execute("SELECT * FROM collections WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _hydrate_collection(row)
+
+
+def update_collection(col_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+    fields, vals = [], []
+    for k in ("name", "icon", "color", "kind", "sort_order"):
+        if k in patch and patch[k] is not None:
+            fields.append(f"{k} = ?")
+            vals.append(patch[k])
+    if "rules" in patch:
+        fields.append("rules_json = ?")
+        vals.append(json.dumps(patch["rules"] or {}, ensure_ascii=False))
+    if "game_ids" in patch:
+        fields.append("game_ids_json = ?")
+        vals.append(json.dumps([int(x) for x in (patch["game_ids"] or []) if str(x).isdigit() or isinstance(x, int)]))
+    if not fields:
+        return None
+    vals.append(col_id)
+    with get_db() as conn:
+        conn.execute(f"UPDATE collections SET {', '.join(fields)} WHERE id = ?", vals)
+        row = conn.execute("SELECT * FROM collections WHERE id = ?", (col_id,)).fetchone()
+    return _hydrate_collection(row) if row else None
+
+
+def delete_collection(col_id: int) -> bool:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM collections WHERE id = ?", (col_id,))
+        return cur.rowcount > 0
 

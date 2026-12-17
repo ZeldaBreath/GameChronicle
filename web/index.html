@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/anime_fx.css" />
   <link rel="stylesheet" href="/static/recap_studio.css" />
   <link rel="stylesheet" href="/static/secret_arcade.css" />
+  <link rel="stylesheet" href="/static/power_features.css" />
 </head>
 
 <body>
@@ -191,7 +192,6 @@
               <span class="muted">自动记录、历史目录及已解析录像的每次游戏会话与 AI 冒险日志</span>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-outline" id="btnDashMergeMode" title="多选重复游戏一键合并">合并游戏</button>
               <div class="seg-toggle" id="dashGroupToggle">
                 <button type="button" class="seg-btn active" data-mode="grouped">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="4" rx="1.2"/><rect x="2" y="9.5" width="12" height="4" rx="1.2"/></svg>
@@ -202,10 +202,17 @@
                   <span>按时间平铺</span>
                 </button>
               </div>
-              <button class="btn btn-sm btn-accent" id="btnDashDiscoverSources">自动扫描平台截图</button>
-              <button class="btn btn-sm btn-outline" id="btnDashParseVideo">扫描/解析录像</button>
-              <button class="btn btn-sm btn-outline" id="btnDashAddSource">+ 手动添加目录</button>
-              <button class="btn btn-sm btn-ghost" id="btnRefreshDash">刷新</button>
+              <div class="gc-menu-wrap">
+                <button type="button" class="btn btn-sm btn-outline gc-menu-trigger">📥 媒体导入与整理 ▾</button>
+                <div class="gc-menu-panel">
+                  <button type="button" class="gc-menu-item" id="btnDashDiscoverSources">🔍 自动扫描平台截图目录</button>
+                  <button type="button" class="gc-menu-item" id="btnDashParseVideo">🎬 扫描 / 解析本地录像</button>
+                  <button type="button" class="gc-menu-item" id="btnDashAddSource">📁 手动添加历史截图目录</button>
+                  <div class="gc-menu-sep"></div>
+                  <button type="button" class="gc-menu-item" id="btnDashMergeMode">🔀 多选合并重复游戏</button>
+                </div>
+              </div>
+              <button class="btn btn-sm btn-ghost" id="btnRefreshDash" title="刷新总览数据">↻ 刷新</button>
             </div>
           </div>
           <div class="merge-mode-bar" id="dashMergeBar">
@@ -225,25 +232,49 @@
 
       <!-- VIEW 2: GAMES LIBRARY -->
       <section class="view" id="view-games">
-        <div class="toolbar">
-          <input type="text" id="gameSearch" class="input" placeholder="搜索游戏名、进程名或标签..." style="max-width:300px" />
-          <select id="gameFilterStatus" class="input" style="width:140px">
-            <option value="">全部状态</option>
-          </select>
-          <select id="gameFilterPlatform" class="input" style="width:150px">
-            <option value="">全部平台</option>
-          </select>
-          <div class="spacer"></div>
-          <button class="btn btn-outline" id="btnOpenGachaLib" onclick="openGachaModal()" title="从吃灰 / 计划玩库中随机抽出一款今日命运之作">🎰 命运扭蛋</button>
-          <button class="btn btn-outline" id="btnOpenAiMerge" title="AI 全库扫描 PC / 主机 / 掌机 / 模拟器，自动合并纯移植与高清复刻版，严格拦截完全重制版">✨ AI 多平台合并</button>
-          <button class="btn btn-ghost" id="btnOpenMergeGames">手动合并</button>
-          <button class="btn btn-outline" id="btnOpenEmuScan">🕹 扫描模拟器库</button>
-          <button class="btn btn-outline" id="btnOpenEmuCatalog">📚 天马 ROM 图鉴</button>
-          <button class="btn btn-outline" id="btnOpenPlatformCatalog">☁ 平台云端库</button>
-          <button class="btn btn-outline" id="btnOpenPlatformSync">🔄 平台时长/数据校准</button>
-          <button class="btn btn-outline" id="btnBatchFetchCovers">🖼 一键联网补全封面</button>
-          <button class="btn btn-outline" id="btnOpenSteamModal">扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
-          <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
+        <div class="panel lib-toolbar-panel">
+          <div class="lib-toolbar-row">
+            <input type="text" id="gameSearch" class="input" placeholder="🔍 搜索游戏名、进程名、类型或标签..." style="flex:1;min-width:200px;max-width:340px" />
+            <select id="gameFilterStatus" class="input" style="width:128px">
+              <option value="">全部状态</option>
+            </select>
+            <select id="gameFilterPlatform" class="input" style="width:142px">
+              <option value="">全部平台</option>
+            </select>
+            <select id="gameFilterTag" class="input" style="width:138px">
+              <option value="">全部标签</option>
+            </select>
+            <div class="spacer"></div>
+            <div class="gc-menu-wrap">
+              <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入与扫描 ▾</button>
+              <div class="gc-menu-panel">
+                <div class="gc-menu-group-lbl">本机与模拟器扫描</div>
+                <button type="button" class="gc-menu-item" id="btnOpenSteamModal">🖥️ 扫描全平台 PC 游戏 (Steam/Epic/GOG/Xbox)</button>
+                <button type="button" class="gc-menu-item" id="btnOpenEmuScan">🕹 扫描模拟器库（天马 G / 本地模拟器）</button>
+                <button type="button" class="gc-menu-item" id="btnOpenEmuCatalog">📚 浏览天马 ROM 完整图鉴</button>
+                <div class="gc-menu-sep"></div>
+                <div class="gc-menu-group-lbl">云端数据与同步</div>
+                <button type="button" class="gc-menu-item" id="btnOpenPlatformCatalog">☁ 平台云端库浏览与入库</button>
+                <button type="button" class="gc-menu-item" id="btnOpenPlatformSync">🔄 多平台时长 / 成就 / 元数据校准</button>
+              </div>
+            </div>
+            <div class="gc-menu-wrap">
+              <button type="button" class="btn btn-outline gc-menu-trigger">🧰 整理与 AI ▾</button>
+              <div class="gc-menu-panel">
+                <div class="gc-menu-group-lbl">AI 智能整理</div>
+                <button type="button" class="gc-menu-item" id="btnOpenAiMerge">✨ AI 智能多平台合并（识别移植与重制）</button>
+                <button type="button" class="gc-menu-item" id="btnOpenAiTagModal" onclick="openAiTagModal()">🏷️ AI 批量自动识别标签与分类</button>
+                <div class="gc-menu-sep"></div>
+                <div class="gc-menu-group-lbl">手动管理与趣味</div>
+                <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动多选合并游戏</button>
+                <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 一键多路并发补全缺失封面</button>
+                <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 今日命运扭蛋（吃灰救星）</button>
+              </div>
+            </div>
+            <button class="btn btn-accent" id="btnOpenAddGame">+ 添加游戏</button>
+          </div>
+          <!-- Steam-style Dynamic Collections & Tag Filter Bar -->
+          <div class="lib-collections-bar" id="libCollectionsBar"></div>
         </div>
         <div class="emu-subbar" id="emuSubPlatformBar" style="display:none"></div>
         <div class="merge-mode-bar" id="libMergeBar">
@@ -260,20 +291,31 @@
         <div class="lib-pager lib-pager-bottom" id="gamesPagerBottom" style="display:none"></div>
       </section>
 
-      <!-- VIEW 2B: GAME DETAIL (TIMELINE + REVIEWS) -->
+      <!-- VIEW 2B: GAME DETAIL (TIMELINE + ACHIEVEMENTS + MODS + REVIEWS) -->
       <section class="view" id="view-game-detail">
         <div class="detail-back-row">
-          <button class="btn btn-sm btn-ghost" id="btnBackGames">← 返回游戏库</button>
+          <button class="btn btn-sm btn-ghost" id="btnBackGames">← 返回上一页</button>
           <div class="spacer"></div>
-          <button class="btn btn-sm btn-accent" id="btnDetailStartTrack">▶ 手动开始记录</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailManualLog">+ 补录时长</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailParseVideo">🎬 解析本地录像</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailBindFolder">📁 绑定更多目录</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailUploadShots">⬆ 导入主机/本地截图</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailImportSteam" style="display:none">导入 Steam 截图</button>
-          <button class="btn btn-sm btn-outline" id="btnDetailFetchCover">🖼 联网换封面</button>
-          <button class="btn btn-sm btn-ghost" id="btnDetailMergeGame">🔀 合并</button>
-          <button class="btn btn-sm btn-ghost" id="btnDetailEditGame">⚙ 编辑设置/频率</button>
+          <button class="btn btn-sm btn-accent" id="btnDetailLaunchGame" onclick="launchActiveGame()" title="直接启动游戏并自动挂载记录">🚀 启动游戏</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailOpenDir" onclick="openActiveGameDir()" title="在资源管理器中定位安装目录或 ROM 文件">📂 定位目录</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailStartTrack">▶ 手动记录</button>
+          <div class="gc-menu-wrap">
+            <button type="button" class="btn btn-sm btn-ghost gc-menu-trigger">⋯ 更多操作 ▾</button>
+            <div class="gc-menu-panel">
+              <div class="gc-menu-group-lbl">历程与媒体</div>
+              <button type="button" class="gc-menu-item" id="btnDetailManualLog">+ 补录游玩时长</button>
+              <button type="button" class="gc-menu-item" id="btnDetailParseVideo">🎬 解析本地游戏录像</button>
+              <button type="button" class="gc-menu-item" id="btnDetailBindFolder">📁 绑定更多历史截图目录</button>
+              <button type="button" class="gc-menu-item" id="btnDetailUploadShots">⬆ 导入主机 / 本地截图</button>
+              <button type="button" class="gc-menu-item" id="btnDetailImportSteam" style="display:none">📥 导入 Steam 截图</button>
+              <div class="gc-menu-sep"></div>
+              <div class="gc-menu-group-lbl">档案管理</div>
+              <button type="button" class="gc-menu-item" id="btnDetailFetchCover">🖼 联网搜索换封面</button>
+              <button type="button" class="gc-menu-item" id="btnDetailEditTags" onclick="openGameTagsEditor()">🏷️ 编辑动态分类标签</button>
+              <button type="button" class="gc-menu-item" id="btnDetailMergeGame">🔀 与其它游戏合并</button>
+              <button type="button" class="gc-menu-item" id="btnDetailEditGame">⚙ 编辑设置 / 启动路径 / 截屏频率</button>
+            </div>
+          </div>
         </div>
 
         <div class="game-hero" id="detailHero"></div>
@@ -289,13 +331,23 @@
           <div id="detailEditionsList" class="editions-list"></div>
         </div>
 
-        <div class="subtabs">
+        <div class="subtabs" id="detailSubtabs">
           <button class="subtab active" data-sub="timeline">游玩历程时间轴</button>
+          <button class="subtab" data-sub="achievements">🏆 成就 / 奖杯 <span class="badge" id="detailAchTabBadge" style="margin-left:4px;font-size:10.5px;display:none">0</span></button>
+          <button class="subtab" data-sub="mods">🧩 MOD 管理 <span class="badge" id="detailModTabBadge" style="margin-left:4px;font-size:10.5px;display:none">0</span></button>
           <button class="subtab" data-sub="reviews">AI 游戏评测 / 小作文</button>
         </div>
 
         <div class="subview active" id="subview-timeline">
           <div class="session-list" id="detailSessions"></div>
+        </div>
+
+        <div class="subview" id="subview-achievements">
+          <div id="detailAchievementsRoot"></div>
+        </div>
+
+        <div class="subview" id="subview-mods">
+          <div id="detailModsRoot"></div>
         </div>
 
         <div class="subview" id="subview-reviews">
@@ -1058,6 +1110,17 @@
               <input type="number" id="gmPlatHours" class="input input-sm" style="width:130px" min="0" step="0.1" placeholder="如 65.5" />
               <span class="muted" id="gmPlatSourceHint">关闭校准将仅按本机记录会话统计；手动修改将锁定为「手动校准」不被自动覆盖</span>
             </div>
+          </div>
+          <div class="span-2">
+            <label class="field-label">游戏安装目录（用于一键定位目录、扫描 MOD 与直接启动，留空自动识别）</label>
+            <div class="row-inline" style="gap:8px">
+              <input type="text" id="gmInstallDir" class="input input-sm" style="flex:1" placeholder="例如：F:\SteamLibrary\steamapps\common\ELDEN RING" />
+              <button type="button" class="btn btn-sm btn-outline" id="btnGmBrowseDir">📂 浏览</button>
+            </div>
+          </div>
+          <div class="span-2">
+            <label class="field-label">自定义启动命令 / EXE / 协议（可选，留空自动调用 Steam/Epic/EXE/模拟器）</label>
+            <input type="text" id="gmLaunchCmd" class="input input-sm" placeholder="例如：steam://rungameid/1245620 或 D:\Games\Game.exe" />
           </div>
           <div class="span-2">
             <label class="field-label">玩家备忘（写小作文时 AI 会参考）</label>
@@ -2007,6 +2070,139 @@
     </div>
   </div>
 
+  <!-- MODAL: GLOBAL ACHIEVEMENTS / TROPHIES OVERVIEW -->
+  <div class="modal-backdrop" id="globalAchModal">
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <h3>🏆 全平台成就 / 奖杯浏览器</h3>
+        <button class="icon-btn" data-close="globalAchModal">✕</button>
+      </div>
+      <div class="modal-body" id="globalAchBody"></div>
+      <div class="modal-foot">
+        <span class="muted" style="font-size:12px">支持 Steam 成就、PlayStation 铜/银/金/白金奖杯、Xbox 成就及本机 GOG Galaxy 缓存</span>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-ghost" data-close="globalAchModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE STEAM-STYLE DYNAMIC COLLECTION -->
+  <div class="modal-backdrop" id="collectionModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>🏷️ 新建动态分类合集</h3>
+        <button class="icon-btn" data-close="collectionModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-label">分类名称 *</label>
+            <input type="text" id="colName" class="input input-sm" placeholder="例如：魂系与硬核动作" />
+          </div>
+          <div>
+            <label class="field-label">图标 Emoji</label>
+            <input type="text" id="colIcon" class="input input-sm" value="🏷️" maxlength="6" />
+          </div>
+          <div>
+            <label class="field-label">限定平台（可选）</label>
+            <select id="colRulePlatform" class="input input-sm" onchange="updateCollectionRulePreview()">
+              <option value="">不限平台</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">限定游玩状态（可选）</label>
+            <select id="colRuleStatus" class="input input-sm" onchange="updateCollectionRulePreview()">
+              <option value="">不限状态</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">最小时长（小时，可选）</label>
+            <input type="number" id="colRuleMinHours" class="input input-sm" min="0" step="1" placeholder="如 20" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div>
+            <label class="field-label">最大时长（小时，可选）</label>
+            <input type="number" id="colRuleMaxHours" class="input input-sm" min="0" step="1" placeholder="如 1（吃灰）" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div>
+            <label class="field-label">发售年份 ≥（可选）</label>
+            <input type="number" id="colRuleYearMin" class="input input-sm" min="1975" max="2035" placeholder="如 2020" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div>
+            <label class="field-label">发售年份 ≤（可选）</label>
+            <input type="number" id="colRuleYearMax" class="input input-sm" min="1975" max="2035" placeholder="如 2005" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">匹配标签 / 类型（逗号分隔，满足任一即命中）</label>
+            <input type="text" id="colRuleTags" class="input input-sm" placeholder="例如：魂系, 类银河恶魔城, JRPG, 开放世界" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">名称 / 备注关键词（可选）</label>
+            <input type="text" id="colRuleKeyword" class="input input-sm" placeholder="例如：塞尔达 / 最终幻想" oninput="updateCollectionRulePreview()" />
+          </div>
+          <div class="span-2 row-inline" style="gap:16px;flex-wrap:wrap">
+            <label class="checkbox-label"><input type="checkbox" id="colRuleMulti" onchange="updateCollectionRulePreview()" /> 仅限多平台拥有</label>
+            <label class="checkbox-label"><input type="checkbox" id="colRuleNoRev" onchange="updateCollectionRulePreview()" /> 仅限尚未撰写评测</label>
+          </div>
+        </div>
+        <div class="pf-col-preview" id="colRulePreview">实时匹配：0 款游戏</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="collectionModal">取消</button>
+        <button type="button" class="btn btn-accent" onclick="saveNewCollection()">✦ 保存动态分类</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AI BATCH AUTO-TAGGING -->
+  <div class="modal-backdrop" id="aiTagModal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>🏷️ AI 批量自动分类与标签识别</h3>
+        <button class="icon-btn" data-close="aiTagModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="muted" id="aiTagStatsHint" style="margin-bottom:12px;line-height:1.55"></div>
+        <div class="form-row">
+          <label class="field-label">本次最多识别游戏数（按游玩时长从高到低分批处理，每批 24 款）</label>
+          <select id="aiTagMaxCount" class="input input-sm">
+            <option value="48">前 48 款（快速，约 2 次调用）</option>
+            <option value="96" selected>前 96 款（推荐，约 4 次调用）</option>
+            <option value="180">前 180 款（深度全库）</option>
+            <option value="300">前 300 款（超全覆盖）</option>
+          </select>
+        </div>
+        <label class="checkbox-label">
+          <input type="checkbox" id="aiTagOnlyUntagged" checked /> 仅识别尚未打标的游戏（跳过已有标签）
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="aiTagModal">取消</button>
+        <button type="button" class="btn btn-accent" onclick="runAiBatchTagging()">✦ 启动后台 AI 识别</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SINGLE GAME TAGS EDITOR -->
+  <div class="modal-backdrop" id="gameTagsModal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="gameTagsTitle">🏷️ 编辑游戏动态标签</h3>
+        <button class="icon-btn" data-close="gameTagsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label">自定义标签（用逗号分隔，支持 Steam 风格细粒度标签）</label>
+        <textarea id="gameTagsInput" class="input" rows="3" placeholder="例如：魂系，开放世界，奇幻冒险，硬核动作，剧情神作"></textarea>
+        <div class="row-inline" style="margin-top:10px">
+          <button type="button" class="btn btn-sm btn-outline" onclick="aiTagSingleGame()">✨ 让 AI 自动识别此游戏标签</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="gameTagsModal">取消</button>
+        <button type="button" class="btn btn-accent" onclick="saveGameTagsEditor()">保存标签</button>
+      </div>
+    </div>
+  </div>
+
   <!-- COLLAPSIBLE ANIME MASCOT COMPANION DOCK -->
   <aside id="gcMascotDock" class="gc-mascot-dock" style="display:none" aria-label="二次元看板娘小助手">
     <div class="gc-mascot-bubble" id="gcMascotBubble" style="display:none">
@@ -2036,6 +2232,7 @@
   <script src="/static/anime_fx.js"></script>
   <script src="/static/recap_studio.js"></script>
   <script src="/static/secret_arcade.js"></script>
+  <script src="/static/power_features.js"></script>
 </body>
 
 </html>

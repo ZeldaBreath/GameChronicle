@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, guild_system, library_scanner, perf_monitor, platform_sync, poster, recap, steam_import, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, recap, steam_import, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -133,6 +133,9 @@ class GameUpdate(BaseModel):
     platform_playtime_seconds: int | None = None
     playtime_source: str | None = None
     use_platform_playtime: bool | None = None
+    install_dir: str | None = None
+    launch_cmd: str | None = None
+    custom_tags: list[str] | None = None
     notes: str | None = None
 
 
@@ -369,6 +372,38 @@ class GuildAiTitlesReq(BaseModel):
 
 class GuildCustomTitleReq(BaseModel):
     label: str
+
+
+class CollectionCreateReq(BaseModel):
+    name: str
+    icon: str = "🏷️"
+    color: str = ""
+    kind: str = "dynamic"
+    rules: dict[str, Any] = Field(default_factory=dict)
+    game_ids: list[int] = Field(default_factory=list)
+
+
+class CollectionUpdateReq(BaseModel):
+    name: str | None = None
+    icon: str | None = None
+    color: str | None = None
+    kind: str | None = None
+    rules: dict[str, Any] | None = None
+    game_ids: list[int] | None = None
+
+
+class AiTagBatchReq(BaseModel):
+    game_ids: list[int] | None = None
+    only_untagged: bool = True
+    max_games: int = 96
+
+
+class ModToggleReq(BaseModel):
+    enabled: bool
+
+
+class OpenDirReq(BaseModel):
+    path: str = ""
 
 
 # --- Bootstrap & Tracker ---
@@ -2388,6 +2423,176 @@ def api_guild_delete_title(label: str = Query(...)) -> dict[str, Any]:
     return guild_system.delete_guild_title(label)
 
 
+# --- Detailed Achievements / Trophies Browser (Steam / PSN / Xbox / GOG Local) ---
+
+@app.get("/api/achievements/overview")
+def api_global_achievements_overview() -> dict[str, Any]:
+    return achievements_service.get_global_achievements_overview()
+
+
+@app.get("/api/games/{game_id}/achievements")
+def api_game_achievements(game_id: int, platform: str = "") -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="游戏不存在")
+    items = db.list_game_achievements(game_id=game_id, platform=platform)
+    return {"ok": True, "game": g, "achievements": items}
+
+
+@app.post("/api/games/{game_id}/achievements/sync")
+def api_sync_game_achievements(game_id: int) -> dict[str, Any]:
+    try:
+        return achievements_service.sync_game_achievements(game_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Game Direct Launcher & Explorer Folder Locator ---
+
+@app.get("/api/games/{game_id}/launch-info")
+def api_game_launch_info(game_id: int) -> dict[str, Any]:
+    try:
+        return game_launcher.resolve_launch_info(game_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/launch")
+def api_launch_game(game_id: int, auto_track: bool = True) -> dict[str, Any]:
+    try:
+        res = game_launcher.launch_game(game_id)
+        if auto_track:
+            try:
+                tracker.start_manual_session(game_id)
+            except Exception:
+                pass
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/open-dir")
+def api_open_game_dir(game_id: int, body: OpenDirReq | None = None) -> dict[str, Any]:
+    try:
+        explicit = (body.path if body else "") or ""
+        return game_launcher.open_game_directory(game_id, explicit_path=explicit)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Game MOD Manager & Safe Importer ---
+
+@app.get("/api/games/{game_id}/mods")
+def api_list_game_mods(game_id: int, scan: bool = True) -> dict[str, Any]:
+    try:
+        if scan:
+            return mod_manager.scan_game_mods(game_id)
+        return {"ok": True, "mods": db.list_game_mods(game_id), "mod_dirs": [], "install_dir": "", "workshop_dir": ""}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/games/{game_id}/mods/import")
+async def api_import_game_mod(
+    game_id: int,
+    file: UploadFile = File(...),
+    target_dir: str = Form(""),
+    mod_name: str = Form(""),
+) -> dict[str, Any]:
+    try:
+        raw = await file.read()
+        return mod_manager.import_mod_file(
+            game_id=game_id,
+            filename=file.filename or "mod.zip",
+            raw_bytes=raw,
+            target_dir=target_dir,
+            mod_name=mod_name,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/mods/{mod_id}/toggle")
+def api_toggle_mod(mod_id: int, body: ModToggleReq) -> dict[str, Any]:
+    try:
+        return mod_manager.toggle_mod(mod_id, enabled=body.enabled)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/mods/{mod_id}")
+def api_delete_mod(mod_id: int, delete_files: bool = False) -> dict[str, Any]:
+    try:
+        return mod_manager.remove_mod(mod_id, delete_files=delete_files)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# --- Steam-Style Dynamic Collections & AI Auto-Tagging ---
+
+@app.get("/api/collections")
+def api_list_collections() -> list[dict[str, Any]]:
+    return db.list_collections()
+
+
+@app.post("/api/collections")
+def api_create_collection(body: CollectionCreateReq) -> dict[str, Any]:
+    try:
+        return db.create_collection(
+            name=body.name,
+            icon=body.icon,
+            color=body.color,
+            kind=body.kind,
+            rules=body.rules,
+            game_ids=body.game_ids,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.put("/api/collections/{col_id}")
+def api_update_collection(col_id: int, body: CollectionUpdateReq) -> dict[str, Any]:
+    updated = db.update_collection(col_id, body.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="未找到该分类")
+    return updated
+
+
+@app.delete("/api/collections/{col_id}")
+def api_delete_collection(col_id: int) -> dict[str, Any]:
+    if not db.delete_collection(col_id):
+        raise HTTPException(status_code=404, detail="未找到该分类")
+    return {"ok": True}
+
+
+@app.post("/api/games/ai-tag")
+def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, Any]:
+    def _run(rep: TaskReporter | None = None) -> dict[str, Any]:
+        return ai_service.batch_tag_games(
+            game_ids=body.game_ids,
+            only_untagged=body.only_untagged,
+            max_games=body.max_games,
+            progress_cb=(lambda p, d: rep.update(progress=p, detail=d)) if rep else None,
+            cancel_event=rep.cancel_event if rep else None,
+        )
+
+    if async_mode:
+        task = task_manager.submit(
+            kind="ai_tag",
+            title="AI 批量识别游戏标签与动态分类",
+            fn=_run,
+            detail="正在按游玩优先级分批识别游戏标签...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="ai_tag_batch",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    try:
+        return _run(None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # --- Static Media & Frontend ---
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
@@ -2419,10 +2624,12 @@ def serve_index() -> HTMLResponse:
         ("href", "anime_fx.css"),
         ("href", "recap_studio.css"),
         ("href", "secret_arcade.css"),
+        ("href", "power_features.css"),
         ("src", "app.js"),
         ("src", "anime_fx.js"),
         ("src", "recap_studio.js"),
         ("src", "secret_arcade.js"),
+        ("src", "power_features.js"),
     ):
         fpath = WEB_DIR / fname
         ver = int(fpath.stat().st_mtime) if fpath.exists() else 1
