@@ -11,6 +11,8 @@ const state = {
   dashPlatSort: "hours",
   dashRightTab: "top",
   dashSessions: [],
+  dashSessionsPage: 1,
+  dashSessionsPageSize: Number(localStorage.getItem("gc_dash_sessions_ps") || "10") || 10,
   gameGroupsMap: {},
   expandedGameGroups: {},
   groupFilters: {},
@@ -996,7 +998,7 @@ function switchView(view, opts = {}) {
   $$(".view").forEach((v) => v.classList.remove("active"));
   const target = $(`#view-${view}`);
   if (target) target.classList.add("active");
-  window.scrollTo(0, 0);
+  if (!opts.keepScroll && oldView !== view) window.scrollTo(0, 0);
 
   $$("#mainNav .nav-item").forEach((btn) => {
     const active = btn.dataset.view === view || (view === "game-detail" && btn.dataset.view === "games");
@@ -1811,16 +1813,68 @@ function setDashMergeMode(active) {
   if (active && $("#dashMergeSearch")) setTimeout(() => $("#dashMergeSearch").focus(), 40);
 }
 
+function renderDashSessionsPagers(totalItems, pageSize, curPage, totalPages, unitLabel = "款游戏") {
+  const topEl = $("#dashSessionsPagerTop");
+  const botEl = $("#dashSessionsPagerBottom");
+  if (!topEl && !botEl) return;
+  if (!totalItems) {
+    if (topEl) topEl.innerHTML = "";
+    if (botEl) botEl.innerHTML = "";
+    return;
+  }
+  const startN = (curPage - 1) * pageSize + 1;
+  const endN = Math.min(totalItems, curPage * pageSize);
+  const sizeOpts = [5, 10, 20, 50].map((n) => `<option value="${n}" ${n === pageSize ? "selected" : ""}>${n} / 页</option>`).join("");
+  const buildHtml = (scrollToPanel) => `
+    <span class="muted">共 <strong>${totalItems}</strong> ${unitLabel} · 显示第 ${startN}–${endN} 条（第 ${curPage}/${totalPages} 页）</span>
+    <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+      <select class="input input-sm" style="width:94px" onchange="setDashSessionsPageSize(Number(this.value))" title="每页显示数量">${sizeOpts}</select>
+      ${totalPages > 1 ? `
+        <button type="button" class="btn btn-sm btn-ghost" ${curPage <= 1 ? "disabled" : ""} onclick="setDashSessionsPage(${curPage - 1}, ${scrollToPanel})">‹ 上一页</button>
+        <span class="muted" style="padding:0 4px">${curPage} / ${totalPages}</span>
+        <button type="button" class="btn btn-sm btn-ghost" ${curPage >= totalPages ? "disabled" : ""} onclick="setDashSessionsPage(${curPage + 1}, ${scrollToPanel})">下一页 ›</button>
+      ` : ""}
+    </div>
+  `;
+  if (topEl) topEl.innerHTML = buildHtml(false);
+  if (botEl) botEl.innerHTML = totalPages > 1 ? buildHtml(true) : "";
+}
+
+window.setDashSessionsPage = (p, scrollToPanel = false) => {
+  state.dashSessionsPage = Math.max(1, Number(p) || 1);
+  renderDashboardSessions();
+  if (scrollToPanel) {
+    const panel = document.getElementById("dashSessionsPanel");
+    if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+};
+
+window.setDashSessionsPageSize = (ps) => {
+  const n = Math.max(5, Math.min(50, Number(ps) || 10));
+  state.dashSessionsPageSize = n;
+  state.dashSessionsPage = 1;
+  try { localStorage.setItem("gc_dash_sessions_ps", String(n)); } catch { }
+  renderDashboardSessions();
+};
+
 function renderDashboardSessions() {
   const sessions = state.dashSessions || [];
+  const pageSize = Math.max(5, Number(state.dashSessionsPageSize || 10));
   if (state.dashGroupMode === "flat") {
     if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
-    renderSessionCards("#dashSessions", sessions.slice(0, 40), true);
+    const total = sessions.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    if (state.dashSessionsPage > totalPages) state.dashSessionsPage = totalPages;
+    if (state.dashSessionsPage < 1) state.dashSessionsPage = 1;
+    const s0 = (state.dashSessionsPage - 1) * pageSize;
+    renderDashSessionsPagers(total, pageSize, state.dashSessionsPage, totalPages, "条历程");
+    renderSessionCards("#dashSessions", sessions.slice(s0, s0 + pageSize), true);
     refreshAllFilmstrips($("#dashSessions"));
     return;
   }
   const box = $("#dashSessions");
   if (!sessions.length && !state.dashMergeMode) {
+    renderDashSessionsPagers(0, pageSize, 1, 1, "款游戏");
     box.innerHTML = `<div class="empty-state">暂无游玩记录。添加一款游戏并启动它，或点右上角「自动扫描平台截图」「扫描/解析录像」。</div>`;
     return;
   }
@@ -1906,6 +1960,7 @@ function renderDashboardSessions() {
 
   if (!list.length) {
     if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
+    renderDashSessionsPagers(0, pageSize, 1, 1, "款游戏");
     box.innerHTML = `<div class="empty-state">没有找到匹配「${esc(state.dashMergeQuery)}」的游戏</div>`;
     return;
   }
@@ -1981,43 +2036,22 @@ function renderDashboardSessions() {
   };
 
   if (state._dashObs) { state._dashObs.disconnect(); state._dashObs = null; }
-  const chunkSize = 18;
-  let rendered = 0;
-  box.innerHTML = "";
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  if (state.dashSessionsPage > totalPages) state.dashSessionsPage = totalPages;
+  if (state.dashSessionsPage < 1) state.dashSessionsPage = 1;
+  const s0 = (state.dashSessionsPage - 1) * pageSize;
+  const pageSlice = list.slice(s0, s0 + pageSize);
+  renderDashSessionsPagers(list.length, pageSize, state.dashSessionsPage, totalPages, "款游戏");
 
-  const appendDashChunk = () => {
-    const oldSent = box.querySelector(".scroll-sentinel");
-    if (oldSent) oldSent.remove();
-    const slice = list.slice(rendered, rendered + chunkSize);
-    if (!slice.length) return;
-    const frag = document.createElement("div");
-    frag.innerHTML = slice.map(renderGroupCardHtml).join("");
-    const nodes = Array.from(frag.children);
-    for (const n of nodes) box.appendChild(n);
-    rendered += slice.length;
-    if (!state.dashMergeMode) {
-      for (const grp of slice) {
-        if (state.expandedGameGroups[grp.game_id] && grp.sessions.length) {
-          renderGroupDrawerContent(grp.game_id);
-        }
+  box.innerHTML = pageSlice.map(renderGroupCardHtml).join("");
+  if (!state.dashMergeMode) {
+    for (const grp of pageSlice) {
+      if (state.expandedGameGroups[grp.game_id] && grp.sessions.length) {
+        renderGroupDrawerContent(grp.game_id);
       }
     }
-    refreshAllFilmstrips(box);
-    if (rendered < list.length) {
-      const sent = document.createElement("div");
-      sent.className = "scroll-sentinel";
-      sent.textContent = `已加载 ${rendered} / ${list.length} 款游戏历程，下滑自动加载更多...`;
-      box.appendChild(sent);
-      if (state._dashObs) state._dashObs.observe(sent);
-    }
-  };
-
-  if (typeof IntersectionObserver !== "undefined") {
-    state._dashObs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) appendDashChunk();
-    }, { rootMargin: "500px 0px" });
   }
-  appendDashChunk();
+  refreshAllFilmstrips(box);
 }
 
 window.toggleGameGroup = (gid) => {
@@ -2353,6 +2387,40 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
       ? `<button class="btn btn-sm ${hasReview ? "btn-outline" : "btn-accent"}" onclick="reviewSession(${s.id}, this)" title="教练式赛后复盘：阵亡原因、资源争夺、团战与改进建议">${hasReview ? "↻ 重新复盘" : (s.ai_review_status === "running" ? "复盘中..." : "🎯 AI 复盘")}</button>`
       : "";
     const reviewHtml = hasReview ? renderMatchReviewHtml(s) : "";
+    const matchStripHtml = (s.matches || []).length
+      ? (s.matches || []).slice(0, 3).map((m) => {
+          const me = m.me || {};
+          const resCls = m.result === "Win" ? "win" : (m.result === "Lose" ? "lose" : "");
+          const resTxt = m.result === "Win" ? "胜利" : (m.result === "Lose" ? "失败" : (m.result === "Remake" ? "重开" : "对局"));
+          const mins = Math.max(1, (Number(m.duration_sec || 0) || 60) / 60);
+          const csPerMin = me.cs != null ? (Number(me.cs) / mins).toFixed(1) : "";
+          const dmgTxt = me.damage_to_champions ? ` · 伤害 ${(Number(me.damage_to_champions) / 1000).toFixed(1)}k${me.damage_share ? `(${me.damage_share}%)` : ""}` : "";
+          const kpTxt = me.kill_participation ? ` · 参团 ${me.kill_participation}%` : "";
+          const srcTag = m.source === "lcu" ? "LCU" : "2999实时";
+          return `
+            <div class="session-match-strip ${resCls}">
+              <span class="mr-result ${resCls}">${resTxt}</span>
+              <strong>${esc(me.champion || "英雄")}</strong>
+              ${me.position ? `<span class="badge" style="font-size:10.5px">${esc(me.position)}</span>` : ""}
+              <span class="muted">${esc(m.game_mode || "")}</span>
+              <span><strong>${me.kills ?? 0}/${me.deaths ?? 0}/${me.assists ?? 0}</strong></span>
+              ${csPerMin ? `<span>补刀 ${me.cs} (${csPerMin}/分)</span>` : ""}
+              ${dmgTxt ? `<span>${dmgTxt.slice(3)}</span>` : ""}
+              ${kpTxt ? `<span>${kpTxt.slice(3)}</span>` : ""}
+              ${me.ward_score ? `<span>视野 ${me.ward_score}</span>` : ""}
+              <span class="badge badge-cyan" style="margin-left:auto;font-size:10px">${srcTag}</span>
+            </div>`;
+        }).join("")
+      : "";
+    const fallbackSessTitle = (() => {
+      if (s.ai_title) return s.ai_title;
+      const m0 = (s.matches || [])[0];
+      if (m0 && m0.me && m0.me.champion) {
+        const rLbl = m0.result === "Win" ? "胜利" : (m0.result === "Lose" ? "失败" : "对局");
+        return `${rLbl} · ${m0.me.champion} (${m0.me.kills ?? 0}/${m0.me.deaths ?? 0}/${m0.me.assists ?? 0}) · ${m0.game_mode || "LOL"}`;
+      }
+      return isVid && !imgOnlyCount ? "录像游玩片段" : "游玩历程记录";
+    })();
 
     return `
       <div class="session-card ${isVid ? "is-video" : ""}" data-sid="${s.id}" data-dur="${durSec}">
@@ -2360,7 +2428,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
           <div class="session-meta-row">
             ${showGameName ? `<a href="javascript:void(0)" onclick="openGameDetail(${s.game_id})" style="color:var(--accent);font-weight:800;text-decoration:none">《${esc(s.game_name)}》</a>` : ""}
             ${vidBadge}
-            <span class="session-title">${esc(s.ai_title || (isVid && !imgOnlyCount ? "录像游玩片段" : "游玩历程记录"))}</span>
+            <span class="session-title">${esc(fallbackSessTitle)}</span>
             <span class="muted" style="font-variant-numeric:tabular-nums">${esc((s.started_at || "").slice(0, 16))} · ${durMetaText} · ${mediaMetaText}</span>
             ${aiBadge}
           </div>
@@ -2373,6 +2441,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
             <button class="btn btn-sm btn-danger" onclick="deleteSession(${s.id})">删除</button>
           </div>
         </div>
+        ${matchStripHtml}
         ${renderPerfPillsHtml(s.perf_stats, "📊 性能实测")}
         ${s.ai_summary && !hasReview ? `<div class="session-summary">${esc(s.ai_summary)}</div>` : ""}
         ${reviewHtml}
@@ -4237,12 +4306,169 @@ window.openGameDetail = async (gameId, opts = {}) => {
     }
     if (window.refreshDetailLaunchButtons) window.refreshDetailLaunchButtons(g.id);
     if (window.loadGameRatingsPanel) window.loadGameRatingsPanel(g.id, g);
+    renderLolMatchPanel(g, sessions);
 
     renderGameEditionsPanel(g);
     renderSessionCards("#detailSessions", sessions, false);
     renderReviewCards("#detailReviewsList", reviews, { defaultCollapsed: false, collapseAfterFirst: true });
   } catch (e) { toast(e.message, true); }
 };
+
+function isLolClientGame(g) {
+  if (!g) return false;
+  const nm = String(g.name || "").toLowerCase();
+  const procs = (g.process_names || []).map((x) => String(x || "").toLowerCase()).join(" ");
+  return /英雄联盟|league\s*of\s*legends/.test(nm) || /league\s*of\s*legends|leagueclient/.test(procs);
+}
+
+window.refreshLolLcuStatus = async (gameId) => {
+  const bar = $("#lolLcuStatusBar");
+  if (!bar) return;
+  bar.classList.remove("connected");
+  bar.innerHTML = `<span class="muted">🔍 正在检测《英雄联盟》官方客户端大厅（LCU 只读接口）...</span>`;
+  try {
+    const st = await api(`/api/lol/lcu-status?game_id=${gameId}`);
+    if (st.lcu_connected) {
+      bar.classList.add("connected");
+      bar.innerHTML = `
+        <span>🟢 <strong>${esc(st.message)}</strong>${st.live_in_match ? ` <span class="badge badge-gold">对局进行中</span>` : ""}</span>
+        <span class="muted" style="font-size:11.5px">本地只读端口 127.0.0.1:${esc(st.port)} · 零注入</span>
+      `;
+    } else {
+      bar.innerHTML = `
+        <span>⚪ ${esc(st.message || "未检测到运行中的《英雄联盟》客户端大厅")}</span>
+        <span class="muted" style="font-size:11.5px">打开国服 WeGame 或国际服大厅即可一键拉取</span>
+      `;
+    }
+  } catch (e) {
+    bar.innerHTML = `<span class="muted">检测失败：${esc(e.message)}</span>`;
+  }
+};
+
+window.syncLolMatches = async (gameId, btn) => {
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在拉取官方战绩..."; }
+  try {
+    const res = await api(`/api/games/${gameId}/lol/sync-matches?limit=15`, { method: "POST" });
+    toast(`已安全同步「${res.summoner_name || "召唤师"}」近 ${res.fetched} 场战绩（新增 ${res.imported} 场 · 关联补充 ${res.updated} 场 · 去重跳过 ${res.skipped} 场）`);
+    await openGameDetail(gameId, { keepScroll: true });
+  } catch (e) {
+    toast(e.message, true);
+    refreshLolLcuStatus(gameId);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+};
+
+function renderLolMatchPanel(g, sessions) {
+  const panel = $("#detailLolMatchPanel");
+  if (!panel) return;
+  if (!isLolClientGame(g)) {
+    panel.style.display = "none";
+    panel.innerHTML = "";
+    return;
+  }
+  panel.style.display = "";
+
+  // Collect all structured match records across sessions (most recent first)
+  const items = [];
+  for (const s of (sessions || [])) {
+    for (const m of (s.matches || [])) {
+      items.push({ session: s, match: m });
+    }
+  }
+  items.sort((a, b) => String(b.match.started_at || b.session.started_at || "").localeCompare(String(a.match.started_at || a.session.started_at || "")));
+
+  let kpiHtml = "";
+  let listHtml = "";
+  if (items.length) {
+    const valid = items.filter((x) => x.match.result === "Win" || x.match.result === "Lose");
+    const wins = valid.filter((x) => x.match.result === "Win").length;
+    const winRate = valid.length ? Math.round((wins / valid.length) * 100) : 0;
+    let sumK = 0, sumD = 0, sumA = 0, sumCsMin = 0, csCnt = 0;
+    for (const { match } of items) {
+      const me = match.me || {};
+      sumK += Number(me.kills || 0);
+      sumD += Number(me.deaths || 0);
+      sumA += Number(me.assists || 0);
+      const mins = Math.max(1, Number(match.duration_sec || 0) / 60);
+      if (me.cs != null && match.duration_sec >= 180) {
+        sumCsMin += Number(me.cs) / mins;
+        csCnt += 1;
+      }
+    }
+    const kdaRatio = ((sumK + sumA) / Math.max(1, sumD)).toFixed(2);
+    const avgCs = csCnt ? (sumCsMin / csCnt).toFixed(1) : "—";
+    kpiHtml = `
+      <div class="lol-kpi-row">
+        <div class="lol-kpi-item"><span>已采集对局</span><strong>${items.length} 场</strong></div>
+        <div class="lol-kpi-item"><span>近期胜率</span><strong style="color:${winRate >= 50 ? "#16a34a" : "#dc2626"}">${winRate}%（${wins}胜 ${valid.length - wins}负）</strong></div>
+        <div class="lol-kpi-item"><span>场均 KDA</span><strong>${(sumK / items.length).toFixed(1)} / ${(sumD / items.length).toFixed(1)} / ${(sumA / items.length).toFixed(1)} (${kdaRatio})</strong></div>
+        <div class="lol-kpi-item"><span>场均分均补刀</span><strong>${avgCs} / 分</strong></div>
+      </div>
+    `;
+
+    listHtml = `<div class="lol-match-list">${items.slice(0, 15).map(({ session, match }) => {
+      const me = match.me || {};
+      const resCls = match.result === "Win" ? "win" : (match.result === "Lose" ? "lose" : "remake");
+      const resTxt = match.result === "Win" ? "胜利" : (match.result === "Lose" ? "失败" : "重开");
+      const durMin = Math.floor(Number(match.duration_sec || 0) / 60);
+      const durSec = Number(match.duration_sec || 0) % 60;
+      const mins = Math.max(1, Number(match.duration_sec || 0) / 60);
+      const csMin = me.cs != null ? (Number(me.cs) / mins).toFixed(1) : "0.0";
+      const kdaVal = ((Number(me.kills || 0) + Number(me.assists || 0)) / Math.max(1, Number(me.deaths || 0))).toFixed(1);
+      const hasRev = session.ai_review_status === "done" && session.ai_review_data && (session.ai_review_data.one_liner || (session.ai_review_data.mistakes || []).length);
+      const itemsRow = (me.items || []).length
+        ? `<div class="lol-mc-items">${me.items.slice(0, 6).map((it) => `<span class="lol-item-chip">${esc(it)}</span>`).join("")}</div>`
+        : "";
+      return `
+        <div class="lol-match-card ${resCls}">
+          <div class="lol-mc-left">
+            <div class="lol-mc-champ">
+              <span class="mr-result ${resCls}">${resTxt}</span>
+              <span>${esc(me.champion || "未知英雄")}</span>
+              ${me.position ? `<span class="badge" style="font-size:10.5px">${esc(me.position)}</span>` : ""}
+              ${me.multi_kill ? `<span class="badge badge-gold" style="font-size:10.5px">${esc(me.multi_kill)}</span>` : ""}
+            </div>
+            <div class="lol-mc-sub">${esc(match.game_mode || "经典模式")} · ${durMin}:${String(durSec).padStart(2, "0")} · ${esc((match.started_at || session.started_at || "").slice(5, 16))}</div>
+            ${itemsRow}
+          </div>
+          <div class="lol-mc-stats">
+            <div><div class="lol-mc-kda">${me.kills ?? 0} / <span style="color:#ef4444">${me.deaths ?? 0}</span> / ${me.assists ?? 0}</div><div class="lol-mc-sub">KDA ${kdaVal}${me.kill_participation ? ` · 参团 ${me.kill_participation}%` : ""}</div></div>
+            <div><strong>${me.cs ?? 0} 刀</strong><div class="lol-mc-sub">${csMin}/分</div></div>
+            ${me.damage_to_champions ? `<div><strong>${(Number(me.damage_to_champions) / 1000).toFixed(1)}k 伤</strong><div class="lol-mc-sub">${me.damage_share ? `占比 ${me.damage_share}%` : "对英雄"}</div></div>` : ""}
+            ${me.gold ? `<div><strong>${(Number(me.gold) / 1000).toFixed(1)}k 金</strong><div class="lol-mc-sub">视野 ${me.ward_score ?? 0}</div></div>` : ""}
+          </div>
+          <div class="row-inline" style="gap:6px">
+            <button type="button" class="btn btn-sm ${hasRev ? "btn-outline" : "btn-accent"}" onclick="reviewSession(${session.id}, this)" title="基于本局完整 10 人数据、出装、伤害与时间线生成 AI 教练复盘">${hasRev ? "↻ 重新 AI 复盘" : "🎯 AI 深度复盘"}</button>
+          </div>
+        </div>
+      `;
+    }).join("")}</div>`;
+  } else {
+    listHtml = `<div class="muted" style="font-size:12.5px;padding:6px 2px">暂无已拉取的结构化战绩。打开《英雄联盟》客户端大厅后，点击右上角 <strong>「🔄 拉取近期战绩」</strong> 即可导入最近 15 场详细 KDA / 伤害 / 视野 / 出装与时间线并一键 AI 教练复盘；对局中也会自动通过官方 2999 实时接口静默采集。</div>`;
+  }
+
+  panel.innerHTML = `
+    <div class="panel-head" style="margin-bottom:10px">
+      <div>
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+          <h3 style="margin:0">⚔️ 《英雄联盟》官方战绩中心与 AI 复盘</h3>
+          <span class="lol-safety-pill" title="仅调用拳头官方客户端本地只读 REST 接口（LCU lockfile 与 127.0.0.1:2999），不读内存、不注入 DLL、不触碰游戏主进程，对 Vanguard 与腾讯 ACE 反作弊 100% 安全">🛡 零注入 · 反作弊 100% 安全</span>
+        </div>
+        <span class="muted">通过拳头官方本地只读接口（LCU + 2999）获取 10 人完整 KDA / 伤害 / 经济 / 视野 / 关键时间线，支持国服 WeGame 与国际服，喂给 AI 做专业复盘</span>
+      </div>
+      <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="refreshLolLcuStatus(${g.id})">🔍 检测大厅</button>
+        <button type="button" class="btn btn-sm btn-accent" onclick="syncLolMatches(${g.id}, this)">🔄 拉取近期战绩 (15场)</button>
+      </div>
+    </div>
+    <div class="lol-status-bar" id="lolLcuStatusBar"></div>
+    ${kpiHtml}
+    ${listHtml}
+  `;
+  refreshLolLcuStatus(g.id);
+}
 
 function makeReviewExcerpt(md) {
   return String(md || "")
@@ -5333,6 +5559,7 @@ function collectSettingsPatch() {
     fx_sound_pack: $("#setFxSoundPack") ? $("#setFxSoundPack").value : "switch",
     fx_mascot: $("#setFxMascot") ? $("#setFxMascot").checked : true,
     fx_mascot_name: $("#setFxMascotName") ? ($("#setFxMascotName").value.trim() || "星璃") : "星璃",
+    fx_mascot_preset: $("#setFxMascotPreset") ? ($("#setFxMascotPreset").value || "lapwing_3d") : "lapwing_3d",
     update_auto_check: $("#setUpdateAutoCheck") ? $("#setUpdateAutoCheck").checked : true,
     update_repo: ($("#setUpdateRepo")?.value || "ZeldaBreath/GameChronicle").trim(),
     update_channel: $("#setUpdateChannel") ? $("#setUpdateChannel").value : "auto",

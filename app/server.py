@@ -2073,6 +2073,34 @@ def api_review_session(session_id: int, async_mode: bool = True) -> dict[str, An
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/lol/lcu-status")
+def api_lol_lcu_status(game_id: int | None = None) -> dict[str, Any]:
+    """Read-only check of Riot official local LCU lobby & 2999 Live Client API (100% anti-cheat safe)."""
+    from app.lol_live import get_lcu_status
+
+    install_dir = ""
+    if game_id:
+        g = db.get_game(game_id)
+        if g:
+            install_dir = str(g.get("install_dir") or "")
+    return get_lcu_status(install_dir=install_dir)
+
+
+@app.post("/api/games/{game_id}/lol/sync-matches")
+def api_sync_lol_matches(game_id: int, limit: int = 15) -> dict[str, Any]:
+    """Fetch recent LoL matches from Riot official local LCU API and deduplicated-save to sessions."""
+    from app.lol_live import sync_lcu_matches_to_game
+
+    try:
+        return sync_lcu_matches_to_game(game_id, limit=max(1, min(20, int(limit or 15))))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"拉取战绩失败：{exc}")
+
+
 @app.put("/api/screenshots/{shot_id}")
 def api_update_screenshot(shot_id: int, body: ScreenshotUpdate) -> dict[str, Any]:
     updated = db.update_screenshot(shot_id, body.model_dump(exclude_unset=True))

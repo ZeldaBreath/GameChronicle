@@ -761,3 +761,154 @@ html:not([data-theme-mode="light"]) .gc-mp-tag.reas { color: #c4b5fd; }
   line-height: 1.55;
   color: var(--text);
 }
+
+/* ===== LOL Official LCU Match Center & Scoreboard Cards ===== */
+.lol-match-panel {
+  border-color: rgba(var(--accent-rgb), 0.32);
+}
+.lol-safety-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+  border: 1px solid rgba(22, 163, 74, 0.35);
+}
+html:not([data-theme-mode="light"]) .lol-safety-pill {
+  color: #4ade80;
+}
+.lol-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  font-size: 12.5px;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+.lol-status-bar.connected {
+  border-color: rgba(22, 163, 74, 0.42);
+  background: rgba(22, 163, 74, 0.08);
+}
+.lol-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.lol-kpi-item {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+}
+.lol-kpi-item span {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.lol-kpi-item strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.lol-match-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lol-match-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  background: var(--bg-inset);
+}
+.lol-match-card.win {
+  border-left-color: #16a34a;
+  background: rgba(22, 163, 74, 0.06);
+}
+.lol-match-card.lose {
+  border-left-color: #dc2626;
+  background: rgba(220, 38, 38, 0.05);
+}
+.lol-match-card.remake {
+  border-left-color: #64748b;
+}
+.lol-mc-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 155px;
+}
+.lol-mc-champ {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 800;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.lol-mc-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.lol-mc-stats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.lol-mc-kda {
+  font-size: 14px;
+  font-weight: 900;
+}
+.lol-mc-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.lol-item-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-card-2);
+  color: var(--text-muted);
+}
+.session-match-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-inset);
+  font-size: 12px;
+  color: var(--text);
+}
+.session-match-strip.win { border-left-color: #16a34a; }
+.session-match-strip.lose { border-left-color: #dc2626; }

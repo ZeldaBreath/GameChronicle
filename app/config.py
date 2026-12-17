@@ -102,8 +102,9 @@ DEFAULT_SETTINGS = {
     "fx_countup": True,             # Smooth KPI count-up & entrance animations
     "fx_sound": False,              # Gentle WebAudio UI sound pack (off by default)
     "fx_sound_pack": "switch",      # "switch" | "anime"
-    "fx_mascot": True,              # Collapsible anime chibi companion widget
+    "fx_mascot": True,              # Collapsible draggable 3D anime companion widget
     "fx_mascot_name": "星璃",
+    "fx_mascot_preset": "lapwing_3d",  # "lapwing_3d" | "xingli_3d" | "cozy_3d" | "svg_chibi"
     "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
     "hall_of_fame_ids": [],         # Up to 9 game IDs for 3x3 Hall of Fame grid
     "guild_title": "",              # User-selected Adventurer Guild Card badge title

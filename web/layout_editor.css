@@ -131,6 +131,57 @@
   transform: translateY(-2px);
 }
 
+/* Compact / Folded Drag Mode: collapses huge panels into sleek 56px drag tiles so all cards fit on 1 screen! */
+.gc-layout-editing.gc-layout-compact .gc-draggable-card {
+  padding-top: 0;
+  min-height: 54px;
+  display: flex;
+  align-items: stretch;
+  background: var(--panel);
+  border-radius: 13px;
+  overflow: hidden;
+}
+
+.gc-layout-editing.gc-layout-compact .gc-draggable-card > :not(.gc-card-edit-bar) {
+  display: none !important;
+}
+
+.gc-layout-editing.gc-layout-compact .gc-draggable-card > .gc-card-edit-bar {
+  position: static;
+  flex: 1;
+  height: auto;
+  min-height: 54px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+}
+
+.gc-layout-editing.gc-layout-compact .gc-drag-grip {
+  font-size: 13.5px;
+}
+
+.gc-layout-editing.gc-layout-compact .gc-card-mini-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.gc-dash-sessions-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 2px;
+  font-size: 12.5px;
+}
+
+.gc-dash-sessions-pager:empty {
+  display: none;
+}
+
 .gc-card-edit-bar {
   display: none;
   position: absolute;

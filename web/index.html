@@ -60,6 +60,7 @@
         <button type="button" class="sidebar-fun-btn" onclick="openGachaModal()" title="吃灰救星：随机抽出一款今日命运游戏">🎰 命运扭蛋</button>
         <button type="button" class="sidebar-fun-btn" onclick="openGuildCardModal()" title="查看你的 RPG 玩家等级、六维雷达图与称号名片">🪪 公会卡</button>
       </div>
+      <button type="button" class="sidebar-tour-btn" id="btnSidebarOnboarding" onclick="startOnboarding()" title="随时重新进入由 3D 看板娘主持的完整新手教程">🧭 新人导览教程</button>
 
       <div class="sidebar-tracker" id="sidebarTracker">
         <div class="tracker-dot-row">
@@ -242,7 +243,9 @@
                 </div>
                 <div class="merge-chips-row" id="dashMergeChips"></div>
               </div>
+              <div class="gc-dash-sessions-pager" id="dashSessionsPagerTop"></div>
               <div class="session-list" id="dashSessions"></div>
+              <div class="gc-dash-sessions-pager" id="dashSessionsPagerBottom"></div>
             </div>
           </div>
         </div>
@@ -373,6 +376,8 @@
         <div class="game-hero" id="detailHero"></div>
 
         <div class="panel rt-panel" id="detailRatingPanel"></div>
+
+        <div class="panel lol-match-panel" id="detailLolMatchPanel" style="display:none"></div>
 
         <div class="panel editions-panel" id="detailEditionsPanel">
           <div class="panel-head" style="margin-bottom:10px">
@@ -1070,14 +1075,21 @@
             <div class="interval-box" style="margin-top:12px">
               <div class="row-inline" style="gap:12px;flex-wrap:wrap;justify-content:space-between">
                 <label class="checkbox-label" style="font-weight:700">
-                  <input type="checkbox" id="setFxMascot" /> 🐾 启用角落二次元看板娘小助手（支持自定义立绘，可一键折叠）
+                  <input type="checkbox" id="setFxMascot" /> 🐾 启用可自由拖拽的 3D 二次元看板娘（支持 3D 形象切换、自定义立绘与一键折叠）
                 </label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-                  <input type="text" id="setFxMascotName" class="input input-sm" style="width:110px" placeholder="看板娘昵称" />
+                  <select id="setFxMascotPreset" class="input input-sm" style="width:185px" title="选择内置 3D 看板娘形象">
+                    <option value="lapwing_3d">🌸 田凫风 3D · 赛博白月光</option>
+                    <option value="xingli_3d">🎧 星璃 3D · 樱蓝猫耳</option>
+                    <option value="cozy_3d">🎮 Lofi 3D · 深夜掌机</option>
+                    <option value="svg_chibi">✨ 经典 Q 版矢量</option>
+                  </select>
+                  <input type="text" id="setFxMascotName" class="input input-sm" style="width:104px" placeholder="看板娘昵称" />
                   <input type="file" id="fxMascotFile" accept="image/png,image/webp,image/gif,image/jpeg" style="display:none" />
-                  <button type="button" class="btn btn-sm btn-outline" id="btnUploadMascotImg">🖼 上传自定义立绘 (PNG/GIF/WebP)</button>
-                  <button type="button" class="btn btn-sm btn-ghost" id="btnClearMascotImg">恢复默认「星璃」</button>
-                  <span class="muted" id="fxMascotImgStatus" style="font-size:12px">当前使用内置 Q 版「星璃」</span>
+                  <button type="button" class="btn btn-sm btn-outline" id="btnUploadMascotImg">🖼 上传自定义立绘</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="btnClearMascotImg">恢复内置 3D</button>
+                  <button type="button" class="btn btn-sm btn-ghost" onclick="resetMascotPosition()" title="将拖拽后的看板娘放回左下角默认位置">↺ 复位位置</button>
+                  <span class="muted" id="fxMascotImgStatus" style="font-size:12px">当前使用内置 3D 形象</span>
                 </div>
               </div>
             </div>
@@ -2370,11 +2382,12 @@
     </div>
   </div>
 
-  <!-- COLLAPSIBLE ANIME MASCOT COMPANION DOCK -->
+  <!-- COLLAPSIBLE & FREELY DRAGGABLE 3D ANIME MASCOT COMPANION DOCK -->
   <aside id="gcMascotDock" class="gc-mascot-dock" style="display:none" aria-label="二次元看板娘小助手">
     <div class="gc-mascot-bubble" id="gcMascotBubble" style="display:none">
       <div class="gc-mascot-bubble-head">
         <strong id="gcMascotTitle">星璃</strong>
+        <span class="gc-mascot-drag-tip">按住头像可任意拖动</span>
         <button type="button" class="gc-mascot-mini-x" onclick="hideMascotBubble()" title="收起对话">✕</button>
       </div>
       <div class="gc-mascot-bubble-text" id="gcMascotText"></div>
@@ -2382,11 +2395,14 @@
         <button type="button" onclick="openGachaModal()">🎰 扭蛋</button>
         <button type="button" onclick="openGuildCardModal()">🪪 公会卡</button>
         <button type="button" id="btnMascotSecretArcade" style="display:none" onclick="openSecretArcade()">🕹 秘密街机</button>
+        <button type="button" onclick="cycleMascotPreset()" title="快速切换内置 3D 二次元形象">🎭 换形象</button>
+        <button type="button" onclick="startOnboarding()" title="重新进入看板娘主持的系统导览">🧭 教程</button>
         <button type="button" onclick="pokeMascot()">💬 换一句</button>
+        <button type="button" onclick="resetMascotPosition()" title="将看板娘放回默认位置">↺ 复位</button>
         <button type="button" onclick="toggleMascotCollapse()" title="收成迷你小圆标">缩起</button>
       </div>
     </div>
-    <button type="button" class="gc-mascot-avatar-btn" id="gcMascotAvatarBtn" onclick="onMascotClick()" title="点击和看板娘互动（右键可缩起）">
+    <button type="button" class="gc-mascot-avatar-btn" id="gcMascotAvatarBtn" onclick="onMascotClick()" title="点击和看板娘互动 · 按住可任意拖动 · 右键缩起">
       <div class="gc-mascot-figure" id="gcMascotFigure"></div>
       <span class="gc-mascot-badge" id="gcMascotMoodDot" title="当前心情">✦</span>
     </button>

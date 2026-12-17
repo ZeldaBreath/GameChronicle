@@ -1770,8 +1770,178 @@
   };
 
   /* =====================================================================
-     8. 🐾 COLLAPSIBLE ANIME MASCOT COMPANION ("星璃" + Custom立绘)
+     8. 🐾 COLLAPSIBLE & FREELY DRAGGABLE 3D ANIME MASCOT COMPANION
      ===================================================================== */
+  const MASCOT_POS_KEY = "gc_mascot_pos_v1";
+  const MASCOT_PRESETS = [
+    { id: "lapwing_3d", label: "田凫风 3D · 赛博白月光", url: "/static/mascots/lapwing_3d.webp" },
+    { id: "xingli_3d", label: "星璃 3D · 樱蓝猫耳", url: "/static/mascots/xingli_3d.webp" },
+    { id: "cozy_3d", label: "Lofi 3D · 深夜掌机", url: "/static/mascots/cozy_3d.webp" },
+    { id: "svg_chibi", label: "经典 Q 版矢量", url: "" },
+  ];
+  window.GC_MASCOT_PRESETS = MASCOT_PRESETS;
+
+  function _getMascotPreset(id) {
+    return MASCOT_PRESETS.find((p) => p.id === id) || MASCOT_PRESETS[0];
+  }
+
+  window.gcGetActiveMascotVisual = () => {
+    const name = (_s().fx_mascot_name || "星璃").trim() || "星璃";
+    const customImg = (_s().fx_mascot_image || "").trim();
+    if (customImg) {
+      const url = `/media/covers/${encodeURIComponent(customImg)}`;
+      return { name, imgUrl: url, html: `<img src="${url}" alt="${_esc(name)}" draggable="false" />`, presetLabel: "自定义立绘", isSvg: false };
+    }
+    const preset = _getMascotPreset((_s().fx_mascot_preset || "lapwing_3d").trim());
+    if (preset.url) {
+      return { name, imgUrl: preset.url, html: `<img src="${preset.url}" alt="${_esc(name)}" draggable="false" />`, presetLabel: preset.label, isSvg: false };
+    }
+    return { name, imgUrl: "", html: _buildDefaultChibiSvg("idle"), presetLabel: preset.label, isSvg: true };
+  };
+
+  function _updateMascotOrientation(dock) {
+    if (!dock) return;
+    const rect = dock.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const vw = window.innerWidth || 1280;
+    dock.classList.toggle("align-right", cx > vw * 0.56);
+    dock.classList.toggle("bubble-below", rect.top < 250);
+  }
+
+  function _clampMascotPos(dock, x, y) {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const w = dock.offsetWidth || (fxRuntime.mascotCollapsed ? 46 : 82);
+    const h = dock.offsetHeight || (fxRuntime.mascotCollapsed ? 46 : 82);
+    const pad = 8;
+    return {
+      x: Math.max(pad, Math.min(vw - w - pad, Math.round(x))),
+      y: Math.max(pad, Math.min(vh - h - pad, Math.round(y))),
+    };
+  }
+
+  function _applySavedMascotPosition(dock) {
+    if (!dock) return;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(MASCOT_POS_KEY) || "null"); } catch { }
+    if (saved && typeof saved.x === "number" && typeof saved.y === "number") {
+      const pos = _clampMascotPos(dock, saved.x, saved.y);
+      dock.style.left = `${pos.x}px`;
+      dock.style.top = `${pos.y}px`;
+      dock.style.bottom = "auto";
+      dock.style.right = "auto";
+    } else {
+      dock.style.left = "";
+      dock.style.top = "";
+      dock.style.bottom = "";
+      dock.style.right = "";
+    }
+    requestAnimationFrame(() => _updateMascotOrientation(dock));
+  }
+
+  window.resetMascotPosition = () => {
+    try { localStorage.removeItem(MASCOT_POS_KEY); } catch { }
+    const dock = document.getElementById("gcMascotDock");
+    if (dock) {
+      dock.style.left = "";
+      dock.style.top = "";
+      dock.style.bottom = "";
+      dock.style.right = "";
+      dock.classList.remove("align-right", "bubble-below");
+    }
+    if (typeof window.toast === "function") window.toast("看板娘位置已复位到左下角");
+  };
+
+  window.cycleMascotPreset = async () => {
+    const curId = (_s().fx_mascot_preset || "lapwing_3d").trim();
+    const curIdx = MASCOT_PRESETS.findIndex((p) => p.id === curId);
+    const next = MASCOT_PRESETS[(curIdx + 1) % MASCOT_PRESETS.length];
+    if (window.state && window.state.settings) {
+      window.state.settings.fx_mascot_preset = next.id;
+      window.state.settings.fx_mascot_image = "";
+    }
+    await _patchSettings({ fx_mascot_preset: next.id, fx_mascot_image: "" });
+    window.playAnimeSfx("nav");
+    if (typeof window.gcRefreshOnboardingAvatar === "function") window.gcRefreshOnboardingAvatar();
+    if (typeof window.toast === "function") window.toast(`看板娘形象已切换：${next.label}`);
+  };
+
+  function _initDraggableMascot() {
+    const dock = document.getElementById("gcMascotDock");
+    const btn = document.getElementById("gcMascotAvatarBtn");
+    if (!dock || !btn || btn.dataset.gcDragBound) return;
+    btn.dataset.gcDragBound = "1";
+
+    let pointerId = null;
+    let startX = 0, startY = 0;
+    let origLeft = 0, origTop = 0;
+    let dragging = false;
+
+    // Prevent native HTML5 ghost drag on button/avatar
+    btn.addEventListener("dragstart", (e) => e.preventDefault());
+
+    // Suppress click (both onclick & Secret Arcade counter) immediately after a drag release
+    btn.addEventListener("click", (e) => {
+      if (fxRuntime._suppressClickUntil && Date.now() < fxRuntime._suppressClickUntil) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const rect = dock.getBoundingClientRect();
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      dragging = false;
+      try { btn.setPointerCapture(pointerId); } catch { }
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (pointerId === null || e.pointerId !== pointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!dragging) {
+        if (Math.hypot(dx, dy) < 6) return;
+        dragging = true;
+        dock.classList.add("is-dragging");
+      }
+      e.preventDefault();
+      const pos = _clampMascotPos(dock, origLeft + dx, origTop + dy);
+      dock.style.left = `${pos.x}px`;
+      dock.style.top = `${pos.y}px`;
+      dock.style.bottom = "auto";
+      dock.style.right = "auto";
+      _updateMascotOrientation(dock);
+    });
+
+    const endDrag = (e) => {
+      if (pointerId === null || (e && e.pointerId !== undefined && e.pointerId !== pointerId)) return;
+      try { btn.releasePointerCapture(pointerId); } catch { }
+      pointerId = null;
+      if (dragging) {
+        dragging = false;
+        dock.classList.remove("is-dragging");
+        fxRuntime._suppressClickUntil = Date.now() + 300;
+        const rect = dock.getBoundingClientRect();
+        const pos = _clampMascotPos(dock, rect.left, rect.top);
+        dock.style.left = `${pos.x}px`;
+        dock.style.top = `${pos.y}px`;
+        try { localStorage.setItem(MASCOT_POS_KEY, JSON.stringify(pos)); } catch { }
+        _updateMascotOrientation(dock);
+      }
+    };
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+
+    window.addEventListener("resize", () => {
+      if (dock.style.display !== "none") _applySavedMascotPosition(dock);
+    });
+  }
+
   function _buildDefaultChibiSvg(mood = "idle") {
     const mouth = mood === "cheer"
       ? `<path d="M44 61 Q50 69 56 61 Z" fill="#ff7aa2" stroke="#4a2c38" stroke-width="1.6"/>`
@@ -1843,6 +2013,8 @@
     if (backlogCnt > 10) {
       lines.push(`库里还有 ${backlogCnt} 款宝藏游戏在等你翻牌～点下面「🎰 扭蛋」让我帮你选今晚玩什么吧！`);
     }
+    lines.push("按住我的头像可以把我拖到屏幕任意角落哦～气泡也会自动躲开边缘，点「🎭 换形象」还能切换 3D 造型！");
+    lines.push("想重新了解全部功能？点「🧭 教程」或左侧栏的「新人导览教程」，我随时再带你逛一遍～");
     lines.push("点击「🪪 公会卡」就能查看你的 RPG 冒险等级和六维能力雷达图，还能一键导出名片哦！");
     lines.push("不喜欢某个动效？在「设置与 AI」最下方可以逐项开关，随时切「极速零特效」模式～");
     return lines;
@@ -1859,7 +2031,7 @@
       dock.style.display = "none";
       return;
     }
-    dock.style.display = "flex";
+    dock.style.display = "block";
     dock.classList.toggle("collapsed", fxRuntime.mascotCollapsed);
     if (fxRuntime.mascotCollapsed) {
       const b = document.getElementById("gcMascotBubble");
@@ -1875,10 +2047,20 @@
 
     const customImg = (_s().fx_mascot_image || "").trim();
     if (customImg) {
-      fig.innerHTML = `<img src="/media/covers/${encodeURIComponent(customImg)}" alt="${_esc(name)}" />`;
+      fig.classList.remove("is-svg");
+      fig.innerHTML = `<img src="/media/covers/${encodeURIComponent(customImg)}" alt="${_esc(name)}" draggable="false" />`;
     } else {
-      fig.innerHTML = _buildDefaultChibiSvg(mood);
+      const preset = _getMascotPreset((_s().fx_mascot_preset || "lapwing_3d").trim());
+      if (preset.url) {
+        fig.classList.remove("is-svg");
+        fig.innerHTML = `<img src="${preset.url}" alt="${_esc(name)}" draggable="false" />`;
+      } else {
+        fig.classList.add("is-svg");
+        fig.innerHTML = _buildDefaultChibiSvg(mood);
+      }
     }
+    _initDraggableMascot();
+    _applySavedMascotPosition(dock);
   };
 
   window.pokeMascot = () => {
@@ -1946,8 +2128,11 @@
     if (sp) sp.value = s.fx_sound_pack || "switch";
     const mn = document.getElementById("setFxMascotName");
     if (mn) mn.value = s.fx_mascot_name || "星璃";
+    const mp = document.getElementById("setFxMascotPreset");
+    if (mp) mp.value = s.fx_mascot_preset || "lapwing_3d";
+    const activePreset = _getMascotPreset(s.fx_mascot_preset || "lapwing_3d");
     const ms = document.getElementById("fxMascotImgStatus");
-    if (ms) ms.textContent = s.fx_mascot_image ? `已加载自定义立绘（${s.fx_mascot_image}）` : `当前使用内置 Q 版「${s.fx_mascot_name || "星璃"}」`;
+    if (ms) ms.textContent = s.fx_mascot_image ? `已加载自定义立绘（${s.fx_mascot_image}）` : `当前内置形象：${activePreset.label}`;
 
     const preset = s.fx_preset || "light";
     document.querySelectorAll("#fxPresetRow .fx-preset-btn").forEach((b) => {
@@ -2042,6 +2227,18 @@
       await _patchSettings({ fx_mascot_name: val });
       if (typeof window.toast === "function") window.toast(`看板娘昵称已改为「${val}」`);
     });
+    const mp = document.getElementById("setFxMascotPreset");
+    if (mp) mp.addEventListener("change", async () => {
+      const val = mp.value || "lapwing_3d";
+      if (window.state && window.state.settings) {
+        window.state.settings.fx_mascot_preset = val;
+        window.state.settings.fx_mascot_image = "";
+      }
+      await _patchSettings({ fx_mascot_preset: val, fx_mascot_image: "" });
+      const info = _getMascotPreset(val);
+      if (typeof window.gcRefreshOnboardingAvatar === "function") window.gcRefreshOnboardingAvatar();
+      if (typeof window.toast === "function") window.toast(`看板娘形象已切换为：${info.label}`);
+    });
 
     // Custom Mascot Image Upload / Clear
     const upBtn = document.getElementById("btnUploadMascotImg");
@@ -2072,9 +2269,12 @@
       clrBtn.addEventListener("click", async () => {
         try {
           await window.api("/api/settings/mascot-image", { method: "DELETE" });
-          if (window.state && window.state.settings) window.state.settings.fx_mascot_image = "";
+          if (window.state && window.state.settings) {
+            window.state.settings.fx_mascot_image = "";
+            if (!window.state.settings.fx_mascot_preset) window.state.settings.fx_mascot_preset = "lapwing_3d";
+          }
           window.applyAnimeFxConfig();
-          if (typeof window.toast === "function") window.toast("已恢复内置 Q 版看板娘「星璃」");
+          if (typeof window.toast === "function") window.toast("已恢复内置 3D 看板娘形象");
         } catch (e) {
           if (typeof window.toast === "function") window.toast(e.message, true);
         }

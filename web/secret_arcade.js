@@ -1006,6 +1006,8 @@
 
     let trackIdx = 0;
     let sourceMode = "synth"; // "synth" | "search" | "local"
+    let synthStyle = localStorage.getItem("gc_sa_rhythm_vstyle") || "rhythm"; // "rhythm" | "vocal"
+    let voiceId = localStorage.getItem("gc_sa_rhythm_voice") || "miku_classic";
     let difficulty = localStorage.getItem("gc_sa_rhythm_diff") || "normal"; // "easy" | "normal" | "hard"
     let customSong = null; // { title, artist, cover, coverImg, buffer, duration, bpm, noteCount }
     let searchResults = [];
@@ -1019,17 +1021,115 @@
     let songStartAudioTime = 0, countInSec = 0, beatPulse = 0;
     let activeDuration = 40, activeBpm = 116, activeSpeed = 270;
     let schedTimer = 0, nextStepIdx = 0, nextCountInBeat = 0;
-    let masterGain = null, bgmGain = null, sfxGain = null, analyser = null, freqData = null, noiseBuf = null;
+    let masterGain = null, bgmGain = null, sfxGain = null, vocalBus = null, analyser = null, freqData = null, noiseBuf = null;
     let activeAudioSrc = null;
+    let prevVocalMidi = 0;
+    let genSongSeq = 0;
     let muted = false;
     let volume = Math.max(0, Math.min(1, Number(localStorage.getItem("gc_sa_rhythm_vol") || "0.75") || 0.75));
 
-    const QUICK_SONG_QUERIES = ["YOASOBI", "周杰伦", "Persona 5", "米津玄师", "红莲华", "Bad Apple", "原神"];
+    const QUICK_SONG_QUERIES = ["初音ミク", "千本桜", "重音テト", "YOASOBI", "周杰伦", "Persona 5", "米津玄师", "Bad Apple", "原神"];
     const DIFF_PRESETS = {
       easy:   { label: "🌱 简单", threshMul: 1.48, minGap: 0.28, laneGap: 0.34, speed: 270, chordMul: 99, maxNotesPerSec: 2.3 },
       normal: { label: "⚡ 标准", threshMul: 0.94, minGap: 0.155, laneGap: 0.22, speed: 340, chordMul: 2.35, maxNotesPerSec: 4.2 },
       hard:   { label: "🔥 困难", threshMul: 0.56, minGap: 0.095, laneGap: 0.15, speed: 410, chordMul: 1.75, maxNotesPerSec: 6.5 },
     };
+
+    const VOCAL_PROFILES = {
+      miku_classic: { name: "初音 · Classic (V2/V3)", short: "初音 Classic", formant: 1.24, oct: 0, vibRate: 5.8, vibDepth: 11, breath: 0.045, bright: 1.18, color: "#39c5bb" },
+      miku_sweet:   { name: "初音 · Sweet (甜美气声)", short: "初音 Sweet",   formant: 1.32, oct: 0, vibRate: 5.1, vibDepth: 8,  breath: 0.115, bright: 0.92, color: "#f9a8d4" },
+      miku_dark:    { name: "初音 · Dark (深邃空灵)",  short: "初音 Dark",    formant: 1.07, oct: -12, vibRate: 4.6, vibDepth: 14, breath: 0.095, bright: 0.74, color: "#818cf8" },
+      miku_solid:   { name: "初音 · Solid / NT (力量电子)", short: "初音 Solid", formant: 1.18, oct: 0, vibRate: 6.2, vibDepth: 14, breath: 0.025, bright: 1.42, color: "#22d3ee" },
+      miku_vivid:   { name: "初音 · Vivid (元气高音)", short: "初音 Vivid",   formant: 1.35, oct: 0, vibRate: 6.0, vibDepth: 10, breath: 0.040, bright: 1.30, color: "#34d399" },
+      miku_soft:    { name: "初音 · Soft (温柔治愈)",  short: "初音 Soft",    formant: 1.22, oct: 0, vibRate: 4.9, vibDepth: 9,  breath: 0.120, bright: 0.80, color: "#93c5fd" },
+      teto_utau:    { name: "重音 Teto 风 (UTAU 开源)", short: "重音 Teto",    formant: 1.15, oct: 0, vibRate: 6.6, vibDepth: 18, breath: 0.050, bright: 1.28, color: "#fb7185" },
+      luotianyi:    { name: "洛天依风 (国风甜嗓)",     short: "洛天依风",     formant: 1.27, oct: 0, vibRate: 5.3, vibDepth: 12, breath: 0.080, bright: 0.98, color: "#66ccff" },
+    };
+    if (!VOCAL_PROFILES[voiceId]) voiceId = "miku_classic";
+
+    const VOWEL_FORMANTS = {
+      a: [[780, 7.5, 1.0], [1280, 9.5, 0.72], [2750, 12, 0.32]],
+      i: [[310, 8.0, 0.95], [2350, 11.5, 0.78], [3150, 13, 0.36]],
+      u: [[360, 8.0, 0.95], [960, 9.5, 0.58], [2450, 12, 0.25]],
+      e: [[530, 8.0, 0.95], [1960, 10.5, 0.75], [2800, 12, 0.34]],
+      o: [[490, 8.0, 0.95], [920, 9.5, 0.65], [2600, 12, 0.28]],
+    };
+    const SING_SYLLABLES = [
+      { v: "i", txt: "ミ" }, { v: "u", txt: "ク" }, { v: "a", txt: "ラ" }, { v: "o", txt: "ノ" },
+      { v: "i", txt: "ヒ" }, { v: "a", txt: "カ" }, { v: "i", txt: "リ" }, { v: "e", txt: "セ" },
+      { v: "a", txt: "カ" }, { v: "i", txt: "イ" }, { v: "o", txt: "ソ" }, { v: "a", txt: "ラ" },
+      { v: "u", txt: "ユ" }, { v: "e", txt: "メ" }, { v: "a", txt: "ハ" }, { v: "e", txt: "ネ" },
+    ];
+    function getStepSyllable(tr, mod64) {
+      if (tr.lyrics && tr.lyrics[mod64]) return tr.lyrics[mod64];
+      return SING_SYLLABLES[mod64 % SING_SYLLABLES.length];
+    }
+
+    function generateRandomAnimeTrack() {
+      genSongSeq += 1;
+      const themes = [
+        { tag: "🌸 星光物语", bpmMin: 122, bpmMax: 134, drum: "soft",  leadType: "triangle", shimmer: true,  progs: [[60,64,67],[62,65,69],[64,67,71],[57,60,64],[65,69,72],[67,71,74],[64,67,71],[60,64,67]], scale: [72,74,76,79,81,84,86,88], bass: [48,50,52,45,53,55,52,48] },
+        { tag: "💚 电子歌姬电波", bpmMin: 136, bpmMax: 152, drum: "cyber", leadType: "sawtooth", shimmer: true,  progs: [[65,69,72],[67,71,74],[64,67,71],[57,60,64],[62,65,69],[67,71,74],[60,64,67],[60,64,67]], scale: [72,74,76,79,81,84,86,88], bass: [53,55,52,45,50,55,48,48] },
+        { tag: "⚡ 疾走夜空巡礼", bpmMin: 144, bpmMax: 162, drum: "boss",  leadType: "sawtooth", shimmer: false, progs: [[57,60,64],[53,57,60],[60,64,67],[55,59,62],[57,60,64],[53,57,60],[50,53,57],[52,56,59]], scale: [69,72,74,76,79,81,84,88], bass: [45,41,48,43,45,41,50,40] },
+        { tag: "☁ 樱色微风幻想", bpmMin: 114, bpmMax: 128, drum: "soft",  leadType: "triangle", shimmer: true,  progs: [[65,69,72],[64,67,71],[62,65,69],[60,64,67],[65,69,72],[67,71,74],[57,60,64],[67,71,74]], scale: [72,74,76,77,79,81,84,86], bass: [53,52,50,48,53,55,45,55] },
+      ];
+      const tpl = themes[Math.floor(Math.random() * themes.length)];
+      const bpm = tpl.bpmMin + Math.floor(Math.random() * (tpl.bpmMax - tpl.bpmMin + 1));
+      const transpose = [-2, 0, 2, 3][Math.floor(Math.random() * 4)];
+      const chords = tpl.progs.map((c) => c.map((n) => n + transpose));
+      const bass = tpl.bass.map((n) => n + transpose);
+      const scale = tpl.scale.map((n) => n + transpose);
+      // Compose a structured 8-bar melody (A - A' - B - Resolve) so it actually sounds catchy!
+      const lead = new Array(64).fill(0);
+      const lyrics = new Array(64).fill(null);
+      const makeMotif = (bars) => {
+        const arr = new Array(bars * 8).fill(0);
+        let idx = 2 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < arr.length; i++) {
+          const onBeat = i % 2 === 0;
+          const density = onBeat ? 0.84 : 0.44;
+          if (Math.random() < density) {
+            const step = [-2, -1, -1, 0, 1, 1, 2][Math.floor(Math.random() * 7)];
+            idx = Math.max(0, Math.min(scale.length - 1, idx + step));
+            arr[i] = scale[idx];
+          }
+        }
+        arr[0] = scale[2];
+        return arr;
+      };
+      const motifA = makeMotif(2);
+      const motifB = makeMotif(2);
+      for (let i = 0; i < 16; i++) {
+        lead[i] = motifA[i];
+        lead[16 + i] = (i >= 12 && motifA[i]) ? scale[Math.min(scale.length - 1, 4 + (i % 3))] : motifA[i];
+        lead[32 + i] = motifB[i];
+        lead[48 + i] = i < 12 ? motifA[i] : (i === 12 ? scale[5] : (i === 14 ? scale[0] + 12 : 0));
+      }
+      const phrases = [
+        [{ v:"i",txt:"ミ" },{ v:"u",txt:"ク" },{ v:"o",txt:"ノ" },{ v:"e",txt:"セ" },{ v:"a",txt:"カ" },{ v:"i",txt:"イ" },{ v:"a",txt:"ラ" },{ v:"a",txt:"〜" }],
+        [{ v:"i",txt:"ヒ" },{ v:"a",txt:"カ" },{ v:"i",txt:"リ" },{ v:"o",txt:"ソ" },{ v:"a",txt:"ラ" },{ v:"e",txt:"ヘ" },{ v:"u",txt:"ユ" },{ v:"e",txt:"メ" }],
+        [{ v:"a",txt:"ラ" },{ v:"a",txt:"ラ" },{ v:"i",txt:"キ" },{ v:"i",txt:"ミ" },{ v:"o",txt:"ト" },{ v:"u",txt:"ウ" },{ v:"a",txt:"タ" },{ v:"o",txt:"オ" }],
+      ];
+      const ph = phrases[Math.floor(Math.random() * phrases.length)];
+      let sylPtr = 0;
+      for (let i = 0; i < 64; i++) {
+        if (lead[i]) { lyrics[i] = ph[sylPtr % ph.length]; sylPtr += 1; }
+      }
+      return {
+        id: `gen_${genSongSeq}`,
+        name: `🎲 ${tpl.tag} #${genSongSeq} (${bpm} BPM)`,
+        bpm,
+        speed: Math.round(250 + (bpm - 110) * 2.6),
+        duration: 42,
+        leadType: tpl.leadType,
+        shimmer: tpl.shimmer,
+        lead,
+        lyrics,
+        chords,
+        bass,
+        drumStyle: tpl.drum,
+      };
+    }
 
     stage.innerHTML = `
       <div class="sa-hud">
@@ -1057,27 +1157,46 @@
 
       <div class="sa-rh-mode-row">
         <div class="sa-mode-switch" id="saRhModeSwitch">
-          <button type="button" class="active" data-mode="synth">🎹 内置原声</button>
+          <button type="button" class="active" data-mode="synth">🎹 生成 / 内置曲</button>
           <button type="button" data-mode="search">🔍 搜歌自动生谱</button>
           <button type="button" data-mode="local">📂 本地完整音频</button>
         </div>
-        <div id="saRhSynthPicker" class="row-inline" style="gap:6px">
+        <div id="saRhSynthPicker" class="row-inline" style="gap:6px;flex-wrap:wrap">
           <select id="saRhTrack" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)">
             ${TRACKS.map((t, i) => `<option value="${i}">${t.name}</option>`).join("")}
           </select>
+          <button type="button" class="sa-btn" id="saRhGenTrack" title="随机创作一首全新二次元曲目并生成谱面">🎲 生成新曲</button>
         </div>
         <input type="file" id="saRhLocalFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" style="display:none" />
       </div>
 
+      <div class="sa-rh-vocal-bar" id="saRhVocalBar">
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+          <div class="sa-mode-switch" id="saRhSynthStyleSwitch">
+            <button type="button" class="${synthStyle === "rhythm" ? "active" : ""}" data-vstyle="rhythm">🥁 节奏器乐</button>
+            <button type="button" class="${synthStyle === "vocal" ? "active" : ""}" data-vstyle="vocal">🎤 虚拟歌姬人声</button>
+          </div>
+          <div id="saRhVoiceControls" class="row-inline" style="gap:6px;flex-wrap:wrap;${synthStyle === "vocal" ? "" : "display:none"}">
+            <select id="saRhVoice" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(57,197,187,0.45)" title="选择虚拟歌姬声线（默认初音 Classic，含初音多版本声线与开源 UTAU 风格）">
+              ${Object.entries(VOCAL_PROFILES).map(([k, v]) => `<option value="${k}" ${voiceId === k ? "selected" : ""}>${v.name}</option>`).join("")}
+            </select>
+            <button type="button" class="sa-btn" id="saRhPreviewVoice" style="padding:4px 10px;font-size:12px" title="试听当前虚拟歌姬声线">♪ 试听声线</button>
+          </div>
+        </div>
+        <span class="sa-rh-vocal-tip" id="saRhVocalTip">
+          ${synthStyle === "vocal" ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）" : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱模式"}
+        </span>
+      </div>
+
       <div class="sa-rh-search-box" id="saRhSearchPanel" style="display:none">
         <div class="sa-rh-search-row">
-          <input type="text" id="saRhSongQuery" class="input input-sm" style="flex:1;min-width:200px;background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" placeholder="搜歌名、歌手、动漫 OP 或游戏 OST（如：YOASOBI、周杰伦、Persona 5、红莲华）..." />
+          <input type="text" id="saRhSongQuery" class="input input-sm" style="flex:1;min-width:200px;background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" placeholder="搜歌名、V家/初音ミク、动漫 OP 或游戏 OST..." />
           <button type="button" class="sa-btn primary" id="saRhSearchBtn">🔍 搜索</button>
         </div>
         <div class="sa-rh-chips">
           ${QUICK_SONG_QUERIES.map((q) => `<button type="button" class="sa-rh-chip" data-sq="${_esc(q)}">${_esc(q)}</button>`).join("")}
         </div>
-        <div id="saRhSearchStatus" style="font-size:12px;color:#94a3b8">输入任意中/日/英歌名搜索，点击歌曲即可实时分析节拍并生成四轨谱面！</div>
+        <div id="saRhSearchStatus" style="font-size:12px;color:#94a3b8">输入任意中/日/英歌名（含初音未来/V家原曲）搜索，点击歌曲自动分析节拍生谱！</div>
         <div class="sa-rh-results" id="saRhResults"></div>
       </div>
 
@@ -1122,6 +1241,26 @@
         sfxGain.connect(comp);
         comp.connect(masterGain);
         masterGain.connect(_saAudioCtx.destination);
+
+        // Vocal hall sheen bus (dry + gentle stereo-like slapback echo into bgmGain)
+        vocalBus = _saAudioCtx.createGain();
+        vocalBus.gain.value = 1.0;
+        const vDelay = _saAudioCtx.createDelay(0.4);
+        vDelay.delayTime.value = 0.145;
+        const vFb = _saAudioCtx.createGain();
+        vFb.gain.value = 0.24;
+        const vLp = _saAudioCtx.createBiquadFilter();
+        vLp.type = "lowpass";
+        vLp.frequency.value = 3400;
+        const vWet = _saAudioCtx.createGain();
+        vWet.gain.value = 0.30;
+        vocalBus.connect(bgmGain);
+        vocalBus.connect(vDelay);
+        vDelay.connect(vLp);
+        vLp.connect(vWet);
+        vWet.connect(bgmGain);
+        vLp.connect(vFb);
+        vFb.connect(vDelay);
 
         // Pre-build 0.25s filtered white noise buffer for snare & hi-hat percussion
         const sr = _saAudioCtx.sampleRate;
@@ -1317,7 +1456,11 @@
       }
       if (sourceMode === "synth" || !customSong) {
         const tr = TRACKS[trackIdx];
-        bar.innerHTML = `<span>🎵 当前曲目：<strong>${_esc(tr.name)}</strong></span><span style="color:#94a3b8">内置合成器原声 · ${DIFF_PRESETS[difficulty]?.label || "标准"}</span>`;
+        const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
+        const modeBadge = synthStyle === "vocal"
+          ? `<span style="color:${vp.color};font-weight:700">🎤 ${_esc(vp.short)} 演唱</span>`
+          : `<span style="color:#94a3b8">🥁 节奏器乐原声</span>`;
+        bar.innerHTML = `<span>🎵 当前曲目：<strong>${_esc(tr.name)}</strong></span><span>${modeBadge} · ${DIFF_PRESETS[difficulty]?.label || "标准"}</span>`;
       } else {
         const durTxt = `${Math.round(customSong.duration)}s`;
         const swapBtn = sourceMode === "search"
@@ -1486,6 +1629,123 @@
       if (eq) eq.classList.toggle("playing", Boolean(on && !muted && volume > 0.01));
     }
 
+    /* ---------- Real-time 3-Formant Virtual Singer (Vocaloid / Miku Style) Synthesizer ---------- */
+    function schedVocalNote(ac, at, midi, dur, profileKey, vowelKey = "a", glideFromMidi = 0) {
+      if (!vocalBus || !midi) return;
+      const vp = VOCAL_PROFILES[profileKey] || VOCAL_PROFILES.miku_classic;
+      let targetMidi = midi + (vp.oct || 0);
+      if (targetMidi > 88) targetMidi -= 12;
+      if (targetMidi < 55) targetMidi += 12;
+      const freq = midiToHz(targetMidi);
+      const startFreq = (glideFromMidi && Math.abs(glideFromMidi - targetMidi) <= 9)
+        ? midiToHz(glideFromMidi)
+        : freq * 0.985;
+
+      // Glottal source: double-tracked detuned sawtooth + warm fundamental sine
+      const osc1 = ac.createOscillator();
+      const osc2 = ac.createOscillator();
+      const sub = ac.createOscillator();
+      osc1.type = "sawtooth";
+      osc2.type = "sawtooth";
+      sub.type = "sine";
+      osc1.frequency.setValueAtTime(startFreq, at);
+      osc1.frequency.exponentialRampToValueAtTime(freq, at + 0.032);
+      osc2.frequency.setValueAtTime(startFreq * 1.0035, at);
+      osc2.frequency.exponentialRampToValueAtTime(freq * 1.0035, at + 0.032);
+      sub.frequency.setValueAtTime(freq, at);
+
+      // Delayed vibrato LFO for natural singing expression
+      const lfo = ac.createOscillator();
+      const lfoG = ac.createGain();
+      lfo.type = "sine";
+      lfo.frequency.setValueAtTime(vp.vibRate, at);
+      lfoG.gain.setValueAtTime(0.0001, at);
+      lfoG.gain.linearRampToValueAtTime(vp.vibDepth, at + Math.min(0.14, dur * 0.55));
+      lfo.connect(lfoG);
+      lfoG.connect(osc1.detune);
+      lfoG.connect(osc2.detune);
+
+      const srcMix = ac.createGain();
+      const g1 = ac.createGain(); g1.gain.value = 0.52;
+      const g2 = ac.createGain(); g2.gain.value = 0.34;
+      const gSub = ac.createGain(); gSub.gain.value = 0.28;
+      osc1.connect(g1); g1.connect(srcMix);
+      osc2.connect(g2); g2.connect(srcMix);
+      sub.connect(gSub); gSub.connect(srcMix);
+
+      // Soft syllable breath / consonant burst for vocal clarity
+      if (noiseBuf) {
+        const br = ac.createBufferSource();
+        br.buffer = noiseBuf;
+        br.loop = true;
+        const brFlt = ac.createBiquadFilter();
+        brFlt.type = "bandpass";
+        brFlt.frequency.setValueAtTime(3400 * vp.bright, at);
+        brFlt.Q.value = 1.6;
+        const brG = ac.createGain();
+        brG.gain.setValueAtTime(0.0001, at);
+        brG.gain.linearRampToValueAtTime(vp.breath * 1.5, at + 0.012);
+        brG.gain.exponentialRampToValueAtTime(Math.max(0.001, vp.breath * 0.45), at + 0.045);
+        brG.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+        br.connect(brFlt); brFlt.connect(brG); brG.connect(srcMix);
+        br.start(at); br.stop(at + dur + 0.04);
+      }
+
+      // 3-Band Parallel Vowel Formant Resonator Bank
+      const formants = VOWEL_FORMANTS[vowelKey] || VOWEL_FORMANTS.a;
+      const formantOut = ac.createGain();
+      for (const [fHz, q, amp] of formants) {
+        const bp = ac.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(Math.min(7200, fHz * vp.formant), at);
+        bp.Q.value = q;
+        const fg = ac.createGain();
+        fg.gain.value = amp;
+        srcMix.connect(bp); bp.connect(fg); fg.connect(formantOut);
+      }
+
+      // Presence air shelf for bright Miku/NT sheen
+      const shelf = ac.createBiquadFilter();
+      shelf.type = "highshelf";
+      shelf.frequency.setValueAtTime(2800, at);
+      shelf.gain.setValueAtTime((vp.bright - 1.0) * 9, at);
+
+      // Expressive vocal ADSR envelope
+      const env = ac.createGain();
+      const atk = Math.min(0.032, dur * 0.22);
+      const rel = Math.min(0.08, dur * 0.28);
+      env.gain.setValueAtTime(0.0001, at);
+      env.gain.linearRampToValueAtTime(0.46, at + atk);
+      env.gain.setValueAtTime(0.40, Math.max(at + atk, at + dur - rel));
+      env.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.035);
+
+      formantOut.connect(shelf);
+      shelf.connect(env);
+      env.connect(vocalBus);
+
+      osc1.start(at); osc2.start(at); sub.start(at); lfo.start(at);
+      const stopT = at + dur + 0.05;
+      osc1.stop(stopT); osc2.stop(stopT); sub.stop(stopT); lfo.stop(stopT);
+    }
+
+    async function previewSelectedVoice() {
+      const ac = await ensureRhythmAudio();
+      if (!ac) return;
+      const now = ac.currentTime + 0.03;
+      const phrase = [
+        [76, "i", 0.21],
+        [79, "u", 0.21],
+        [81, "a", 0.22],
+        [84, "a", 0.44],
+      ];
+      let t = now, prev = 0;
+      for (const [m, v, d] of phrase) {
+        schedVocalNote(ac, t, m, d, voiceId, v, prev);
+        prev = m;
+        t += d * 0.92;
+      }
+    }
+
     /* ---------- Real-time Multi-Instrument Web Audio Synthesizers ---------- */
     function schedLead(ac, at, midi, dur, tr) {
       if (!bgmGain || !midi) return;
@@ -1631,12 +1891,19 @@
       const chord = tr.chords[bar];
       const bassMidi = tr.bass[bar];
 
-      // 1. Melody lead
+      // 1. Melody lead (Instrumental Synth OR Virtual Singer Vocaloid Formant Mode!)
       const leadMidi = tr.lead[mod64];
       if (leadMidi) {
         // Extend duration when followed by a rest for lyrical phrasing
         const nextRest = tr.lead[(mod64 + 1) % 64] === 0;
-        schedLead(ac, at, leadMidi, nextRest ? stepSec * 1.82 : stepSec * 0.92, tr);
+        const noteDur = nextRest ? stepSec * 1.88 : stepSec * 0.94;
+        if (synthStyle === "vocal") {
+          const syl = getStepSyllable(tr, mod64);
+          schedVocalNote(ac, at, leadMidi, noteDur, voiceId, syl.v, prevVocalMidi);
+          prevVocalMidi = leadMidi;
+        } else {
+          schedLead(ac, at, leadMidi, noteDur, tr);
+        }
       }
 
       // 2. Chord arpeggio
@@ -1779,6 +2046,7 @@
       stopScheduler();
       const ac = await ensureRhythmAudio();
       score = 0; combo = 0; maxCombo = 0; fever = 0;
+      prevVocalMidi = 0;
       hits = { perfect: 0, great: 0, miss: 0 };
       popups = [];
       started = true; finished = false;
@@ -1945,8 +2213,32 @@
 
       if (started && !finished) {
         // Time progress bar
-        ctx.fillStyle = "#f472b6";
+        ctx.fillStyle = synthStyle === "vocal" && sourceMode === "synth"
+          ? ((VOCAL_PROFILES[voiceId] && VOCAL_PROFILES[voiceId].color) || "#39c5bb")
+          : "#f472b6";
         ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / Math.max(1, activeDuration))), 4);
+
+        // Live Vocaloid Karaoke Syllable Banner when singing in Vocal Mode
+        if (sourceMode === "synth" && synthStyle === "vocal" && elapsed >= 0) {
+          const tr = TRACKS[trackIdx];
+          const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
+          const stepSec = 60 / tr.bpm / 2;
+          const curStep = Math.floor(elapsed / stepSec);
+          const mod64 = ((curStep % 64) + 64) % 64;
+          const activeSyl = tr.lead[mod64] ? getStepSyllable(tr, mod64).txt : "♪";
+          ctx.save();
+          ctx.fillStyle = "rgba(6, 13, 28, 0.72)";
+          ctx.strokeStyle = vp.color || "#39c5bb";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.roundRect ? ctx.roundRect(W / 2 - 115, 14, 230, 30, 15) : ctx.fillRect(W / 2 - 115, 14, 230, 30);
+          ctx.fill(); ctx.stroke();
+          ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = vp.color || "#39c5bb";
+          ctx.font = "800 13px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(`🎤 ${vp.short}  「 ${activeSyl} 」`, W / 2, 29);
+          ctx.restore();
+        }
 
         // Count-in indicator ("READY · 3 · 2 · 1")
         if (elapsed < 0) {
@@ -2059,10 +2351,62 @@
     if (trSel) trSel.addEventListener("change", (e) => {
       trackIdx = Number(e.target.value || 0);
       sourceMode = "synth";
+      prevVocalMidi = 0;
       trSel.blur();
       updateNowBar();
       if (started && !finished) startTrack();
     });
+    const genBtn = document.getElementById("saRhGenTrack");
+    if (genBtn) genBtn.addEventListener("click", () => {
+      const fresh = generateRandomAnimeTrack();
+      TRACKS.push(fresh);
+      trackIdx = TRACKS.length - 1;
+      sourceMode = "synth";
+      prevVocalMidi = 0;
+      if (trSel) {
+        const opt = document.createElement("option");
+        opt.value = String(trackIdx);
+        opt.textContent = fresh.name;
+        trSel.appendChild(opt);
+        trSel.value = String(trackIdx);
+      }
+      updateNowBar();
+      startTrack();
+      if (typeof toast === "function") {
+        const vp = VOCAL_PROFILES[voiceId] || VOCAL_PROFILES.miku_classic;
+        toast(`已生成全新曲目：${fresh.name}${synthStyle === "vocal" ? `（${vp.short} 演唱）` : ""}`);
+      }
+    });
+    const vStyleSw = document.getElementById("saRhSynthStyleSwitch");
+    const vCtrlBox = document.getElementById("saRhVoiceControls");
+    const vTipEl = document.getElementById("saRhVocalTip");
+    if (vStyleSw) {
+      vStyleSw.querySelectorAll("button[data-vstyle]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          synthStyle = btn.dataset.vstyle === "vocal" ? "vocal" : "rhythm";
+          try { localStorage.setItem("gc_sa_rhythm_vstyle", synthStyle); } catch { }
+          vStyleSw.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.vstyle === synthStyle));
+          if (vCtrlBox) vCtrlBox.style.display = synthStyle === "vocal" ? "inline-flex" : "none";
+          if (vTipEl) {
+            vTipEl.textContent = synthStyle === "vocal"
+              ? "✨ 共振峰实时人声合成（初音 V2/Sweet/Dark/Solid/Vivid/Soft + UTAU 开源风）"
+              : "切换「🎤 虚拟歌姬人声」可开启初音多版本声线演唱模式";
+          }
+          updateNowBar();
+          if (synthStyle === "vocal" && !started) previewSelectedVoice();
+        });
+      });
+    }
+    const vSel = document.getElementById("saRhVoice");
+    if (vSel) vSel.addEventListener("change", (e) => {
+      voiceId = VOCAL_PROFILES[e.target.value] ? e.target.value : "miku_classic";
+      try { localStorage.setItem("gc_sa_rhythm_voice", voiceId); } catch { }
+      vSel.blur();
+      updateNowBar();
+      if (!started) previewSelectedVoice();
+    });
+    const vPrevBtn = document.getElementById("saRhPreviewVoice");
+    if (vPrevBtn) vPrevBtn.addEventListener("click", () => previewSelectedVoice());
     const diffSel = document.getElementById("saRhDiff");
     if (diffSel) diffSel.addEventListener("change", (e) => {
       difficulty = e.target.value || "normal";
@@ -2089,8 +2433,10 @@
           }
           sourceMode = m;
           modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+          const vocalBar = document.getElementById("saRhVocalBar");
           if (searchPanel) searchPanel.style.display = m === "search" ? "flex" : "none";
           if (synthPicker) synthPicker.style.display = m === "synth" ? "inline-flex" : "none";
+          if (vocalBar) vocalBar.style.display = m === "synth" ? "flex" : "none";
           updateNowBar();
           if (m === "search") {
             const qi = document.getElementById("saRhSongQuery");
@@ -2106,6 +2452,8 @@
         if (modeSwitch) modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === "local"));
         if (searchPanel) searchPanel.style.display = "none";
         if (synthPicker) synthPicker.style.display = "none";
+        const vb = document.getElementById("saRhVocalBar");
+        if (vb) vb.style.display = "none";
         loadLocalAudioFile(f);
       });
     }

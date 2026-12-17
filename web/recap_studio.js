@@ -1017,8 +1017,21 @@
       `;
     }
 
+    const _prevWinY = window.scrollY || document.documentElement.scrollTop || 0;
+    const _mainEl = document.querySelector(".main-area");
+    const _prevMainY = _mainEl ? _mainEl.scrollTop : 0;
+    if (document.activeElement && root.contains(document.activeElement)) {
+      try { document.activeElement.blur(); } catch { }
+    }
     root.innerHTML = `<div class="rs-stage" data-style="${_esc(style)}" data-layout="${_esc(layout)}">${inner}</div>`;
     if (typeof window.gcApplyRecapCustomLayout === "function") window.gcApplyRecapCustomLayout();
+    const _restoreRecapScroll = () => {
+      if (_mainEl && Math.abs(_mainEl.scrollTop - _prevMainY) > 2) _mainEl.scrollTop = _prevMainY;
+      const curY = window.scrollY || document.documentElement.scrollTop || 0;
+      if (Math.abs(curY - _prevWinY) > 2) window.scrollTo(0, _prevWinY);
+    };
+    _restoreRecapScroll();
+    requestAnimationFrame(_restoreRecapScroll);
   }
 
   /* ---------- Interactive Controls ---------- */

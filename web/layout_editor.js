@@ -35,11 +35,32 @@
 
   const edState = {
     editing: { dashboard: false, recap: false },
+    compact: { dashboard: true, recap: true },
     layouts: { dashboard: null, recap: null },
     dragId: null,
     dragScope: null,
     saveTimer: 0,
   };
+
+  function _captureScroll() {
+    const mainEl = document.querySelector(".main-area");
+    return {
+      winY: window.scrollY || document.documentElement.scrollTop || 0,
+      mainY: mainEl ? mainEl.scrollTop : 0,
+    };
+  }
+
+  function _restoreScroll(snap) {
+    if (!snap) return;
+    const apply = () => {
+      const mainEl = document.querySelector(".main-area");
+      if (mainEl && Math.abs(mainEl.scrollTop - snap.mainY) > 2) mainEl.scrollTop = snap.mainY;
+      const curY = window.scrollY || document.documentElement.scrollTop || 0;
+      if (Math.abs(curY - snap.winY) > 2) window.scrollTo(0, snap.winY);
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
 
   function _defaultsFor(scope) {
     return scope === "recap" ? RECAP_DEFAULT : DASH_DEFAULT;
@@ -122,7 +143,9 @@
     `;
     bar.querySelectorAll(".gc-card-mini-btn").forEach((btn) => {
       btn.onclick = (ev) => {
+        ev.preventDefault();
         ev.stopPropagation();
+        btn.blur();
         const act = btn.dataset.act;
         if (act === "width") cycleCardWidth(scope, item.id);
         else if (act === "up") nudgeCard(scope, item.id, -1);
@@ -229,6 +252,7 @@
 
   function _renderToolbar(scope) {
     const isEd = Boolean(edState.editing[scope]);
+    const isCmp = Boolean(edState.compact[scope]);
     const list = _getLayout(scope);
     const hiddenItems = list.filter((x) => x.hidden);
 
@@ -243,8 +267,9 @@
         `;
       } else {
         bar.innerHTML = `
-          <span class="gc-layout-tip">🎛 布局编辑模式 · 按住卡片拖动排序，点击宽度按钮切换半宽 / 整行</span>
+          <span class="gc-layout-tip">🎛 布局编辑模式 · ${isCmp ? "已折叠为精简块，一屏轻松拖排顺序与宽度" : "拖动卡片排序，点击宽度按钮切换半宽 / 整行"}</span>
           <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" id="btnCompactDashLayout">${isCmp ? "📖 展开内容预览" : "📦 折叠成精简块"}</button>
             <button type="button" class="btn btn-sm btn-ghost" id="btnResetDashLayout">↺ 恢复默认</button>
             <button type="button" class="btn btn-sm btn-accent" id="btnToggleDashLayoutEdit">✓ 完成调整</button>
           </div>
@@ -258,6 +283,8 @@
       }
       const toggleBtn = document.getElementById("btnToggleDashLayoutEdit");
       if (toggleBtn) toggleBtn.onclick = () => window.gcToggleLayoutEdit("dashboard");
+      const cmpBtn = document.getElementById("btnCompactDashLayout");
+      if (cmpBtn) cmpBtn.onclick = () => { edState.compact.dashboard = !edState.compact.dashboard; applyLayout("dashboard"); };
       const resetBtn = document.getElementById("btnResetDashLayout");
       if (resetBtn) resetBtn.onclick = () => resetLayout("dashboard");
       bar.querySelectorAll("[data-restore]").forEach((b) => {
@@ -275,8 +302,9 @@
       banner.classList.toggle("is-editing", isEd);
       if (isEd) {
         banner.innerHTML = `
-          <span class="gc-layout-tip">🎛 阶段回顾拖拽排版 · 拖动任意卡片重排顺序，支持切换列宽与显隐（支持 Bento 看板 / 经典长图）</span>
+          <span class="gc-layout-tip">🎛 阶段回顾拖拽排版 · ${isCmp ? "已折叠为精简块，一屏拖动 11 张卡片更轻松" : "拖动卡片重排顺序，支持切换列宽与显隐"}</span>
           <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" id="btnCompactRecapLayout">${isCmp ? "📖 展开内容预览" : "📦 折叠成精简块"}</button>
             <button type="button" class="btn btn-sm btn-ghost" id="btnResetRecapLayout">↺ 恢复默认</button>
             <button type="button" class="btn btn-sm btn-accent" id="btnDoneRecapLayout">✓ 完成</button>
           </div>
@@ -287,6 +315,8 @@
             </div>
           ` : ""}
         `;
+        const cb = document.getElementById("btnCompactRecapLayout");
+        if (cb) cb.onclick = () => { edState.compact.recap = !edState.compact.recap; applyLayout("recap"); };
         const rb = document.getElementById("btnResetRecapLayout");
         if (rb) rb.onclick = () => resetLayout("recap");
         const db = document.getElementById("btnDoneRecapLayout");
@@ -298,8 +328,17 @@
     }
   }
 
+  function _syncChildrenOrderWithoutScrollJump(container, desiredEls) {
+    const curEls = Array.from(container.children).filter((el) => el.hasAttribute("data-layout-card"));
+    const sameOrder = curEls.length === desiredEls.length && curEls.every((el, idx) => el === desiredEls[idx]);
+    if (sameOrder) return; // Zero DOM detach/attach when only width or visibility changed!
+    for (const el of desiredEls) container.appendChild(el);
+  }
+
   function applyLayout(scope) {
+    const scrollSnap = _captureScroll();
     const isEd = Boolean(edState.editing[scope]);
+    const isCmp = Boolean(edState.compact[scope]);
     const list = _getLayout(scope);
     _renderToolbar(scope);
 
@@ -307,10 +346,12 @@
       const grid = document.getElementById("dashLayoutGrid");
       if (!grid) return;
       grid.classList.toggle("gc-layout-editing", isEd);
+      grid.classList.toggle("gc-layout-compact", isEd && isCmp);
       const map = new Map();
       grid.querySelectorAll(":scope > [data-layout-card]").forEach((el) => {
         map.set(el.dataset.layoutCard, el);
       });
+      const ordered = [];
       for (const item of list) {
         const el = map.get(item.id);
         if (!el) continue;
@@ -321,17 +362,20 @@
         el.setAttribute("draggable", isEd ? "true" : "false");
         _ensureCardOverlay(el, "dashboard", item);
         _bindCardDrag(el, "dashboard", item.id);
-        grid.appendChild(el);
+        ordered.push(el);
       }
+      _syncChildrenOrderWithoutScrollJump(grid, ordered);
     } else if (scope === "recap") {
       const container = document.querySelector("#recapStudioRoot .rs-bento, #recapStudioRoot .rs-strip-wrap");
       if (!container) return;
       const isBento = container.classList.contains("rs-bento");
       container.classList.toggle("gc-layout-editing", isEd);
+      container.classList.toggle("gc-layout-compact", isEd && isCmp);
       const map = new Map();
       container.querySelectorAll(":scope > [data-layout-card]").forEach((el) => {
         map.set(el.dataset.layoutCard, el);
       });
+      const ordered = [];
       for (const item of list) {
         const el = map.get(item.id);
         if (!el) continue;
@@ -344,9 +388,11 @@
         el.setAttribute("draggable", isEd ? "true" : "false");
         _ensureCardOverlay(el, "recap", item);
         _bindCardDrag(el, "recap", item.id);
-        container.appendChild(el);
+        ordered.push(el);
       }
+      _syncChildrenOrderWithoutScrollJump(container, ordered);
     }
+    _restoreScroll(scrollSnap);
   }
 
   window.gcToggleLayoutEdit = (scope, force) => {

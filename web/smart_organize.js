@@ -166,7 +166,7 @@
     } catch (e) { toast("启动失败：" + e.message, true); }
   }
 
-  /* ---------------- 新手引导 ---------------- */
+  /* ---------------- 新手引导（3D 看板娘主持的 7 步全系统导览） ---------------- */
   let stepIdx = 0;
   let aiSetupOpened = false;
 
@@ -177,28 +177,55 @@
     return Boolean((s.ai_api_key || "").trim() || (s.ai_writer_api_key || "").trim());
   }
 
+  function getMascotHost() {
+    if (typeof window.gcGetActiveMascotVisual === "function") {
+      return window.gcGetActiveMascotVisual();
+    }
+    const name = (window.state && window.state.settings && window.state.settings.fx_mascot_name) || "星璃";
+    return {
+      name,
+      html: `<img src="/static/mascots/lapwing_3d.webp" alt="${_e(name)}" draggable="false" />`,
+      presetLabel: "田凫风 3D",
+    };
+  }
+
   function getSteps() {
+    const host = getMascotHost();
+    const mName = _e(host.name || "星璃");
     const onSettings = window.state && window.state.activeView === "settings";
     const inAiStep = aiSetupOpened && onSettings;
     const hasKey = hasAiKeyConfigured();
     return [
       {
-        icon: "🎮", title: "欢迎使用 GameChronicle",
-        body: "自动记录你玩过的每款游戏：时长、截图、成就，并用 AI 写历程日志和评测。先花 1 分钟完成下面几步。",
+        icon: "🌸", title: `你好呀！我是 ${mName}，欢迎来到 GameChronicle`,
+        body: `很高兴陪你开启专属游戏编年史！我先花 1 分钟带你熟悉整套系统的核心能力：
+          <div class="gco-chips">
+            <div class="gco-chip"><b>⏱ 全平台自动记录</b>PC / 主机 / 模拟器时长汇总，游戏时纯窗口免注入定时截屏 + 热键抓高光</div>
+            <div class="gco-chip"><b>🧠 AI 历程与深度评测</b>结合你的高光截图与全网口碑，自动写冒险日志、专业长评与 LOL 战绩复盘</div>
+            <div class="gco-chip"><b>🗂 全库智能整理</b>多路并发补全实体盒绘、权威口碑分、中/英/日搜索别名、简介与平台合并</div>
+            <div class="gco-chip"><b>✨ 阶段回顾 & 隐藏彩蛋</b>年度热力图、3×3 神作殿堂、RPG 公会卡、扭蛋机与秘密街机厅</div>
+          </div>`,
       },
       {
-        icon: "📥", title: "导入游戏", target: "#view-games .gc-menu-wrap .gc-menu-trigger", view: "games",
-        body: "点「导入」扫描本机 PC 游戏和模拟器，或连接 Steam / PlayStation / Xbox / Switch 账号同步时长。",
+        icon: "📐", title: "总览面板 · 自由拖拽布局与历程分页",
+        target: "#btnToggleDashLayoutEdit", view: "dashboard",
+        body: `「总览面板」聚合了各平台时长占比、年度游玩热力图、人生必玩 3×3 九宫格和分页展示的「最近游玩历程」。
+          <div class="gco-sub">💡 点击右上角 <b>「🎛 自定义布局」</b> 时，所有卡片会自动折叠成精简拖拽条，方便你轻松跨屏拖排序、切换整行/半宽或隐藏不需要的模块！</div>`,
       },
       {
-        icon: "🤖", title: "配置 AI（强烈推荐）",
+        icon: "📥", title: "导入全平台游戏 & AI 模拟器中心",
+        target: "#view-games .gc-menu-wrap .gc-menu-trigger", view: "games",
+        body: `在「游戏库」点 <b>「导入」</b>，一键扫描 Steam / Epic / Xbox / Ubisoft / GOG / EA 本机游戏，同步 PlayStation / Switch / Xbox 云端时长，并自动扫描 FC / SFC / GBA / PS1 / PS2 / DC / NS 等复古模拟器 ROM。
+          <div class="gco-sub">🕹 缺模拟器或想换更好的版本？直接在「导入」里打开 <b>「AI 模拟器推荐安装」</b>，自动识别平台并下载到你指定的目录。</div>`,
+      },
+      {
+        icon: "🤖", title: "配置 AI 大模型（解锁全部灵魂功能）",
         dockCorner: inAiStep,
         action: inAiStep
           ? { label: "定位 API Key", secondary: true, fn: () => gotoAiSettings(true) }
           : {
               label: "去配置 AI",
               fn: () => {
-                // Keep onboarding alive! Jump to Settings -> AI section and dock the guide card neatly out of the way.
                 aiSetupOpened = true;
                 gotoAiSettings(true);
                 renderStep();
@@ -206,15 +233,33 @@
             },
         body: inAiStep
           ? (hasKey
-              ? "已检测到 API Key ✓。如需调整可在上方修改并点右下角「保存全部设置」，完成后点「下一步」继续体验一键智能整理。"
-              : "请在上方填入 API Key（支持 Gemini / OpenAI 兼容接口）并点右下角「保存全部设置」，配好后点「下一步」继续引导。")
-          : "配置后可以：<br>· 在 Steam 玩家标签基础上精修分类，非 Steam 游戏也能准确归类<br>· 自动补全缺失的媒体评分和稀有度<br>· 生成游玩历程日志、评测和阶段回顾",
+              ? `已检测到 API Key ✓！你可以在上方继续切换厂商（支持 Gemini / DeepSeek / GPT / Claude / OpenRouter / SiliconFlow / Ollama）并拉取模型列表，保存后点「下一步」继续导览。`
+              : `请在上方选择 AI 厂商、填入 API Key 并拉取模型列表，再点右下角 <b>「保存全部设置」</b>；配置好后点「下一步」继续！`)
+          : `支持 Gemini / DeepSeek / GPT / Claude / 硅基流动 / 本地 Ollama 等主流模型，可自由配置「视觉识图模型」与「旗舰写作模型」：
+            <div class="gco-chips">
+              <div class="gco-chip"><b>🏷 精准标签与口碑分</b>基于 Steam / MC / PS / Xbox 权威数据精修分类与避雷/神作评级</div>
+              <div class="gco-chip"><b>📖 简介与跨语言搜索</b>自动补齐游戏简介、中/英/日多语言别名，搜简称也能秒出</div>
+            </div>`,
         strong: true,
       },
       {
-        icon: "✨", title: "一键智能整理", target: "#btnSmartOrganize", view: "games", menu: true,
-        action: { label: "立即整理", fn: () => { finish(); openSmartOrganize(); } },
-        body: "在「整理」菜单里点「智能整理」，多路并发一次完成全库评分、分类和多平台合并。之后新导入的游戏也可随时再整理。",
+        icon: "✨", title: "一键 AI 智能整理",
+        target: "#btnSmartOrganize", view: "games", menu: true,
+        action: { label: "立即打开智能整理", fn: () => { finish(); openSmartOrganize(); } },
+        body: `在「整理」菜单里点击 <b>「智能整理」</b>，支持多路并发一次性全量执行：权威口碑补全、AI 精修标签、游戏简介、跨语言搜索索引、自动配置启动路径以及多平台版本智能去重（自动区分移植版与重制版）。`,
+      },
+      {
+        icon: "✦", title: "阶段回顾工作室 & LOL 战绩复盘",
+        view: "recap",
+        body: `在「阶段回顾」里可以按年/月/自定义区间生成你的游戏报告，支持 <b>4 种视觉画风</b> 与 <b>4 种 AI 锐评口吻</b>，也能拖拽自定义卡片排版并导出分享长图。
+          <div class="gco-sub">⚔️ 玩《英雄联盟》的玩家可在详情页点击 <b>「拉取近期 LOL 战绩」</b>（纯官方本地只读接口，绝不注入内存、反作弊 100% 安全），一键生成基于真实 KDA / 伤害 / 视野 / 出装的 AI 深度复盘！</div>`,
+      },
+      {
+        icon: "🐾", title: `随时陪伴你的 3D 看板娘 & 隐藏彩蛋`,
+        target: "#gcMascotDock",
+        action: { label: "🎭 切换我的 3D 形象", secondary: true, fn: () => { if (typeof window.cycleMascotPreset === "function") window.cycleMascotPreset(); } },
+        body: `以后我就会常驻在屏幕角落陪你打游戏啦！你可以 <b>按住我的头像把我拖到屏幕任意位置</b>，随时切换内置 3D 形象或上传你喜欢的自定义立绘。
+          <div class="gco-sub">🤫 悄悄告诉你：连续戳我头像 <b>8 次</b> 会打开「秘密街机厅」（内置贪吃蛇、打砖块和支持 <b>初音未来多声线人声模式 & 搜歌生谱</b> 的四轨音游！）。以后随时可点左侧栏 <b>「🧭 新人导览教程」</b> 再次呼唤我重看本教程哦～</div>`,
       },
     ];
   }
@@ -224,11 +269,23 @@
     document.querySelectorAll(".gc-menu-wrap.gc-onboard-open").forEach((el) => el.classList.remove("gc-onboard-open"));
   }
 
+  window.gcRefreshOnboardingAvatar = () => {
+    const ov = document.getElementById("gcOnboard");
+    if (!ov) return;
+    const host = getMascotHost();
+    const av = ov.querySelector(".gco-avatar");
+    if (av) av.innerHTML = host.html;
+    const nm = ov.querySelector(".gco-host-name");
+    if (nm) nm.textContent = `${host.name} · 专属向导`;
+  };
+
   function renderStep() {
     const ov = document.getElementById("gcOnboard");
     if (!ov) return;
     const steps = getSteps();
+    stepIdx = Math.max(0, Math.min(steps.length - 1, stepIdx));
     const st = steps[stepIdx];
+    const host = getMascotHost();
     clearRing();
     ov.classList.toggle("gco-dock-corner", Boolean(st.dockCorner));
     if (st.view && typeof switchView === "function" && state.activeView !== st.view) switchView(st.view);
@@ -250,16 +307,25 @@
     const actionPrimary = st.action && !st.action.secondary && !last;
     const nextIsPrimary = last ? !st.action : !actionPrimary;
     ov.querySelector(".gco-card").innerHTML = `
-      <div class="gco-icon">${st.icon}</div>
-      <div class="gco-title">${_e(st.title)}${st.strong ? ` <span class="gco-badge">推荐</span>` : ""}</div>
+      <div class="gco-host-row">
+        <div class="gco-avatar">${host.html}</div>
+        <div class="gco-host-meta">
+          <div class="gco-host-top">
+            <span class="gco-host-name">${_e(host.name)} · 专属向导</span>
+            <span class="gco-step-num">第 ${stepIdx + 1} / ${steps.length} 步</span>
+            <button type="button" class="gco-swap-btn" data-gco="swap" title="切换 3D 看板娘形象">🎭 换形象</button>
+          </div>
+          <div class="gco-title"><span>${st.icon}</span><span>${_e(st.title)}</span>${st.strong ? ` <span class="gco-badge">推荐</span>` : ""}</div>
+        </div>
+      </div>
       <div class="gco-body">${st.body}</div>
-      <div class="gco-dots">${steps.map((_, i) => `<i class="${i === stepIdx ? "on" : ""}"></i>`).join("")}</div>
+      <div class="gco-dots">${steps.map((s, i) => `<button type="button" class="${i === stepIdx ? "on" : ""}" data-gco-jump="${i}" title="${_e(s.title)}"></button>`).join("")}</div>
       <div class="gco-acts">
-        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">跳过</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-gco="skip">暂不看了</button>
         <div class="spacer"></div>
         ${stepIdx > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-gco="prev">上一步</button>` : ""}
         ${st.action ? `<button type="button" class="btn btn-sm ${st.action.secondary ? "btn-ghost" : (last || actionPrimary ? "btn-accent" : "btn-outline")}" data-gco="action">${_e(st.action.label)}</button>` : ""}
-        <button type="button" class="btn btn-sm ${nextIsPrimary ? "btn-accent" : "btn-outline"}" data-gco="next">${last ? "完成" : "下一步"}</button>
+        <button type="button" class="btn btn-sm ${nextIsPrimary ? "btn-accent" : "btn-outline"}" data-gco="next">${last ? "开始探索！" : "下一步"}</button>
       </div>`;
   }
 
@@ -283,11 +349,18 @@
     ov.innerHTML = `<div class="gco-card" role="dialog" aria-label="新手引导"></div>`;
     document.body.appendChild(ov);
     ov.addEventListener("click", (e) => {
+      const jump = e.target.closest("[data-gco-jump]");
+      if (jump) {
+        stepIdx = Number(jump.dataset.gcoJump) || 0;
+        renderStep();
+        return;
+      }
       const b = e.target.closest("[data-gco]");
       if (!b) return;
       const k = b.dataset.gco;
       const steps = getSteps();
       if (k === "skip") finish();
+      else if (k === "swap") { if (typeof window.cycleMascotPreset === "function") window.cycleMascotPreset(); }
       else if (k === "prev") { stepIdx = Math.max(0, stepIdx - 1); renderStep(); }
       else if (k === "next") { if (stepIdx >= steps.length - 1) finish(); else { stepIdx += 1; renderStep(); } }
       else if (k === "action" && steps[stepIdx].action) steps[stepIdx].action.fn();
@@ -316,12 +389,12 @@
     if (ak) {
       let prevHas = null;
       ak.addEventListener("input", () => {
-        if (!document.getElementById("gcOnboard") || stepIdx !== 2 || !aiSetupOpened) return;
+        if (!document.getElementById("gcOnboard") || stepIdx !== 3 || !aiSetupOpened) return;
         const cur = hasAiKeyConfigured();
         if (cur !== prevHas) {
           prevHas = cur;
           const bEl = document.querySelector("#gcOnboard .gco-body");
-          if (bEl) bEl.innerHTML = getSteps()[2].body;
+          if (bEl) bEl.innerHTML = getSteps()[3].body;
         }
       });
     }
