@@ -377,7 +377,7 @@ function buildTwoLayerLive2DCharacter() {
   for (const k of FACE_KEYS) {
     textures[k] = loadTex(`/static/mascots/rinne_face_${k}.webp?v=3`);
   }
-  const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=3", true);
+  const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=5", true);
   const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=4");
   const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=4", true);
   const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=4");
@@ -569,9 +569,12 @@ function buildTwoLayerLive2DCharacter() {
           uv += vec2(ring * 0.0040, ring * 0.0050) * uCloakRipple * cloakZone;
         }
 
-        if (irisM > 0.02 && uEyeTrackW > 0.01) {
+        if (irisM > 0.04 && uEyeTrackW > 0.01) {
           vec2 eyeUv = uv - uEyeOffset * irisM * uEyeTrackW;
-          uv = mix(uv, eyeUv, smoothstep(0.05, 0.55, irisM));
+          // Strict eyeball-interior clip guard: NEVER pull dark upper-eyelash or eyelid skin into the iris!
+          float dstEye = texture2D(uMask, clamp(eyeUv, vec2(0.001), vec2(0.999))).r;
+          float clipW = smoothstep(0.08, 0.55, irisM) * smoothstep(0.02, 0.28, dstEye);
+          uv = mix(uv, eyeUv, clipW);
         }
 
         // Gentle syllable sync for already wide-open expressions (laugh_bright / wink_tease)
@@ -1150,7 +1153,11 @@ function startLoop() {
     let effMouthMix = mouthFrameMix;
     let effMouthActive = mouthActive;
     let effSpeaking = isSpeaking ? 1.0 : 0.0;
+    let effEx = ex;
+    let effEy = ey;
     if (testPoseOverride) {
+      if (typeof testPoseOverride.eyeX === "number") effEx = testPoseOverride.eyeX;
+      if (typeof testPoseOverride.eyeY === "number") effEy = testPoseOverride.eyeY;
       if (typeof testPoseOverride.mouthIdx === "number") {
         effMouthIdxPrev = testPoseOverride.mouthIdx;
         effMouthIdxCurr = testPoseOverride.mouthIdx;
@@ -1199,7 +1206,10 @@ function startLoop() {
       const targetEyeW = isPetting ? 0.0 : (OPEN_EYE_WEIGHT[currFaceKey] ?? 0.8);
       builtinRig.curEyeTrackW += (targetEyeW - builtinRig.curEyeTrackW) * Math.min(1, dt * 10);
       u.uEyeTrackW.value = builtinRig.curEyeTrackW;
-      u.uEyeOffset.value.set(ex * 0.0135, ey * 0.0082);
+      // Asymmetric vertical clamp: looking down stays safely inside lower sclera without touching upper eyelashes!
+      const eyeOffX = effEx * 0.0085;
+      const eyeOffY = effEy < 0 ? (effEy * 0.0028) : (effEy * 0.0048);
+      u.uEyeOffset.value.set(eyeOffX, eyeOffY);
       u.uHairSway.value.set(hairX, hairY);
       u.uBangsLift.value = bangsLift;
       u.uBangsSwing.value = bangsSwing;

@@ -29,43 +29,43 @@ _VALID_MOODS = {
     "shy", "curious", "surprised", "sleepy", "pout", "cool", "serious",
 }
 
-# 45 Deep Data-Driven Dynamic Recommendation & Personalized Library Lines (zh, ja, mood, cat)
+# 35 Deep Data-Driven Dynamic Recommendation & Personalized Library Lines (zh, ja, mood, cat)
 _DYNAMIC_RECOMMEND_LINES: list[tuple[str, str, str, str]] = [
-    ("我方才替你翻看了藏书架里的珍藏，《{backlog_game}》口碑高达 {backlog_score} 分却尚未启程，今晚不如先试玩半小时？", "ライブラリの宝物をそっと覗いてきたよ。『{backlog_game}』、{backlog_score}点の名作なのにまだ眠っているんだね。今夜、三十分だけ触れてみない？", "wink", "recommend"),
-    ("既然你如此偏爱「{fav_genre}」，不妨把一直搁置的《{backlog_game}》提上日程，它的手感与氛围多半不会让你失望。", "『{fav_genre}』が好きな君なら、棚に眠っている『{backlog_game}』もきっと気に入るはずだよ。今夜あたり始めてみない？", "smile", "recommend"),
-    ("你之前已经在《{unfinished_game}》里倾注了 {unfinished_hours} 小时，是不是恰好停在了渐入佳境之处？今晚要不要继续往下走一程？", "『{unfinished_game}』、もう{unfinished_hours}時間も進めているんだね。ちょうど良いところで止まっていない？今夜、続きを歩いてみようか。", "curious", "recommend"),
-    ("说起来，你在《{fav_game}》里竟倾注了足足 {fav_hours} 小时，想必是你最珍视的心头至爱吧。", "それにしても『{fav_game}』に{fav_hours}時間とは、間違いなく君にとって格別な一作なんだね。", "warm", "recommend"),
-    ("今晚若还没拿定主意，不如听我一句——打开 {backlog_plat} 上的《{backlog_game}》，我陪你一同领略它的序章风景。", "今夜なにを遊ぶか迷っているなら私に任せて。{backlog_plat}の『{backlog_game}』を開いて、最初の景色を一緒に見届けよう。", "smirk", "recommend"),
-    ("看你的记录，{fav_genre} 类游戏占了不少时间呢，要不要偶尔换换口味，试试 {retro_sub} 里的经典《{retro_game}》？", "{fav_genre}が多いね、たまには気分を変えて{retro_sub}の名作『{retro_game}』でレトロな夜を過ごすのも素敵だよ。", "wink", "recommend"),
-    ("我在你书架角落发现了一部被冷落许久的佳作，是口碑 {backlog_score} 分的《{backlog_game}》。好作品放得太久，可是会寂寞的。", "棚の隅で、{backlog_score}点の佳作『{backlog_game}』がひっそり出番を待っていたよ。今夜あたり迎えに行ってあげない？", "tease", "recommend"),
-    ("《{unfinished_game}》已经走过了 {unfinished_hours} 小时，距离终章或许只差临门一脚，别让它在搁置清单里静候太久。", "『{unfinished_game}』、{unfinished_hours}時間まで進めたのなら結末も近そうだね。記憶が鮮明なうちに、物語を見届けてあげようか。", "warm", "recommend"),
-    ("你的藏书架里收着整整 {count} 款作品，但若要我今晚只推荐一部，我选《{backlog_game}》，单凭口碑便值得郑重翻开。", "{count}本もある中で今夜一本だけ勧めるなら、『{backlog_game}』かな。評判の良さは伊達じゃないよ。", "smile", "recommend"),
-    ("悄悄看了一眼你的游玩足迹，你对「{fav_genre}」确实情有独钟，难怪《{fav_game}》能留住你足足 {fav_hours} 小时。", "君の好み、しっかり『{fav_genre}』寄りなんだね。道理で『{fav_game}』が{fav_hours}時間も続いたわけだ。", "smirk", "recommend"),
-    ("最近接连体验长篇大作有些倦了吗？不如挑段闲暇打开 {retro_sub} 的《{retro_game}》，纯粹的复古节奏最为抚慰心神。", "最新作続きでちょっと疲れたら、{retro_sub}の『{retro_game}』をのんびり遊ぶのもいい息抜きになるよ。", "warm", "recommend"),
-    ("《{backlog_game}》向来拥有 {backlog_score} 分的出众口碑，既然早早收进了藏书架，择日不如撞日，今晚便去看看吧。", "『{backlog_game}』は{backlog_score}点の実力派だよ。せっかく手元にあるのだから、今夜そっと扉を開けてみない？", "wink", "recommend"),
-    ("还记得《{unfinished_game}》里的操作手感吗？毕竟已经投入了 {unfinished_hours} 小时，趁记忆犹新，不如回去重温一段。", "ねぇ、『{unfinished_game}』の操作はまだ覚えている？{unfinished_hours}時間ぶんの感覚が薄れないうちに、少し触れておこうか。", "tease", "recommend"),
-    ("若由我替你拟一份「本周启封书单」，第一顺位便是《{backlog_game}》，第二顺位则是续完《{unfinished_game}》的余章。", "今週のプレイ予定を私が組むなら、第一候補は『{backlog_game}』、その次は『{unfinished_game}』の続きで決まりだね。", "laugh", "recommend"),
-    ("像《{fav_game}》这样能让人沉浸 {fav_hours} 小时的作品，一生中也难得遇上几部，有没有考虑写篇长评留念？", "『{fav_game}』みたいに{fav_hours}時間も夢中になれる作品って一生に何本もないよ、記念にレビュー書いてみない？", "warm", "recommend"),
-    ("我猜你把《{backlog_game}》珍藏了这么久，是在等一个万籁俱寂的夜晚才舍得拆封吧。今晚，倒恰好安静得很。", "『{backlog_game}』をずっと開けずにいたの、静かな夜を待ってたんでしょ？今夜ちょうど静かだよ。", "smile", "recommend"),
-    ("《{retro_game}》是 {retro_sub} 时代极具分量的代表作，哪怕放到今天重温，它的关卡构思与配乐依然远胜许多匆忙拼凑的新作。", "『{retro_game}』は{retro_sub}時代を代表する傑作だよ、今遊んでも色褪せない魅力が詰まってるから。", "cool", "recommend"),
-    ("别总凝望着《{fav_game}》那 {fav_hours} 小时的旧日回忆了，你 {backlog_plat} 书架上的《{backlog_game}》，也正静候你的垂青呢。", "『{fav_game}』の思い出に浸るのも素敵だけど、{backlog_plat}の棚で『{backlog_game}』も静かに出番を待っているよ。", "wink", "recommend"),
-    ("若你最近一时不知该玩什么，不妨试试我的建议——先用《{retro_game}》找回纯粹手感，再从容步入《{backlog_game}》的世界。", "最近ゲームに迷ってるなら処方箋――まず『{retro_game}』で肩を温めて、それから『{backlog_game}』へ飛び込もう。", "smirk", "recommend"),
-    ("你最近玩《{game}》时状态颇佳，不过告一段落后不妨换换节奏，藏书架里还有口碑 {backlog_score} 分的《{backlog_game}》等着接续呢。", "『{game}』もいい調子だね。一段落したら次は{backlog_score}点の『{backlog_game}』にバトンタッチするのも楽しそう。", "smile", "recommend"),
-    ("从累计 {hours} 小时的足迹来看，你在「{fav_genre}」这一领域早已游刃有余，改日不妨也指点我一二？", "合計{hours}時間もの歩みを見れば、『{fav_genre}』はもう熟練の域だね。今度、私にも心得を教えてくれる？", "laugh", "recommend"),
-    ("《{unfinished_game}》的旅程停在 {unfinished_hours} 小时委实有些可惜，就像长篇小说刚读到扣人心弦处便悄然合上了书页。", "『{unfinished_game}』が{unfinished_hours}時間で止まってるの、小説を一番盛り上がるところで閉じちゃったみたいでもったいないよ。", "curious", "recommend"),
-    ("听说《{backlog_game}》初段沉静慢热、越往后越令人沉醉，今晚不如由我陪你一同走过序章？", "『{backlog_game}』は序盤を越えると一気に面白くなるタイプらしいよ、今夜プロローグだけ一緒に見届けようか？", "warm", "recommend"),
-    ("若要替你的 {platform} 收藏挑一部最具代表性的名片，《{fav_game}》那 {fav_hours} 小时的深厚分量当之无愧。", "君のゲーム歴を象徴する一枚を選ぶなら、{fav_hours}時間も愛した『{fav_game}』が文句なしの主役だね。", "smile", "recommend"),
-    ("窗外落雪微寒，最适合沉入《{backlog_game}》的世界里暖一暖心绪——口碑 {backlog_score} 分的佳作，几乎不会辜负期待。", "雪で冷える夜は『{backlog_game}』の世界へ身を委ねよう。{backlog_score}点の名作なら、きっと期待を裏切らないよ。", "warm", "recommend"),
-    ("其实你大可不必背负清点藏书的压力，在 {count} 部作品里挑一部最合心意的——比如《{backlog_game}》——尽兴远比急着通关重要。", "{count}本ぜんぶ消化しようとしなくていいんだよ。今いちばん気になる『{backlog_game}』を気ままに楽しむのが正解。", "warm", "recommend"),
-    ("我看你 {retro_sub} 收藏里静静躺着《{retro_game}》，这曾是多少人挑灯夜游的珍贵记忆，今晚要不要开一局细细回味？", "{retro_sub}の棚に『{retro_game}』が入ってるんだね、当時の名作の空気を今夜ちょっと味わってみない？", "curious", "recommend"),
-    ("你已经走完过不少宏大旅程，今晚不如再留一小时给《{unfinished_game}》，把从前错过的支线细细补完？", "今夜は『{unfinished_game}』を少しだけ進めて、残していた寄り道をゆっくり味わってみようか。", "wink", "recommend"),
-    ("《{game}》若是暂时受阻或有些倦意，不妨先换到《{backlog_game}》透透气，心境一松，回头往往便能豁然开朗。", "『{game}』で少し煮詰まったら、『{backlog_game}』で気分転換するのもおすすめだよ。頭が切り替わるからね。", "cool", "recommend"),
-    ("我猜，你当初将《{backlog_game}》收入囊中时，心里一定盘算着那个周末便要启程，结果一转眼便尘封至今了吧？", "当ててみようか。『{backlog_game}』を迎えたとき、次の週末に始めようと思いながら、そのまま静かに眠らせていたんでしょう？", "tease", "recommend"),
-    ("说起来，你在《{fav_game}》里倾注了足足 {fav_hours} 小时，其中最让你念念不忘的一幕风景是什么呢？", "ねえ、{fav_hours}時間も遊んだ『{fav_game}』の中で、一番心に残ってる景色ってどこ？", "curious", "recommend"),
-    ("悄悄替你出个主意，凭你对「{fav_genre}」的偏爱，只需把《{backlog_game}》先装好放在最显眼的位置，明日你多半就会忍不住翻开它。", "こっそり作戦を教えるね。『{fav_genre}』好きな君なら『{backlog_game}』を一番目立つ場所に置いておけば、明日きっと手が伸びるよ。", "smirk", "recommend"),
-    ("在 {backlog_plat} 上能拿到 {backlog_score} 分的作品可不多见，《{backlog_game}》绝对值得你腾出一个完整周末。", "{backlog_plat}で{backlog_score}点はなかなか出ないよ、『{backlog_game}』は週末を丸ごと預ける価値ありだね。", "smile", "recommend"),
-    ("已经玩了 {unfinished_hours} 小时的《{unfinished_game}》，还是口碑 {backlog_score} 分的《{backlog_game}》——今晚二选一的话，你更想推开哪一扇门？", "これまで{unfinished_hours}時間歩んだ『{unfinished_game}』の続きと、{backlog_score}点の名作『{backlog_game}』の始まり――今夜どちらか選ぶなら、どちらの扉を開く？", "curious", "recommend"),
-    ("窗外的雪落得这样安静，正适合翻开一部契合你心意的「{fav_genre}」佳作——比如书架上那部《{backlog_game}》，今晚让我陪你启程吧。", "外の雪もこんなにも静かだから、君の好きな『{fav_genre}』の名作を開くには絶好の夜だね――たとえば棚にある『{backlog_game}』、今夜いっしょに旅立ってみない？", "smile", "recommend"),
+    ("我刚才帮你翻了下游戏库，《{backlog_game}》评分都有 {backlog_score} 分了你还没开玩呢，今晚要不先试半小时？", "さっきライブラリを覗いてみたんだけど、『{backlog_game}』って{backlog_score}点もあるのにまだ遊んでないんだね。今夜、三十分だけ試してみない？", "wink", "recommend"),
+    ("你平时这么喜欢「{fav_genre}」，一直放着的《{backlog_game}》真该玩玩看了，手感和氛围大概率很合你胃口。", "『{fav_genre}』が好きなんだし、ずっと置きっぱなしの『{backlog_game}』も絶対ハマると思うよ。今夜あたり始めてみない？", "smile", "recommend"),
+    ("你《{unfinished_game}》都已经玩了 {unfinished_hours} 小时了，是不是正好停在最精彩的地方？今晚要不要接着打一会儿？", "『{unfinished_game}』、もう{unfinished_hours}時間も遊んでるんだね。ちょうど面白くなるところで止まってない？今夜、続きやってみようか。", "curious", "recommend"),
+    ("说起来，你在《{fav_game}》里居然玩了整整 {fav_hours} 小时，看来是真的特别喜欢这款吧。", "それにしても『{fav_game}』を{fav_hours}時間も遊んでるなんて、よっぽどお気に入りなんだね。", "warm", "recommend"),
+    ("今晚要是还没想好要玩什么，就听我的吧，打开 {backlog_plat} 上的《{backlog_game}》，我陪你一起把开头玩过去。", "今夜なに遊ぶか迷ってるなら、私に任せてよ。{backlog_plat}の『{backlog_game}』を開いて、とりあえず最初だけ一緒に遊んでみよう。", "smirk", "recommend"),
+    ("看你的记录，{fav_genre} 游戏玩得挺多的嘛，偶尔也换换口味？打开 {retro_sub} 玩玩《{retro_game}》也挺不错的。", "{fav_genre}ばっかり遊んでるね。たまには気分転換に、{retro_sub}の『{retro_game}』みたいな懐かしの名作を遊ぶのもいいんじゃない？", "wink", "recommend"),
+    ("我在你库里翻到一个放了好久的高分游戏，{backlog_score} 分的《{backlog_game}》。这么好的游戏一直晾在那儿，多可惜呀。", "ライブラリの隅っこに、{backlog_score}点の『{backlog_game}』がずっと置きっぱなしだったよ。そろそろ遊んであげなよ。", "tease", "recommend"),
+    ("《{unfinished_game}》都玩到 {unfinished_hours} 小时了，说不定离通关就差那么一点，趁着还记得剧情赶紧打完吧。", "『{unfinished_game}』、もう{unfinished_hours}時間まで進めたならクリアも近そうじゃない？ストーリー覚えてるうちに最後までやっちゃおうよ。", "warm", "recommend"),
+    ("你库里居然存着 {count} 款游戏，不过今晚让我只挑一个推荐的话，我选《{backlog_game}》，口碑这么稳肯定不会出错。", "{count}本もある中で今夜一本だけ選ぶなら、『{backlog_game}』かな。みんな評価高いし、外さないと思うよ。", "smile", "recommend"),
+    ("我刚才偷偷瞄了眼你的记录，你是真的超爱「{fav_genre}」啊，难怪《{fav_game}》能让你玩上 {fav_hours} 小时。", "さっき履歴ちらっと見ちゃったけど、ほんとに『{fav_genre}』好きなんだね。そりゃ『{fav_game}』も{fav_hours}時間やっちゃうわけだ。", "smirk", "recommend"),
+    ("最近连着玩大作有点累了吧？抽空打开 {retro_sub} 玩玩《{retro_game}》，节奏轻快不费脑子，正好放松一下。", "最近大作ばっかりでちょっと疲れた？そういう時は、{retro_sub}の『{retro_game}』でのんびり遊ぶといい息抜きになるよ。", "warm", "recommend"),
+    ("《{backlog_game}》可是有 {backlog_score} 分的好评呢，反正都买在库里了，别挑日子了，今晚就打开玩玩看吧。", "『{backlog_game}』って{backlog_score}点もあるんだよ？せっかく持ってるんだし、思い切って今夜始めてみない？", "wink", "recommend"),
+    ("你还记得《{unfinished_game}》的按键怎么按吗？都玩了 {unfinished_hours} 小时了，趁着还没忘光，回去打一局找找手感？", "ねえ、『{unfinished_game}』の操作、まだ覚えてる？せっかく{unfinished_hours}時間分覚えたんだし、忘れないうちにちょっと触っとこうよ。", "tease", "recommend"),
+    ("要是让我帮你排一下这周的游玩计划，第一个肯定是先开《{backlog_game}》，接着就把《{unfinished_game}》剩下的部分补完。", "今週のゲーム予定を私が決めてあげるなら、まず『{backlog_game}』を始めて、そのあと『{unfinished_game}』の続きを片付けるコースだね。", "laugh", "recommend"),
+    ("像《{fav_game}》这样能让你一口气玩 {fav_hours} 小时的游戏，一辈子也碰不上几个吧，要不要写段感想留个纪念？", "『{fav_game}』みたいに{fav_hours}時間も夢中になれるゲームって、そうそう出会えないよね。記念に感想でも書いとく？", "warm", "recommend"),
+    ("我猜你把《{backlog_game}》留了这么久，是在等一个没人打扰的安静晚上吧。巧了，今晚就挺安静的。", "『{backlog_game}』をずっと取っておいたのって、ゆっくり遊べる静かな夜を待ってたんでしょ？今夜、ちょうどいい感じに静かだよ。", "smile", "recommend"),
+    ("《{retro_game}》在 {retro_sub} 那个年代可是响当当的代表作，哪怕放到现在玩，关卡设计和音乐也照样比不少新游戏耐打。", "『{retro_game}』って{retro_sub}時代を代表する名作だよね。今遊び直してもステージ構成とか音楽とか、全然古臭くないんだよ。", "cool", "recommend"),
+    ("别光盯着《{fav_game}》那 {fav_hours} 小时的记录发呆了，你 {backlog_plat} 上还有《{backlog_game}》等着你玩呢。", "『{fav_game}』の思い出に浸るのもいいけど、{backlog_plat}にある『{backlog_game}』もそろそろ遊んであげなよ。", "wink", "recommend"),
+    ("最近要是实在不知道玩什么，听我的准没错，先拿《{retro_game}》热热手，然后再去开《{backlog_game}》。", "最近なに遊ぶか迷ってるなら、まずは『{retro_game}』で軽くウォーミングアップして、その流れで『{backlog_game}』いっちゃおうよ。", "smirk", "recommend"),
+    ("你最近玩《{game}》挺顺手的嘛，等打完这段可以换换节奏，库里还有 {backlog_score} 分的《{backlog_game}》等着接班呢。", "『{game}』いい調子だね。ひと段落したら、次は{backlog_score}点の『{backlog_game}』にバトンタッチするのも楽しそうだよ。", "smile", "recommend"),
+    ("你都玩了整整 {hours} 小时了，「{fav_genre}」这种类型对你来说早就是小菜一碟了吧，改天也教教我呗？", "もう合計{hours}時間も遊んでるんだし、『{fav_genre}』はすっかりベテランだよね。今度私にもコツ教えてよ。", "laugh", "recommend"),
+    ("《{unfinished_game}》停在 {unfinished_hours} 小时真的有点可惜，就跟小说刚看到最精彩的地方突然合上一样，你不心痒吗？", "『{unfinished_game}』が{unfinished_hours}時間で止まってるの、小説の一番面白いところで閉じちゃったみたいで気にならない？", "curious", "recommend"),
+    ("听说《{backlog_game}》前面有点慢热，撑过去之后就特别好玩，今晚我陪你一起把开头打完怎么样？", "『{backlog_game}』って、序盤を乗り越えると一気に面白くなるらしいよ。今夜とりあえずプロローグだけ一緒にやってみない？", "warm", "recommend"),
+    ("要是给你的 {platform} 游戏库挑一个最有代表性的，《{fav_game}》那 {fav_hours} 小时的时长摆在这儿，肯定就是它了。", "君のゲーム歴で一番の代表作を選ぶなら、やっぱり{fav_hours}時間も遊んだ『{fav_game}』で決まりだよね。", "smile", "recommend"),
+    ("外面下着雪怪冷的，正适合窝在屋里玩《{backlog_game}》呢，{backlog_score} 分的好评，玩起来肯定不会让你失望。", "外は雪で寒いし、今夜はあったかい部屋で『{backlog_game}』でもやろうよ。{backlog_score}点もあるんだし、ハズレはないって。", "warm", "recommend"),
+    ("其实你根本不用想着把 {count} 款游戏全清完，挑个眼下最想玩的，比如《{backlog_game}》，玩得开心比赶着通关重要多了。", "{count}本ぜんぶ消化しようとしなくていいんだよ。今いちばん気になる『{backlog_game}』をマイペースに遊ぶのが一番。", "warm", "recommend"),
+    ("我看到你 {retro_sub} 里还存着《{retro_game}》呢，当年多少人熬夜通宵就为了它，今晚要不要开一局重温一下？", "{retro_sub}の中に『{retro_game}』が入ってるんだね。昔みんな夜更かしして遊んだ名作だよ、今夜ちょっとやってみない？", "curious", "recommend"),
+    ("你都已经通关过那么多大作了，今晚要不再分一小时给《{unfinished_game}》，把之前漏掉的支线顺手清一清？", "今夜は『{unfinished_game}』を一時間くらい進めて、やり残してた寄り道でものんびり片付けようか。", "wink", "recommend"),
+    ("要是《{game}》正好卡关或者玩累了，可以先换《{backlog_game}》透透气，脑子放轻松了，回头说不定一把就过了。", "『{game}』でちょっと詰まったり疲れたりしたら、『{backlog_game}』で気分転換するのもアリだよ。頭が切り替わると意外とあっさり抜けられたりするしね。", "cool", "recommend"),
+    ("让我猜猜，你当初买《{backlog_game}》的时候，肯定想着那个周末就开玩，结果一转眼放到现在了吧？", "当ててあげようか。『{backlog_game}』を買ったとき、次の週末に始めようって思ってたのに、気づいたらそのままになっちゃったんでしょ？", "tease", "recommend"),
+    ("说起来，《{fav_game}》你都玩了 {fav_hours} 小时了，里面最让你记到现在的是哪个画面啊？", "ねえ、{fav_hours}時間も遊んだ『{fav_game}』の中で、一番覚えてるシーンってどこ？", "curious", "recommend"),
+    ("偷偷给你出个主意，就凭你这么喜欢「{fav_genre}」，你先把《{backlog_game}》装好放在最显眼的地方，明天肯定忍不住点开。", "こっそり作戦を教えてあげるね。『{fav_genre}』好きなんだし、『{backlog_game}』を一番目立つとこに置いとけば、明日きっと手が伸びるよ。", "smirk", "recommend"),
+    ("在 {backlog_plat} 上能拿到 {backlog_score} 分的游戏可不多见，《{backlog_game}》绝对值得你专门腾出一个周末来好好玩。", "{backlog_plat}で{backlog_score}点ってなかなかないよ。『{backlog_game}』は週末まるごと使う価値ありだね。", "smile", "recommend"),
+    ("已经玩了 {unfinished_hours} 小时的《{unfinished_game}》，还是评分 {backlog_score} 分的《{backlog_game}》，今晚二选一的话，你更想玩哪个？", "{unfinished_hours}時間進めた『{unfinished_game}』の続きと、{backlog_score}点の『{backlog_game}』を新しく始めるの、今夜どっちにする？", "curious", "recommend"),
+    ("窗外下雪这么安静，正好适合挑个你爱的「{fav_genre}」慢慢玩，比如库里那款《{backlog_game}》，今晚我陪你一起开玩吧。", "外の雪も静かだし、好きな『{fav_genre}』をのんびり遊ぶのにちょうどいい夜だね。ライブラリにある『{backlog_game}』、今夜一緒に始めない？", "smile", "recommend"),
 ]
 
 _CACHED_LINES: list[dict[str, Any]] | None = None
@@ -225,29 +225,29 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
         today_str = datetime.datetime.now().strftime("%Y年%m月%d日 %H:%M")
 
         prompt = (
-            "你是独坐于静谧雪窗旁的银灰侧辫少女「凛音」(Rinne)。\n"
-            "【核心人设与声线气质】清冷知性、淡淡笑意、温柔体贴、略带一丝狡黠俏皮；"
-            "语调从容优雅、沉静耐听，像一位学识温润、极懂游戏与影视艺术、又熟悉对方全部藏书的窗边知己。\n"
+            "你是坐在雪窗边的银灰侧辫大姐姐「凛音」(Rinne)。\n"
+            "【核心人设与说话风格】就像关系很好、就坐在你身边随口聊天的大姐姐：平时声音温柔放松，偶尔带点坏笑和轻声调侃，懂游戏也爱聊电影动画，说话完全是自然松弛的日常大白话，绝不端着、不装文艺。\n"
             f"现在现实时间：{today_str}。\n"
-            f"对方收藏档案：共收藏 {ctx.get('count', 0)} 款游戏、累计约 {ctx.get('hours', 0)} 小时，"
-            f"偏爱类型：{', '.join(ctx.get('top_genres') or [])}。\n"
-            f"- 最珍视的钟爱之作：{', '.join(pick_favs) or '各类经典单机'}\n"
-            f"- 近期正在游玩：{', '.join(pick_recent) or '暂无'}\n"
-            f"- 书架上高口碑尚未启程的佳作：{', '.join(pick_back_txt) or '暂无'}\n"
-            f"- 尚未走到终章的作品：{', '.join(pick_unfin_txt) or '暂无'}\n\n"
-            f"请创作 {max(5, min(8, count))} 条温润自然、言之有物、适合轻声朗读的临时台词，分配覆盖以下 4 类内容：\n"
-            "1. 【个性化推荐与玩法赏析】(2条)：从「书架上高口碑尚未启程的佳作」里挑选具体作品，结合对方的偏好自然推荐，用一两句雅致生动的话点出其核心魅力或玩法亮点；\n"
-            "2. 【无剧透贴心建议】(2条)：针对「近期正在游玩」或「尚未走到终章的作品」中的具体游戏，给出一条切实、无剧透的游玩小贴士（如探索节奏、前期养成方向或容易错过的精妙支线）；\n"
-            "3. 【近期游戏、电影或动画新讯】(1~2条)：结合联网检索到的最新游戏动态、口碑佳片或新番动画，以清雅闲谈的口吻轻声聊两句；\n"
-            "4. 【现实世界趣闻或雪窗日常】(1条)：结合当下时节，或近期温暖有趣的天文、自然、文化新闻从容搭话。\n\n"
+            f"对方的游戏库情况：一共 {ctx.get('count', 0)} 款游戏、总共玩了约 {ctx.get('hours', 0)} 小时，"
+            f"最常玩的类型：{', '.join(ctx.get('top_genres') or [])}。\n"
+            f"- 玩得最久最喜欢的：{', '.join(pick_favs) or '各种单机游戏'}\n"
+            f"- 最近在玩的：{', '.join(pick_recent) or '暂无'}\n"
+            f"- 库里高分但还没玩的：{', '.join(pick_back_txt) or '暂无'}\n"
+            f"- 玩到一半还没通关的：{', '.join(pick_unfin_txt) or '暂无'}\n\n"
+            f"请写 {max(5, min(8, count))} 条自然口语化、像朋友当面聊天一样的实时台词，覆盖下面 4 类内容：\n"
+            "1. 【游戏库推荐与亮点】(2条)：从「库里高分但还没玩的」里挑具体游戏，结合对方口味随口推荐，用一两句大白话讲清楚它到底好玩在哪；\n"
+            "2. 【无剧透实用小贴士】(2条)：针对「最近在玩的」或「玩到一半还没通关的」里的具体游戏，给一条实在又不剧透的建议（比如开荒节奏、前期加点思路或容易错过的支线）；\n"
+            "3. 【最近的游戏、电影或动画新鲜事】(1~2条)：结合联网查到的最新游戏消息、新片或新番，像闲聊一样随便聊两句；\n"
+            "4. 【现实趣闻或雪窗日常】(1条)：结合当下季节，或者最近有趣的天文、生活、文化新闻自然搭话。\n\n"
             "【严格语言与朗读规范】\n"
-            "1. 每条中文 `zh` 控制在 28~78 字，必须符合「清冷知性、淡淡笑意、温柔体贴、略带一丝狡黠」的声线，娓娓道来，适合语音朗读，绝不喧闹、幼稚、夸张或呈客服腔与百科腔。\n"
-            "2. 严禁一切网络热梗、低幼语气词与嘈杂口癖：禁止出现「啦！」「喂」「哇」「嘿嘿」「哈哈」「人家」「绝了」「拉满」「暴击」「神作」「安利」「吃灰」「开坑」「上头」「踩雷」「摸鱼」「吊打」「翻牌」「妥妥」「满血复活」「避坑」等词，也不要滥用感叹号。\n"
-            "3. 严禁任何打破第四面墙或出戏的词汇：不得提及「AI」「大模型」「搜索结果」「软件」「插件」「设置」「静音」「配音」「字幕」「表情」「窗口」「鼠标」「标签页」「GameChronicle」等。\n"
-            "4. 严禁一切不利于语音合成朗读的写法：禁止使用括号注释（如「（）」「()」）、禁止使用任何 emoji 表情符号、禁止夹杂英文缩写或生硬符号（如 RPG、Boss、SSR、HP、AR、wink、h、%、0.8x 等，须转化为自然中文或日文读法，作品专有名词本身含英文的除外）。\n"
-            "5. 每条同时给出自然地道、符合清冷温柔日系女主角声线的日语版 `ja`（从容雅致、略带温柔笑意，切忌吵闹口癖、生硬机翻味、括号注释及英文缩写）。\n"
-            "6. `mood` 必须从以下值选一个：smirk, tease, smile, warm, wink, laugh, shy, curious, surprised, sleepy, pout, cool。\n"
-            "7. 只输出严格 JSON 对象：\n"
+            "1. 每条中文 `zh` 控制在 25~72 字，必须是自然松弛的日常口语（像动漫里亲近又带点小调侃的大姐姐在旁边聊天），好读顺口，绝不能像写散文、写评测、客服话术或百科词条。\n"
+            "2. 严禁任何半文半白、文艺范或端着的书面语！绝对禁止使用「片刻」「方才」「若是」「便是」「罢了」「着实」「颇为」「悄然」「未免」「静待」「许久」「岂不是」「不妨」「宛如」「细细」「委实」「尚未」「倾注」「启程」「藏书」「佳作」「垂青」「余章」「终章」「心绪」「娓娓」这类文绉绉的字眼。\n"
+            "3. 同时严禁油腻或吵闹的网络热梗与低幼口癖：禁止出现「绝绝子」「yyds」「家人们」「绝了」「拉满」「暴击」「神作」「安利」「吃灰」「开坑」「上头」「踩雷」「摸鱼」「吊打」「翻牌」「妥妥」「满血复活」「避坑」「啦！」「喂」「哇」「嘿嘿」「哈哈」「人家」等词，也不要滥用感叹号。\n"
+            "4. 严禁打破第四面墙或出戏的词汇：不得提及「AI」「大模型」「搜索结果」「软件」「插件」「设置」「静音」「配音」「字幕」「表情」「窗口」「鼠标」「标签页」「GameChronicle」等。\n"
+            "5. 必须方便语音合成朗读：禁止括号注释（如「（）」「()」）、禁止 emoji 表情符号、禁止夹杂英文缩写或生硬符号（如 RPG、Boss、SSR、HP、AR、wink、h、%、0.8x 等，须改写成自然中文或日文读法，游戏原名本身含英文的除外）。\n"
+            "6. 每条同时给出地道自然的日常口语日语版 `ja`（亲近放松的タメ口，像动漫里就在身边聊天的大姐姐一样自然随口，如「〜だよ」「〜だね」「〜してみない？」「〜でしょ？」；严禁书面语、翻訳調、过度文艺的詩的表現如「扉を開く」「身を委ねる」「旅立つ」「見届ける」、也严禁吵闹口癖、括号注释与英文缩写）。\n"
+            "7. `mood` 必须从以下值选一个：smirk, tease, smile, warm, wink, laugh, shy, curious, surprised, sleepy, pout, cool。\n"
+            "8. 只输出严格 JSON 对象：\n"
             '{"lines": [{"zh": "...", "ja": "...", "mood": "warm", "cat": "live_ai"}]}'
         )
 
