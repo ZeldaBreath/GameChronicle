@@ -150,7 +150,15 @@ class GameUpdate(BaseModel):
     install_dir: str | None = None
     launch_cmd: str | None = None
     custom_tags: list[str] | None = None
+    tag_source: str | None = None
     notes: str | None = None
+
+
+class SmartOrganizeReq(BaseModel):
+    platform_data: bool = True   # ratings + Steam / Bangumi tags (no AI needed)
+    ai_tags: bool = True         # AI refines tags on top of platform tags
+    ai_ratings: bool = True      # AI grounded search fills missing ratings
+    scope: str = "pending"       # pending | all
 
 
 class PlatformSyncReq(BaseModel):
@@ -2762,6 +2770,64 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
 
 
 # --- Static Media & Frontend ---
+
+
+@app.post("/api/smart-organize")
+def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
+    """One-click library organizer: platform data (ratings + vote-ranked tags) first, then AI refinement on top."""
+    if not (body.platform_data or body.ai_tags):
+        raise HTTPException(status_code=400, detail="请至少勾选一项")
+    pending = body.scope != "all"
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        parts: list[str] = []
+        split = 60 if (body.platform_data and body.ai_tags) else 100
+        if body.platform_data:
+            r = ratings.batch_refresh(
+                stale_days=30 if pending else 0,
+                use_ai=body.ai_ratings,
+                progress_cb=lambda p, d: rep.update(progress=int(p * split / 100), detail=f"平台数据 {d}"),
+                cancel_event=rep.cancel_event,
+                include_untagged=True,
+            )
+            parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
+        if body.ai_tags:
+            base = split if body.platform_data else 0
+            r2 = ai_service.batch_tag_games(
+                only_untagged=pending,
+                max_games=3000,
+                progress_cb=lambda p, d: rep.update(progress=base + int(p * (100 - base) / 100), detail=d),
+                cancel_event=rep.cancel_event,
+            )
+            parts.append(f"AI 分类 {r2.get('tagged', 0)} 款")
+        return {"ok": True, "summary_text": "智能整理完成：" + "，".join(parts)}
+
+    task = task_manager.submit(
+        kind="smart_organize",
+        title="智能整理游戏库",
+        fn=_run,
+        detail="排队中...",
+        indeterminate=False,
+        refresh_hint="games",
+        dedup_key="smart_organize",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+
+
+@app.get("/api/smart-organize/stats")
+def api_smart_organize_stats() -> dict[str, Any]:
+    games = db.list_games()
+    by_src: dict[str, int] = {}
+    for g in games:
+        src = str(g.get("tag_source") or "")
+        if not src and (g.get("custom_tags") or []):
+            src = "ai"
+        by_src[src or "none"] = by_src.get(src or "none", 0) + 1
+    rated = sum(1 for g in games if g.get("gc_rarity"))
+    s = db.get_all_settings()
+    has_ai = bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
+    return {"total": len(games), "tags": by_src, "rated": rated, "has_ai": has_ai}
+
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/media/covers", StaticFiles(directory=str(COVERS_DIR)), name="covers")

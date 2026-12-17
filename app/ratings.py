@@ -216,6 +216,7 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
     if not appid or not str(appid).isdigit():
         return None
     pos = tot = 0
+    steam_tags: dict[str, Any] = {}
     try:  # SteamSpy first: public, stable from CN networks (store.steampowered.com often resets TLS). Max 1 req/s.
         with _STEAMSPY_LOCK:
             wait = 1.05 - (time.time() - _STEAMSPY_LAST[0])
@@ -225,6 +226,7 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
         d = _get_json(client, "https://steamspy.com/api.php", retries=1, params={"request": "appdetails", "appid": appid})
         pos, neg = int((d or {}).get("positive") or 0), int((d or {}).get("negative") or 0)
         tot = pos + neg
+        steam_tags = (d or {}).get("tags") if isinstance((d or {}).get("tags"), dict) else {}
     except Exception:
         pass
     if tot <= 0:
@@ -243,6 +245,7 @@ def fetch_steam(client: httpx.Client, appid: str) -> dict[str, Any] | None:
         "raw": f"{pct}%", "label": steam_review_label(pct, tot),
         "url": f"https://store.steampowered.com/app/{appid}/",
         "extra": {"positive": pos, "total": tot, "positive_pct": pct},
+        "_tags": steam_tags,
     }
 
 
@@ -337,7 +340,8 @@ def fetch_bangumi(client: httpx.Client, names: list[str]) -> dict[str, Any] | No
                 if any(_names_match(n, str(it.get(k) or "")) for n in names if n for k in ("name", "name_cn")):
                     sc, tot = float(rt["score"]), int(rt["total"])
                     return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
-                            "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}"}
+                            "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
+                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else []}
         except Exception:
             continue
     return None
@@ -464,8 +468,11 @@ def refresh_game_ratings(game_id: int, use_ai: bool = True, client: httpx.Client
         existing = {r["source"]: r for r in db.list_game_ratings(game_id)}
         manual = {k for k, v in existing.items() if v.get("is_manual")}
         found: dict[str, dict[str, Any]] = {}
+        tag_bag: dict[str, Any] = {}
 
         def put(rec: dict[str, Any] | None) -> None:
+            if rec and rec.get("_tags"):
+                tag_bag[rec["source"]] = rec["_tags"]
             if rec and rec.get("score100") is not None and rec["source"] not in manual:
                 found[rec["source"]] = rec
 
@@ -516,7 +523,16 @@ def refresh_game_ratings(game_id: int, use_ai: bool = True, client: httpx.Client
                 put({"source": "ai_web", "score100": float(ws), "count": 0, "method": "ai", "raw": str(int(ws)), "label": media or "权威媒体综合"})
 
         for rec in found.values():
-            db.upsert_game_rating(game_id, rec)
+            db.upsert_game_rating(game_id, {k: v for k, v in rec.items() if k != "_tags"})
+
+        # Non-AI classification from the same responses (Steam player-voted tags + Bangumi community tags)
+        try:
+            from app import game_tags
+            auto = game_tags.build_auto_tags(tag_bag.get("steam"), tag_bag.get("bangumi"))
+            if auto:
+                game_tags.apply_auto_tags(game_id, auto)
+        except Exception:
+            pass
 
         patch: dict[str, Any] = {}
         if ai.get("note"):
@@ -542,7 +558,8 @@ def batch_refresh(
     use_ai: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
-    workers: int = 5,
+    workers: int = 8,
+    include_untagged: bool = False,
 ) -> dict[str, Any]:
     from app.config import is_demo_or_trial_game
 
@@ -557,8 +574,11 @@ def batch_refresh(
             if is_demo_or_trial_game(str(g.get("name") or "")):
                 continue
             ts = str(g.get("rating_updated_at") or "")
+            # Steam games that still lack vote-ranked platform tags are always worth one more pass
+            want_tags = include_untagged and g.get("steam_appid") and not (g.get("auto_tags") or []) \
+                and str(g.get("tag_source") or "") in ("", "auto")
             try:
-                if ts and datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S").timestamp() > cutoff:
+                if ts and not want_tags and datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S").timestamp() > cutoff:
                     continue
             except Exception:
                 pass

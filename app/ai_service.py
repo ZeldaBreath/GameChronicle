@@ -1703,8 +1703,9 @@ def batch_tag_games(
     progress_cb: Any = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
-    """Use AI to automatically assign rich Steam-style Chinese tags (and missing genres/release_year) in batches."""
+    """AI refines classification tags, starting from platform / community tags (Steam votes, Bangumi) when available."""
     from app.config import GENRE_PRESETS, is_demo_or_trial_game
+    from app import game_tags
 
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
@@ -1721,9 +1722,11 @@ def batch_tag_games(
     else:
         pool = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
         if only_untagged:
-            pool = [g for g in pool if not (g.get("custom_tags") or [])]
+            # Untagged or only auto (platform) tags -> still worth AI refinement; never touch AI / manual curated ones
+            pool = [g for g in pool if str(g.get("tag_source") or "") in ("", "auto")
+                    and not (not g.get("tag_source") and (g.get("custom_tags") or []))]
         pool.sort(key=lambda g: (-int(g.get("total_seconds") or 0), -int(g.get("screenshot_count") or 0), int(g["id"])))
-        pool = pool[: max(1, min(300, int(max_games)))]
+        pool = pool[: max(1, min(3000, int(max_games)))]
 
     if not pool:
         return {"ok": True, "tagged": 0, "total_candidates": 0, "message": "当前范围内所有游戏均已拥有标签！"}
@@ -1732,23 +1735,26 @@ def batch_tag_games(
     chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
     tagged_count = 0
     preset_genres_str = "、".join(GENRE_PRESETS)
+    vocab_str = "、".join(sorted({v for v in game_tags.STEAM_TAG_MAP.values() if v}))
 
     for b_idx, batch in enumerate(chunks, 1):
         if cancel_event and cancel_event.is_set():
-            break
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("任务已被用户撤销")
         if progress_cb:
             progress_cb(
                 int((b_idx - 1) / max(1, len(chunks)) * 100),
                 f"正在用 AI 识别第 {b_idx}/{len(chunks)} 批游戏标签（共 {len(pool)} 款）...",
             )
         lines = [
-            f"- id={g['id']} | 《{g['name']}》 | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | 已有类型:{','.join(g.get('genres') or []) or '无'} | 发售年:{g.get('release_year') or '未知'}"
+            f"- id={g['id']} | 《{g['name']}》 | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | 已有类型:{','.join(g.get('genres') or []) or '无'} | 发售年:{g.get('release_year') or '未知'} | 平台标签:{game_tags.format_for_prompt(g)}"
             for g in batch
         ]
         prompt = (
-            "你是一位精通全世代主机、掌机与 PC 游戏的资深编辑。请为以下游戏列表分配精准的 Steam 风格中文动态分类标签（每款 3~5 个，简短有力 2~6 字）。\n"
-            "常用优质标签参考：魂系、类银河恶魔城、开放世界、JRPG、ARPG、回合制、剧情神作、肉鸽、刷宝、硬核动作、潜行、解谜、像素复古、治愈种田、模拟经营、音游、格斗、联机开黑、赛博朋克、奇幻冒险、恐怖悬疑、战棋策略、卡带经典、独立精品、二次元、刷图打宝、平台跳跃、射击。\n"
-            f"同时，如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；如果缺少「发售年」且你确信其首版发售年份，请补充整数年份（不确定填 null）。\n\n"
+            "你是一位精通全世代主机、掌机与 PC 游戏的资深编辑。请为以下每款游戏确定 3~5 个最能代表它的中文分类标签（2~6 字），按代表性从高到低排列。\n"
+            "【平台标签】来自 Steam 玩家投票与 Bangumi 社区，括号内是相对票数，可信度高：请以它为基础，保留准确且票数高的，去掉过泛或不贴切的（如仅「独立游戏」「氛围感」），合并同义词，并补充平台标签漏掉的核心特征；平台标签为「无」时按你对该作品的了解判断，不确定就少给，不要编造。\n"
+            f"优先使用以下词表中的标签（便于统一筛选），确有必要才新造：{vocab_str}\n"
+            f"如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；如果缺少「发售年」且你确信其首版发售年份，请补充整数年份（不确定填 null）。\n\n"
             "【待识别游戏列表】\n" + "\n".join(lines) + "\n\n"
             "请返回严格 JSON：\n"
             '{"items": [{"id": 123, "tags": ["魂系", "开放世界", "奇幻冒险"], "genres": ["角色扮演", "动作冒险"], "release_year": 2022}]}'
@@ -1777,14 +1783,14 @@ def batch_tag_games(
                     clean_tags.append(s)
             if not clean_tags:
                 continue
-            patch: dict[str, Any] = {"custom_tags": clean_tags[:8]}
+            patch: dict[str, Any] = {"custom_tags": clean_tags[:6], "tag_source": "ai"}
             if not (g.get("genres") or []):
                 valid_g = [str(x).strip() for x in (it.get("genres") or []) if str(x).strip() in GENRE_PRESETS]
                 if valid_g:
                     patch["genres"] = valid_g[:3]
             if not g.get("release_year") and isinstance(it.get("release_year"), int) and 1975 <= it["release_year"] <= 2030:
                 patch["release_year"] = int(it["release_year"])
-            db.update_game(gid, patch)
+            db.update_game_tags(gid, **patch)
             tagged_count += 1
 
     if progress_cb:

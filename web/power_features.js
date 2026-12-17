@@ -697,7 +697,7 @@
       const updated = await api(`/api/games/${gid}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ custom_tags: tags }),
+        body: JSON.stringify({ custom_tags: tags, tag_source: tags.length ? "manual" : "" }),
       });
       if (typeof syncCachedGame === "function") syncCachedGame(updated);
       if (typeof closeModal === "function") closeModal("gameTagsModal");

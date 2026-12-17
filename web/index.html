@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/secret_arcade.css" />
   <link rel="stylesheet" href="/static/power_features.css" />
   <link rel="stylesheet" href="/static/ratings_ui.css" />
+  <link rel="stylesheet" href="/static/ux_extras.css" />
 </head>
 
 <body>
@@ -278,9 +279,7 @@
               <button type="button" class="btn btn-outline gc-menu-trigger">🧰 整理 ▾</button>
               <div class="gc-menu-panel">
                 <div class="gc-menu-group-lbl">AI</div>
-                <button type="button" class="gc-menu-item" id="btnOpenAiMerge">✨ AI 多平台合并</button>
-                <button type="button" class="gc-menu-item" id="btnOpenAiTagModal" onclick="openAiTagModal()">🏷️ AI 自动打标签</button>
-                <button type="button" class="gc-menu-item" id="btnBatchRatings">⭐ 刷新评分</button>
+                <button type="button" class="gc-menu-item gc-menu-item-hero" id="btnSmartOrganize">✨ 智能整理</button>
                 <div class="gc-menu-sep"></div>
                 <div class="gc-menu-group-lbl">其它</div>
                 <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
@@ -793,7 +792,8 @@
                 <h3>双层 AI 模型与多图喂送配置</h3>
                 <span class="muted">日常历程总结用高性价比视觉模型 + 2×2 拼图，最终长评小作文用旗舰写作模型</span>
               </div>
-              <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试 AI 连接</button>
+              <div class="row-inline" style="gap:8px"><button type="button" class="btn btn-sm btn-ghost" id="btnReplayOnboarding">新手引导</button>
+                <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试 AI 连接</button></div>
             </div>
 
             <div class="form-grid-2">
@@ -2270,6 +2270,8 @@
   <script src="/static/secret_arcade.js"></script>
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
+  <script src="/static/smart_organize.js"></script>
+  <script src="/static/cover_fit.js"></script>
 </body>
 
 </html>

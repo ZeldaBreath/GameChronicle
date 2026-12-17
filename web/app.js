@@ -4099,6 +4099,7 @@ window.openGameDetail = async (gameId, opts = {}) => {
         ${renderPerfPillsHtml(g.perf_summary, g.perf_summary && g.perf_summary.sessions_sampled ? `📊 汇总性能 (${g.perf_summary.sessions_sampled}次实测)` : "📊 性能实测")}
         ${foldersHtml}
         <div class="pf-tags-strip">
+          ${(g.custom_tags || []).length && g.tag_source ? `<span class="pf-tag-src" title="${g.tag_source === "auto" ? "来自 Steam 玩家投票 / Bangumi 社区标签" : (g.tag_source === "ai" ? "AI 在平台标签基础上精修" : "手动编辑")}">${g.tag_source === "auto" ? "平台" : (g.tag_source === "ai" ? "AI" : "手动")}</span>` : ""}
           ${(g.custom_tags || []).map((t) => `<span class="pf-tag-pill">#${esc(t)}</span>`).join("")}
           <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="openGameTagsEditor()">${(g.custom_tags || []).length ? "✎ 管理标签" : "+ 添加/AI识别标签"}</button>
         </div>
@@ -5307,7 +5308,7 @@ function bindEvents() {
     openMergeModal(ids);
   });
 
-  $("#btnOpenAiMerge").addEventListener("click", () => openAiMergeModal());
+  // AI merge modal is opened from the 智能整理 dialog (smart_organize.js)
   $("#btnRunAiMergeAnalyze").addEventListener("click", () => runAiMergeAnalysis());
   $("#btnApplyAiMerges").addEventListener("click", () => applySelectedAiMerges());
   if ($("#btnClearAiMergeCache")) $("#btnClearAiMergeCache").addEventListener("click", () => clearAiMergeCacheAndRules());

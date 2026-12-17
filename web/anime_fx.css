@@ -440,7 +440,7 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   width: 20px;
   height: 20px;
   border-radius: 6px;
-  background: rgba(8, 12, 22, 0.76);
+  background: var(--bg-inset);
   color: #f8fafc;
   font-size: 10.5px;
   font-weight: 800;
@@ -455,7 +455,7 @@ html.gc-fx-anim .view.active .kpi-card:nth-child(4) { animation-delay: 0.12s; }
   padding: 2px 7px;
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(8, 12, 22, 0.78);
+  background: var(--bg-inset);
   color: #f8fafc;
   font-size: 10.5px;
   font-family: inherit;

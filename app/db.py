@@ -336,6 +336,8 @@ def init_db() -> None:
             ("games", "gc_score_note", "TEXT NOT NULL DEFAULT ''"),
             ("games", "gc_ai_adjust", "REAL NOT NULL DEFAULT 0"),
             ("games", "rating_updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("games", "auto_tags", "TEXT NOT NULL DEFAULT '[]'"),
+        ("games", "tag_source", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -407,7 +409,9 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres", "custom_tags"):
+    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags"):
+        if field not in d:
+            continue
         try:
             d[field] = json.loads(d[field]) if isinstance(d[field], str) else (d[field] or [])
         except Exception:
@@ -870,6 +874,7 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "en_name",
         "gc_score_note",
         "gc_ai_adjust",
+        "tag_source",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
@@ -3347,3 +3352,40 @@ def update_game_reputation(game_id: int, score: float | None, rarity: str, confi
             (score, rarity or "", confidence or "", now_iso(), game_id),
         )
 
+
+
+def update_game_tags(
+    game_id: int,
+    custom_tags: list[str] | None = None,
+    auto_tags: list[dict[str, Any]] | None = None,
+    tag_source: str | None = None,
+    genres: list[str] | None = None,
+    release_year: int | None = None,
+) -> None:
+    """Write classification data WITHOUT bumping updated_at (batch jobs must not reorder the library)."""
+    sets: list[str] = []
+    vals: list[Any] = []
+    if custom_tags is not None:
+        clean: list[str] = []
+        for t in custom_tags:
+            s = str(t or "").strip().lstrip("#").strip()
+            if s and s not in clean:
+                clean.append(s[:24])
+        sets.append("custom_tags = ?")
+        vals.append(json.dumps(clean[:20], ensure_ascii=False))
+    if auto_tags is not None:
+        sets.append("auto_tags = ?")
+        vals.append(json.dumps(auto_tags[:30], ensure_ascii=False))
+    if tag_source is not None:
+        sets.append("tag_source = ?")
+        vals.append(tag_source)
+    if genres is not None:
+        sets.append("genres = ?")
+        vals.append(json.dumps([g for g in genres if g][:4], ensure_ascii=False))
+    if release_year is not None:
+        sets.append("release_year = ?")
+        vals.append(int(release_year))
+    if not sets:
+        return
+    with get_db() as conn:
+        conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", [*vals, game_id])
