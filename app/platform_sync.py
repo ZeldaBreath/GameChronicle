@@ -325,7 +325,95 @@ def get_sync_sources_status() -> dict[str, Any]:
             "existing_games": sw_cnt,
             "ai_ready": bool(str(settings.get("ai_api_key") or "").strip()),
         },
+        "auth_alerts": get_platform_auth_alerts(),
     }
+
+
+_AUTH_EXPIRY_RE = re.compile(
+    r"(?:401|403|过期|失效|无效|认证失败|重新授权|重新登录|invalid_grant|unauthorized|expired|revoked|access denied|npsso)",
+    re.I,
+)
+_AUTH_PROVIDER_META: dict[str, tuple[str, str]] = {
+    "psn": ("PlayStation (PSN)", "psPsnNpsso"),
+    "xbox": ("Xbox Live", "btnXboxOauthStart"),
+    "nintendo": ("Nintendo Switch", "btnNsOauthStart"),
+    "epic": ("Epic Games", "btnEpicOauthStart"),
+    "steam_api": ("Steam Web API", "psSteamKey"),
+}
+
+
+def _provider_key_from_source(src_label: str) -> str:
+    s = str(src_label or "").lower()
+    if "playstation" in s or "psn" in s:
+        return "psn"
+    if "xbox" in s:
+        return "xbox"
+    if "nintendo" in s or "switch" in s or "任天堂" in s:
+        return "nintendo"
+    if "epic" in s:
+        return "epic"
+    if "steam web" in s or s == "steam_api":
+        return "steam_api"
+    return ""
+
+
+def record_platform_auth_results(source_reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Persist expired/invalid credential alerts for failed platforms and auto-clear recovered ones."""
+    cur_raw = db.get_all_settings().get("platform_auth_alerts")
+    alerts: dict[str, dict[str, Any]] = dict(cur_raw) if isinstance(cur_raw, dict) else {}
+    changed = False
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    for rep in (source_reports or []):
+        if not isinstance(rep, dict):
+            continue
+        pk = _provider_key_from_source(rep.get("source") or "")
+        if not pk or pk not in _AUTH_PROVIDER_META:
+            continue
+        if rep.get("ok"):
+            if pk in alerts:
+                alerts.pop(pk, None)
+                changed = True
+            continue
+        msg = str(rep.get("message") or "").strip()
+        if "未配置" in msg:
+            continue
+        if _AUTH_EXPIRY_RE.search(msg):
+            lbl, focus_id = _AUTH_PROVIDER_META[pk]
+            rep["auth_expired"] = True
+            rep["auth_provider"] = pk
+            alerts[pk] = {
+                "provider": pk,
+                "label": lbl,
+                "message": msg[:220],
+                "focus_id": focus_id,
+                "detected_at": now_s,
+            }
+            changed = True
+
+    if changed:
+        db.update_settings({"platform_auth_alerts": alerts})
+    return list(alerts.values())
+
+
+def get_platform_auth_alerts() -> list[dict[str, Any]]:
+    raw = db.get_all_settings().get("platform_auth_alerts")
+    if not isinstance(raw, dict):
+        return []
+    return [v for v in raw.values() if isinstance(v, dict) and v.get("provider")]
+
+
+def clear_platform_auth_alert(provider: str = "") -> list[dict[str, Any]]:
+    raw = db.get_all_settings().get("platform_auth_alerts")
+    alerts: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if not provider:
+        if alerts:
+            db.update_settings({"platform_auth_alerts": {}})
+        return []
+    if provider in alerts:
+        alerts.pop(provider, None)
+        db.update_settings({"platform_auth_alerts": alerts})
+    return [v for v in alerts.values() if isinstance(v, dict) and v.get("provider")]
 
 
 # --- Individual Platform Connectors ---
@@ -1582,6 +1670,7 @@ def run_platform_sync(
         )
         metadata_updated += steam_meta_enriched
 
+    auth_alerts = record_platform_auth_results(source_reports)
     _rep(100, f"同步校准完成：校准 {games_calibrated} 款（时长 {playtime_updated} · 成就 {achievements_updated} · 年份/类型 {metadata_updated}）")
     imp_txt = f" · 新导入 {games_imported} 款" if games_imported else ""
     failed_reps = [r for r in source_reports if not r.get("ok")]
@@ -1596,6 +1685,7 @@ def run_platform_sync(
         "metadata_updated": metadata_updated,
         "games_imported": games_imported,
         "source_reports": source_reports,
+        "auth_alerts": auth_alerts,
         "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated} / 元数据 {metadata_updated}{imp_txt}）{warn_txt}",
     }
 

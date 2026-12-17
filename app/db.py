@@ -343,6 +343,8 @@ def init_db() -> None:
             ("games", "launch_profiles", "TEXT NOT NULL DEFAULT '[]'"),
             ("games", "default_launch_id", "TEXT NOT NULL DEFAULT ''"),
             ("games", "description", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "official_intro", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "official_intro_source", "TEXT NOT NULL DEFAULT ''"),
             ("games", "dlcs", "TEXT NOT NULL DEFAULT '[]'"),
         ]
         for tbl, col, ddl in _migrations:
@@ -426,6 +428,8 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
     d["launch_cmd"] = str(d.get("launch_cmd") or "")
     d["default_launch_id"] = str(d.get("default_launch_id") or "")
     d["description"] = str(d.get("description") or "")
+    d["official_intro"] = str(d.get("official_intro") or "")
+    d["official_intro_source"] = str(d.get("official_intro_source") or "")
     # Deduplicate accidentally repeated import notes (e.g. "由模拟器目录扫描导入（...） 由模拟器目录扫描导入（...）")
     raw_notes = str(d.get("notes") or "").strip()
     if raw_notes:
@@ -3720,15 +3724,31 @@ def add_game_aliases(game_id: int, new_aliases: list[str]) -> None:
             conn.execute("UPDATE games SET aliases = ? WHERE id = ?", (json.dumps(existing[:16], ensure_ascii=False), game_id))
 
 
-def update_game_description(game_id: int, description: str) -> None:
-    desc = str(description or "").strip()[:500]
-    if not desc:
+def update_game_description(
+    game_id: int,
+    description: str = "",
+    official_intro: str | None = None,
+    official_intro_source: str | None = None,
+) -> None:
+    sets: list[str] = []
+    vals: list[Any] = []
+    desc = str(description or "").strip()[:600]
+    if desc:
+        sets.append("description = ?")
+        vals.append(desc)
+    if official_intro is not None:
+        sets.append("official_intro = ?")
+        vals.append(str(official_intro or "").strip()[:1200])
+    if official_intro_source is not None:
+        sets.append("official_intro_source = ?")
+        vals.append(str(official_intro_source or "").strip()[:60])
+    if not sets:
         return
+    sets.append("updated_at = ?")
+    vals.append(now_iso())
+    vals.append(game_id)
     with get_db() as conn:
-        conn.execute(
-            "UPDATE games SET description = ?, updated_at = ? WHERE id = ?",
-            (desc, now_iso(), game_id),
-        )
+        conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", vals)
 
 
 def update_game_launch_prefs(

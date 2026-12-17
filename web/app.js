@@ -4292,14 +4292,24 @@ window.openGameDetail = async (gameId, opts = {}) => {
                ${(g.dlcs || []).map((d) => `<span class="badge" style="font-size:11px">${esc(d)}</span>`).join("")}
              </div>`
           : ""}
-        ${g.description
-          ? `<div class="gc-game-desc-box" style="margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--bg-soft,rgba(127,127,127,0.06));border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--text)">
+        ${(g.description || g.official_intro)
+          ? `<div class="gc-game-desc-box" style="margin-top:8px;padding:10px 13px;border-radius:10px;background:var(--bg-soft,rgba(127,127,127,0.06));border:1px solid var(--border);font-size:13px;line-height:1.65;color:var(--text)">
                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
-                 <span>📖 ${esc(g.description)}</span>
-                 <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;flex-shrink:0" onclick="gcGenSingleDescription(${g.id})" title="让 AI 重新生成此游戏简介">↻</button>
+                 <div style="flex:1;min-width:0">
+                   ${g.description ? `<div>📖 ${esc(g.description)}</div>` : ""}
+                   ${g.official_intro ? `
+                     <details ${!g.description || g.official_intro.length <= 165 ? "open" : ""} style="margin-top:${g.description ? "8px;padding-top:8px;border-top:1px dashed var(--border)" : "0"}">
+                       <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--text-muted);user-select:none;display:flex;align-items:center;gap:6px">
+                         <span>▾ 🏪 官方商店介绍摘录</span>
+                         ${g.official_intro_source ? `<span class="badge" style="font-size:10.5px;padding:1px 6px">${esc(g.official_intro_source)}</span>` : ""}
+                       </summary>
+                       <div style="margin-top:6px;white-space:pre-line;font-size:12.5px;line-height:1.7;color:var(--text-secondary,var(--text))">${esc(g.official_intro)}</div>
+                     </details>` : ""}
+                 </div>
+                 <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;flex-shrink:0" onclick="gcGenSingleDescription(${g.id})" title="拉取官方商店介绍并重新生成 AI 导读">↻</button>
                </div>
              </div>`
-          : `<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" style="padding:3px 9px;font-size:11.5px" onclick="gcGenSingleDescription(${g.id})">📖 ✨ AI 生成游戏简介</button></div>`}
+          : `<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" style="padding:3px 9px;font-size:11.5px" onclick="gcGenSingleDescription(${g.id})">📖 ✨ 拉取官方介绍 &amp; AI 简介</button></div>`}
         ${(() => {
           const rawN = (g.notes || "").trim();
           if (!rawN) return "";
@@ -5837,6 +5847,7 @@ function bindEvents() {
     $("#psExophaseUser").value = s.sync_exophase_username || "";
     try {
       const st = await api("/api/sync/status");
+      if (typeof window.refreshPlatformAuthAlerts === "function") window.refreshPlatformAuthAlerts();
       if (!$("#psSteamId").value && st.steam_api && st.steam_api.detected_steam_id) {
         $("#psSteamId").value = st.steam_api.detected_steam_id;
       }
@@ -6176,6 +6187,50 @@ function bindEvents() {
       $("#psSourceList").innerHTML = `<div class="muted">检测失败：${esc(e.message)}</div>`;
     }
   };
+
+  // Platform Auth / API Key Expiry Top Alert Banner
+  let _cachedAuthAlerts = [];
+  window.refreshPlatformAuthAlerts = async () => {
+    try {
+      const res = await api("/api/sync/auth-alerts");
+      _cachedAuthAlerts = (res && res.alerts) || [];
+      const bar = $("#authAlertBanner");
+      const txt = $("#authAlertText");
+      if (!bar || !txt) return;
+      if (!_cachedAuthAlerts.length) {
+        bar.style.display = "none";
+        return;
+      }
+      txt.innerHTML = _cachedAuthAlerts.map((a) => `<strong>${esc(a.label)}</strong>：${esc(a.message)}`).join(" ｜ ");
+      bar.style.display = "flex";
+    } catch { }
+  };
+  if ($("#btnAuthAlertFix")) {
+    $("#btnAuthAlertFix").addEventListener("click", async () => {
+      const first = _cachedAuthAlerts[0];
+      await openPlatformSyncModal();
+      if (first && first.focus_id) {
+        setTimeout(() => {
+          const el = document.getElementById(first.focus_id);
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            el.style.outline = "2px solid #f59e0b";
+            el.style.outlineOffset = "3px";
+            if (typeof el.focus === "function") el.focus();
+            setTimeout(() => { el.style.outline = ""; el.style.outlineOffset = ""; }, 3500);
+          }
+        }, 320);
+      }
+    });
+  }
+  if ($("#btnAuthAlertDismiss")) {
+    $("#btnAuthAlertDismiss").addEventListener("click", async () => {
+      try { await api("/api/sync/auth-alerts/dismiss", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: "" }) }); } catch { }
+      _cachedAuthAlerts = [];
+      if ($("#authAlertBanner")) $("#authAlertBanner").style.display = "none";
+    });
+  }
+  setTimeout(() => window.refreshPlatformAuthAlerts(), 1600);
 
   $("#btnOpenPlatformSync").addEventListener("click", openPlatformSyncModal);
   $("#btnSettingsOpenSync").addEventListener("click", openPlatformSyncModal);

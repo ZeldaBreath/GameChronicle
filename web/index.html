@@ -109,6 +109,18 @@
         </div>
       </div>
 
+      <!-- Platform Auth / Key Expiry Alert Banner -->
+      <div class="emu-bind-banner" id="authAlertBanner" style="display:none;border-color:rgba(245,158,11,0.55);background:linear-gradient(90deg,rgba(245,158,11,0.14),rgba(239,68,68,0.08))">
+        <div class="emu-bind-left" style="flex:1;min-width:0">
+          <span class="badge badge-gold">🔑 平台授权已失效</span>
+          <span id="authAlertText" class="emu-bind-title" style="white-space:normal"></span>
+        </div>
+        <div class="emu-bind-controls">
+          <button type="button" class="btn btn-sm btn-accent" id="btnAuthAlertFix">🔄 立即重新授权</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnAuthAlertDismiss">暂不提示</button>
+        </div>
+      </div>
+
       <!-- VIEW 1: DASHBOARD -->
       <section class="view active" id="view-dashboard">
         <div class="gc-layout-toolbar" id="dashLayoutToolbar"></div>

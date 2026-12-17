@@ -16,11 +16,13 @@
   };
   const CONF_TXT = { high: "可信度高", medium: "可信度中", low: "可信度低" };
   const METHOD_TXT = { scrape: "抓取", ai: "AI 检索", manual: "手动" };
-  const SRC_ORDER = ["steam", "mc_critic", "opencritic", "igdb_critic", "xbox_store", "ps_store", "bangumi", "igdb_user", "ai_web"];
+  const SRC_ORDER = ["steam", "mc_critic", "opencritic", "backloggd", "igdb_critic", "bangumi", "launchbox", "xbox_store", "ps_store", "igdb_user", "ai_web"];
   const SCALE = {
     steam: { hint: "好评率 %（0-100）", min: 0, max: 100, step: 0.1, cnt: "评测总数" },
     ps_store: { hint: "星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
     xbox_store: { hint: "星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
+    backloggd: { hint: "玩家星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "玩家评分数" },
+    launchbox: { hint: "复古社区星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
     bangumi: { hint: "评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
     mc_critic: { hint: "Metascore（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },
     opencritic: { hint: "Top Critic（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },

@@ -334,12 +334,30 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_night", "🌙", "深夜修仙党", "在凌晨 0:00–5:00 留下过游玩记录", "二次元互动", "SR", 150, ("late_night", 1)),
     ("ach_streak7", "⚡", "七日连肝", "单年内连续 7 天保持游玩活跃", "二次元互动", "SSR", 320, ("streak_days", 7)),
     ("ach_aimerge", "🤖", "秩序整理师", "使用过 AI 多平台合并分析或防误合并规则", "二次元互动", "R", 120, ("ai_exclusions", 1)),
-    ("ach_secret_arcade", "🕹", "里世界访客", "通过隐藏彩蛋发现并进入「秘密街机厅」", "二次元互动", "SR", 200, ("interaction", "arcade_plays", 1)),
-    ("ach_arcade_master", "🏅", "街机厅高分王", "在秘密街机厅任意小游戏中单局得分达到 1,000 分", "二次元互动", "SSR", 350, ("interaction", "arcade_best_score", 1000)),
-    ("ach_quiz_god", "🧠", "游戏库活字典", "在秘密街机厅「封面 / 时长猜想」达成 5 连击", "二次元互动", "SSR", 350, ("interaction", "quiz_best_streak", 5)),
+    # 秘密街机厅 (20 — 含最高难度 & 丰富音游挑战!)
+    ("ach_secret_arcade", "🕹", "里世界访客", "通过隐藏彩蛋发现并进入「秘密街机厅」", "秘密街机厅", "SR", 200, ("interaction", "arcade_plays", 1)),
+    ("ach_arcade_master", "🏅", "街机厅高分王", "在秘密街机厅任意小游戏中单局得分达到 1,000 分", "秘密街机厅", "SSR", 350, ("interaction", "arcade_best_score", 1000)),
+    ("ach_quiz_god", "🧠", "游戏库活字典", "在「封面 / 时长猜想」达成 5 连胜", "秘密街机厅", "SR", 260, ("interaction", "quiz_best_streak", 5)),
+    ("ach_quiz_legend", "🔮", "全知游戏百科", "在「封面 / 时长猜想」达成 10 连胜", "秘密街机厅", "UR", 550, ("interaction", "quiz_best_streak", 10)),
+    ("ach_snake_500", "🐍", "贪吃蛇新星", "在「热力图贪吃蛇」单局得分达到 500 分", "秘密街机厅", "R", 120, ("interaction", "snake_best_score", 500)),
+    ("ach_snake_1500", "🏆", "白金吞噬者", "在「热力图贪吃蛇」单局得分突破 1,500 分", "秘密街机厅", "SR", 280, ("interaction", "snake_best_score", 1500)),
+    ("ach_snake_len28", "🐉", "满屏蛇王", "在「热力图贪吃蛇」单局蛇身长度达到 28 格", "秘密街机厅", "SSR", 420, ("interaction", "snake_best_len", 28)),
+    ("ach_br_clear1", "🧱", "碎砖揭幕", "在「封面打砖块」击碎全部砖块揭晓 1 张封面", "秘密街机厅", "R", 140, ("interaction", "breakout_clears", 1)),
+    ("ach_br_max_clear", "⚡", "极速反射神经", "在「封面打砖块」最高难度（球速 ≥ 2.8x 极速）下通关 1 面封面", "秘密街机厅", "SSR", 450, ("interaction", "breakout_max_clears", 1)),
+    ("ach_br_max_flawless", "👑", "光速零失误神手", "在「封面打砖块」最高难度（球速 ≥ 3.0x）且全程不掉命通关", "秘密街机厅", "UR", 750, ("interaction", "breakout_max_flawless", 1)),
+    ("ach_rh_clear1", "🎵", "初登音游舞台", "在「音游节拍抓拍手」完整演奏通关任意 1 首曲目", "秘密街机厅", "R", 100, ("interaction", "rhythm_clears", 1)),
+    ("ach_rh_vocal1", "🎤", "零原唱调教师", "使用「纯初音重编 (零原唱)」完整演奏 1 首曲目", "秘密街机厅", "R", 130, ("interaction", "rhythm_vocal_clears", 1)),
+    ("ach_rh_full1", "🎼", "全曲制霸演奏家", "完整演奏通关 1 首免费完整 MIDI 或 AI 完整扒谱曲目", "秘密街机厅", "SR", 260, ("interaction", "rhythm_full_clears", 1)),
+    ("ach_rh_combo100", "⚡", "百连音符狂想", "在音游单局达成 100+ MAX COMBO", "秘密街机厅", "SR", 260, ("interaction", "rhythm_best_combo", 100)),
+    ("ach_rh_producers3", "✨", "传奇 P 主巡礼", "累计使用 ≥ 3 种不同 P 主调教风格完成音游演奏", "秘密街机厅", "SR", 280, ("interaction", "rhythm_producers_count", 3)),
+    ("ach_rh_fc", "🌈", "精密全连 FULL COMBO", "音游单局 0 MISS 全连通关（谱面 ≥ 40 音符）", "秘密街机厅", "SSR", 420, ("interaction", "rhythm_fc_clears", 1)),
+    ("ach_rh_hard_clear", "🔥", "困难谱面征服者", "在最高难度（🔥 困难）下完整通关音游且准确率 ≥ 85%", "秘密街机厅", "SR", 320, ("interaction", "rhythm_hard_clears", 1)),
+    ("ach_rh_hard_s", "👑", "困难 S 级演奏大师", "在最高难度（🔥 困难）下达成 S 或 SS 评级（≥ 95% 且 0 MISS）", "秘密街机厅", "SSR", 520, ("interaction", "rhythm_hard_s", 1)),
+    ("ach_rh_hard_hispeed", "🚀", "极速读谱神手", "在最高难度（🔥 困难）且流速 ≥ 1.8x 下通关（准确率 ≥ 80%）", "秘密街机厅", "SSR", 540, ("interaction", "rhythm_hard_hispeed", 1)),
+    ("ach_rh_hard_ss", "💎", "绝对音感 SS 传奇", "在最高难度（🔥 困难）下达成 SS 评级（≥ 99% 且 0 MISS）", "秘密街机厅", "UR", 900, ("interaction", "rhythm_hard_ss", 1)),
 ]
 
-assert len(_RAW_ACHIEVEMENTS) == 45
+assert len(_RAW_ACHIEVEMENTS) == 62
 BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     {"id": aid, "icon": ico, "name": nm, "desc": desc, "category": cat, "rarity": rar, "exp": exp, "rule": rule}
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
@@ -677,8 +695,17 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
 
 def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
     """Record interactive counters or high-score peaks and evaluate achievements atomically."""
-    additive = {"gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens", "arcade_plays"}
-    max_keys = {"arcade_best_score", "quiz_best_streak"}
+    additive = {
+        "gacha_pulls", "gacha_ssr", "exports", "mascot_pokes", "theme_switches", "ai_title_gens", "arcade_plays",
+        "breakout_clears", "breakout_max_clears", "breakout_max_flawless",
+        "rhythm_clears", "rhythm_vocal_clears", "rhythm_full_clears", "rhythm_fc_clears",
+        "rhythm_hard_clears", "rhythm_hard_s", "rhythm_hard_hispeed", "rhythm_hard_ss",
+    }
+    max_keys = {
+        "arcade_best_score", "quiz_best_streak",
+        "snake_best_score", "snake_best_len",
+        "rhythm_best_combo", "rhythm_producers_count",
+    }
     with _GUILD_LOCK:
         if event_key not in additive and event_key not in max_keys:
             return _evaluate_guild_state_locked()

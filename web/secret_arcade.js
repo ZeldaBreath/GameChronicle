@@ -127,6 +127,34 @@
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
 
+  let _saAchOpen = false;
+  async function refreshArcadeAchPanel() {
+    const btn = document.getElementById("saAchToggleBtn");
+    const box = document.getElementById("saAchDrawer");
+    try {
+      const data = await api("/api/guild/state");
+      const list = ((data && data.achievements) || []).filter((a) => a.category === "秘密街机厅");
+      const unlocked = list.filter((a) => a.unlocked).length;
+      if (btn) btn.textContent = `🏆 街机成就 (${unlocked}/${list.length})`;
+      if (!box) return;
+      if (!_saAchOpen) { box.style.display = "none"; return; }
+      box.style.display = "grid";
+      box.innerHTML = list.map((a) => `
+        <div style="padding:8px 10px;border-radius:10px;border:1px solid ${a.unlocked ? "rgba(250,204,21,0.45)" : "rgba(148,163,184,0.18)"};background:${a.unlocked ? "rgba(250,204,21,0.08)" : "rgba(15,23,42,0.55)"};opacity:${a.unlocked ? "1" : "0.72"};display:flex;align-items:flex-start;gap:8px">
+          <span style="font-size:18px;line-height:1.1">${a.icon || "🏆"}</span>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12px;font-weight:800;color:${a.unlocked ? "#fde047" : "#e2e8f0"};display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+              <span>${_esc(a.name)}</span>
+              <span style="font-size:10px;padding:1px 5px;border-radius:99px;background:rgba(148,163,184,0.18);color:${a.rarity === "UR" ? "#f472b6" : (a.rarity === "SSR" ? "#fbbf24" : "#38bdf8")}">${_esc(a.rarity || "R")}</span>
+              ${a.unlocked ? `<span style="font-size:10px;color:#4ade80">✓ 已解锁</span>` : ""}
+            </div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;line-height:1.4">${_esc(a.desc)}</div>
+          </div>
+        </div>
+      `).join("");
+    } catch { }
+  }
+
   function renderShell(activeTab) {
     const body = document.getElementById("secretArcadeBody");
     if (!body) return;
@@ -140,8 +168,20 @@
           </button>
         `).join("")}
       </div>
+      <div style="display:flex;justify-content:flex-end;margin:-4px 0 8px">
+        <button type="button" class="sa-rh-chip" id="saAchToggleBtn" style="border-color:rgba(250,204,21,0.45);color:#fde047;font-weight:700">🏆 街机成就</button>
+      </div>
+      <div id="saAchDrawer" style="display:none;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-bottom:12px;max-height:230px;overflow-y:auto;padding:4px"></div>
       <div id="saStage"></div>
     `;
+    const tbtn = document.getElementById("saAchToggleBtn");
+    if (tbtn) {
+      tbtn.addEventListener("click", () => {
+        _saAchOpen = !_saAchOpen;
+        refreshArcadeAchPanel();
+      });
+    }
+    refreshArcadeAchPanel();
   }
 
   /* ============================================================================
@@ -435,7 +475,7 @@
     const COLS = 22, ROWS = 16, CELL = 25;
     let best = loadBestScores().snake || 0;
     let snake = [], dir = { x: 1, y: 0 }, dirQueue = [];
-    let food = null, score = 0, running = false, paused = false, gameOver = false;
+    let food = null, score = 0, running = false, paused = false, gameOver = false, deadAt = 0;
     let stepMs = 125, lastTick = 0, rafId = 0;
 
     stage.innerHTML = `
@@ -565,7 +605,13 @@
         if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS || snake.some((p) => p.x === head.x && p.y === head.y)) {
           gameOver = true;
           running = false;
+          deadAt = performance.now();
           best = saveBestScore("snake", score);
+          if (window.gcRecordEvent) {
+            if (score > 0) window.gcRecordEvent("snake_best_score", score);
+            if (snake.length >= 4) window.gcRecordEvent("snake_best_len", snake.length);
+          }
+          setTimeout(refreshArcadeAchPanel, 450);
           updateHud();
           playTone(170, 0.25, "sawtooth", 0.14);
         } else {
@@ -574,6 +620,10 @@
             const pts = food.kind === "trophy" ? 300 : (food.kind === "star" ? 150 : 50);
             score += pts;
             best = saveBestScore("snake", score);
+            if (window.gcRecordEvent) {
+              if (score >= 500) window.gcRecordEvent("snake_best_score", score);
+              if (snake.length >= 28) window.gcRecordEvent("snake_best_len", snake.length);
+            }
             stepMs = Math.max(76, 125 - Math.floor(snake.length * 1.4));
             playTone(food.kind === "trophy" ? 988 : (food.kind === "star" ? 784 : 523), 0.09, "triangle", 0.15);
             food = spawnFood();
@@ -588,28 +638,40 @@
 
     const onKey = (e) => {
       if (!isArcadeOpen() || rt.activeTab !== "snake" || isTypingInField()) return;
-      const k = e.key.toLowerCase();
-      if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d", " "].includes(k)) e.preventDefault();
-      if (k === " ") {
-        if (!running && !gameOver) resetGame();
-        else if (gameOver) resetGame();
+      const k = (e.key || "").toLowerCase();
+      const c = e.code || "";
+      const isUp = k === "arrowup" || k === "w" || c === "ArrowUp" || c === "KeyW";
+      const isDown = k === "arrowdown" || k === "s" || c === "ArrowDown" || c === "KeyS";
+      const isLeft = k === "arrowleft" || k === "a" || c === "ArrowLeft" || c === "KeyA";
+      const isRight = k === "arrowright" || k === "d" || c === "ArrowRight" || c === "KeyD";
+      const isStartKey = k === " " || c === "Space" || k === "enter" || c === "Enter";
+      if (isUp || isDown || isLeft || isRight || isStartKey) e.preventDefault();
+      if (isStartKey) {
+        if (!running || gameOver) resetGame();
         else paused = !paused;
         return;
       }
-      if (!running && !gameOver) resetGame();
-      if (k === "arrowup" || k === "w") queueDir(0, -1);
-      else if (k === "arrowdown" || k === "s") queueDir(0, 1);
-      else if (k === "arrowleft" || k === "a") queueDir(-1, 0);
-      else if (k === "arrowright" || k === "d") queueDir(1, 0);
+      if (!(isUp || isDown || isLeft || isRight)) return;
+      if (!running) {
+        if (gameOver && performance.now() - deadAt < 280) return;
+        resetGame();
+      }
+      if (paused) paused = false;
+      if (isUp) queueDir(0, -1);
+      else if (isDown) queueDir(0, 1);
+      else if (isLeft) queueDir(-1, 0);
+      else if (isRight) queueDir(1, 0);
     };
     window.addEventListener("keydown", onKey);
     addCleanup(() => { window.removeEventListener("keydown", onKey); cancelAnimationFrame(rafId); });
 
-    document.getElementById("saSnStart").addEventListener("click", resetGame);
-    document.getElementById("saSnPause").addEventListener("click", () => { if (running) paused = !paused; });
+    document.getElementById("saSnStart").addEventListener("click", (ev) => { ev.currentTarget.blur(); resetGame(); });
+    document.getElementById("saSnPause").addEventListener("click", (ev) => { ev.currentTarget.blur(); if (running) paused = !paused; });
     stage.querySelectorAll(".sa-dpad button").forEach((b) => {
       b.addEventListener("click", () => {
+        b.blur();
         if (!running) resetGame();
+        if (paused) paused = false;
         const d = b.dataset.d;
         if (d === "up") queueDir(0, -1);
         else if (d === "down") queueDir(0, 1);
@@ -633,7 +695,7 @@
 
     const W = 560, H = 410;
     let best = loadBestScores().breakout || 0;
-    let score = 0, lives = 3, level = 1, running = false, cleared = false, gameOver = false;
+    let score = 0, lives = 3, level = 1, running = false, cleared = false, gameOver = false, stageLostLife = false;
     let speedFactor = Math.max(0.8, Math.min(3.2, Number(localStorage.getItem("gc_sa_br_spd_v2") || "1.6") || 1.6));
     const speedMeta = (v) => {
       if (v <= 1.15) return { icon: "🐢", label: "悠闲", color: "#4ade80" };
@@ -694,7 +756,7 @@
 
     function initStage(newGame = false) {
       if (newGame) { score = 0; lives = 3; level = 1; }
-      cleared = false; gameOver = false; running = true;
+      cleared = false; gameOver = false; running = true; stageLostLife = false;
       lastFrameTs = performance.now();
       paddle = { x: W / 2 - 56, w: 112, h: 12 };
       const spd = _baseBallSpeed();
@@ -811,6 +873,7 @@
 
         if (!balls.length) {
           lives -= 1;
+          stageLostLife = true;
           updateHud();
           if (lives <= 0) {
             gameOver = true; running = false;
@@ -824,6 +887,12 @@
           cleared = true;
           score += 500;
           best = saveBestScore("breakout", score);
+          if (window.gcRecordEvent) {
+            window.gcRecordEvent("breakout_clears", 1);
+            if (speedFactor >= 2.8) window.gcRecordEvent("breakout_max_clears", 1);
+            if (speedFactor >= 3.0 && !stageLostLife) window.gcRecordEvent("breakout_max_flawless", 1);
+          }
+          setTimeout(refreshArcadeAchPanel, 450);
           updateHud();
           playTone(784, 0.1, "triangle", 0.16);
           setTimeout(() => playTone(1046.5, 0.2, "triangle", 0.16), 110);
@@ -1047,7 +1116,7 @@
     let decodingMsg = "";
     let best = loadBestScores().rhythm || 0;
     let notes = [], score = 0, combo = 0, maxCombo = 0, fever = 0;
-    // osu!mania 6-tier judgment counters + live hit-error tracker
+    // 6-tier precision rhythm judgment counters + live hit-error tracker
     let hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
     let hitErrors = []; // { ms, color, t }
     let errSumMs = 0, errCount = 0;
@@ -1173,7 +1242,7 @@
             <option value="normal" ${difficulty === "normal" ? "selected" : ""}>⚡ 标准</option>
             <option value="hard" ${difficulty === "hard" ? "selected" : ""}>🔥 困难</option>
           </select>
-          <select id="saRhHiSpeed" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="音符下落流速倍率（类似 osu!mania Hi-Speed，不影响节拍密度）">
+          <select id="saRhHiSpeed" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="音符下落流速倍率（独立调节下落速度，不影响节拍密度）">
             <option value="0.8" ${Math.abs(scrollMul - 0.8) < 0.05 ? "selected" : ""}>流速 0.8x</option>
             <option value="1" ${Math.abs(scrollMul - 1.0) < 0.05 ? "selected" : ""}>流速 1.0x</option>
             <option value="1.25" ${Math.abs(scrollMul - 1.25) < 0.05 ? "selected" : ""}>流速 1.25x</option>
@@ -1181,7 +1250,7 @@
             <option value="1.8" ${Math.abs(scrollMul - 1.8) < 0.05 ? "selected" : ""}>流速 1.8x</option>
             <option value="2.2" ${Math.abs(scrollMul - 2.2) < 0.05 ? "selected" : ""}>流速 2.2x</option>
           </select>
-          <div class="sa-rh-audio-box" style="gap:4px;padding:3px 7px" title="音频延迟校准（osu! 规范：若下方误差条总是偏晚 SLOW，点 +；若总是偏早 FAST，点 -；点中间归零）">
+          <div class="sa-rh-audio-box" style="gap:4px;padding:3px 7px" title="音频延迟校准：若下方误差条总是偏晚 SLOW，点 +；若总是偏早 FAST，点 −；点中间归零">
             <span style="font-size:11px;color:#94a3b8">⏱</span>
             <button type="button" class="sa-rh-mute" id="saRhOffDec" style="font-size:12px;padding:0 4px" title="提前 5ms">−</button>
             <button type="button" class="sa-rh-mute" id="saRhOffVal" style="font-size:11px;min-width:44px;color:#e2e8f0;font-weight:700" title="点击归零">${audioOffsetMs >= 0 ? "+" : ""}${audioOffsetMs}ms</button>
@@ -2557,7 +2626,7 @@
       if (stopBtn) stopBtn.style.display = "none";
     }
 
-    /* ---------- osu!mania OD8 Precision 6-Tier Judgment Engine (Earliest-Note Rule) ---------- */
+    /* ---------- Precision 6-Tier Judgment Engine (Earliest-Note Rule) ---------- */
     const OSU_WIN = { max: 22, perfect: 48, great: 82, good: 115, bad: 148, earlyMiss: 188 };
 
     function hitLane(lane) {
@@ -2567,7 +2636,7 @@
       if (!started || finished) { playTone(LANE_FREQS[lane], 0.08, "sine", 0.12); return; }
       const elapsed = getSongElapsed();
 
-      // Exact osu!mania rule: ALWAYS judge the EARLIEST unjudged note in this column within [-188ms, +148ms]
+      // Strict earliest-note rule: ALWAYS judge the EARLIEST unjudged note in this column within [-188ms, +148ms]
       let target = null;
       for (const n of notes) {
         if (n.judged || n.lane !== lane) continue;
@@ -2632,7 +2701,7 @@
         popups.push({ text: "GOOD", sub: dirTag, color: "#4ade80", lane, life: 1 });
         playHitSfx("great", lane);
       } else if (absMs <= OSU_WIN.bad) {
-        // osu!mania rule: 50/BAD preserves combo but drops accuracy & fever
+        // 50/BAD preserves combo while reducing accuracy & fever
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.bad += 1;
         fever = Math.max(0, fever - 5);
@@ -2713,7 +2782,7 @@
         ctx.beginPath(); ctx.moveTo(i * laneW, 0); ctx.lineTo(i * laneW, H); ctx.stroke();
       }
 
-      // Scrolling osu!mania Measure Barlines & Beat Grid Lines locked to exact beat phase!
+      // Scrolling Measure Barlines & Beat Grid Lines locked to exact beat phase!
       if (started && !finished && beatSec > 0.15) {
         const lookAheadSec = (JUDGE_Y + 30) / Math.max(120, effSpeed);
         const firstBeat = Math.floor((elapsed - activePhaseOffset - 0.1) / beatSec);
@@ -2743,7 +2812,7 @@
       ctx.beginPath(); ctx.moveTo(0, JUDGE_Y); ctx.lineTo(W, JUDGE_Y); ctx.stroke();
       ctx.lineWidth = 1;
 
-      // Live osu!mania Hit-Error Bar directly beneath the judgment line (FAST ◄──|──► SLOW)
+      // Live Hit-Error Bar directly beneath the judgment line (FAST ◄──|──► SLOW)
       if (started && !finished) {
         const barW = 240, barH = 7, barX = (W - barW) / 2, barY = JUDGE_Y + 20;
         const maxSpan = OSU_WIN.bad; // +/-148ms
@@ -2882,6 +2951,32 @@
           const stopBtn = document.getElementById("saRhStop");
           if (stopBtn) stopBtn.style.display = "none";
           best = saveBestScore("rhythm", score);
+          // Evaluate & persist all Rhythm Game achievements (normal, pure-vocal, full-length & max-difficulty!)
+          const finAcc = computeOsuAccuracy();
+          const isVocalRun = Boolean(synthStyle === "vocal" || activePureScore);
+          const isFullScoreRun = Boolean(
+            activePureScore && (activePureScore.source_kind === "midi" || activePureScore.source_kind === "ai_arrange")
+          );
+          if (window.gcRecordEvent) {
+            window.gcRecordEvent("rhythm_clears", 1);
+            if (maxCombo > 0) window.gcRecordEvent("rhythm_best_combo", maxCombo);
+            if (isVocalRun) {
+              window.gcRecordEvent("rhythm_vocal_clears", 1);
+              try {
+                const used = new Set(JSON.parse(localStorage.getItem("gc_sa_rh_producers") || "[]"));
+                used.add(producerId);
+                localStorage.setItem("gc_sa_rh_producers", JSON.stringify([...used]));
+                window.gcRecordEvent("rhythm_producers_count", used.size);
+              } catch { }
+            }
+            if (isFullScoreRun) window.gcRecordEvent("rhythm_full_clears", 1);
+            if (hits.miss === 0 && notes.length >= 40) window.gcRecordEvent("rhythm_fc_clears", 1);
+            if (difficulty === "hard" && finAcc >= 85) window.gcRecordEvent("rhythm_hard_clears", 1);
+            if (difficulty === "hard" && scrollMul >= 1.8 && finAcc >= 80) window.gcRecordEvent("rhythm_hard_hispeed", 1);
+            if (difficulty === "hard" && finAcc >= 95 && hits.miss === 0) window.gcRecordEvent("rhythm_hard_s", 1);
+            if (difficulty === "hard" && finAcc >= 99 && hits.miss === 0) window.gcRecordEvent("rhythm_hard_ss", 1);
+          }
+          setTimeout(refreshArcadeAchPanel, 450);
           updateHud();
           playTone(784, 0.12, "triangle", 0.16);
           setTimeout(() => playTone(1046.5, 0.24, "triangle", 0.16), 130);
@@ -2924,7 +3019,7 @@
             : (acc >= 95 && hits.miss === 0 ? "S ★"
               : (acc >= 90 ? "A" : (acc >= 80 ? "B" : (acc >= 70 ? "C" : "D"))));
           const avgErr = errCount > 0 ? Math.round(errSumMs / errCount) : 0;
-          ctx.fillText(`演奏完成！osu! 评级 ${rank} · ACC ${acc.toFixed(2)}%`, W / 2, H / 2 - 44);
+          ctx.fillText(`演奏完成！评级 ${rank} · 准确率 ${acc.toFixed(2)}%`, W / 2, H / 2 - 44);
           ctx.fillStyle = "#fde047";
           ctx.font = "900 28px 'Microsoft YaHei', sans-serif";
           ctx.fillText(`${score.toLocaleString()} 分 · MAX COMBO ${maxCombo}`, W / 2, H / 2 - 4);
@@ -2935,7 +3030,7 @@
           ctx.font = "600 12px 'Microsoft YaHei', sans-serif";
           ctx.fillText(`平均击打偏移：${avgErr >= 0 ? "+" : ""}${avgErr}ms（${Math.abs(avgErr) <= 10 ? "节拍极准！" : (avgErr > 0 ? "略微偏晚，可在上方微调 + 延迟校准" : "略微偏早，可在上方微调 − 延迟校准")}）`, W / 2, H / 2 + 56);
         } else {
-          ctx.fillText("⚡ 音游节拍抓拍手 · osu!mania 精密判定", W / 2, H / 2 - 30);
+          ctx.fillText("⚡ 音游节拍抓拍手 · 毫秒级精密判定", W / 2, H / 2 - 30);
           ctx.fillStyle = "#cbd5e1";
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
           ctx.fillText("支持纯初音 P 主重编 / 免费完整 MIDI 库 / AI 扒谱 / 本地音频·MIDI", W / 2, H / 2 + 6);

@@ -2559,6 +2559,117 @@ def batch_build_search_aliases(
     }
 
 
+def _clean_store_html(text: str, max_len: int = 700) -> str:
+    import html as _html
+    s = _html.unescape(str(text or ""))
+    s = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"[ \t\r]+", " ", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    out = "\n".join(lines).strip()
+    return out[:max_len]
+
+
+def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, str]:
+    """Fetch authentic official store / publisher / box-back blurb (Steam / Nintendo / Xbox / Bangumi / LaunchBox)."""
+    from app import ratings as _rt
+
+    name = str(g.get("name") or "").strip()
+    aliases = [str(a).strip() for a in (g.get("aliases") or []) if str(a).strip()]
+    en_name = str(g.get("en_name") or "").strip() or (
+        name if re.search(r"[A-Za-z]", name) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name) else ""
+    )
+    if not en_name:
+        en_name = next((a for a in aliases if re.search(r"[A-Za-z]", a) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", a)), "")
+    plat = str(g.get("platform") or "")
+    sub = str(g.get("sub_platform") or "")
+    appid = str(g.get("steam_appid") or "").strip()
+
+    # 1. Steam Official Store API (Simplified Chinese)
+    if appid and appid.isdigit():
+        try:
+            r = client.get(
+                "https://store.steampowered.com/api/appdetails",
+                params={"appids": appid, "l": "schinese", "filters": "short_description,about_the_game"},
+                timeout=6.5,
+            )
+            if r.status_code == 200:
+                d = ((r.json() or {}).get(appid) or {}).get("data") or {}
+                short_d = _clean_store_html(d.get("short_description") or "", 420)
+                about_d = _clean_store_html(d.get("about_the_game") or "", 650)
+                chosen = short_d
+                if about_d and len(about_d) > len(short_d) + 30:
+                    chosen = (short_d + "\n" + about_d[:420]).strip() if (short_d and short_d[:30] not in about_d[:120]) else about_d[:620]
+                if len(chosen) >= 24:
+                    return chosen[:650], "Steam 商店"
+        except Exception:
+            pass
+
+    # 2. Nintendo Official eShop Search API (Switch / Wii / 3DS / NDS / GBA / N64 / SFC / NGC)
+    is_nintendo = plat in ("Switch / NS2",) or sub.upper() in ("WII", "WII U", "3DS", "NDS", "GBA", "GB / GBC", "N64", "SFC", "FC", "NGC")
+    if is_nintendo and (en_name or name):
+        try:
+            q_ns = en_name or name
+            r = client.get(
+                "https://searching.nintendo-europe.com/en/select",
+                params={"q": q_ns, "fq": "type:GAME", "rows": 3, "wt": "json"},
+                timeout=6.0,
+            )
+            if r.status_code == 200:
+                for doc in ((r.json() or {}).get("response") or {}).get("docs") or []:
+                    if _rt._names_match(q_ns, str(doc.get("title") or "")):
+                        ex = _clean_store_html(doc.get("excerpt") or doc.get("game_info") or "", 520)
+                        if len(ex) >= 28:
+                            return ex, "Nintendo 商店"
+        except Exception:
+            pass
+
+    # 3. Xbox / Microsoft Official Store DisplayCatalog (zh-CN / zh-TW / en-US)
+    if en_name and plat not in ("模拟器", "掌机实机"):
+        try:
+            r = client.get(
+                "https://displaycatalog.mp.microsoft.com/v7.0/productFamilies/autosuggest",
+                params={"market": "HK", "languages": "zh-CN,zh-TW,en-US", "query": en_name, "productFamilyNames": "Games"},
+                timeout=6.0,
+            )
+            if r.status_code == 200:
+                prods = [p for rs in ((r.json() or {}).get("Results") or []) for p in (rs.get("Products") or []) if p.get("ProductId") and _rt._names_match(en_name, str(p.get("Title") or ""))]
+                if prods:
+                    pid = prods[0]["ProductId"]
+                    r2 = client.get(
+                        "https://displaycatalog.mp.microsoft.com/v7.0/products",
+                        params={"bigIds": pid, "market": "TW", "languages": "zh-CN,zh-TW,en-US"},
+                        timeout=6.0,
+                    )
+                    if r2.status_code == 200:
+                        lp = ((((r2.json() or {}).get("Products") or [{}])[0].get("LocalizedProperties")) or [{}])[0]
+                        txt = _clean_store_html(lp.get("ShortDescription") or lp.get("ProductDescription") or "", 620)
+                        if len(txt) >= 28:
+                            return txt, "Xbox 商店"
+        except Exception:
+            pass
+
+    # 4. Bangumi Official Chinese/Japanese Summary (strong for JP/CN/PS/NS/Retro games!)
+    try:
+        bgm = _rt.fetch_bangumi(client, [name, en_name, *aliases], min_votes=0)
+        if bgm and bgm.get("_summary") and len(str(bgm["_summary"])) >= 28:
+            return _clean_store_html(str(bgm["_summary"]), 650), "Bangumi 档案"
+    except Exception:
+        pass
+
+    # 5. LaunchBox GamesDB Official Back-of-Box Overview (strongest for Retro Console & Arcade!)
+    if en_name:
+        try:
+            lb = _rt.fetch_launchbox(client, en_name, sub)
+            if lb and lb.get("_overview") and len(str(lb["_overview"])) >= 28:
+                return _clean_store_html(str(lb["_overview"]), 650), "GamesDB 实体盒背"
+        except Exception:
+            pass
+
+    return "", ""
+
+
 def batch_generate_game_descriptions(
     game_ids: list[int] | None = None,
     only_missing: bool = True,
@@ -2566,8 +2677,10 @@ def batch_generate_game_descriptions(
     progress_cb: Any = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
-    """Generate concise, spoiler-free Chinese game synopses concurrently across the library."""
+    """Fetch authentic official store/box-back excerpts + generate vivid, spoiler-free Chinese game synopses."""
     from app.config import is_demo_or_trial_game
+    import threading
+    import httpx
 
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="vision")
@@ -2588,39 +2701,93 @@ def batch_generate_game_descriptions(
     else:
         pool = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
         if only_missing:
-            pool = [g for g in pool if not str(g.get("description") or "").strip()]
+            pool = [g for g in pool if not str(g.get("description") or "").strip() or not str(g.get("official_intro") or "").strip()]
         pool.sort(key=lambda g: (-int(g.get("total_seconds") or 0), -int(g.get("screenshot_count") or 0), int(g["id"])))
 
     if not pool:
         if progress_cb:
-            progress_cb(100, "所有游戏均已有游戏简介")
-        return {"ok": True, "described": 0, "total_candidates": 0, "summary_text": "所有游戏均已有游戏简介"}
+            progress_cb(100, "所有游戏均已有游戏简介与官方介绍")
+        return {"ok": True, "described": 0, "total_candidates": 0, "summary_text": "所有游戏均已有游戏简介与官方介绍"}
 
-    chunk_size = 20
+    proxy = str(settings.get("ai_proxy") or "").strip() or None
+    cli_kw: dict[str, Any] = {
+        "timeout": 7.5,
+        "follow_redirects": True,
+        "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"},
+    }
+    if proxy:
+        cli_kw["proxy"] = proxy
+
+    # Step A: Fetch official store / box-back blurbs concurrently (fast public endpoints!)
+    raw_official: dict[int, tuple[str, str]] = {}
+    need_store = [g for g in pool if not str(g.get("official_intro") or "").strip() or not only_missing]
+    if need_store:
+        if progress_cb:
+            progress_cb(3, f"正在拉取官方商店 / 实体盒背介绍（{len(need_store)} 款）...")
+        tls = threading.local()
+        clients_open: list[Any] = []
+        c_lock = threading.Lock()
+
+        def _gcli() -> httpx.Client:
+            c = getattr(tls, "cli", None)
+            if c is None:
+                c = httpx.Client(**cli_kw)
+                tls.cli = c
+                with c_lock:
+                    clients_open.append(c)
+            return c
+
+        def _fetch_one(g_item: dict[str, Any]) -> tuple[int, str, str]:
+            if cancel_event and cancel_event.is_set():
+                return int(g_item["id"]), "", ""
+            txt, src = _fetch_official_store_intro(_gcli(), g_item)
+            return int(g_item["id"]), txt, src
+
+        try:
+            s_workers = max(1, min(10, int(workers or 8), len(need_store)))
+            with ThreadPoolExecutor(max_workers=s_workers, thread_name_prefix="gc-store-desc") as sex:
+                for gid, txt, src in sex.map(_fetch_one, need_store):
+                    if txt:
+                        raw_official[gid] = (txt, src)
+        finally:
+            for c in clients_open:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+    chunk_size = 12 if raw_official else 20
     chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
     eff_workers = max(1, min(12, int(workers or 8), len(chunks)))
     if progress_cb:
-        progress_cb(1, f"AI 游戏简介补全（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批启动...")
+        progress_cb(22, f"AI 精修导读 & 官方介绍整理（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批...")
 
     def _run_chunk(batch: list[dict[str, Any]]) -> int:
         if cancel_event and cancel_event.is_set():
             return 0
-        lines = [
-            f"- id={g['id']} | 《{g['name']}》"
-            + (f" | en:{g['en_name']}" if g.get("en_name") else "")
-            + f" | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''}"
-            + (f" | 年份:{g['release_year']}" if g.get("release_year") else "")
-            for g in batch
-        ]
+        lines = []
+        for g in batch:
+            gid = int(g["id"])
+            off_txt, off_src = raw_official.get(gid, (str(g.get("official_intro") or ""), str(g.get("official_intro_source") or "")))
+            row = (
+                f"- id={gid} | 《{g['name']}》"
+                + (f" | en:{g['en_name']}" if g.get("en_name") else "")
+                + f" | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''}"
+                + (f" | 年份:{g['release_year']}" if g.get("release_year") else "")
+            )
+            if off_txt:
+                row += f"\n  [官方原文({off_src})]: {off_txt[:360]}"
+            lines.append(row)
+
         prompt = (
-            "你是资深电子游戏百科编辑。请为以下每款游戏撰写一段精炼、准确、无剧透的简体中文游戏简介（55~115字）。\n"
-            "要求：\n"
-            "1. 清晰说明发行背景/开发商（如知名）、世界观或故事前提、核心玩法特色与主要魅力。\n"
-            "2. 语言自然凝练，像 Steam 商店或游研社百科导语，不要写“这是一款……”的套话开头，不要剧透关键结局。\n"
-            "3. 若完全不认识某款极其冷门的改版或自制 ROM，desc 返回空字符串，绝不胡编。\n\n"
-            "【待补全简介游戏列表】\n" + "\n".join(lines) + "\n\n"
+            "你是资深电子游戏商店文案编辑。请为以下每款游戏输出两项高质量简体中文内容：\n"
+            "1. desc（80~150字）：有信息量的「核心玩点导读」，明确点出开发商/历史地位、核心机制（战斗/探索/成长/叙事特色）与独特魅力；禁止空泛套话（如“展开全新冒险、体验羁绊故事”），无剧透。\n"
+            "2. official_zh（可选，80~380字）：\n"
+            "   - 如果上方提供了 [官方原文]：请忠实摘录并整理为流畅的**简体中文官方商店介绍**（原文本身已是简体中文则尽量保留原汁原味的官方文案；若为英文/繁体/日文则信达雅直译，保留官方口吻）。\n"
+            "   - 如果上方未提供 [官方原文]，但你确信知道该作在 Steam / PS / Nintendo 商店的官方核心宣传介绍语，可写出贴近官方商店风格的介绍摘录；若不确定或为冷门改版则填空字符串。\n\n"
+            "【待处理游戏列表】\n" + "\n".join(lines) + "\n\n"
             "仅返回严格 JSON：\n"
-            '{"items": [{"id": 123, "desc": "维多利亚时代哥特风动作冒险名作，玩家操控复活的骷髅骑士丹爵士在伦敦街头对抗邪恶巫师帕尔索恩，在幽默荒诞的氛围中结合近战砍杀、平台跳跃与解谜探索。"}]}'
+            '{"items": [{"id": 123, "desc": "FromSoftware 与乔治·R·R·马丁联手打造的开放世界动作 RPG...", "official_zh": "走进辽阔的场景与地下迷宫探索未知，挑战困难重重的险境..."}]}'
         )
         res = None
         last_exc: Exception | None = None
@@ -2635,6 +2802,15 @@ def batch_generate_game_descriptions(
                 if attempt < 2:
                     time.sleep(1.5 * (attempt + 1))
         if res is None:
+            # Even if LLM failed, persist any freshly fetched raw official intros!
+            saved = 0
+            for g in batch:
+                gid = int(g["id"])
+                if gid in raw_official:
+                    db.update_game_description(gid, official_intro=raw_official[gid][0], official_intro_source=raw_official[gid][1])
+                    saved += 1
+            if saved:
+                return saved
             raise last_exc or RuntimeError("AI 请求失败")
         parsed = _extract_json(res.get("text") or "") or {}
         items = parsed.get("items") if isinstance(parsed, dict) else None
@@ -2651,9 +2827,18 @@ def batch_generate_game_descriptions(
                 continue
             if gid not in by_id:
                 continue
-            desc = re.sub(r"\s+", " ", str(it.get("desc") or "").strip())[:320]
-            if len(desc) >= 12:
-                db.update_game_description(gid, desc)
+            desc = re.sub(r"\s+", " ", str(it.get("desc") or "").strip())[:450]
+            off_zh = str(it.get("official_zh") or "").strip()[:1000]
+            raw_t, raw_s = raw_official.get(gid, ("", ""))
+            final_off = off_zh if len(off_zh) >= 24 else raw_t
+            final_src = raw_s if raw_s else ("官方商店风格摘要" if len(off_zh) >= 24 else "")
+            if len(desc) >= 12 or len(final_off) >= 20:
+                db.update_game_description(
+                    gid,
+                    description=desc if len(desc) >= 12 else "",
+                    official_intro=final_off if final_off else None,
+                    official_intro_source=final_src if final_off else None,
+                )
                 ok_n += 1
         return ok_n
 
@@ -2677,9 +2862,10 @@ def batch_generate_game_descriptions(
                     from app.task_manager import TaskCancelledError
                     raise TaskCancelledError("任务已被用户撤销")
                 if progress_cb:
+                    pct = 22 + int(done_chunks / max(1, len(chunks)) * 78)
                     progress_cb(
-                        int(done_chunks / max(1, len(chunks)) * 100),
-                        f"AI 游戏简介补全（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已补全 {described_count}/{len(pool)} 款]",
+                        pct,
+                        f"游戏简介 & 官方介绍整理（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已补全 {described_count}/{len(pool)} 款]",
                     )
             except BaseException as exc:
                 abort_exc = exc
@@ -2693,12 +2879,18 @@ def batch_generate_game_descriptions(
     if described_count == 0 and last_err is not None:
         raise last_err
 
-    summary = f"游戏简介补全完成（{eff_workers}路并发）：已补全 {described_count}/{len(pool)} 款" + (f"（{failed_chunks} 批失败）" if failed_chunks else "")
+    off_hits = len(raw_official)
+    summary = (
+        f"简介补全完成（{eff_workers}路并发）：已整理 {described_count}/{len(pool)} 款"
+        + (f"（含 {off_hits} 条官方商店/盒背原文摘录）" if off_hits else "")
+        + (f"（{failed_chunks} 批失败）" if failed_chunks else "")
+    )
     if progress_cb:
         progress_cb(100, summary)
     return {
         "ok": True,
         "described": described_count,
+        "official_fetched": off_hits,
         "total_candidates": len(pool),
         "failed_batches": failed_chunks,
         "workers": eff_workers,

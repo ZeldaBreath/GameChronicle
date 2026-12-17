@@ -520,6 +520,21 @@ def api_sync_status() -> dict[str, Any]:
     return platform_sync.get_sync_sources_status()
 
 
+@app.get("/api/sync/auth-alerts")
+def api_sync_auth_alerts() -> dict[str, Any]:
+    return {"ok": True, "alerts": platform_sync.get_platform_auth_alerts()}
+
+
+class DismissAuthAlertReq(BaseModel):
+    provider: str = ""
+
+
+@app.post("/api/sync/auth-alerts/dismiss")
+def api_sync_auth_alerts_dismiss(body: DismissAuthAlertReq | None = None) -> dict[str, Any]:
+    prov = (body.provider if body else "").strip()
+    return {"ok": True, "alerts": platform_sync.clear_platform_auth_alert(prov)}
+
+
 @app.post("/api/sync/run")
 def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, Any]:
     if async_mode:
@@ -680,11 +695,13 @@ def api_sync_nintendo_auth_url() -> dict[str, Any]:
 @app.post("/api/sync/nintendo/exchange")
 def api_sync_nintendo_exchange(body: NintendoExchangeReq) -> dict[str, Any]:
     try:
-        return platform_sync.complete_nintendo_oauth(
+        res = platform_sync.complete_nintendo_oauth(
             callback_input=body.callback_url,
             state_hint=body.state,
             locale=body.locale,
         )
+        platform_sync.clear_platform_auth_alert("nintendo")
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -692,6 +709,7 @@ def api_sync_nintendo_exchange(body: NintendoExchangeReq) -> dict[str, Any]:
 @app.delete("/api/sync/nintendo/token")
 def api_sync_nintendo_unlink() -> dict[str, Any]:
     db.update_settings({"sync_nintendo_session_token": "", "sync_nintendo_nickname": ""})
+    platform_sync.clear_platform_auth_alert("nintendo")
     return {"ok": True}
 
 
@@ -703,7 +721,9 @@ def api_sync_xbox_auth_url() -> dict[str, Any]:
 @app.post("/api/sync/xbox/exchange")
 def api_sync_xbox_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
     try:
-        return platform_sync.complete_xbox_oauth(body.code_input)
+        res = platform_sync.complete_xbox_oauth(body.code_input)
+        platform_sync.clear_platform_auth_alert("xbox")
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -711,6 +731,7 @@ def api_sync_xbox_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
 @app.delete("/api/sync/xbox/token")
 def api_sync_xbox_unlink() -> dict[str, Any]:
     db.update_settings({"sync_xbox_refresh_token": "", "sync_xbox_gamertag": ""})
+    platform_sync.clear_platform_auth_alert("xbox")
     return {"ok": True}
 
 
@@ -722,7 +743,9 @@ def api_sync_epic_auth_url() -> dict[str, Any]:
 @app.post("/api/sync/epic/exchange")
 def api_sync_epic_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
     try:
-        return platform_sync.complete_epic_oauth(body.code_input)
+        res = platform_sync.complete_epic_oauth(body.code_input)
+        platform_sync.clear_platform_auth_alert("epic")
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -730,6 +753,7 @@ def api_sync_epic_exchange(body: SimpleCodeExchangeReq) -> dict[str, Any]:
 @app.delete("/api/sync/epic/token")
 def api_sync_epic_unlink() -> dict[str, Any]:
     db.update_settings({"sync_epic_refresh_token": "", "sync_epic_account_id": "", "sync_epic_display_name": ""})
+    platform_sync.clear_platform_auth_alert("epic")
     return {"ok": True}
 
 
@@ -2551,6 +2575,10 @@ def api_update_settings(patch: dict[str, Any]) -> dict[str, Any]:
             else:
                 patch[k] = ""
     updated = db.update_settings(patch)
+    if "sync_psn_npsso" in patch and str(patch["sync_psn_npsso"] or "").strip():
+        platform_sync.clear_platform_auth_alert("psn")
+    if "sync_steam_api_key" in patch and str(patch["sync_steam_api_key"] or "").strip():
+        platform_sync.clear_platform_auth_alert("steam_api")
     if "highlight_hotkey" in patch and patch["highlight_hotkey"] != old_hotkey:
         tracker.reload_hotkey()
     return updated
@@ -3182,7 +3210,14 @@ def api_gen_single_description(game_id: int) -> dict[str, Any]:
     try:
         res = ai_service.batch_generate_game_descriptions(game_ids=[game_id], only_missing=False, workers=1)
         fresh = db.get_game(game_id)
-        return {"ok": True, "described": res.get("described", 0), "description": (fresh or {}).get("description", ""), "game": fresh}
+        return {
+            "ok": True,
+            "described": res.get("described", 0),
+            "description": (fresh or {}).get("description", ""),
+            "official_intro": (fresh or {}).get("official_intro", ""),
+            "official_intro_source": (fresh or {}).get("official_intro_source", ""),
+            "game": fresh,
+        }
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

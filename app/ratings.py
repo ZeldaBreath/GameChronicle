@@ -36,8 +36,10 @@ SOURCE_META: dict[str, dict[str, Any]] = {
     "steam":       {"label": "Steam 用户评测", "w": 30, "n_full": 1000, "m": 0,   "rel": 1.0},
     "mc_critic":   {"label": "Metacritic 媒体", "w": 30, "n_full": 20,   "m": 0,   "rel": 1.0},
     "opencritic":  {"label": "OpenCritic",      "w": 8,  "n_full": 20,   "m": 0,   "rel": 1.0},
+    "backloggd":   {"label": "Backloggd 玩家",  "w": 8,  "n_full": 500,  "m": 40,  "rel": 1.0},
     "igdb_critic": {"label": "IGDB 媒体",        "w": 7,  "n_full": 8,    "m": 0,   "rel": 1.0},
-    "bangumi":     {"label": "Bangumi",         "w": 6,  "n_full": 300,  "m": 50,  "rel": 1.0},
+    "bangumi":     {"label": "Bangumi",         "w": 7,  "n_full": 200,  "m": 35,  "rel": 1.0},
+    "launchbox":   {"label": "LaunchBox 复古库", "w": 6,  "n_full": 40,   "m": 15,  "rel": 1.0},
     "xbox_store":  {"label": "Xbox 商店",        "w": 5,  "n_full": 500,  "m": 150, "rel": 1.0},
     "ps_store":    {"label": "PS 商店",          "w": 5,  "n_full": 2000, "m": 300, "rel": 1.0},
     "igdb_user":   {"label": "IGDB 玩家",        "w": 4,  "n_full": 50,   "m": 20,  "rel": 1.0},
@@ -68,6 +70,12 @@ _BANGUMI_CURVE: tuple[tuple[float, float], ...] = (
 )
 
 
+_COMMUNITY_5STAR_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (1.5, 22.0), (2.5, 48.0), (3.0, 62.0),
+    (3.5, 73.0), (4.0, 84.0), (4.35, 90.5), (4.6, 95.0), (5.0, 98.5),
+)
+
+
 def _piecewise_map(val: float, curve: tuple[tuple[float, float], ...]) -> float:
     x = max(curve[0][0], min(curve[-1][0], float(val)))
     for (x0, y0), (x1, y1) in zip(curve, curve[1:]):
@@ -92,6 +100,8 @@ def _adjusted_score(source: str, score100: float, count: int) -> float:
     s = float(score100)
     if source in ("xbox_store", "ps_store"):
         s = _piecewise_map(s / 20.0, _STORE_STAR_CURVE)
+    elif source in ("backloggd", "launchbox"):
+        s = _piecewise_map(s / 20.0, _COMMUNITY_5STAR_CURVE)
     elif source == "steam":
         s = _piecewise_map(s, _STEAM_PCT_CURVE)
     elif source == "bangumi":
@@ -427,26 +437,159 @@ def fetch_xbox(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
         return None
 
 
-def fetch_bangumi(client: httpx.Client, names: list[str]) -> dict[str, Any] | None:
-    dedup_kw = list(dict.fromkeys(str(n or "").strip() for n in names if str(n or "").strip()))[:2]
+def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) -> dict[str, Any] | None:
+    dedup_kw = list(dict.fromkeys(str(n or "").strip() for n in names if str(n or "").strip()))[:4]
     for kw in dedup_kw:
         try:
-            r = client.post("https://api.bgm.tv/v0/search/subjects?limit=5", json={"keyword": kw, "filter": {"type": [4]}},
+            r = client.post("https://api.bgm.tv/v0/search/subjects?limit=6", json={"keyword": kw, "filter": {"type": [4]}},
                             headers={"User-Agent": "ZeldaBreath/GameChronicle (https://github.com/ZeldaBreath/GameChronicle)"})
             if r.status_code != 200:
                 continue
             for it in (r.json() or {}).get("data") or []:
                 rt = it.get("rating") or {}
-                if not rt.get("score") or int(rt.get("total") or 0) < 10:
+                if not rt.get("score") or int(rt.get("total") or 0) < min_votes:
                     continue
-                if any(_names_match(n, str(it.get(k) or "")) for n in names if n for k in ("name", "name_cn")):
+                if any(_names_match(n, str(it.get(k) or "")) for n in dedup_kw if n for k in ("name", "name_cn")):
                     sc, tot = float(rt["score"]), int(rt["total"])
                     orig = str(it.get("name") or "").strip()
                     bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
                     return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
                             "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
                             "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
+                            "_summary": str(it.get("summary") or "").strip(),
                             "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
+        except Exception:
+            continue
+    return None
+
+
+def fetch_backloggd(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
+    """Backloggd (IGDB-backed gamer community) 5-star rating — great coverage for retro, arcade & modern titles."""
+    slug = _slugify(en_name)
+    if not slug or len(slug) < 2:
+        return None
+    url = f"https://www.backloggd.com/games/{slug}/"
+    try:
+        r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+        if r.status_code != 200:
+            return None
+        m_title = re.search(r"<h1[^>]*class=\"[^\"]*game-title[^\"]*\"[^>]*>(.*?)</h1>", r.text, re.I | re.S)
+        if not m_title:
+            m_title = re.search(r"<title>\s*(.*?)\s*(?:\||-|\u2014)\s*Backloggd", r.text, re.I | re.S)
+        page_title = re.sub(r"<[^>]+>", "", m_title.group(1)).strip() if m_title else ""
+        if page_title and not _names_match(en_name, page_title) and _canon(en_name) not in _canon(page_title):
+            return None
+        m_sc = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)"?', r.text) or re.search(r'id="score"[^>]*>\s*([\d.]+)', r.text)
+        if not m_sc:
+            return None
+        stars = float(m_sc.group(1))
+        if not (0.5 <= stars <= 5.0):
+            return None
+        m_cnt = re.search(r'"ratingCount"\s*:\s*"?(\d+)"?', r.text) or re.search(r'([\d,]+)\s*ratings', r.text, re.I)
+        cnt = int(m_cnt.group(1).replace(",", "")) if m_cnt else 0
+        if cnt < 5:
+            return None
+        return {
+            "source": "backloggd",
+            "score100": round(stars * 20.0, 1),
+            "count": cnt,
+            "method": "scrape",
+            "raw": f"★{stars:.2f}",
+            "label": f"{cnt:,} 位玩家",
+            "url": url,
+        }
+    except Exception:
+        return None
+
+
+_LB_PLAT_HINTS: dict[str, tuple[str, ...]] = {
+    "SS": ("saturn",), "DC": ("dreamcast",), "PS1": ("playstation",), "PS2": ("playstation 2",),
+    "PS3": ("playstation 3",), "PSP": ("psp",), "N64": ("nintendo 64",), "NGC": ("gamecube",),
+    "WII": ("wii",), "WII U": ("wii u",), "SFC": ("super nintendo", "snes"), "FC": ("nintendo entertainment", "nes"),
+    "MD": ("genesis", "mega drive"), "GBA": ("game boy advance",), "GB / GBC": ("game boy",),
+    "NDS": ("nintendo ds",), "3DS": ("3ds",), "街机 ARCADE": ("arcade",),
+}
+
+
+def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") -> dict[str, Any] | None:
+    """LaunchBox GamesDB — authoritative retro console/arcade database with community ratings & box-back overviews."""
+    q = (en_name or "").strip()
+    if not q or not re.search(r"[A-Za-z]", q):
+        return None
+    # Strip parenthetical region tags or long subtitle prefixes for cleaner search
+    clean_q = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", q).strip()
+    if " - " in clean_q and len(clean_q) > 26:
+        # e.g. "Senkutsu Katsuryu Taisen - Chaos Seed" -> try both full & subtitle
+        queries = [clean_q, clean_q.split(" - ", 1)[1].strip()]
+    else:
+        queries = [clean_q]
+
+    import urllib.parse as _up
+    sub_u = (sub_platform or "").upper()
+    plat_hints = _LB_PLAT_HINTS.get(sub_u, ())
+
+    for cand_q in queries:
+        if len(cand_q) < 2:
+            continue
+        try:
+            r = client.get(f"https://gamesdb.launchbox-app.com/games/results/{_up.quote(cand_q)}")
+            if r.status_code != 200:
+                continue
+            links = list(dict.fromkeys(re.findall(r'href="(/games/details/\d+-[^"]+)"', r.text)))
+            if not links:
+                continue
+            # Inspect top 3 candidate detail pages to match title & platform
+            best_hit: dict[str, Any] | None = None
+            for lk in links[:3]:
+                url = "https://gamesdb.launchbox-app.com" + lk
+                rd = client.get(url)
+                if rd.status_code != 200:
+                    continue
+                m = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', rd.text, re.S)
+                if not m:
+                    continue
+                arr = json.loads(m.group(1))
+                obj = next((x for x in arr[:45] if isinstance(x, dict) and ("communityRating" in x or "overview" in x)), None)
+                if not obj:
+                    continue
+
+                def _rv(key: str) -> Any:
+                    v = obj.get(key)
+                    return arr[v] if isinstance(v, int) and 0 <= v < len(arr) else v
+
+                gname = str(_rv("name") or "").strip()
+                if not gname:
+                    continue
+                if not (_names_match(cand_q, gname) or _names_match(clean_q, gname) or _canon(cand_q) in _canon(gname) or _canon(gname) in _canon(clean_q)):
+                    continue
+                plat_obj = _rv("platform")
+                plat_name = ""
+                if isinstance(plat_obj, dict):
+                    pn_idx = plat_obj.get("name")
+                    plat_name = str(arr[pn_idx] if isinstance(pn_idx, int) and pn_idx < len(arr) else (pn_idx or "")).strip()
+                stars_raw = _rv("communityRating")
+                votes_raw = _rv("totalVotes")
+                overview = str(_rv("overview") or "").strip()
+                stars = float(stars_raw) if isinstance(stars_raw, (int, float)) else 0.0
+                votes = int(votes_raw) if isinstance(votes_raw, (int, float)) else 0
+                plat_match = bool(plat_hints and any(h in plat_name.lower() for h in plat_hints))
+                rec = {
+                    "source": "launchbox",
+                    "score100": round(stars * 20.0, 1) if (0.5 <= stars <= 5.0 and votes >= 2) else None,
+                    "count": votes,
+                    "method": "scrape",
+                    "raw": f"★{stars:.2f}" if stars else "",
+                    "label": f"{votes} 人评分{(' · ' + plat_name) if plat_name else ''}",
+                    "url": url,
+                    "_overview": overview,
+                    "_plat_match": plat_match,
+                }
+                if best_hit is None or (plat_match and not best_hit.get("_plat_match")) or (votes > best_hit.get("count", 0) and not best_hit.get("_plat_match")):
+                    best_hit = rec
+                if plat_match and rec["score100"] is not None:
+                    break
+            if best_hit and (best_hit["score100"] is not None or best_hit.get("_overview")):
+                return best_hit
         except Exception:
             continue
     return None
@@ -603,14 +746,26 @@ def refresh_game_ratings(
 
         appid = str(g.get("steam_appid") or "")
         name = str(g.get("name") or "")
+        aliases_existing = [str(a).strip() for a in (g.get("aliases") or []) if str(a).strip()]
         en_name = str(g.get("en_name") or "") or (name if re.search(r"[A-Za-z]", name) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name) else "")
+        if not en_name:
+            en_alias = next((a for a in aliases_existing if re.search(r"[A-Za-z]", a) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", a)), "")
+            if en_alias:
+                en_name = en_alias
 
-        allow_xbox = str(g.get("platform") or "") not in ("模拟器", "掌机实机")
+        plat_str = str(g.get("platform") or "")
+        sub_plat = str(g.get("sub_platform") or "")
+        is_retro = plat_str in ("模拟器", "掌机实机") or bool(sub_plat) or (int(g.get("release_year") or 2025) <= 2012)
+        allow_xbox = plat_str not in ("模拟器", "掌机实机")
 
         def _fetch_en_sources(en: str) -> None:
             jobs: list[Callable[[], Any]] = []
             if "mc_critic" not in found:
                 jobs.append(lambda: fetch_mc_page(client, en) or fetch_mc_via_steam(client, "", en))
+            if "backloggd" not in found:
+                jobs.append(lambda: fetch_backloggd(client, en))
+            if is_retro and "launchbox" not in found:
+                jobs.append(lambda: fetch_launchbox(client, en, sub_plat))
             if allow_xbox:
                 jobs.append(lambda: fetch_xbox(client, en))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
@@ -634,14 +789,17 @@ def refresh_game_ratings(
                     else:
                         put(res)
 
-        # Phase 1: ALL fast public sources FIRST (before ever considering AI!)
+        # Phase 1: ALL fast public sources FIRST (including Bangumi with aliases + Backloggd + LaunchBox for retro!)
         phase1_jobs: list[Callable[[], Any]] = []
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
             phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
-        phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name]))
+        phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name, *aliases_existing]))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_page(client, en_name))
+            phase1_jobs.append(lambda: fetch_backloggd(client, en_name))
+            if is_retro:
+                phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat))
             if allow_xbox:
                 phase1_jobs.append(lambda: fetch_xbox(client, en_name))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
@@ -942,12 +1100,31 @@ def batch_refresh(
                             pass
 
                     got_new = False
-                    # If AI gave us an English title and MC is still missing, try real Metacritic page first!
+                    # If AI gave us an English title or JP/CN aliases, try REAL public sources (MC / Backloggd / LaunchBox / Bangumi) first!
                     if en and "mc_critic" not in existing and "mc_critic" not in manual:
                         mc_real = fetch_mc_page(cli, en)
                         if mc_real and mc_real.get("score100") is not None:
                             db.upsert_game_rating(gid, mc_real)
                             existing["mc_critic"] = mc_real
+                            got_new = True
+                    if en and "backloggd" not in existing and "backloggd" not in manual:
+                        bl_real = fetch_backloggd(cli, en)
+                        if bl_real and bl_real.get("score100") is not None:
+                            db.upsert_game_rating(gid, bl_real)
+                            existing["backloggd"] = bl_real
+                            got_new = True
+                    is_r_item = str(g_item.get("platform") or "") in ("模拟器", "掌机实机") or bool(g_item.get("sub_platform"))
+                    if en and is_r_item and "launchbox" not in existing and "launchbox" not in manual:
+                        lb_real = fetch_launchbox(cli, en, str(g_item.get("sub_platform") or ""))
+                        if lb_real and lb_real.get("score100") is not None:
+                            db.upsert_game_rating(gid, {k: v for k, v in lb_real.items() if not k.startswith("_")})
+                            existing["launchbox"] = lb_real
+                            got_new = True
+                    if aliases and "bangumi" not in existing and "bangumi" not in manual:
+                        bgm_real = fetch_bangumi(cli, aliases)
+                        if bgm_real and bgm_real.get("score100") is not None:
+                            db.upsert_game_rating(gid, {k: v for k, v in bgm_real.items() if not k.startswith("_")})
+                            existing["bangumi"] = bgm_real
                             got_new = True
                     mc_v = ai.get("mc_critic")
                     if "mc_critic" not in existing and "mc_critic" not in manual and isinstance(mc_v, (int, float)) and 1 <= mc_v <= 100:
