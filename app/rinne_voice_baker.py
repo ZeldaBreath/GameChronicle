@@ -457,7 +457,16 @@ def get_voice_pack_stats() -> dict[str, Any]:
     }
 
 
-def _worker_health(timeout: float = 1.2) -> dict[str, Any] | None:
+def _is_worker_port_open(timeout: float = 0.4) -> bool:
+    import socket
+    try:
+        with socket.create_connection((WORKER_HOST, WORKER_PORT), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _worker_health(timeout: float = 2.5) -> dict[str, Any] | None:
     try:
         r = httpx.get(f"{WORKER_URL}/health", timeout=timeout)
         if r.status_code == 200:
@@ -472,13 +481,15 @@ def ensure_worker_started() -> bool:
     hw = detect_hardware_tier()
     if not hw["ready"]:
         return False
-    if _worker_health(0.8):
+    if _worker_health(2.5) or _is_worker_port_open(0.5):
         return True
 
     with _WORKER_LOCK:
-        if _worker_health(0.8):
+        if _worker_health(2.5) or _is_worker_port_open(0.5):
             return True
         global _WORKER_PROC
+        if _WORKER_PROC is not None and _WORKER_PROC.poll() is None:
+            return True
         worker_script = Path(__file__).resolve().parent / "local_voice_worker.py"
         if not worker_script.is_file():
             return False

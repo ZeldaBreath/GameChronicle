@@ -94,7 +94,22 @@ _THEGAMESDB_PLATFORMS: dict[str, tuple[str, ...]] = {
     "Switch / NS2": ("5021", "4971"),
     "Switch 模拟": ("5021", "4971"),
     "PlayStation": ("4980", "4919", "39", "12", "13", "11", "10"),
-    "Xbox / XGP": ("4981", "4920"),
+    "PS5": ("4980",),
+    "PS4": ("4919",),
+    "PS3": ("12",),
+    "PS2": ("11",),
+    "PS1": ("10",),
+    "PSP": ("13",),
+    "PSV": ("39",),
+    "Xbox / XGP": ("4981", "4920", "15", "14", "1"),
+    "Xbox / 360": ("15", "14"),
+    "Steam": ("1",),
+    "GOG": ("1",),
+    "Epic Games": ("1",),
+    "Ubisoft": ("1",),
+    "EA App": ("1",),
+    "Windows": ("1",),
+    "其它": ("1",),
     "3DS": ("4912",),
     "NDS": ("8",),
     "Wii U": ("38",),
@@ -103,6 +118,27 @@ _THEGAMESDB_PLATFORMS: dict[str, tuple[str, ...]] = {
     "N64": ("3",),
     "GBA": ("5",),
     "GB / GBC": ("41", "4"),
+    "SFC": ("6",),
+    "FC": ("7",),
+    "MD": ("18", "36"),
+    "DC": ("16",),
+    "SS": ("17",),
+    "街机 Arcade": ("23",),
+    "Atari / 其它": ("22", "26", "27", "4924"),
+}
+
+# Retro platforms whose authentic retail physical cases are square CD jewel cases or square cardboard/3DS boxes
+# (never treat genuine 1:1 / ~1.15 physical covers on these systems as non-portrait errors!)
+_SQUARE_CASE_SUB_PLATFORMS: set[str] = {
+    "PS1",
+    "DC",
+    "SS",
+    "GB / GBC",
+    "GBA",
+    "NDS",
+    "3DS",
+    "PCE",
+    "Atari / 其它",
 }
 
 # Map GameChronicle platform / sub_platform -> exact LaunchBox GamesDB platform strings
@@ -118,7 +154,13 @@ _LAUNCHBOX_PLATFORMS: dict[str, tuple[str, ...]] = {
         "Sony Playstation 2",
         "Sony Playstation",
     ),
-    "Xbox / XGP": ("Microsoft Xbox Series X/S", "Microsoft Xbox One"),
+    "Xbox / XGP": (
+        "Microsoft Xbox Series X/S",
+        "Microsoft Xbox One",
+        "Microsoft Xbox 360",
+        "Microsoft Xbox",
+        "Windows",
+    ),
     "PS5": ("Sony Playstation 5",),
     "PS4": ("Sony Playstation 4",),
     "PS3": ("Sony Playstation 3",),
@@ -147,6 +189,7 @@ _LAUNCHBOX_PLATFORMS: dict[str, tuple[str, ...]] = {
     "Ubisoft": ("Windows",),
     "EA App": ("Windows",),
     "Windows": ("Windows",),
+    "其它": ("Windows",),
 }
 
 _LAUNCHBOX_SHORT_LABEL: dict[str, str] = {
@@ -158,8 +201,10 @@ _LAUNCHBOX_SHORT_LABEL: dict[str, str] = {
     "sony playstation 2": "PS2",
     "sony playstation": "PS1",
     "sony psp": "PSP",
+    "sony playstation portable": "PSP",
     "sony playstation vita": "PSV",
     "microsoft xbox series x/s": "XSX",
+    "microsoft xbox series x": "XSX",
     "microsoft xbox one": "Xbox One",
     "microsoft xbox 360": "Xbox 360",
     "microsoft xbox": "Xbox",
@@ -173,7 +218,9 @@ _LAUNCHBOX_SHORT_LABEL: dict[str, str] = {
     "nintendo wii u": "Wii U",
     "nintendo wii": "Wii",
     "super nintendo entertainment system": "SFC",
+    "super nintendo (snes)": "SFC",
     "nintendo entertainment system": "FC",
+    "nintendo entertainment system (nes)": "FC",
     "nintendo famicom disk system": "FDS",
     "sega genesis": "MD",
     "sega mega drive": "MD",
@@ -181,7 +228,12 @@ _LAUNCHBOX_SHORT_LABEL: dict[str, str] = {
     "sega dreamcast": "DC",
     "sega saturn": "SS",
     "arcade": "Arcade",
+    "atari 2600": "Atari 2600",
+    "atari 5200": "Atari 5200",
+    "atari 7800": "Atari 7800",
+    "atari lynx": "Atari Lynx",
     "windows": "PC",
+    "pc": "PC",
 }
 
 # Benign edition/platform fluff tokens that may differ between a base title and a retail boxart title.
@@ -189,11 +241,12 @@ _LAUNCHBOX_SHORT_LABEL: dict[str, str] = {
 # are NEVER in this set, preventing base titles like "Resident Evil" from hijacking "Resident Evil Umbrella Corps"!
 _EDITION_FLUFF_TOKENS: set[str] = {
     "the", "of", "and", "to", "in", "for", "a", "an",
-    "hd", "remaster", "remastered", "definitive", "edition", "complete", "deluxe",
-    "ultimate", "goty", "gold", "special", "standard", "digital", "enhanced",
-    "directors", "director", "cut", "anniversary", "plus", "dx", "ver", "version",
-    "nintendo", "switch", "ps4", "ps5", "xbox", "one", "series", "pc", "windows",
-    "steam", "game", "year", "eu", "us", "jp", "asia", "chinese", "english",
+    "hd", "remaster", "remastered", "definitive", "deathinitive", "edition", "complete", "deluxe",
+    "ultimate", "ultimatum", "goty", "gold", "special", "standard", "digital", "enhanced", "console",
+    "directors", "director", "cut", "anniversary", "plus", "dx", "ver", "version", "legacy",
+    "nintendo", "switch", "ps3", "ps4", "ps5", "psv", "vita", "xbox", "one", "series", "xsx", "xone",
+    "pc", "windows", "win10", "steam", "game", "year", "eu", "us", "jp", "asia", "chinese", "english",
+    "trophies", "trophy",
 }
 _CJK_FLUFF_RE = re.compile(
     r"(?:高清版|完全版|决定版|加强版|中文版|汉化版|特别版|豪华版|年度版|典藏版|终极版|普通版|标准版|数字版|复刻版|移植版|合集|加强|中文|汉化|重制版|版)$"
@@ -274,6 +327,7 @@ _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
     "Ubisoft": ["PC", "Windows"],
     "EA App": ["PC", "Windows"],
     "Windows": ["PC", "Windows"],
+    "其它": ["PC", "Windows"],
     "掌机实机": ["3DS", "NDS", "PSP", "PSV", "GBA", "GBC", "GB", "NS"],
 }
 
@@ -295,6 +349,7 @@ _MODERN_LEGACY_CUTOFF: dict[str, str] = {
     "Ubisoft": "2010-01-01",
     "EA App": "2010-01-01",
     "Windows": "2010-01-01",
+    "其它": "2010-01-01",
 }
 
 # Generic or truncated folder/edition fragments that should NEVER get an unrelated auto-fetched cover in batch mode
@@ -359,9 +414,19 @@ def _strip_diacritics(s: str) -> str:
     return "".join(out_chars)
 
 
-# Hardware generation edition phrases whose digit ("2", "4", "5") is NOT a game sequel number
+# Hardware generation / OS phrases whose digit ("2", "3", "4", "5", "10", "360") is NOT a game sequel number
 _HW_EDITION_PHRASE_RE = re.compile(
-    r"\b(?:nintendo\s+switch\s+2\s+edition|switch\s+2\s+edition|nintendo\s+switch\s+2|switch\s+2|ns\s*2\s+edition|ns\s*2|nintendo\s+switch\s+edition|nintendo\s+switch\s+ver|playstation\s*[45]|ps\s*[45])\b",
+    r"\b(?:nintendo\s+switch\s+2\s+edition|switch\s+2\s+edition|nintendo\s+switch\s+2|switch\s+2|"
+    r"ns\s*2\s+edition|ns\s*2|nintendo\s+switch\s+edition|nintendo\s+switch\s+ver|"
+    r"ps\s*4\s*(?:&|and|/)\s*ps\s*5|ps\s*5\s*(?:&|and|/)\s*ps\s*4|playstation\s*[345]|ps\s*[345]|"
+    r"for\s+windows\s*10|windows\s*10(?:\s+edition)?|xbox\s+series\s*x(?:/s|\|s)?|xbox\s+360)\b",
+    re.IGNORECASE,
+)
+
+# Optional creator/publisher brand prefixes that often appear on one store ("Tom Clancy's Splinter Cell: Blacklist")
+# but not another ("Splinter Cell Blacklist")
+_CREATOR_PREFIX_RE = re.compile(
+    r"^(?:tom clancy s|sid meier s|marvel s|clive barker s|american mcgee s|disney s)\s+",
     re.IGNORECASE,
 )
 
@@ -404,22 +469,56 @@ def _extract_sequel_nums(s: str) -> set[str]:
 
 
 def _normalize_fullwidth(s: str) -> str:
-    """Normalize fullwidth Latin/digits/Roman numerals (Ⅱ -> II, ３Ｄ -> 3D, ＋ -> +) for accurate cross-source matching."""
+    """Normalize fullwidth Latin/digits/Roman numerals, curly quotes & ®/™ symbols for accurate cross-source matching."""
     import unicodedata
 
-    t = (s or "").replace("™", "").replace("®", "").replace("©", "")
-    return unicodedata.normalize("NFKC", t)
+    t = (s or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    # Preserve spacing when ®/™ sits between word and digit (e.g. "Patapon™2" -> "Patapon 2")
+    t = re.sub(r"[™®©](?=[A-Za-z0-9])", " ", t)
+    t = t.replace("™", "").replace("®", "").replace("©", "")
+    t = unicodedata.normalize("NFKC", t)
+    # PSN exports often encode ": " as "_ " (e.g. "Dead Nation_ Apocalypse Edition")
+    t = re.sub(r"(?<=\w)_\s+", ": ", t)
+    return t
 
 
 def _clean_search_name(name: str) -> str:
     s = _normalize_fullwidth(name).strip()
     s = s.replace("《", " ").replace("》", " ").replace("─", " - ")
-    s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|PS3|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:Disc|Disk|CD)\s*[A-D1-9]\b.*$", "", s, flags=re.IGNORECASE)
-    # Strip regional language tags like "(TC Ver.)", "(SC Ver.)", "(CN Ver.)", "(JP Ver.)"
-    s = re.sub(r"\s*\(\s*(?:TC|SC|CN|JP|EN|KR|CHT|CHS|Asia|Asian)\s*(?:Ver\.?|Version)?\s*\)\s*$", "", s, flags=re.IGNORECASE)
-    # Strip build / patch / demo / trial / beta noise
-    s = re.sub(r"\s*[-–—]?\s*\b(?:Ver\.?\s*[\d.]+|v\d+[\d.]*(?:\s*build\s*[\d._]+)?)\b.*$", "", s, flags=re.IGNORECASE)
+    # Strip trailing platform / OS / PSN trophy tags (e.g. "PS4 & PS5", "for Windows 10", "Trophies")
+    s = re.sub(
+        r"\s*[\(\[]?\s*(?:PS4\s*(?:&|and|/)\s*PS5|PS5\s*(?:&|and|/)\s*PS4|for\s+PS[345]|PS[345]|PS\s*Vita|"
+        r"for\s+Windows(?:\s+10)?|Windows\s+10\s+Edition|Windows\s+Edition|PC\s+Edition|"
+        r"Xbox\s+Series\s+X(?:/S|\|S)?|Xbox\s+One|Xbox\s+360)\s*[\)\]]?\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(r"\s*\(\s*PC\s*\)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:Trophies|Trophy\s+Set)\s*$", "", s, flags=re.IGNORECASE)
+    # Strip regional language tags like "(TC Ver.)", "(SC Ver.)", "(中英文版)", "(中文版)", "日文版"
+    s = re.sub(
+        r"\s*\(\s*(?:TC|SC|CN|JP|EN|KR|CHT|CHS|Asia|Asian|Chinese|English(?:/Chinese)?)\s*(?:Ver\.?|Version)?\s*\)\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\s*\(\s*(?:中英文版|中韩文版|中英韩文版|中文版|日文版|英文版|韩文版|繁中版|简中版|亚版|港版)\s*\)\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\s*(?:[-–—]\s*)?(?:中英文版|中韩文版|中英韩文版|中文版|日文版|英文版|韩文版|繁中版|简中版|最终版|传承版)\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    # Strip build / patch / demo / trial / beta noise (incl. PSN "ver_1_22474487139")
+    s = re.sub(r"\s*[-–—]?\s*\b(?:Ver\.?\s*[\d.]+|ver_[\d_]+|v\d+[\d.]*(?:\s*build\s*[\d._]+)?)\b.*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s*\(\s*(?:Beta|Alpha|Demo|Trial|Test)\s*\)\s*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"(?:\s+|(?<=[a-z0-9]))(?:DEMO(?:\s+Version\s*\d*)?|Trial(?:\s+Version)?|Beta)\s*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s*(?:特别体验版|体験版|体验版|試遊版|试玩版|内容|Content)\s*$", "", s, flags=re.IGNORECASE)
@@ -565,6 +664,14 @@ def _match_score(query: str, candidate: str) -> float:
 
     nq_no_hw = re.sub(r"\s+", " ", _HW_EDITION_PHRASE_RE.sub(" ", nq)).strip() or nq
     nc_no_hw = re.sub(r"\s+", " ", _HW_EDITION_PHRASE_RE.sub(" ", nc)).strip() or nc
+    # Fold optional leading creator/brand possessive ("Tom Clancy's Splinter Cell" == "Splinter Cell")
+    nq_nc = _CREATOR_PREFIX_RE.sub("", nq_no_hw).strip() or nq_no_hw
+    nc_nc = _CREATOR_PREFIX_RE.sub("", nc_no_hw).strip() or nc_no_hw
+    if (nq_nc != nq_no_hw) ^ (nc_nc != nc_no_hw):
+        nq_no_hw = nq_nc
+        nc_no_hw = nc_nc
+        if nq_no_hw == nc_no_hw:
+            return round(0.96 * num_penalty, 3)
     tq = {_norm_tok(w) for w in nq_no_hw.split() if (len(w) >= 2 or w.isdigit()) and w not in ("the", "of", "and", "to", "in")}
     tc = {_norm_tok(w) for w in nc_no_hw.split() if (len(w) >= 2 or w.isdigit()) and w not in ("the", "of", "and", "to", "in")}
 
@@ -943,21 +1050,26 @@ def _search_libretro(
     return out
 
 
-def _steam_cdn_candidates_for_appid(appid: str, tiny_image: str = "") -> list[str]:
-    urls: list[str] = [
+def _steam_cdn_candidates_for_appid(appid: str, tiny_image: str = "") -> tuple[list[str], list[str]]:
+    """Return `(portrait_urls, landscape_urls)` for a Steam AppID. NEVER includes blurry 231x87 tiny capsules."""
+    portrait: list[str] = [
         f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900_2x.jpg",
         f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg",
         f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg",
+    ]
+    landscape: list[str] = [
         f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg",
         f"https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg",
     ]
     if tiny_image:
         base = tiny_image.split("?", 1)[0]
         if "capsule_231x87" in base:
-            urls.insert(3, base.replace("capsule_231x87", "header"))
-            urls.insert(0, base.replace("capsule_231x87", "library_600x900"))
-        urls.append(base)
-    return list(dict.fromkeys(urls))
+            # Handle hashed store_item_assets paths too, preferring 2x Retina (600x900) ahead of 1x (300x450),
+            # while strictly excluding blurry capsule_231x87 itself!
+            portrait.insert(0, base.replace("capsule_231x87", "library_600x900"))
+            portrait.insert(0, base.replace("capsule_231x87", "library_600x900_2x"))
+            landscape.insert(0, base.replace("capsule_231x87", "header"))
+    return list(dict.fromkeys(portrait)), list(dict.fromkeys(landscape))
 
 
 def _pick_first_live_url(client: httpx.Client, urls: list[str]) -> str:
@@ -976,21 +1088,41 @@ def _search_steam(
     query: str,
     steam_appid: str = "",
     strict: bool = False,
+    allow_landscape: bool = True,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if steam_appid and steam_appid.isdigit():
-        live = _pick_first_live_url(client, _steam_cdn_candidates_for_appid(steam_appid))
-        if live:
+        port_urls, land_urls = _steam_cdn_candidates_for_appid(steam_appid)
+        live_p = _pick_first_live_url(client, port_urls)
+        if live_p:
             out.append(
                 {
                     "title": query or f"Steam App {steam_appid}",
                     "source": "Steam",
-                    "url": live,
+                    "url": live_p,
                     "steam_appid": steam_appid,
                     "score": 1.0,
+                    "is_portrait": True,
+                    "is_landscape": False,
                 }
             )
             return out
+        if allow_landscape:
+            live_l = _pick_first_live_url(client, land_urls)
+            if live_l:
+                # Landscape 460x215 header: kept as graceful fallback ONLY when no vertical PC boxart exists!
+                out.append(
+                    {
+                        "title": query or f"Steam App {steam_appid}",
+                        "source": "Steam · 横版头图",
+                        "url": live_l,
+                        "steam_appid": steam_appid,
+                        "score": 0.78,
+                        "is_portrait": False,
+                        "is_landscape": True,
+                    }
+                )
+        return out
 
     if not query:
         return out
@@ -1013,24 +1145,40 @@ def _search_steam(
             tiny = str(it.get("tiny_image") or "")
             if not aid:
                 continue
-            sc = _match_score(query, title)
+            sc = max(_match_score(query, title), _match_score(query, _clean_search_name(title)))
             if strict and sc < 0.72:
                 continue
             if not strict and sc < 0.45:
                 continue
-            cands = _steam_cdn_candidates_for_appid(aid, tiny)
-            live = _pick_first_live_url(client, cands[:4]) or (tiny.split("?", 1)[0] if tiny else "")
-            if not live:
-                continue
-            out.append(
-                {
-                    "title": title,
-                    "source": "Steam",
-                    "url": live,
-                    "steam_appid": aid,
-                    "score": round(sc, 3),
-                }
-            )
+            port_urls, land_urls = _steam_cdn_candidates_for_appid(aid, tiny)
+            live_p = _pick_first_live_url(client, port_urls)
+            if live_p:
+                out.append(
+                    {
+                        "title": title,
+                        "source": "Steam",
+                        "url": live_p,
+                        "steam_appid": aid,
+                        "score": round(sc, 3),
+                        "is_portrait": True,
+                        "is_landscape": False,
+                    }
+                )
+            elif allow_landscape:
+                # NEVER fall back to blurry 231x87 tiny_image; only accept 460x215 header.jpg with capped score!
+                live_l = _pick_first_live_url(client, land_urls)
+                if live_l:
+                    out.append(
+                        {
+                            "title": title,
+                            "source": "Steam · 横版头图",
+                            "url": live_l,
+                            "steam_appid": aid,
+                            "score": round(min(0.76, sc * 0.80), 3),
+                            "is_portrait": False,
+                            "is_landscape": True,
+                        }
+                    )
     except Exception:
         pass
     return out
@@ -1246,7 +1394,7 @@ def _sanitize_boxart_search_query(q: str) -> str:
 
 
 def _expand_launchbox_queries(queries: list[str]) -> list[str]:
-    """Build clean Latin search queries for LaunchBox / TheGamesDB / GameTDB (incl. Switch 2 base titles & regional swaps)."""
+    """Build clean Latin search queries for LaunchBox / TheGamesDB / GameTDB (incl. bilingual rescue & edition stripping)."""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -1267,8 +1415,18 @@ def _expand_launchbox_queries(queries: list[str]) -> list[str]:
     base_list: list[str] = []
     for raw in queries:
         c = _clean_search_name(raw)
-        if not c or re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", c) or not re.search(r"[A-Za-z]{2,}", c):
+        if not c or not re.search(r"[A-Za-z]{2,}", c):
             continue
+        # Rescue clean Latin title from bilingual PSN/Switch titles (e.g. "SHADOW OF THE COLOSSUS 汪達與巨像" or "初音ミク Project DIVA Future Tone")
+        if re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]", c):
+            latin_only = re.sub(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", " ", c)
+            latin_only = re.sub(r"\s+", " ", latin_only).strip(" -–—_:：/()[]")
+            if len(re.findall(r"[A-Za-z]", latin_only)) < 4:
+                continue
+            # Avoid rescuing bare edition tokens like "REMASTER" from "宵星传奇 REMASTER"
+            if _norm(latin_only) in _EDITION_FLUFF_TOKENS:
+                continue
+            c = latin_only
         sanitized = _sanitize_boxart_search_query(c)
         # Strip Switch 2 Edition suffix first as a high-value base query (LaunchBox returns BOTH NS1 & NS2 cards!)
         no_sw2 = re.sub(
@@ -1282,12 +1440,18 @@ def _expand_launchbox_queries(queries: list[str]) -> list[str]:
             base_list.append(no_sw2)
         _add(sanitized)
         base_list.append(sanitized)
-        # Diacritic-free variant (e.g. "Pokémon" -> "Pokemon")
+        # Underscore-joined titles like "WATCH_DOGS" -> also add "WATCH DOGS"
+        if "_" in sanitized:
+            un_sp = re.sub(r"_+", " ", sanitized).strip()
+            if un_sp.lower() != sanitized.lower():
+                _add(un_sp)
+                base_list.append(un_sp)
+        # Diacritic-free variant (e.g. "Pokémon" -> "Pokemon", "Ragnarök" -> "Ragnarok")
         no_dia = _strip_diacritics(sanitized)
         if no_dia.lower() != sanitized.lower():
             _add(no_dia)
 
-    # Secondary regional franchise aliases (e.g. "XenobladeX" -> "Xenoblade Chronicles X", "Biohazard 5" -> "Resident Evil 5")
+    # Secondary regional franchise aliases & edition-stripped fallbacks (always AFTER exact title!)
     for q in base_list[:4]:
         ql = q.lower()
         for jp_name, west_name in _REGION_FRANCHISE_FOLDS:
@@ -1300,9 +1464,13 @@ def _expand_launchbox_queries(queries: list[str]) -> list[str]:
                 tail = re.sub(rf"^{re.escape(west_name)}[\s:：\-–—]+", "", q, flags=re.IGNORECASE).strip()
                 if tail != q and len(tail.split()) >= 2:
                     _add(tail)
-        # Secondary edition-stripped query (e.g. "Tales of Vesperia REMASTER" -> "Tales of Vesperia" -> matches "Definitive Edition"!)
+        # Secondary edition-stripped query (e.g. "Gone Home: Console Edition" -> "Gone Home",
+        # "Darksiders II Deathinitive Edition" -> "Darksiders II", "Dead Nation: Apocalypse Edition" -> "Dead Nation")
         stripped_ed = re.sub(
-            r"\s*[-–—:：]?\s*\b(?:REMASTER(?:ED)?|HD\s+REMASTER|DEFINITIVE\s+EDITION|COMPLETE\s+EDITION|ULTIMATE\s+EDITION|DELUXE\s+EDITION|DX|HD)\b\s*$",
+            r"\s*[-–—:：]?\s*\b(?:REMASTER(?:ED)?|HD\s+REMASTER|DEFINITIVE\s+EDITION|DEATHINITIVE\s+EDITION|"
+            r"COMPLETE\s+EDITION|ULTIMATE\s+EDITION|DELUXE\s+EDITION|DIGITAL\s+EDITION|STANDARD\s+EDITION|"
+            r"CONSOLE\s+EDITION|GAME\s+OF\s+THE\s+YEAR\s+EDITION|GOTY\s+EDITION|LEGACY\s+EDITION|"
+            r"SPACER'?S\s+CHOICE\s+EDITION|APOCALYPSE\s+EDITION|DIRECTOR'?S\s+CUT|DX|HD)\b\s*$",
             "",
             q,
             flags=re.IGNORECASE,
@@ -1397,6 +1565,65 @@ def _is_non_retail_card_title(card_title: str, queries: list[str]) -> bool:
     return False
 
 
+def _detect_boxart_pref_key(norm_pk: str, queries: list[str], external_id: str = "") -> str:
+    """Return canonical preferred-generation cache key for Switch / PlayStation / Xbox."""
+    ext_u = (external_id or "").upper()
+    q_joined_l = " ".join(queries).lower()
+    if norm_pk == "Switch / NS2":
+        return _detect_switch_pref_plat(queries, external_id=external_id)
+    if norm_pk == "PlayStation":
+        if "PPSA" in ext_u or "ps5" in q_joined_l:
+            return "sony playstation 5"
+        if "CUSA" in ext_u or "ps4" in q_joined_l:
+            return "sony playstation 4"
+        if "NPWR0" in ext_u or "vita" in q_joined_l or "psv" in q_joined_l:
+            return "sony playstation vita"
+        return "ps_modern"
+    if norm_pk == "Xbox / XGP":
+        return "xbox_console"
+    return ""
+
+
+def _platform_gen_rank(norm_pk: str, plat_lower: str, pref_key: str) -> tuple[int, bool]:
+    """Score hardware generation match `(tier_0_to_3, is_secondary_pc_fallback)` across LaunchBox & TheGamesDB."""
+    pl = (plat_lower or "").strip().lower()
+    if norm_pk == "Switch / NS2":
+        return (3 if pref_key and pl == pref_key else 1), False
+    if norm_pk == "PlayStation":
+        if pref_key == "sony playstation 5":
+            if pl == "sony playstation 5":
+                return 3, False
+            if pl == "sony playstation 4":
+                return 2, False
+            return 1, False
+        if pref_key == "sony playstation 4":
+            if pl == "sony playstation 4":
+                return 3, False
+            if pl == "sony playstation 5":
+                return 2, False
+            return 1, False
+        if pref_key == "sony playstation vita":
+            if pl == "sony playstation vita":
+                return 3, False
+            if pl in ("sony playstation 4", "sony playstation 3"):
+                return 2, False
+            return 1, False
+        # Default modern PSN: prefer PS5/PS4 over legacy PS3/PS2/PS1 when title scores tie
+        if pl in ("sony playstation 5", "sony playstation 4"):
+            return 2, False
+        return 1, False
+    if norm_pk == "Xbox / XGP":
+        if pl in ("microsoft xbox series x/s", "microsoft xbox series x", "microsoft xbox one"):
+            return 3, False
+        if pl in ("microsoft xbox 360", "microsoft xbox"):
+            return 2, False
+        if pl in ("windows", "pc"):
+            # Secondary PC fallback inside Xbox / XGP: never outranks genuine Xbox physical boxart!
+            return 0, True
+        return 1, False
+    return 1, False
+
+
 def _search_launchbox_boxart(
     client: httpx.Client,
     queries: list[str],
@@ -1416,19 +1643,7 @@ def _search_launchbox_boxart(
     if not lb_queries:
         return []
 
-    # Detect exact hardware generation preference from external_id / query text (e.g. PS4 CUSA vs PS5 PPSA, NS1 vs NS2)
-    ext_u = (external_id or "").upper()
-    q_joined_l = " ".join(queries).lower()
-    pref_plat = ""
-    if norm_pk == "PlayStation":
-        if "PPSA" in ext_u or "ps5" in q_joined_l:
-            pref_plat = "sony playstation 5"
-        elif "CUSA" in ext_u or "ps4" in q_joined_l:
-            pref_plat = "sony playstation 4"
-        elif "NPWR0" in ext_u or "vita" in q_joined_l or "psv" in q_joined_l:
-            pref_plat = "sony playstation vita"
-    elif norm_pk == "Switch / NS2":
-        pref_plat = _detect_switch_pref_plat(queries, external_id=external_id)
+    pref_plat = _detect_boxart_pref_key(norm_pk, queries, external_id=external_id)
 
     cache = _load_launchbox_cache()
     now_ts = int(time.time())
@@ -1500,7 +1715,7 @@ def _search_launchbox_boxart(
                 continue
 
             # Parse ALL game cards on the search page so exact titles never get crowded out by ROM hacks!
-            matched_games: list[tuple[float, int, str, str, str]] = []
+            matched_games: list[tuple[float, int, bool, str, str, str]] = []
             for gid, _slug, body in re.findall(
                 r'<a[^>]+href="/games/details/(\d+)-([^"]+)"[^>]*>(.*?)</a>',
                 r.text,
@@ -1525,12 +1740,12 @@ def _search_launchbox_boxart(
                 )
                 if sc < 0.72:
                     continue
-                gen_pref = 1 if (pref_plat and plat_l == pref_plat) else 0
-                matched_games.append((sc, gen_pref, gid, title, plat))
+                gen_rank, is_sec_pc = _platform_gen_rank(norm_pk, plat_l, pref_plat)
+                matched_games.append((sc, gen_rank, is_sec_pc, gid, title, plat))
 
-            matched_games.sort(key=lambda x: (x[0] + x[1] * 0.025, x[1]), reverse=True)
+            matched_games.sort(key=lambda x: (x[0] + x[1] * 0.018, x[1]), reverse=True)
             picked_ids: set[str] = set()
-            for sc, gen_pref, gid, title, plat in matched_games[:3]:
+            for sc, gen_rank, is_sec_pc, gid, title, plat in matched_games[:3]:
                 if gid in picked_ids:
                     continue
                 picked_ids.add(gid)
@@ -1568,16 +1783,16 @@ def _search_launchbox_boxart(
                     continue
                 img_cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
                 short_plat = _LAUNCHBOX_SHORT_LABEL.get(plat.lower(), plat)
-                gen_bonus = 0.015 if gen_pref else 0.0
+                gen_bonus = 0.02 if gen_rank >= 3 else (0.01 if gen_rank == 2 else 0.0)
                 for tier, _rr, url, dt in img_cands[:2]:
                     if tier == 3:
-                        adj = round(min(0.995, sc + 0.09 + gen_bonus), 3)
+                        adj = round(min(0.88 if is_sec_pc else 0.995, sc + (0.03 if is_sec_pc else 0.09) + gen_bonus), 3)
                         src_lbl = f"LaunchBox 实体盒绘 · {short_plat}"
                     elif tier == 2:
-                        adj = round(min(0.95, sc + 0.04 + gen_bonus), 3)
+                        adj = round(min(0.86 if is_sec_pc else 0.95, sc + 0.04 + gen_bonus), 3)
                         src_lbl = f"LaunchBox 复原盒绘 · {short_plat}"
                     else:
-                        adj = round(min(0.86, sc), 3)
+                        adj = round(min(0.84 if is_sec_pc else 0.86, sc), 3)
                         src_lbl = f"LaunchBox 玩家盒绘 · {short_plat}"
                     q_hits.append(
                         {
@@ -1587,7 +1802,7 @@ def _search_launchbox_boxart(
                             "steam_appid": "",
                             "score": adj,
                             "platform_matched": True,
-                            "is_physical_boxart": tier >= 2,
+                            "is_physical_boxart": tier >= 2 and not is_sec_pc,
                             "is_fanart": tier == 1,
                         }
                     )
@@ -1715,6 +1930,37 @@ def _save_thegamesdb_cache(cache: dict[str, Any]) -> None:
             pass
 
 
+def _tgdb_get(
+    client: httpx.Client,
+    url: str,
+    params: list[tuple[str, str]],
+    hdrs: dict[str, str],
+    timeout: float = 10.0,
+) -> tuple[httpx.Response | None, bool]:
+    """Rate-limited TheGamesDB GET with polite retry/backoff on 429/5xx/timeouts (never poisons cache)."""
+    had_err = False
+    for attempt in range(3):
+        try:
+            with _TGDB_SEM:
+                r = client.get(url, params=params, headers=hdrs, timeout=timeout)
+            if r.status_code == 200 and r.text:
+                return r, False
+            if r.status_code in (429, 500, 502, 503, 504, 520, 522, 524):
+                had_err = True
+                if attempt < 2:
+                    time.sleep(0.65 * (attempt + 1))
+                    continue
+                return None, True
+            return r, r.status_code != 404
+        except Exception:
+            had_err = True
+            if attempt < 2:
+                time.sleep(0.65 * (attempt + 1))
+                continue
+            return None, True
+    return None, had_err
+
+
 def _search_thegamesdb_boxart(
     client: httpx.Client,
     queries: list[str],
@@ -1722,7 +1968,7 @@ def _search_thegamesdb_boxart(
     limit: int = 3,
     external_id: str = "",
 ) -> list[dict[str, Any]]:
-    """Fetch authentic per-platform physical Box-Front artwork from TheGamesDB (zero API key, Switch + Switch 2)."""
+    """Fetch authentic per-platform physical Box-Front artwork from TheGamesDB (Switch, PS, Xbox, PC, Retro)."""
     norm_pk = _normalize_platform_key(platform_key)
     plat_ids = _THEGAMESDB_PLATFORMS.get(norm_pk) or _THEGAMESDB_PLATFORMS.get(platform_key)
     if not plat_ids:
@@ -1731,7 +1977,7 @@ def _search_thegamesdb_boxart(
     if not tg_queries:
         return []
 
-    pref_plat = _detect_switch_pref_plat(queries, external_id=external_id) if norm_pk == "Switch / NS2" else ""
+    pref_plat = _detect_boxart_pref_key(norm_pk, queries, external_id=external_id)
     cache = _load_thegamesdb_cache()
     now_ts = int(time.time())
     hdrs = {"User-Agent": _BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"}
@@ -1758,8 +2004,12 @@ def _search_thegamesdb_boxart(
     cache_dirty = False
 
     for q in tg_queries[:3]:
-        ck = f"v1|{norm_pk}|{pref_plat}|{q.lower()}"
+        ck = f"v2|{norm_pk}|{pref_plat}|{q.lower()}"
         cached = cache.get(ck)
+        if not isinstance(cached, dict) and norm_pk == "Switch / NS2":
+            leg = cache.get(f"v1|{norm_pk}|{pref_plat}|{q.lower()}")
+            if isinstance(leg, dict) and (leg.get("items") or []):
+                cached = leg
         if isinstance(cached, dict):
             age = now_ts - int(cached.get("ts") or 0)
             ttl = _THEGAMESDB_CACHE_TTL_SEC if cached.get("items") else 7 * 86400
@@ -1780,13 +2030,12 @@ def _search_thegamesdb_boxart(
             params: list[tuple[str, str]] = [("name", search_q)]
             for pid in plat_ids:
                 params.append(("platform_id[]", pid))
-            with _TGDB_SEM:
-                r = client.get("https://thegamesdb.net/search.php", params=params, headers=hdrs, timeout=9.0)
-            if r.status_code != 200 or not r.text:
+            r, res_err = _tgdb_get(client, "https://thegamesdb.net/search.php", params=params, hdrs=hdrs, timeout=10.0)
+            if res_err or r is None or r.status_code != 200 or not r.text:
                 had_error = True
                 continue
 
-            cands: list[tuple[float, int, int, str, str, str]] = []
+            cands: list[tuple[float, int, bool, int, str, str, str]] = []
             for _gid, body in re.findall(r'<a[^>]+href="\./game\.php\?id=(\d+)"[^>]*>(.*?)</a>', r.text, re.S | re.I):
                 im_m = re.search(r'(https://cdn\.thegamesdb\.net/images/thumb/boxart/front/[^"\']+)', body)
                 if not im_m:
@@ -1813,22 +2062,24 @@ def _search_thegamesdb_boxart(
                 )
                 if sc < 0.74:
                     continue
-                plat_l = plat.lower()
-                gen_pref = 1 if (pref_plat and plat_l == pref_plat) else 0
+                gen_rank, is_sec_pc = _platform_gen_rank(norm_pk, plat.lower(), pref_plat)
                 rr = _tgdb_region_rank(reg_txt)
                 # `/medium/` is ~720x1170 (~170KB) — crisp, fast, matches our 900x1200 WebP target!
                 med_url = im_m.group(1).replace("/thumb/", "/medium/")
-                cands.append((sc, gen_pref, rr, title, plat, med_url))
+                cands.append((sc, gen_rank, is_sec_pc, rr, title, plat, med_url))
 
-            cands.sort(key=lambda x: (x[0] + x[1] * 0.03 + x[2] * 0.008, x[1], x[2]), reverse=True)
-            for sc, gen_pref, rr, title, plat, url in cands[:3]:
+            cands.sort(key=lambda x: (x[0] + x[1] * 0.02 + x[3] * 0.008, x[1], x[3]), reverse=True)
+            for sc, gen_rank, is_sec_pc, rr, title, plat, url in cands[:3]:
                 if url in {x["url"] for x in q_hits}:
                     continue
                 short_plat = _LAUNCHBOX_SHORT_LABEL.get(plat.lower(), plat or norm_pk)
-                gen_bonus = 0.015 if gen_pref else 0.0
+                gen_bonus = 0.02 if gen_rank >= 3 else (0.01 if gen_rank == 2 else 0.0)
                 reg_bonus = 0.01 if rr >= 5 else 0.0
-                # Slightly below LaunchBox tier-3 (0.995) when scores tie, still well above digital eShop banners (<=0.86)
-                adj = round(min(0.985, sc + 0.075 + gen_bonus + reg_bonus), 3)
+                # Slightly below LaunchBox tier-3 (0.995) when scores tie, still well above digital banners (<=0.86)
+                adj = round(
+                    min(0.875 if is_sec_pc else 0.985, sc + (0.025 if is_sec_pc else 0.075) + gen_bonus + reg_bonus),
+                    3,
+                )
                 q_hits.append(
                     {
                         "title": title,
@@ -1837,7 +2088,7 @@ def _search_thegamesdb_boxart(
                         "steam_appid": "",
                         "score": adj,
                         "platform_matched": True,
-                        "is_physical_boxart": True,
+                        "is_physical_boxart": not is_sec_pc,
                     }
                 )
 
@@ -1857,7 +2108,7 @@ def _search_thegamesdb_boxart(
     if cache_dirty:
         _save_thegamesdb_cache(cache)
 
-    all_hits.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+    all_hits.sort(key=lambda x: (1 if x.get("is_physical_boxart") else 0, x.get("score", 0.0)), reverse=True)
     return all_hits[:limit]
 
 
@@ -2173,8 +2424,8 @@ def _search_playstation_store(
                 if not isinstance(lk, dict):
                     continue
                 plats = [str(p or "").upper() for p in (lk.get("playable_platform") or [])]
-                has_modern_ps = any(("PS5" in p or "PS4" in p) for p in plats)
-                if plats and not has_modern_ps:
+                has_ps_plat = any(any(tok in p for tok in ("PS5", "PS4", "PS3", "VITA", "PSP")) for p in plats)
+                if plats and not has_ps_plat:
                     continue
                 ctype = str(lk.get("game_contentType") or lk.get("top_category") or "").strip().lower()
                 if any(st in ctype for st in skip_types):
@@ -2187,22 +2438,32 @@ def _search_playstation_store(
                 sc = max(_match_score(q, title), _match_score(q, _clean_search_name(title)))
                 if sc < 0.60:
                     continue
-                bonus = 0.06 if any(ft in ctype for ft in full_types) else 0.02
-                if "ps5" in " ".join(plats).lower():
+                is_full = any(ft in ctype for ft in full_types)
+                plat_str = " ".join(plats).lower()
+                if "ps5" in plat_str:
                     p_lbl = "PS5"
-                elif "ps4" in " ".join(plats).lower():
+                elif "ps4" in plat_str:
                     p_lbl = "PS4"
+                elif "vita" in plat_str:
+                    p_lbl = "PSV"
+                elif "ps3" in plat_str:
+                    p_lbl = "PS3"
                 else:
                     p_lbl = "PS"
                 seen_urls.add(img_url)
+                # PSN Store returns 1:1 square digital store icons (900x900). Cap score below authentic
+                # vertical physical retail boxart (LaunchBox / TheGamesDB) & vertical portraits so 1:1 icons
+                # only serve as a clean fallback for digital-only PSN exclusives!
+                cap_sc = 0.84 if is_full else 0.80
                 scored.append(
                     {
                         "title": title,
                         "source": f"PlayStation Store · {p_lbl}",
                         "url": img_url,
                         "steam_appid": "",
-                        "score": round(min(0.99, sc + bonus), 3),
+                        "score": round(min(cap_sc, sc * cap_sc + (0.04 if is_full else 0.01)), 3),
                         "platform_matched": True,
+                        "is_physical_boxart": False,
                     }
                 )
         except Exception:
@@ -2210,13 +2471,13 @@ def _search_playstation_store(
 
     for q in clean_qs[:2]:
         _probe_region("HK/zh", q)
-        if any(x["score"] >= 0.90 for x in scored):
+        if any(x["score"] >= 0.82 for x in scored):
             break
         if re.search(r"[\u3040-\u30ff]", q):
             _probe_region("JP/ja", q)
         elif re.search(r"[A-Za-z]{3,}", q):
             _probe_region("US/en", q)
-        if any(x["score"] >= 0.90 for x in scored):
+        if any(x["score"] >= 0.82 for x in scored):
             break
 
     scored.sort(key=lambda x: x["score"], reverse=True)
@@ -2415,19 +2676,25 @@ def _search_gog(client: httpx.Client, query: str) -> list[dict[str, Any]]:
             return out
         for it in ((r.json() or {}).get("products") or [])[:4]:
             title = str(it.get("title") or "").strip()
-            img_url = str(it.get("coverVertical") or it.get("coverHorizontal") or "").strip()
+            vert_url = str(it.get("coverVertical") or "").strip()
+            horiz_url = str(it.get("coverHorizontal") or "").strip()
+            img_url = vert_url or horiz_url
             if not img_url:
                 continue
-            sc = _match_score(query, title)
+            sc = max(_match_score(query, title), _match_score(query, _clean_search_name(title)))
             if sc < 0.40:
                 continue
+            is_vert = bool(vert_url)
+            adj = round(min(0.95, sc + 0.04), 3) if is_vert else round(min(0.76, sc * 0.80), 3)
             out.append(
                 {
                     "title": title,
-                    "source": "GOG",
+                    "source": "GOG" if is_vert else "GOG · 横版",
                     "url": img_url,
                     "steam_appid": "",
-                    "score": round(sc, 3),
+                    "score": adj,
+                    "is_portrait": is_vert,
+                    "is_landscape": not is_vert,
                 }
             )
     except Exception:
@@ -2512,6 +2779,16 @@ def search_online_covers(
         if v.lower() not in {x.lower() for x in cached_aliases}:
             cached_aliases.append(v)
 
+    # Keep caller-supplied en_name / aliases right after primary_q so English titles are NEVER buried
+    # behind CJK subtitle splits (e.g. "崩坏：星穹铁道" -> "Honkai: Star Rail" before "崩坏" / "星穹铁道")!
+    ordered_queries = list(dict.fromkeys([primary_q] + caller_aliases + variants[1:] + cached_aliases))
+
+    def _has_strong_boxart(items: list[dict[str, Any]], floor: float = 0.90) -> bool:
+        return any(x.get("is_physical_boxart") and x.get("score", 0.0) >= floor for x in items)
+
+    def _has_strong_portrait(items: list[dict[str, Any]], floor: float = 0.84) -> bool:
+        return any((not x.get("is_landscape")) and x.get("score", 0.0) >= floor for x in items)
+
     ctx = contextlib.nullcontext(client) if client is not None else _build_client(timeout=8.5)
     with ctx as client:
         if is_retro:
@@ -2528,19 +2805,31 @@ def search_online_covers(
             if batch_mode and any(x["score"] >= 0.85 for x in lib_hits):
                 return results[:limit]
 
-            # 3. LaunchBox GamesDB exact-console physical Box-Front (fills Libretro gaps for retro consoles!)
+            # 3. LaunchBox GamesDB & TheGamesDB exact-console physical Box-Front (fills Libretro gaps!)
             if sub_platform and not any(x["score"] >= 0.90 for x in lib_hits):
+                retro_qs = list(dict.fromkeys([primary_q] + extra_en + variants[1:]))
                 lb_retro = _search_launchbox_boxart(
                     client,
-                    list(dict.fromkeys(variants + extra_en)),
+                    retro_qs,
                     platform_key=sub_platform,
                     limit=3,
                     batch_mode=batch_mode,
                     external_id=external_id,
                 )
                 results.extend(lb_retro)
-                if batch_mode and any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_retro):
+                if batch_mode and _has_strong_boxart(lb_retro, 0.90):
                     return results[:limit]
+                if not _has_strong_boxart(lb_retro, 0.90):
+                    tg_retro = _search_thegamesdb_boxart(
+                        client,
+                        retro_qs,
+                        platform_key=sub_platform,
+                        limit=3,
+                        external_id=external_id,
+                    )
+                    results.extend(tg_retro)
+                    if batch_mode and _has_strong_boxart(tg_retro, 0.90):
+                        return results[:limit]
 
             # 4. Platform-locked Bangumi v0 Game DB (filters by console meta_tags, rejects cross-console conflicts)
             rom_cn_hints = [
@@ -2557,7 +2846,7 @@ def search_online_covers(
             )
             results.extend(bgm_hits)
 
-            # 5. Bangumi -> Libretro & LaunchBox bridge: use Bangumi's verified console-matched English title
+            # 5. Bangumi -> Libretro & LaunchBox & TheGamesDB bridge: use Bangumi's verified console-matched English title
             bridge_titles = [
                 str(b.get("orig_title") or "")
                 for b in bgm_hits
@@ -2590,23 +2879,32 @@ def search_online_covers(
                 )
                 results.extend(bridged_lib)
                 if sub_platform and not any(x["score"] >= 0.88 for x in bridged_lib):
-                    results.extend(
-                        _search_launchbox_boxart(
-                            client,
-                            bridge_titles[:2],
-                            platform_key=sub_platform,
-                            limit=2,
-                            batch_mode=batch_mode,
-                            external_id=external_id,
-                        )
+                    br_lb = _search_launchbox_boxart(
+                        client,
+                        bridge_titles[:2],
+                        platform_key=sub_platform,
+                        limit=2,
+                        batch_mode=batch_mode,
+                        external_id=external_id,
                     )
+                    results.extend(br_lb)
+                    if not _has_strong_boxart(br_lb, 0.88):
+                        results.extend(
+                            _search_thegamesdb_boxart(
+                                client,
+                                bridge_titles[:2],
+                                platform_key=sub_platform,
+                                limit=2,
+                                external_id=external_id,
+                            )
+                        )
 
             # 6. In manual picker only, allow strict-match Steam fallback (NEVER pollute batch retro fetch with Steam!)
             if not batch_mode:
                 results.extend(_search_steam(client, primary_q, steam_appid="", strict=True))
 
         elif is_switch:
-            sw_queries = list(dict.fromkeys(variants + cached_aliases))
+            sw_queries = list(ordered_queries)
             tid_resolved = False
             tid_title = ""
             # If the stored title is truncated/ambiguous (e.g. "Eternal Collection") or has no Latin query at all,
@@ -2620,7 +2918,7 @@ def search_online_covers(
                         primary_q = tid_title
 
             def _has_strong_sw_boxart(items: list[dict[str, Any]], floor: float = 0.90) -> bool:
-                return any(x.get("is_physical_boxart") and x.get("score", 0.0) >= floor for x in items)
+                return _has_strong_boxart(items, floor=floor)
 
             lb_sw: list[dict[str, Any]] = []
             tg_sw: list[dict[str, Any]] = []
@@ -2654,7 +2952,6 @@ def search_online_covers(
                     gt_sw = _search_gametdb_switch(client, sw_queries, limit=2)
                     results.extend(gt_sw)
                 if _has_strong_sw_boxart(results, 0.90):
-                    # Also keep 1 backup physical boxart from TheGamesDB if LaunchBox had only 1 hit
                     pass
                 else:
                     # 2. Switch TitleID + Bangumi -> English Bridge -> Physical Boxart BEFORE falling back to eShop!
@@ -2744,7 +3041,7 @@ def search_online_covers(
                         # (only if no physical Switch boxart exists; never overrides physical cartridge covers!)
                         if not _has_strong_sw_boxart(results, 0.80):
                             for sq in list(dict.fromkeys(sw_queries + bridge_latin))[:2]:
-                                for st_it in _search_steam(client, sq, strict=True):
+                                for st_it in _search_steam(client, sq, strict=True, allow_landscape=False):
                                     if "library_600x900" in (st_it.get("url") or "") and st_it.get("score", 0.0) >= 0.84:
                                         st_it["score"] = round(min(0.87, st_it["score"]), 3)
                                         results.append(st_it)
@@ -2810,172 +3107,316 @@ def search_online_covers(
 
                 if not any(x.get("platform_matched") and not x.get("legacy_boxart") and x["score"] >= 0.80 for x in results):
                     for sq in sw_queries[:2]:
-                        results.extend(_search_steam(client, sq, strict=True))
+                        results.extend(_search_steam(client, sq, strict=True, allow_landscape=False))
                         if any(x["score"] >= 0.82 for x in results):
                             break
 
         elif is_ps:
-            ps_queries = list(dict.fromkeys(variants + cached_aliases))
+            ps_queries = list(ordered_queries)
+            lb_ps: list[dict[str, Any]] = []
+            tg_ps: list[dict[str, Any]] = []
+            ps_hits: list[dict[str, Any]] = []
+            bgm_hits: list[dict[str, Any]] = []
+
             if batch_mode:
-                # 1. Authentic PS5/PS4/PSV/PS3/PSP/PS2/PS1 physical retail Box-Front via LaunchBox GamesDB!
+                # 1. Authentic PS5/PS4/PSV/PS3/PSP/PS2/PS1 physical retail Box-Front:
+                #    LaunchBox GamesDB -> TheGamesDB (never short-circuit on 900x900 PSN square icons!)
                 lb_ps = _search_launchbox_boxart(
                     client,
                     ps_queries,
                     platform_key="PlayStation",
                     limit=3,
-                    batch_mode=batch_mode,
+                    batch_mode=True,
                     external_id=external_id,
                 )
                 results.extend(lb_ps)
-                if any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_ps):
-                    return results[:limit]
+                if not _has_strong_boxart(lb_ps, 0.90):
+                    tg_ps = _search_thegamesdb_boxart(
+                        client,
+                        ps_queries,
+                        platform_key="PlayStation",
+                        limit=3,
+                        external_id=external_id,
+                    )
+                    results.extend(tg_ps)
 
-                ps_hits = _search_playstation_store(client, ps_queries, limit=4)
-                results.extend(ps_hits)
-                if any(x["score"] >= 0.90 for x in ps_hits):
-                    return results[:limit]
+                # 2. Bangumi -> English/Romaji Bridge -> LaunchBox & TheGamesDB BEFORE falling back to 900x900 PSN icons!
+                bridge_ps: list[str] = []
+                if not _has_strong_boxart(results, 0.88):
+                    bgm_hits = _search_bangumi(
+                        client,
+                        primary_q,
+                        platform_key="PlayStation",
+                        batch_mode=True,
+                        extra_queries=caller_aliases + variants[1:] + cached_aliases,
+                    )
+                    results.extend(bgm_hits)
+                    seen_ps_q = {x.lower() for x in ps_queries}
+                    for b in bgm_hits:
+                        if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
+                            ot = str(b.get("orig_title") or "").strip()
+                            if ot and ot.lower() not in seen_ps_q:
+                                seen_ps_q.add(ot.lower())
+                                bridge_ps.append(ot)
+                    if bridge_ps:
+                        br_lb = _search_launchbox_boxart(
+                            client,
+                            bridge_ps[:3],
+                            platform_key="PlayStation",
+                            limit=3,
+                            batch_mode=True,
+                            external_id=external_id,
+                        )
+                        results.extend(br_lb)
+                        if not _has_strong_boxart(results, 0.88):
+                            results.extend(
+                                _search_thegamesdb_boxart(
+                                    client,
+                                    bridge_ps[:3],
+                                    platform_key="PlayStation",
+                                    limit=3,
+                                    external_id=external_id,
+                                )
+                            )
 
-                bgm_hits = _search_bangumi(
-                    client,
-                    primary_q,
-                    platform_key="PlayStation",
-                    batch_mode=batch_mode,
-                    extra_queries=variants[1:] + cached_aliases,
-                )
-                results.extend(bgm_hits)
+                # 3. Digital-only fallback (ONLY if no genuine physical PS boxart exists):
+                #    Strict Steam vertical portrait (600x900, NEVER 231x87 / 460x215!) + PlayStation Store (1:1 icon capped at 0.84)
+                if not _has_strong_boxart(results, 0.86):
+                    for sq in list(dict.fromkeys(ps_queries + bridge_ps))[:3]:
+                        for st_it in _search_steam(client, sq, strict=True, allow_landscape=False):
+                            if "library_600x900" in (st_it.get("url") or "") and st_it.get("score", 0.0) >= 0.84:
+                                st_it["score"] = round(min(0.87, st_it["score"]), 3)
+                                results.append(st_it)
+                        if any("library_600x900" in (x.get("url") or "") for x in results):
+                            break
+                    ps_hits = _search_playstation_store(client, list(dict.fromkeys(ps_queries + bridge_ps)), limit=4)
+                    results.extend(ps_hits)
             else:
-                # Manual Cover Picker: run LaunchBox + PlayStation Store + Bangumi CONCURRENTLY for instant UI response!
+                # Manual Cover Picker: run LaunchBox + TheGamesDB + PlayStation Store + Bangumi CONCURRENTLY!
                 def _run_lb() -> list[dict[str, Any]]:
-                    with _build_client(timeout=7.5) as c1:
-                        return _search_launchbox_boxart(c1, ps_queries, platform_key="PlayStation", limit=3, batch_mode=False, external_id=external_id)
+                    with _build_client(timeout=8.0) as c1:
+                        return _search_launchbox_boxart(c1, ps_queries, platform_key="PlayStation", limit=4, batch_mode=False, external_id=external_id)
+
+                def _run_tg() -> list[dict[str, Any]]:
+                    with _build_client(timeout=8.0) as c2:
+                        return _search_thegamesdb_boxart(c2, ps_queries, platform_key="PlayStation", limit=4, external_id=external_id)
 
                 def _run_ps() -> list[dict[str, Any]]:
-                    with _build_client(timeout=6.0) as c2:
-                        return _search_playstation_store(c2, ps_queries[:2], limit=4)
+                    with _build_client(timeout=6.0) as c3:
+                        return _search_playstation_store(c3, ps_queries[:2], limit=3)
 
                 def _run_bgm() -> list[dict[str, Any]]:
-                    with _build_client(timeout=6.0) as c3:
-                        return _search_bangumi(c3, primary_q, platform_key="PlayStation", batch_mode=False, extra_queries=variants[1:] + cached_aliases)
+                    with _build_client(timeout=6.0) as c4:
+                        return _search_bangumi(c4, primary_q, platform_key="PlayStation", batch_mode=False, extra_queries=caller_aliases + variants[1:] + cached_aliases)
 
-                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="gc-ps-cov") as ex:
+                with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gc-ps-cov") as ex:
                     f_lb = ex.submit(_run_lb)
+                    f_tg = ex.submit(_run_tg)
                     f_ps = ex.submit(_run_ps)
                     f_bgm = ex.submit(_run_bgm)
                     lb_ps = f_lb.result()
+                    tg_ps = f_tg.result()
                     ps_hits = f_ps.result()
                     bgm_hits = f_bgm.result()
                 results.extend(lb_ps)
+                results.extend(tg_ps)
                 results.extend(ps_hits)
                 results.extend(bgm_hits)
 
-            # 4. Bangumi -> LaunchBox & PlayStation Store Bridge for alternate CN/JP/EN titles
-            bridge_ps: list[str] = []
-            for b in bgm_hits:
-                if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
-                    ot = str(b.get("orig_title") or "").strip()
-                    if ot and ot not in ps_queries and ot not in bridge_ps:
-                        bridge_ps.append(ot)
-            if bridge_ps and not any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_ps):
-                results.extend(
-                    _search_launchbox_boxart(
-                        client,
-                        bridge_ps[:2],
-                        platform_key="PlayStation",
-                        limit=2,
-                        batch_mode=batch_mode,
-                        external_id=external_id,
+                # Bridge via Bangumi orig_title if physical boxart wasn't found yet
+                bridge_ps = []
+                seen_ps_q = {x.lower() for x in ps_queries}
+                for b in bgm_hits:
+                    if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
+                        ot = str(b.get("orig_title") or "").strip()
+                        if ot and ot.lower() not in seen_ps_q:
+                            seen_ps_q.add(ot.lower())
+                            bridge_ps.append(ot)
+                if bridge_ps and not _has_strong_boxart(results, 0.88):
+                    results.extend(
+                        _search_launchbox_boxart(client, bridge_ps[:2], platform_key="PlayStation", limit=3, batch_mode=False, external_id=external_id)
                     )
-                )
-            if bridge_ps and not any(x["score"] >= 0.90 for x in results):
-                results.extend(_search_playstation_store(client, bridge_ps[:2], limit=2))
-
-            # 5. Strict borderless Steam fallback for multi-platform titles
-            if not any(x.get("platform_matched") and not x.get("legacy_boxart") and x["score"] >= 0.80 for x in results):
-                for sq in ps_queries[:2]:
-                    results.extend(_search_steam(client, sq, strict=True))
-                    if any(x["score"] >= 0.82 for x in results):
-                        break
+                    results.extend(
+                        _search_thegamesdb_boxart(client, bridge_ps[:2], platform_key="PlayStation", limit=3, external_id=external_id)
+                    )
+                if not _has_strong_boxart(results, 0.80):
+                    for sq in ps_queries[:2]:
+                        results.extend(_search_steam(client, sq, strict=True, allow_landscape=False))
+                        if any("library_600x900" in (x.get("url") or "") for x in results):
+                            break
 
         elif is_xbox:
-            xb_queries = list(dict.fromkeys(variants + cached_aliases))
-            # 1. Authentic Xbox Series X/S & Xbox One physical retail Box-Front via LaunchBox GamesDB!
-            lb_xb = _search_launchbox_boxart(
-                client,
-                xb_queries,
-                platform_key="Xbox / XGP",
-                limit=3,
-                batch_mode=batch_mode,
-                external_id=external_id,
-            )
-            results.extend(lb_xb)
-            if batch_mode and any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_xb):
-                return results[:limit]
-
-            # 2. Strict Steam CDN + GOG + Xbox/PC-locked Bangumi (handles PC Game Pass & digital Xbox titles)
-            if steam_appid:
-                results.extend(_search_steam(client, primary_q, steam_appid=steam_appid))
-            if not steam_appid:
-                for sq in xb_queries[:2]:
-                    results.extend(_search_steam(client, sq, strict=True))
-                    if any(x["score"] >= 0.82 for x in results):
-                        break
-            results.extend(_search_gog(client, primary_q))
-            results.extend(
-                _search_bangumi(
+            xb_queries = list(ordered_queries)
+            latin_xb_qs = _expand_launchbox_queries(xb_queries)
+            if batch_mode:
+                # 1. Authentic Xbox Series X/S, Xbox One & Xbox 360 physical retail Box-Front:
+                #    LaunchBox GamesDB -> TheGamesDB (XSX 4981 / Xbox One 4920 / Xbox 360 15 / Xbox 14 / PC 1)
+                lb_xb = _search_launchbox_boxart(
                     client,
-                    primary_q,
+                    xb_queries,
                     platform_key="Xbox / XGP",
-                    batch_mode=batch_mode,
-                    extra_queries=variants[1:] + cached_aliases,
+                    limit=3,
+                    batch_mode=True,
+                    external_id=external_id,
                 )
-            )
+                results.extend(lb_xb)
+                if not _has_strong_boxart(lb_xb, 0.90):
+                    tg_xb = _search_thegamesdb_boxart(
+                        client,
+                        xb_queries,
+                        platform_key="Xbox / XGP",
+                        limit=3,
+                        external_id=external_id,
+                    )
+                    results.extend(tg_xb)
+
+                # 2. If no genuine Xbox physical boxart yet, supplement with Steam portrait (600x900), GOG vertical,
+                #    and Xbox/PC-locked Bangumi (with Latin bridge back to LaunchBox/TheGamesDB for CJK titles like "部族"!)
+                if not _has_strong_boxart(results, 0.88):
+                    if steam_appid:
+                        results.extend(_search_steam(client, primary_q, steam_appid=steam_appid))
+                    else:
+                        for sq in list(dict.fromkeys(latin_xb_qs + xb_queries))[:3]:
+                            results.extend(_search_steam(client, sq, strict=True))
+                            if any(x.get("is_portrait") and x["score"] >= 0.84 for x in results):
+                                break
+                    gog_q = latin_xb_qs[0] if latin_xb_qs else primary_q
+                    results.extend(_search_gog(client, gog_q))
+                    bgm_xb = _search_bangumi(
+                        client,
+                        primary_q,
+                        platform_key="Xbox / XGP",
+                        batch_mode=True,
+                        extra_queries=caller_aliases + variants[1:] + cached_aliases,
+                    )
+                    results.extend(bgm_xb)
+                    if not _has_strong_portrait(results, 0.84):
+                        br_xb: list[str] = []
+                        seen_xb = {x.lower() for x in xb_queries}
+                        for b in bgm_xb:
+                            if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
+                                ot = str(b.get("orig_title") or "").strip()
+                                if ot and re.search(r"[A-Za-z]{2,}", ot) and ot.lower() not in seen_xb:
+                                    seen_xb.add(ot.lower())
+                                    br_xb.append(ot)
+                        if br_xb:
+                            results.extend(_search_launchbox_boxart(client, br_xb[:2], platform_key="Xbox / XGP", limit=2, batch_mode=True, external_id=external_id))
+                            results.extend(_search_thegamesdb_boxart(client, br_xb[:2], platform_key="Xbox / XGP", limit=2, external_id=external_id))
+                            for sq in br_xb[:2]:
+                                results.extend(_search_steam(client, sq, strict=True, allow_landscape=False))
+            else:
+                def _run_xb_lb() -> list[dict[str, Any]]:
+                    with _build_client(timeout=8.0) as c1:
+                        return _search_launchbox_boxart(c1, xb_queries, platform_key="Xbox / XGP", limit=4, batch_mode=False, external_id=external_id)
+
+                def _run_xb_tg() -> list[dict[str, Any]]:
+                    with _build_client(timeout=8.0) as c2:
+                        return _search_thegamesdb_boxart(c2, xb_queries, platform_key="Xbox / XGP", limit=4, external_id=external_id)
+
+                def _run_xb_st() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.5) as c3:
+                        if steam_appid:
+                            return _search_steam(c3, primary_q, steam_appid=steam_appid)
+                        hits_s: list[dict[str, Any]] = []
+                        for sq in list(dict.fromkeys(latin_xb_qs + xb_queries))[:2]:
+                            hits_s.extend(_search_steam(c3, sq, strict=True))
+                            if any(x.get("is_portrait") and x["score"] >= 0.84 for x in hits_s):
+                                break
+                        return hits_s
+
+                def _run_xb_bgm() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.0) as c4:
+                        return _search_bangumi(c4, primary_q, platform_key="Xbox / XGP", batch_mode=False, extra_queries=caller_aliases + variants[1:] + cached_aliases)
+
+                with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gc-xb-cov") as ex:
+                    f_lb = ex.submit(_run_xb_lb)
+                    f_tg = ex.submit(_run_xb_tg)
+                    f_st = ex.submit(_run_xb_st)
+                    f_bgm = ex.submit(_run_xb_bgm)
+                    results.extend(f_lb.result())
+                    results.extend(f_tg.result())
+                    results.extend(f_st.result())
+                    results.extend(f_bgm.result())
+                gog_q = latin_xb_qs[0] if latin_xb_qs else primary_q
+                results.extend(_search_gog(client, gog_q))
 
         else:
-            # Modern PC platforms (Steam / GOG / Epic Games / Ubisoft / EA App / Windows)
-            pc_queries = list(dict.fromkeys(variants + cached_aliases))
-            if steam_appid:
-                results.extend(_search_steam(client, primary_q, steam_appid=steam_appid))
+            # Modern PC platforms (Steam / GOG / Epic Games / Ubisoft / EA App / Windows / 其它)
+            # NEVER route non-Switch PC games to Nintendo eShop banners; ALWAYS prefer vertical portrait boxart
+            # (Steam 600x900 / GOG vertical / LaunchBox Windows / TheGamesDB PC / Bangumi) ahead of 460x215 header.jpg!
+            pc_queries = list(ordered_queries)
+            latin_pc_qs = _expand_launchbox_queries(pc_queries)
             has_cjk = bool(re.search(r"[\u4e00-\u9fff]", primary_q))
-            if has_cjk:
-                results.extend(
-                    _search_bangumi(
-                        client,
-                        primary_q,
-                        platform_key=eff_plat,
-                        batch_mode=batch_mode,
-                        extra_queries=variants[1:] + cached_aliases,
-                    )
-                )
+            steam_portrait_hit = False
+
+            if steam_appid:
+                st_direct = _search_steam(client, primary_q, steam_appid=steam_appid)
+                results.extend(st_direct)
+                steam_portrait_hit = any(x.get("is_portrait") and x["score"] >= 0.90 for x in st_direct)
+                if batch_mode and steam_portrait_hit:
+                    return results[:limit]
+
+            if not steam_portrait_hit:
+                # 1. Try Steam storesearch & GOG vertical FIRST using English/Latin aliases before CJK splits
+                #    (so "霍格沃茨之遗" with en_name="Hogwarts Legacy" or "崩坏：星穹铁道" -> "Honkai: Star Rail" hits immediately!)
                 if not steam_appid:
-                    for sq in pc_queries[:2]:
+                    steam_try = list(dict.fromkeys(latin_pc_qs[:2] + ([primary_q] if has_cjk else [])))
+                    for sq in steam_try[:3]:
                         results.extend(_search_steam(client, sq, strict=batch_mode))
-                results.extend(_search_gog(client, primary_q))
-            else:
-                if not steam_appid:
-                    for sq in pc_queries[:2]:
-                        results.extend(_search_steam(client, sq, strict=batch_mode))
-                results.extend(_search_gog(client, primary_q))
-                results.extend(
-                    _search_bangumi(
-                        client,
-                        primary_q,
-                        platform_key=eff_plat,
-                        batch_mode=batch_mode,
-                        extra_queries=variants[1:] + cached_aliases,
-                    )
-                )
-            # LaunchBox Windows Box-Front supplement when Steam/GOG didn't produce a strong match (or in manual picker)
-            if not batch_mode or not any(x["score"] >= 0.82 for x in results):
-                results.extend(
-                    _search_launchbox_boxart(
+                        if batch_mode and any(x.get("is_portrait") and x["score"] >= 0.88 for x in results):
+                            break
+
+                gog_try = latin_pc_qs[0] if latin_pc_qs else primary_q
+                if platform == "GOG" or not _has_strong_portrait(results, 0.88):
+                    results.extend(_search_gog(client, gog_try))
+
+                # 2. If still no strong vertical PC cover (incl. pre-2019 Steam games with only 460x215 header.jpg,
+                #    Epic exclusives like Fortnite, Ubisoft/GOG/其它 games), query LaunchBox (Windows) + TheGamesDB (PC)!
+                if not batch_mode or not _has_strong_portrait(results, 0.85):
+                    lb_pc = _search_launchbox_boxart(
                         client,
                         pc_queries,
                         platform_key="Windows",
-                        limit=2,
+                        limit=3,
                         batch_mode=batch_mode,
                         external_id=external_id,
                     )
-                )
+                    results.extend(lb_pc)
+                    if not batch_mode or not _has_strong_portrait(results, 0.86):
+                        tg_pc = _search_thegamesdb_boxart(
+                            client,
+                            pc_queries,
+                            platform_key="Windows",
+                            limit=3,
+                            external_id=external_id,
+                        )
+                        results.extend(tg_pc)
+
+                # 3. Bangumi PC-locked lookup (and Latin bridge for CJK titles lacking en_name -> Steam/LaunchBox/TGDB!)
+                if not batch_mode or has_cjk or not _has_strong_portrait(results, 0.84):
+                    bgm_pc = _search_bangumi(
+                        client,
+                        primary_q,
+                        platform_key=eff_plat,
+                        batch_mode=batch_mode,
+                        extra_queries=caller_aliases + variants[1:] + cached_aliases,
+                    )
+                    results.extend(bgm_pc)
+                    if has_cjk and not _has_strong_portrait(results, 0.85):
+                        br_pc: list[str] = []
+                        seen_pc = {x.lower() for x in pc_queries}
+                        for b in bgm_pc:
+                            if b.get("platform_matched") and float(b.get("raw_score") or b.get("score") or 0) >= 0.68:
+                                ot = str(b.get("orig_title") or "").strip()
+                                if ot and re.search(r"[A-Za-z]{2,}", ot) and ot.lower() not in seen_pc:
+                                    seen_pc.add(ot.lower())
+                                    br_pc.append(ot)
+                        if br_pc:
+                            if not steam_appid:
+                                for sq in br_pc[:2]:
+                                    results.extend(_search_steam(client, sq, strict=True, allow_landscape=False))
+                            results.extend(_search_launchbox_boxart(client, br_pc[:2], platform_key="Windows", limit=2, batch_mode=batch_mode, external_id=external_id))
+                            results.extend(_search_thegamesdb_boxart(client, br_pc[:2], platform_key="Windows", limit=2, external_id=external_id))
 
     seen_urls: set[str] = set()
     deduped: list[dict[str, Any]] = []
@@ -2986,7 +3427,16 @@ def search_online_covers(
         seen_urls.add(u)
         deduped.append(item)
 
-    if is_switch or is_ps or is_xbox or is_retro:
+    if is_switch or is_ps or is_xbox:
+        deduped.sort(
+            key=lambda x: (
+                1 if (x.get("is_physical_boxart") and x.get("score", 0.0) >= 0.78) else 0,
+                1 if (not x.get("is_landscape") and x.get("score", 0.0) >= 0.72) else 0,
+                x.get("score", 0.0),
+            ),
+            reverse=True,
+        )
+    elif is_retro:
         deduped.sort(
             key=lambda x: (
                 1 if (x.get("is_physical_boxart") and x.get("score", 0.0) >= 0.78) else 0,
@@ -2995,7 +3445,15 @@ def search_online_covers(
             reverse=True,
         )
     else:
-        deduped.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+        # PC platforms: valid vertical portrait covers (score >= 0.72) ALWAYS outrank 460x215 horizontal header.jpg,
+        # while exact-match landscape header.jpg still outranks low-score unrelated matches (< 0.72)!
+        deduped.sort(
+            key=lambda x: (
+                1 if (not x.get("is_landscape") and x.get("score", 0.0) >= 0.72) else 0,
+                x.get("score", 0.0),
+            ),
+            reverse=True,
+        )
     return deduped[: max(1, int(limit))]
 
 
@@ -3063,6 +3521,50 @@ def _download_cover_image_bytes(
     return raw
 
 
+def _is_lowres_local_icon(g: dict[str, Any]) -> bool:
+    """Detect tiny auto-scraped launcher icons (e.g. 100x100 Xbox UWP tile, 256x256 GOG .ico) eligible for HD upgrade.
+
+    NEVER returns True for user-uploaded/picked manual covers (`cover_source == 'manual'`) or retro Pegasus boxart (`emu_*`).
+    """
+    if (g.get("cover_source") or "") == "manual":
+        return False
+    cp = str(g.get("cover_path") or "").strip()
+    if not cp or cp.startswith(("manual_", "shotcov_", "emu_")):
+        return False
+    p = COVERS_DIR / cp
+    if not p.exists() or not p.is_file():
+        return True
+    try:
+        with Image.open(p) as im:
+            w, h = im.size
+        aspect = w / float(max(1, h))
+        is_sq_icon = max(w, h) <= 256 and 0.85 <= aspect <= 1.15
+        is_tiny = max(w, h) <= 200
+        return is_sq_icon or is_tiny
+    except Exception:
+        return False
+
+
+def _portrait_aspect_bounds(platform: str, sub_platform: str) -> tuple[float, float] | None:
+    """Return acceptable vertical boxart `(min_w_over_h, max_w_over_h)` or `None` for genuine square-case retro consoles.
+
+    - Square/CD-jewel-case consoles (`PS1`, `DC`, `SS`, `GB / GBC`, `GBA`, `NDS`, `3DS`, `PCE`): `None` (preserve authentic 1:1 / ~1.15 cases!)
+    - Switch / NS2 cartridge cases (`105x170mm = 0.62`): `(0.48, 0.82)`
+    - PlayStation / Xbox / PC / vertical retro DVD/cartridge cases (PS3/PS4/PS5 Blu-ray inserts up to `0.87`): `(0.48, 0.89)`
+    """
+    sp = (sub_platform or "").strip()
+    pl = (platform or "").strip()
+    if sp in _SQUARE_CASE_SUB_PLATFORMS:
+        return None
+    if _is_switch_platform(pl, sp):
+        return (0.48, 0.82)
+    if pl in ("PlayStation", "Xbox / XGP", "Steam", "GOG", "Epic Games", "Ubisoft", "EA App", "Windows", "其它", ""):
+        return (0.48, 0.89)
+    if sp in ("PS5", "PS4", "PS3", "PS2", "PSP", "PSV", "Xbox / 360", "Wii", "Wii U", "NGC", "MD", "FC", "SFC"):
+        return (0.48, 0.89)
+    return None
+
+
 def _save_cover_bytes(
     game_id: int,
     g: dict[str, Any],
@@ -3071,6 +3573,7 @@ def _save_cover_bytes(
     steam_appid: str = "",
 ) -> dict[str, Any]:
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    saved_w, saved_h = 0, 0
     with Image.open(io.BytesIO(raw)) as im:
         if im.mode in ("P", "LA", "RGBA"):
             im = im.convert("RGBA").convert("RGB")
@@ -3079,6 +3582,7 @@ def _save_cover_bytes(
         if im.width < 80 or im.height < 60:
             raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
         im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+        saved_w, saved_h = im.size
         prefix = "manual" if as_manual else "online"
         fname = f"{prefix}_{game_id}_{secrets.token_hex(3)}.webp"
         im.save(COVERS_DIR / fname, format="WEBP", quality=90)
@@ -3090,6 +3594,11 @@ def _save_cover_bytes(
         patch["cover_source"] = "manual"
     else:
         patch["online_cover_path"] = fname
+        # If the game only had a tiny auto-scraped launcher icon (e.g. 100x100 Xbox UWP / 256x256 GOG .ico),
+        # promote the new HD online boxart so the UI doesn't keep shadowing it with the blurry local icon!
+        if max(saved_w, saved_h) > 300 and _is_lowres_local_icon(g):
+            patch["cover_path"] = ""
+            patch["cover_source"] = "online"
     # Never stamp Steam AppID onto console / Xbox / PlayStation / Switch / Epic / GOG / emulator games!
     if steam_appid and not g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", ""):
         patch["steam_appid"] = str(steam_appid)
@@ -3168,18 +3677,27 @@ def batch_fetch_missing_covers(
     for g in games:
         if wanted_ids is not None and int(g["id"]) not in wanted_ids:
             continue
-        has_local = bool(g.get("cover_path")) and g.get("cover_source") in ("local", "manual", "")
+        is_manual = (g.get("cover_source") or "") == "manual" and bool(g.get("cover_path"))
+        lowres_local = _is_lowres_local_icon(g)
+        has_good_local = bool(g.get("cover_path")) and g.get("cover_source") in ("local", "manual", "") and not lowres_local
         has_online = bool(g.get("online_cover_path"))
-        if has_local:
+        if is_manual or has_good_local:
             continue
-        if has_online and not overwrite_online:
+        if has_online and not overwrite_online and not lowres_local:
             continue
-        # When refreshing covers in bulk (overwrite_online=True), skip Steam games that already have
-        # an official verified steam_appid AND an existing local online_cover_path file (cannot mismatch).
-        if has_online and overwrite_online and not wanted_ids and g.get("platform") == "Steam" and str(g.get("steam_appid") or "").isdigit():
+        # When refreshing covers in bulk (overwrite_online=True), skip Steam games that ALREADY have
+        # an official verified steam_appid AND a crisp vertical portrait online_cover_path (600x900).
+        # Never skip horizontal 460x215 header.jpg Steam covers so they can upgrade to vertical PC boxart!
+        if has_online and overwrite_online and not wanted_ids and not lowres_local and g.get("platform") == "Steam" and str(g.get("steam_appid") or "").isdigit():
             p_old = COVERS_DIR / str(g.get("online_cover_path") or "")
             if p_old.exists() and p_old.stat().st_size > 2048:
-                continue
+                try:
+                    with Image.open(p_old) as im_old:
+                        ow, oh = im_old.size
+                    if max(ow, oh) >= 300 and (ow / float(max(1, oh))) <= 0.89:
+                        continue
+                except Exception:
+                    pass
         nm = (g.get("name") or "").strip()
         has_sw_tid_g = bool(_is_switch_platform(str(g.get("platform") or ""), str(g.get("sub_platform") or "")) and _extract_switch_title_id(str(g.get("external_id") or "")))
         if not nm or nm.startswith("Steam App ") or nm in ("历史截图集", "录像游玩记录") or (_is_ambiguous_title(nm) and not has_sw_tid_g):
@@ -3255,6 +3773,53 @@ def batch_fetch_missing_covers(
                     out_al.append(sx)
         return out_al
 
+    def _download_best_candidate(
+        cli: httpx.Client,
+        g: dict[str, Any],
+        valid_cands: list[dict[str, Any]],
+        eff_plat_t: str,
+        eff_sub_t: str,
+    ) -> tuple[bool, bool]:
+        """Download and save the highest-quality valid candidate respecting platform portrait/square case geometry."""
+        bounds = _portrait_aspect_bounds(eff_plat_t, eff_sub_t)
+        fallback_pick: tuple[int, int, bytes, str] | None = None  # (rank, max_dim, raw_bytes, steam_appid)
+        for cand in valid_cands[:6]:
+            try:
+                if cand.get("local_path"):
+                    _save_cover_from_local_file(g["id"], Path(cand["local_path"]), as_manual=False)
+                    return True, True
+                raw = _download_cover_image_bytes(cand["url"], client=cli)
+                with Image.open(io.BytesIO(raw)) as im_chk:
+                    w_chk, h_chk = im_chk.size
+                if w_chk < 80 or h_chk < 60:
+                    continue
+                # Hard-reject tiny blurry store strips like Steam 231x87 capsules
+                if w_chk <= 240 and h_chk <= 120:
+                    continue
+                aspect = w_chk / float(h_chk)
+                max_dim = max(w_chk, h_chk)
+                if bounds is None or (bounds[0] <= aspect <= bounds[1]):
+                    if bounds is None or max_dim >= 350:
+                        _save_cover_bytes(g["id"], g, raw, as_manual=False, steam_appid=cand.get("steam_appid") or "")
+                        return True, False
+                    # Low-res portrait (<350px): keep as high-priority fallback (rank 4) while checking if an HD portrait follows
+                    if fallback_pick is None or (4, max_dim) > (fallback_pick[0], fallback_pick[1]):
+                        fallback_pick = (4, max_dim, raw, cand.get("steam_appid") or "")
+                    continue
+                # Non-portrait fallback (prefer crisp 1:1 square >=300px over wide landscape banner)
+                if aspect <= 1.15:
+                    fb_rank = 3 if max_dim >= 300 else 2
+                else:
+                    fb_rank = 2 if max_dim >= 400 else 1
+                if fallback_pick is None or (fb_rank, max_dim) > (fallback_pick[0], fallback_pick[1]):
+                    fallback_pick = (fb_rank, max_dim, raw, cand.get("steam_appid") or "")
+            except Exception:
+                continue
+        if fallback_pick is not None:
+            _save_cover_bytes(g["id"], g, fallback_pick[2], as_manual=False, steam_appid=fallback_pick[3])
+            return True, False
+        return False, False
+
     def _work_pass1(g: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         if cancel_check and cancel_check():
             return "cancelled", g, False
@@ -3267,7 +3832,7 @@ def batch_fetch_missing_covers(
                 platform=eff_plat_t,
                 sub_platform=eff_sub_t,
                 editions=g.get("editions") or [],
-                limit=4,
+                limit=6,
                 batch_mode=True,
                 client=cli,
                 extra_aliases=_game_aliases_list(g),
@@ -3283,34 +3848,9 @@ def batch_fetch_missing_covers(
             if cancel_check and cancel_check():
                 return "cancelled", g, False
 
-            # Portrait aspect-ratio guard for modern console boxart (Switch/NS2, PlayStation, Xbox):
-            # Never prematurely accept a 1:1 square icon or 2:1/16:9 landscape banner if a real vertical boxart
-            # (0.48 <= w/h <= 0.80) is available among the top candidates!
-            prefer_portrait = _is_switch_platform(eff_plat_t, eff_sub_t) or eff_plat_t in ("PlayStation", "Xbox / XGP")
-            fallback_pick: tuple[int, bytes, str] | None = None  # (rank, raw_bytes, steam_appid)
-            for cand in valid_cands[:4]:
-                try:
-                    if cand.get("local_path"):
-                        _save_cover_from_local_file(g["id"], Path(cand["local_path"]), as_manual=False)
-                        return "fetched", g, True
-                    raw = _download_cover_image_bytes(cand["url"], client=cli)
-                    with Image.open(io.BytesIO(raw)) as im_chk:
-                        w_chk, h_chk = im_chk.size
-                    if w_chk < 80 or h_chk < 60:
-                        continue
-                    aspect = w_chk / float(h_chk)
-                    if not prefer_portrait or (0.48 <= aspect <= 0.82):
-                        _save_cover_bytes(g["id"], g, raw, as_manual=False, steam_appid=cand.get("steam_appid") or "")
-                        return "fetched", g, False
-                    # Non-portrait fallback (prefer 1:1 square over wide 2:1 / 16:9 banner)
-                    fb_rank = 2 if aspect <= 1.15 else 1
-                    if fallback_pick is None or fb_rank > fallback_pick[0]:
-                        fallback_pick = (fb_rank, raw, cand.get("steam_appid") or "")
-                except Exception:
-                    continue
-            if fallback_pick is not None:
-                _save_cover_bytes(g["id"], g, fallback_pick[1], as_manual=False, steam_appid=fallback_pick[2])
-                return "fetched", g, False
+            ok_dl, was_loc = _download_best_candidate(cli, g, valid_cands, eff_plat_t, eff_sub_t)
+            if ok_dl:
+                return "fetched", g, was_loc
             return "failed", g, False
         except Exception:
             return "failed", g, False
@@ -3383,26 +3923,26 @@ def batch_fetch_missing_covers(
                 cli = _thread_client()
                 plat, sub_p = resolve_latest_played_platform(g)
                 try:
-                    best_cand = None
+                    cands_pool: list[dict[str, Any]] = []
                     if _is_switch_platform(plat, sub_p):
                         for q_alt in [x for x in (en_name, cn_name) if x]:
                             cands2 = search_online_covers(
                                 query=q_alt,
                                 platform="Switch / NS2",
                                 sub_platform="",
-                                limit=4,
+                                limit=5,
                                 batch_mode=True,
                                 client=cli,
                                 external_id=str(g.get("external_id") or ""),
                             )
-                            best_cand = next((c for c in cands2 if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")), None)
-                            if best_cand:
+                            cands_pool = [c for c in cands2 if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")]
+                            if cands_pool:
                                 break
                     elif sub_p or plat == "模拟器":
                         if en_name:
                             lib_hits = _search_libretro(cli, "", sub_platform=sub_p, extra_titles=[en_name], limit=2)
-                            best_cand = next((c for c in lib_hits if c.get("score", 0) >= 0.78), None)
-                            if not best_cand and sub_p:
+                            cands_pool = [c for c in lib_hits if c.get("score", 0) >= 0.78]
+                            if not cands_pool and sub_p:
                                 lb_hits = _search_launchbox_boxart(
                                     cli,
                                     [en_name],
@@ -3411,12 +3951,21 @@ def batch_fetch_missing_covers(
                                     batch_mode=True,
                                     external_id=str(g.get("external_id") or ""),
                                 )
-                                best_cand = next((c for c in lb_hits if c.get("score", 0) >= 0.76), None)
-                        if not best_cand:
+                                cands_pool = [c for c in lb_hits if c.get("score", 0) >= 0.76]
+                            if not cands_pool and sub_p:
+                                tg_hits = _search_thegamesdb_boxart(
+                                    cli,
+                                    [en_name],
+                                    platform_key=sub_p,
+                                    limit=2,
+                                    external_id=str(g.get("external_id") or ""),
+                                )
+                                cands_pool = [c for c in tg_hits if c.get("score", 0) >= 0.76]
+                        if not cands_pool:
                             for q_alt in [x for x in (cn_name, en_name) if x]:
                                 bgm_hits = _search_bangumi(cli, q_alt, sub_platform=sub_p, batch_mode=True)
-                                best_cand = next((c for c in bgm_hits if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")), None)
-                                if best_cand:
+                                cands_pool = [c for c in bgm_hits if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")]
+                                if cands_pool:
                                     break
                     else:
                         for q_alt in [x for x in (en_name, cn_name) if x]:
@@ -3424,17 +3973,18 @@ def batch_fetch_missing_covers(
                                 query=q_alt,
                                 platform=plat,
                                 sub_platform="",
-                                limit=3,
+                                limit=5,
                                 batch_mode=True,
                                 client=cli,
                                 external_id=str(g.get("external_id") or ""),
                             )
-                            best_cand = next((c for c in cands2 if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")), None)
-                            if best_cand:
+                            cands_pool = [c for c in cands2 if c.get("score", 0) >= 0.74 and not c.get("legacy_boxart")]
+                            if cands_pool:
                                 break
-                    if best_cand:
-                        download_and_save_cover(game_id=g["id"], image_url=best_cand["url"], as_manual=False, client=cli)
-                        return True, g, en_name or cn_name
+                    if cands_pool:
+                        ok_dl, _ = _download_best_candidate(cli, g, cands_pool, plat, sub_p)
+                        if ok_dl:
+                            return True, g, en_name or cn_name
                 except Exception:
                     pass
                 return False, g, en_name or cn_name
