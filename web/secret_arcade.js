@@ -120,7 +120,12 @@
     if (btn) btn.style.display = "inline-flex";
     const gbtn = document.getElementById("btnGuildSecretArcade");
     if (gbtn) gbtn.style.display = "inline-flex";
+    const sbBtn = document.getElementById("btnSidebarSecretArcade");
+    if (sbBtn) sbBtn.style.display = "inline-flex";
+    const row = document.getElementById("sidebarSecretRow");
+    if (row) row.style.display = "flex";
   }
+  window.revealSecretArcadeEntry = revealMascotShortcut;
 
   function isTypingInField() {
     const tag = (document.activeElement && document.activeElement.tagName) || "";

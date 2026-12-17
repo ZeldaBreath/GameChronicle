@@ -251,8 +251,21 @@ function _saveOpenPrefs() {
 }
 
 function _syncGlobalEntryVisibility() {
+  const showRinne = Boolean(rinneUnlocked && rinneEnabled);
   const btn = document.getElementById("btnMascotSecret3D");
-  if (btn) btn.style.display = (rinneUnlocked && rinneEnabled) ? "inline-flex" : "none";
+  if (btn) btn.style.display = showRinne ? "inline-flex" : "none";
+  const sbBtn = document.getElementById("btnSidebarSecret3D");
+  if (sbBtn) {
+    sbBtn.style.display = showRinne ? "inline-flex" : "none";
+    const isOpen = Boolean(dockEl && dockEl.classList.contains("open"));
+    sbBtn.classList.toggle("active", showRinne && isOpen);
+  }
+  const sbRow = document.getElementById("sidebarSecretRow");
+  if (sbRow) {
+    const sbArc = document.getElementById("btnSidebarSecretArcade");
+    const showArc = Boolean(sbArc && sbArc.style.display !== "none");
+    sbRow.style.display = (showRinne || showArc) ? "flex" : "none";
+  }
   const row = document.getElementById("settingsRinneRow");
   if (row) row.style.display = rinneUnlocked ? "" : "none";
   const chk = document.getElementById("setRinneEnabled");
@@ -1848,6 +1861,7 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   const wasOpen = dockEl.classList.contains("open");
   dockEl.classList.add("open");
   _saveOpenPrefs();
+  _syncGlobalEntryVisibility();
   if (!isInitialized) {
     initThreeStage();
     await Promise.all([refreshModelsList(true), ensurePersonaDataLoaded()]);
@@ -1865,6 +1879,7 @@ window.closeSecret3DCompanion = () => {
   stopCurrentVoice();
   if (dockEl) dockEl.classList.remove("open");
   _saveOpenPrefs();
+  _syncGlobalEntryVisibility();
 };
 
 window.toggleSecret3DCompanion = () => {

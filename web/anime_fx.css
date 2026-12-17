@@ -60,6 +60,30 @@ html[data-theme-mode="light"] .sidebar-fun-btn {
 html[data-theme-mode="light"] .sidebar-fun-btn:hover {
   background: rgba(var(--accent-rgb), 0.13);
 }
+.sidebar-secret-row {
+  display: flex;
+  gap: 7px;
+  margin-top: 7px;
+}
+.sidebar-secret-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.sidebar-secret-btn.active {
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.24);
+  color: #fff;
+  box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.24);
+}
+html[data-theme-mode="light"] .sidebar-secret-btn.active {
+  background: rgba(var(--accent-rgb), 0.18);
+  color: var(--accent-dim);
+  border-color: var(--accent);
+}
 
 /* Click Sparkle Particles */
 .gc-sparkle-dot {
