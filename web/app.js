@@ -395,6 +395,215 @@ function scheduleTaskDockAutoHide() {
   }, 3800);
 }
 
+const _taskWarnOpenIds = new Set();
+
+function _hasSelectionInside(el) {
+  try {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const node = sel.anchorNode;
+    return Boolean(node && el && el.contains(node));
+  } catch {
+    return false;
+  }
+}
+
+window.copyTaskWarnings = async (tid) => {
+  const t = (state.bgTasks || []).find((x) => x.id === tid);
+  const ws = (t && Array.isArray(t.warnings)) ? t.warnings : [];
+  if (!ws.length) return;
+  try {
+    await navigator.clipboard.writeText(ws.join("\n"));
+    toast(`已复制 ${ws.length} 条异常记录到剪贴板`);
+  } catch {
+    toast("复制失败，请手动框选文字后按 Ctrl+C", true);
+  }
+};
+
+window.retryFailedTaskItems = async (tid) => {
+  try {
+    const res = await api(`/api/tasks/${encodeURIComponent(tid)}/retry-failed`, { method: "POST" });
+    if (res && res.task) {
+      attachSubmittedTask(res.task, true);
+      toast(`已启动重试：重新处理上次异常的 ${res.count || ""} 款游戏`);
+    }
+  } catch (e) {
+    toast("启动重试失败：" + e.message, true);
+  }
+};
+
+function _buildTaskItemEl(t) {
+  const card = document.createElement("div");
+  card.className = "task-item";
+  card.dataset.taskId = t.id;
+  card.innerHTML = `
+    <div class="task-item-top">
+      <span class="task-status-ico"></span>
+      <span class="task-item-name"></span>
+      <span class="task-elapsed-tag" style="display:none"></span>
+      <span class="task-item-pct"></span>
+      <span class="task-action-slot"></span>
+    </div>
+    <div class="task-item-detail"></div>
+    <div class="task-bar-track" style="display:none"><div class="task-bar-fill"></div></div>
+    <div class="task-stall-alert" style="display:none"></div>
+    <details class="task-warn-details" style="display:none">
+      <summary class="task-warn-summary"></summary>
+      <div class="task-warn-ops">
+        <button type="button" class="task-warn-mini-btn task-warn-copy-btn">📋 复制日志</button>
+        <button type="button" class="task-warn-mini-btn task-warn-retry-btn" style="display:none">🔁 重试失败项</button>
+        <span class="muted" style="font-size:10px">超时项可随时重跑或点击重试</span>
+      </div>
+      <div class="task-warn-log"></div>
+    </details>
+  `;
+  const det = card.querySelector(".task-warn-details");
+  det.addEventListener("toggle", () => {
+    if (det.open) _taskWarnOpenIds.add(t.id);
+    else _taskWarnOpenIds.delete(t.id);
+  });
+  card.querySelector(".task-warn-copy-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    window.copyTaskWarnings(t.id);
+  });
+  card.querySelector(".task-warn-retry-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    window.retryFailedTaskItems(t.id);
+  });
+  return card;
+}
+
+function _patchTaskItemEl(card, t) {
+  const isRun = t.status === "queued" || t.status === "running";
+  const isCancelling = isRun && Boolean(t.cancel_requested);
+  const isCancelled = t.status === "cancelled";
+  const stalledSec = isRun ? Number(t.stalled_seconds || 0) : 0;
+  const elapsedSec = isRun ? Number(t.elapsed_seconds || 0) : 0;
+  const isStalled = isRun && !isCancelling && stalledSec >= 25;
+  const warnCnt = Number(t.warning_count || 0);
+  const warnings = Array.isArray(t.warnings) ? t.warnings : [];
+  const failedIds = Array.isArray(t.failed_ids)
+    ? t.failed_ids
+    : (t.result && Array.isArray(t.result.failed_ids) ? t.result.failed_ids : []);
+  const selecting = _hasSelectionInside(card);
+
+  const cls = `task-item ${t.status}${isCancelling ? " cancelling" : ""}${isStalled ? " stalled" : ""}${state.taskFlashId === t.id ? " dedup-flash" : ""}`;
+  if (card.className !== cls) card.className = cls;
+
+  const icoKey = isRun ? "run" : (t.status === "done" ? "done" : (isCancelled ? "cancel" : "err"));
+  const icoSlot = card.querySelector(".task-status-ico");
+  if (icoSlot.dataset.state !== icoKey) {
+    icoSlot.dataset.state = icoKey;
+    icoSlot.innerHTML = isRun
+      ? `<span class="task-spinner"></span>`
+      : (t.status === "done"
+        ? `<span class="task-icon-done">✓</span>`
+        : (isCancelled ? `<span class="task-icon-cancel">⊘</span>` : `<span class="task-icon-err">!</span>`));
+  }
+
+  const nameEl = card.querySelector(".task-item-name");
+  if (nameEl.textContent !== (t.title || "")) {
+    nameEl.textContent = t.title || "";
+    nameEl.title = t.title || "";
+  }
+
+  const elapEl = card.querySelector(".task-elapsed-tag");
+  if (isRun && elapsedSec >= 3) {
+    const elapTxt = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, "0")}`;
+    elapEl.style.display = "";
+    if (elapEl.textContent !== elapTxt) elapEl.textContent = elapTxt;
+  } else {
+    elapEl.style.display = "none";
+  }
+
+  const pctEl = card.querySelector(".task-item-pct");
+  const pctTxt = isRun
+    ? (isCancelling ? "撤销中" : (t.indeterminate ? "处理中..." : `${t.progress}%`))
+    : (t.status === "done" ? "100%" : (isCancelled ? "已撤销" : "失败"));
+  if (pctEl.textContent !== pctTxt) pctEl.textContent = pctTxt;
+
+  const actKey = isRun ? (isCancelling ? "cancelling" : "cancel") : "dismiss";
+  const actSlot = card.querySelector(".task-action-slot");
+  if (actSlot.dataset.state !== actKey) {
+    actSlot.dataset.state = actKey;
+    actSlot.innerHTML = isRun
+      ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${t.id}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
+      : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>`;
+  }
+
+  const detTxtEl = card.querySelector(".task-item-detail");
+  const detVal = t.detail || "";
+  if (!selecting && detTxtEl.textContent !== detVal) {
+    detTxtEl.textContent = detVal;
+    detTxtEl.title = detVal;
+  }
+
+  const barTrack = card.querySelector(".task-bar-track");
+  const barFill = card.querySelector(".task-bar-fill");
+  if (isRun) {
+    barTrack.style.display = "";
+    const fillCls = `task-bar-fill${t.indeterminate ? " indet" : ""}${isStalled ? " stalled" : ""}`;
+    if (barFill.className !== fillCls) barFill.className = fillCls;
+    barFill.style.width = `${t.indeterminate ? 38 : Math.max(4, t.progress || 0)}%`;
+  } else {
+    barTrack.style.display = "none";
+  }
+
+  const stallEl = card.querySelector(".task-stall-alert");
+  if (isStalled) {
+    stallEl.style.display = "";
+    const sTxt = `⚠ 已停滞 ${stalledSec}s（可能遇网络限流 / 接口响应慢，可稍候或点「撤销」中止）`;
+    if (stallEl.textContent !== sTxt) stallEl.textContent = sTxt;
+  } else {
+    stallEl.style.display = "none";
+  }
+
+  // Warnings panel: NEVER overwrite <details open> or already-rendered log lines!
+  const warnDet = card.querySelector(".task-warn-details");
+  if (warnCnt > 0 && warnings.length) {
+    warnDet.style.display = "";
+    if (_taskWarnOpenIds.has(t.id) && !warnDet.open) warnDet.open = true;
+    const sumEl = card.querySelector(".task-warn-summary");
+    const sumTxt = `⚠ ${warnCnt} 条异常记录${warnings.length < warnCnt ? `（显示最近 ${warnings.length} 条）` : ""}（点击查看原因）`;
+    if (sumEl.textContent !== sumTxt) sumEl.textContent = sumTxt;
+
+    const retryBtn = card.querySelector(".task-warn-retry-btn");
+    if (!isRun && failedIds.length > 0) {
+      retryBtn.style.display = "";
+      const rTxt = `🔁 重试失败项 (${failedIds.length})`;
+      if (retryBtn.textContent !== rTxt) retryBtn.textContent = rTxt;
+    } else {
+      retryBtn.style.display = "none";
+    }
+
+    const logEl = card.querySelector(".task-warn-log");
+    const prevCnt = Number(logEl.dataset.renderedCount || 0);
+    // Append ONLY newly arrived lines so existing lines and user text selection stay 100% intact!
+    if (warnings.length > prevCnt) {
+      const frag = document.createDocumentFragment();
+      for (let i = prevCnt; i < warnings.length; i++) {
+        const line = document.createElement("div");
+        line.textContent = warnings[i];
+        frag.appendChild(line);
+      }
+      logEl.appendChild(frag);
+      logEl.dataset.renderedCount = String(warnings.length);
+    } else if (warnings.length < prevCnt && !selecting) {
+      logEl.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      for (const w of warnings) {
+        const line = document.createElement("div");
+        line.textContent = w;
+        frag.appendChild(line);
+      }
+      logEl.appendChild(frag);
+      logEl.dataset.renderedCount = String(warnings.length);
+    }
+  } else {
+    warnDet.style.display = "none";
+  }
+}
+
 function renderTaskDock() {
   const dock = $("#taskDock");
   if (!dock) return;
@@ -402,18 +611,23 @@ function renderTaskDock() {
   if (!tasks.length) {
     cancelTaskDockAutoHide();
     dock.classList.remove("visible", "has-active");
+    const body = $("#taskDockBody");
+    if (body) body.innerHTML = "";
     return;
   }
   const active = tasks.filter((t) => t.status === "queued" || t.status === "running");
   const doneCnt = tasks.filter((t) => t.status === "done").length;
   const errCnt = tasks.filter((t) => t.status === "error").length;
   const cancelCnt = tasks.filter((t) => t.status === "cancelled").length;
+  const hasWarnItems = tasks.some((t) => Number(t.warning_count || 0) > 0);
 
   dock.classList.add("visible");
   dock.classList.toggle("has-active", active.length > 0);
   dock.classList.toggle("collapsed", Boolean(state.taskDockCollapsed));
 
-  if (active.length > 0 || errCnt > 0) {
+  // Don't auto-hide the dock if the user expanded warning logs or a finished task still has warnings to inspect/retry!
+  const anyWarnOpen = tasks.some((t) => _taskWarnOpenIds.has(t.id));
+  if (active.length > 0 || errCnt > 0 || anyWarnOpen || hasWarnItems) {
     cancelTaskDockAutoHide();
   } else if (doneCnt > 0 || cancelCnt > 0) {
     scheduleTaskDockAutoHide();
@@ -443,59 +657,35 @@ function renderTaskDock() {
   } else {
     titleTxt = `后台任务 · ${doneCnt} 个已完成`;
   }
-  $("#taskDockTitle").textContent = titleTxt;
+  if ($("#taskDockTitle").textContent !== titleTxt) $("#taskDockTitle").textContent = titleTxt;
   const clearBtn = $("#btnClearTasks");
   if (clearBtn) clearBtn.style.display = (doneCnt + errCnt + cancelCnt) > 0 ? "" : "none";
 
-  $("#taskDockBody").innerHTML = tasks.map((t) => {
-    const isRun = t.status === "queued" || t.status === "running";
-    const isCancelling = isRun && Boolean(t.cancel_requested);
-    const isCancelled = t.status === "cancelled";
-    const stalledSec = isRun ? Number(t.stalled_seconds || 0) : 0;
-    const elapsedSec = isRun ? Number(t.elapsed_seconds || 0) : 0;
-    const isStalled = isRun && !isCancelling && stalledSec >= 25;
-    const warnCnt = Number(t.warning_count || 0);
-    const warnings = Array.isArray(t.warnings) ? t.warnings : [];
-    const icon = isRun
-      ? `<span class="task-spinner"></span>`
-      : (t.status === "done"
-        ? `<span class="task-icon-done">✓</span>`
-        : (isCancelled ? `<span class="task-icon-cancel">⊘</span>` : `<span class="task-icon-err">!</span>`));
-    const pctTxt = isRun
-      ? (isCancelling ? "撤销中" : (t.indeterminate ? "处理中..." : `${t.progress}%`))
-      : (t.status === "done" ? "100%" : (isCancelled ? "已撤销" : "失败"));
-    const elapsedBadge = (isRun && elapsedSec >= 3)
-      ? `<span class="task-elapsed-tag">${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, "0")}</span>`
-      : "";
-    const barHtml = isRun
-      ? `<div class="task-bar-track"><div class="task-bar-fill ${t.indeterminate ? "indet" : ""}${isStalled ? " stalled" : ""}" style="width:${t.indeterminate ? 38 : Math.max(4, t.progress)}%"></div></div>`
-      : "";
-    const stallBanner = isStalled
-      ? `<div class="task-stall-alert">⚠ 已停滞 ${stalledSec}s（可能遇网络限流 / 接口响应慢，可稍候或点「撤销」中止）</div>`
-      : "";
-    const warnBox = (warnCnt > 0 && warnings.length)
-      ? `<details class="task-warn-details"><summary>⚠ ${warnCnt} 条异常记录（点击查看原因）</summary><div class="task-warn-log">${warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</div></details>`
-      : "";
-    const actionBtn = isRun
-      ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${t.id}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
-      : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>`;
-    const flashCls = state.taskFlashId === t.id ? " dedup-flash" : "";
-    return `
-      <div class="task-item ${t.status}${isCancelling ? " cancelling" : ""}${isStalled ? " stalled" : ""}${flashCls}">
-        <div class="task-item-top">
-          ${icon}
-          <span class="task-item-name" title="${esc(t.title)}">${esc(t.title)}</span>
-          ${elapsedBadge}
-          <span class="task-item-pct">${pctTxt}</span>
-          ${actionBtn}
-        </div>
-        <div class="task-item-detail" title="${esc(t.detail || "")}">${esc(t.detail || "")}</div>
-        ${barHtml}
-        ${stallBanner}
-        ${warnBox}
-      </div>
-    `;
-  }).join("");
+  // Incremental in-place DOM reconciliation (preserves <details open> and active text selections!)
+  const body = $("#taskDockBody");
+  const keepIds = new Set(tasks.map((t) => t.id));
+  const existingMap = new Map();
+  Array.from(body.children).forEach((el) => {
+    const tid = el.dataset && el.dataset.taskId;
+    if (!tid || !keepIds.has(tid)) {
+      el.remove();
+      if (tid) _taskWarnOpenIds.delete(tid);
+    } else {
+      existingMap.set(tid, el);
+    }
+  });
+
+  tasks.forEach((t, idx) => {
+    let card = existingMap.get(t.id);
+    if (!card) {
+      card = _buildTaskItemEl(t);
+    }
+    _patchTaskItemEl(card, t);
+    const currentAtIdx = body.children[idx];
+    if (currentAtIdx !== card) {
+      body.insertBefore(card, currentAtIdx || null);
+    }
+  });
 }
 
 function handleTaskCompletion(task) {
@@ -5718,6 +5908,11 @@ function fillSettingsForm() {
   if ($("#setUpdateAutoCheck")) $("#setUpdateAutoCheck").checked = s.update_auto_check !== false;
   if ($("#setUpdateRepo")) $("#setUpdateRepo").value = s.update_repo || "ZeldaBreath/GameChronicle";
   if ($("#setUpdateChannel")) $("#setUpdateChannel").value = s.update_channel || "auto";
+  const rinneRow = $("#settingsRinneRow");
+  const rinneChk = $("#setRinneEnabled");
+  const isRinneUnlocked = Boolean(s.rinne_unlocked) || Boolean((s.gc_unlocked_achievements || {}).ach_rinne_window);
+  if (rinneRow) rinneRow.style.display = isRinneUnlocked ? "" : "none";
+  if (rinneChk) rinneChk.checked = s.rinne_enabled !== false;
 }
 
 function collectSettingsPatch() {
@@ -5769,6 +5964,7 @@ function collectSettingsPatch() {
     fx_mascot: $("#setFxMascot") ? $("#setFxMascot").checked : true,
     fx_mascot_name: $("#setFxMascotName") ? ($("#setFxMascotName").value.trim() || "星璃") : "星璃",
     fx_mascot_preset: $("#setFxMascotPreset") ? ($("#setFxMascotPreset").value || "lapwing_3d") : "lapwing_3d",
+    rinne_enabled: $("#setRinneEnabled") ? $("#setRinneEnabled").checked : true,
     update_auto_check: $("#setUpdateAutoCheck") ? $("#setUpdateAutoCheck").checked : true,
     update_repo: ($("#setUpdateRepo")?.value || "ZeldaBreath/GameChronicle").trim(),
     update_channel: $("#setUpdateChannel") ? $("#setUpdateChannel").value : "auto",

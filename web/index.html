@@ -1118,6 +1118,15 @@
                   <span class="muted" id="fxMascotImgStatus" style="font-size:12px">当前使用内置 3D 形象</span>
                 </div>
               </div>
+              <div id="settingsRinneRow" class="row-inline" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);gap:12px;flex-wrap:wrap;justify-content:space-between">
+                <label class="checkbox-label" style="font-weight:700">
+                  <input type="checkbox" id="setRinneEnabled" checked /> ❄️ 启用隐藏雪窗伙伴「凛音」（关闭后隐藏浮窗与入口；开启时刷新页面自动保持上次状态）
+                </label>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-outline" onclick="toggleSecret3DCompanion()">🪟 打开 / 收起雪窗</button>
+                  <button type="button" class="btn btn-sm btn-ghost" onclick="playRinneAwakeningCinematic(true)" title="重新欣赏雪窗隐藏成就解锁演出">🎬 重放解锁演出</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1155,7 +1164,7 @@
             </div>
             <div class="toggle-stack" style="margin-top:8px">
               <label class="checkbox-label">
-                <input type="checkbox" id="setUpdateAutoCheck" checked /> 启动时静默检查 GitHub 新版本（发现更新时在左侧菜单显示红点提示）
+                <input type="checkbox" id="setUpdateAutoCheck" checked /> 启动时自动检测 GitHub 新版本并弹窗提示更新（关闭后仅手动检查）
               </label>
             </div>
 

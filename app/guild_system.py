@@ -355,9 +355,11 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_rh_hard_s", "👑", "困难 S 级演奏大师", "在最高难度（🔥 困难）下达成 S 或 SS 评级（≥ 95% 且 0 MISS）", "秘密街机厅", "SSR", 520, ("interaction", "rhythm_hard_s", 1)),
     ("ach_rh_hard_hispeed", "🚀", "极速读谱神手", "在最高难度（🔥 困难）且流速 ≥ 1.8x 下通关（准确率 ≥ 80%）", "秘密街机厅", "SSR", 540, ("interaction", "rhythm_hard_hispeed", 1)),
     ("ach_rh_hard_ss", "💎", "绝对音感 SS 传奇", "在最高难度（🔥 困难）下达成 SS 评级（≥ 99% 且 0 MISS）", "秘密街机厅", "UR", 900, ("interaction", "rhythm_hard_ss", 1)),
+    # 终极隐藏传说成就 (1)
+    ("ach_rinne_window", "❄️", "推开雪窗之人", "通过霜月试炼，在风雪之后推开了藏着凛音的秘密雪窗", "二次元互动", "UR", 1200, ("interaction", "rinne_unlocked", 1)),
 ]
 
-assert len(_RAW_ACHIEVEMENTS) == 62
+assert len(_RAW_ACHIEVEMENTS) == 63
 BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     {"id": aid, "icon": ico, "name": nm, "desc": desc, "category": cat, "rarity": rar, "exp": exp, "rule": rule}
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
@@ -650,15 +652,17 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         if is_unlocked:
             ach_exp_total += int(a["exp"])
         pct = 100 if is_unlocked else int(min(99, round((cur / max(1.0, tgt)) * 100)))
+        is_secret = (a["id"] == "ach_rinne_window")
         ach_out.append(
             {
                 "id": a["id"],
-                "icon": a["icon"],
-                "name": a["name"],
-                "desc": a["desc"],
+                "icon": a["icon"] if (is_unlocked or not is_secret) else "🔒",
+                "name": a["name"] if (is_unlocked or not is_secret) else "？？？",
+                "desc": a["desc"] if (is_unlocked or not is_secret) else "隐藏传说试炼 · 完成鲜为人知的霜月密约后揭晓",
                 "category": a["category"],
                 "rarity": a["rarity"],
                 "exp": a["exp"],
+                "secret": is_secret,
                 "unlocked": is_unlocked,
                 "unlocked_at": str(already_ts or ""),
                 "current": round(cur, 1),
@@ -669,6 +673,30 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
 
     if changed_ach or not was_initialized:
         db.update_settings({"gc_unlocked_achievements": saved_ach, "gc_ach_initialized": True})
+
+    # Evaluate challenging dual-path secret Winter-Window ("霜月密约") unlock trial
+    inter = metrics.get("interactions") or {}
+    path_a = (
+        int(inter.get("rhythm_hard_s") or 0) >= 1
+        or int(inter.get("rhythm_hard_hispeed") or 0) >= 1
+        or int(inter.get("rhythm_hard_ss") or 0) >= 1
+        or int(inter.get("breakout_max_clears") or 0) >= 1
+        or int(inter.get("quiz_best_streak") or 0) >= 10
+        or int(inter.get("snake_best_len") or 0) >= 28
+        or int(inter.get("snake_best_score") or 0) >= 1500
+    )
+    ach_unlocked_other = sum(1 for a in ach_out if a["unlocked"] and a["id"] != "ach_rinne_window")
+    path_b = (
+        (
+            float(metrics.get("total_hours") or 0) >= 500
+            or (int(metrics.get("active_plats") or 0) >= 5 and int(metrics.get("total_games") or 0) >= 200)
+        )
+        and int(metrics.get("hof_filled") or 0) >= 9
+        and ach_unlocked_other >= 15
+        and int(inter.get("mascot_pokes") or 0) >= 9
+    )
+    rinne_trial_met = bool(path_a or path_b)
+    rinne_unlocked = bool(settings.get("rinne_unlocked", False)) or bool(saved_ach.get("ach_rinne_window"))
 
     ai_titles = settings.get("guild_ai_titles") or []
     if not isinstance(ai_titles, list):
@@ -690,6 +718,8 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         "achievements_exp": ach_exp_total,
         "achievements": ach_out,
         "newly_unlocked": newly_unlocked,
+        "rinne_unlocked": rinne_unlocked,
+        "rinne_trial_met": rinne_trial_met,
     }
 
 
@@ -700,6 +730,7 @@ def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
         "breakout_clears", "breakout_max_clears", "breakout_max_flawless",
         "rhythm_clears", "rhythm_vocal_clears", "rhythm_full_clears", "rhythm_fc_clears",
         "rhythm_hard_clears", "rhythm_hard_s", "rhythm_hard_hispeed", "rhythm_hard_ss",
+        "rinne_unlocked",
     }
     max_keys = {
         "arcade_best_score", "quiz_best_streak",

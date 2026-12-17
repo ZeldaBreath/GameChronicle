@@ -2559,6 +2559,25 @@ def batch_build_search_aliases(
     }
 
 
+def _needs_chinese_translation(text: str) -> bool:
+    """Return True if an official store excerpt is primarily English/Japanese/foreign and needs Chinese translation."""
+    s = (text or "").strip()
+    if len(s) < 20:
+        return False
+    zh_chars = len(re.findall(r"[\u4e00-\u9fff]", s))
+    kana_chars = len(re.findall(r"[\u3040-\u30ff]", s))
+    latin_chars = len(re.findall(r"[A-Za-z]", s))
+    # Japanese prose (contains noticeable hiragana/katakana)
+    if kana_chars >= 6 and kana_chars >= zh_chars * 0.25:
+        return True
+    # English / European language prose
+    if latin_chars >= 28 and latin_chars > zh_chars * 2.2:
+        return True
+    if zh_chars < 6 and (latin_chars + kana_chars) >= 20:
+        return True
+    return False
+
+
 def _clean_store_html(text: str, max_len: int = 700) -> str:
     import html as _html
     s = _html.unescape(str(text or ""))
@@ -2587,27 +2606,36 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
     appid = str(g.get("steam_appid") or "").strip()
     last_err = ""
 
-    # 1. Steam Official Store API (Simplified Chinese) — fast, single shot for Steam/appid titles
+    # 1. Steam Official Store API (Simplified Chinese) — with 1 fast retry on transient timeout/429
     if appid and appid.isdigit():
-        try:
-            r = client.get(
-                "https://store.steampowered.com/api/appdetails",
-                params={"appids": appid, "l": "schinese", "filters": "short_description,about_the_game"},
-                timeout=4.2,
-            )
-            if r.status_code == 200:
-                d = ((r.json() or {}).get(appid) or {}).get("data") or {}
-                short_d = _clean_store_html(d.get("short_description") or "", 420)
-                about_d = _clean_store_html(d.get("about_the_game") or "", 650)
-                chosen = short_d
-                if about_d and len(about_d) > len(short_d) + 30:
-                    chosen = (short_d + "\n" + about_d[:420]).strip() if (short_d and short_d[:30] not in about_d[:120]) else about_d[:620]
-                if len(chosen) >= 24:
-                    return chosen[:650], "Steam 商店", ""
-            elif r.status_code == 429:
-                last_err = "Steam 限流(429)"
-        except Exception as exc:
-            last_err = f"Steam超时({type(exc).__name__})"
+        for _att in range(2):
+            try:
+                r = client.get(
+                    "https://store.steampowered.com/api/appdetails",
+                    params={"appids": appid, "l": "schinese", "filters": "short_description,about_the_game"},
+                    timeout=5.0,
+                )
+                if r.status_code == 200:
+                    d = ((r.json() or {}).get(appid) or {}).get("data") or {}
+                    short_d = _clean_store_html(d.get("short_description") or "", 420)
+                    about_d = _clean_store_html(d.get("about_the_game") or "", 650)
+                    chosen = short_d
+                    if about_d and len(about_d) > len(short_d) + 30:
+                        chosen = (short_d + "\n" + about_d[:420]).strip() if (short_d and short_d[:30] not in about_d[:120]) else about_d[:620]
+                    if len(chosen) >= 24:
+                        return chosen[:650], "Steam 商店", ""
+                    break
+                elif r.status_code == 429:
+                    last_err = "Steam 限流(429)"
+                    if _att == 0:
+                        time.sleep(0.8)
+                        continue
+                break
+            except Exception as exc:
+                last_err = f"Steam超时({type(exc).__name__})"
+                if _att == 0:
+                    time.sleep(0.55)
+                    continue
 
     # 2. Nintendo Official eShop Search API (strictly Nintendo platforms!)
     is_nintendo = plat in ("Switch / NS2",) or sub.upper() in ("WII", "WII U", "3DS", "NDS", "GBA", "GB / GBC", "N64", "SFC", "FC", "NGC")
@@ -2706,7 +2734,14 @@ def batch_generate_game_descriptions(
     else:
         pool = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
         if only_missing:
-            pool = [g for g in pool if not str(g.get("description") or "").strip() or not str(g.get("official_intro") or "").strip()]
+            pool = [
+                g for g in pool
+                if (
+                    not str(g.get("description") or "").strip()
+                    or not str(g.get("official_intro") or "").strip()
+                    or _needs_chinese_translation(str(g.get("official_intro") or ""))
+                )
+            ]
         pool.sort(key=lambda g: (-int(g.get("total_seconds") or 0), -int(g.get("screenshot_count") or 0), int(g["id"])))
 
     if not pool:
@@ -2723,10 +2758,19 @@ def batch_generate_game_descriptions(
     if proxy:
         cli_kw["proxy"] = proxy
 
+    def _emit_warn(msg: str, fid: int | None = None) -> None:
+        if not warn_cb:
+            return
+        try:
+            warn_cb(msg, failed_id=fid)
+        except TypeError:
+            warn_cb(msg)
+
     # Step A: High-concurrency (up to 20-way) official store / box-back blurb fetch with LIVE progress, incremental DB save & instant cancel!
     raw_official: dict[int, tuple[str, str]] = {}
     need_store = [g for g in pool if not str(g.get("official_intro") or "").strip() or not only_missing]
     store_errs = 0
+    store_failed_ids: list[int] = []
     if need_store:
         s_workers = max(1, min(20, max(12, int(workers or 8) * 2), len(need_store)))
         if progress_cb:
@@ -2767,19 +2811,19 @@ def batch_generate_game_descriptions(
                         gid, txt, src, err_hint, gname = fut.result()
                         if txt:
                             raw_official[gid] = (txt, src)
-                            # Save immediately so progress is preserved even if user cancels midway!
-                            try:
-                                db.update_game_description(gid, official_intro=txt, official_intro_source=src)
-                            except Exception:
-                                pass
+                            # Save immediately ONLY if already Chinese; foreign originals will be saved after Step B translates them!
+                            if not _needs_chinese_translation(txt):
+                                try:
+                                    db.update_game_description(gid, official_intro=txt, official_intro_source=src)
+                                except Exception:
+                                    pass
                         elif err_hint:
                             store_errs += 1
-                            if warn_cb and store_errs <= 8:
-                                warn_cb(f"官方介绍《{gname[:18]}》：{err_hint}")
+                            store_failed_ids.append(gid)
+                            _emit_warn(f"官方介绍《{gname[:24]}》：{err_hint}", fid=gid)
                     except Exception as exc:
                         store_errs += 1
-                        if warn_cb and store_errs <= 8:
-                            warn_cb(f"官方介绍拉取异常：{type(exc).__name__}")
+                        _emit_warn(f"官方介绍拉取异常：{type(exc).__name__}")
                     now_m = time.monotonic()
                     if progress_cb and (now_m - last_rep_ts >= 0.45 or done_store == len(need_store)):
                         last_rep_ts = now_m
@@ -2823,11 +2867,11 @@ def batch_generate_game_descriptions(
             lines.append(row)
 
         prompt = (
-            "你是资深电子游戏商店文案编辑。请为以下每款游戏输出两项高质量简体中文内容：\n"
-            "1. desc（80~150字）：有信息量的「核心玩点导读」，明确点出开发商/历史地位、核心机制（战斗/探索/成长/叙事特色）与独特魅力；禁止空泛套话（如“展开全新冒险、体验羁绊故事”），无剧透。\n"
-            "2. official_zh（可选，80~380字）：\n"
-            "   - 如果上方提供了 [官方原文]：请忠实摘录并整理为流畅的**简体中文官方商店介绍**（原文本身已是简体中文则尽量保留原汁原味的官方文案；若为英文/繁体/日文则信达雅直译，保留官方口吻）。\n"
-            "   - 如果上方未提供 [官方原文]，但你确信知道该作在 Steam / PS / Nintendo 商店的官方核心宣传介绍语，可写出贴近官方商店风格的介绍摘录；若不确定或为冷门改版则填空字符串。\n\n"
+            "你是资深电子游戏商店文案编辑兼专业本地化译者。请为以下每款游戏输出两项高质量**简体中文**内容：\n"
+            "1. desc（80~150字）：有信息量的「核心玩点导读」，明确点出开发商/历史地位、核心机制（战斗/探索/成长/叙事特色）与独特魅力；禁止空泛套话，无剧透。\n"
+            "2. official_zh（80~380字，**必须全部为流畅简体中文，严禁直接照搬英文/日文原文**）：\n"
+            "   - 如果上方提供了 [官方原文]：若原文是英文、日文、繁体中文或其他外语，**必须**完整、信达雅地直译为自然流畅的简体中文官方商店介绍（保留专有名词准确度与官方口吻，绝不可残留整段外文）；若原文本身已是简体中文则尽量保留原汁原味的官方文案。\n"
+            "   - 如果上方未提供 [官方原文]，但你确信知道该作在 Steam / PS / Nintendo 商店的官方核心宣传介绍语，可写出贴近官方商店风格的简体中文介绍摘录；若不确定或为冷门改版则填空字符串。\n\n"
             "【待处理游戏列表】\n" + "\n".join(lines) + "\n\n"
             "仅返回严格 JSON：\n"
             '{"items": [{"id": 123, "desc": "FromSoftware 与乔治·R·R·马丁联手打造的开放世界动作 RPG...", "official_zh": "走进辽阔的场景与地下迷宫探索未知，挑战困难重重的险境..."}]}'
@@ -2872,13 +2916,27 @@ def batch_generate_game_descriptions(
                 continue
             desc = re.sub(r"\s+", " ", str(it.get("desc") or "").strip())[:450]
             off_zh = str(it.get("official_zh") or "").strip()[:1000]
-            raw_t, raw_s = raw_official.get(gid, ("", ""))
-            final_off = off_zh if len(off_zh) >= 24 else raw_t
-            final_src = raw_s if raw_s else ("官方商店风格摘要" if len(off_zh) >= 24 else "")
-            if len(desc) >= 12 or len(final_off) >= 20:
+            existing_desc = str(by_id[gid].get("description") or "").strip()
+            existing_off = str(by_id[gid].get("official_intro") or "").strip()
+            existing_src = str(by_id[gid].get("official_intro_source") or "").strip()
+            raw_t, raw_s = raw_official.get(gid, (existing_off, existing_src))
+
+            # Accept off_zh only when it is genuine Chinese (never overwrite with untranslated foreign prose)
+            if len(off_zh) >= 20 and not _needs_chinese_translation(off_zh):
+                final_off = off_zh
+                final_src = (raw_s + " · 中文译制" if (raw_s and _needs_chinese_translation(raw_t) and "译" not in raw_s) else raw_s) or "官方商店风格摘要"
+            elif raw_t and not _needs_chinese_translation(raw_t):
+                final_off = raw_t
+                final_src = raw_s
+            else:
+                final_off = ""
+                final_src = ""
+
+            save_desc = desc if (len(desc) >= 12 and (not only_missing or not existing_desc)) else (existing_desc or (desc if len(desc) >= 12 else ""))
+            if len(save_desc) >= 12 or len(final_off) >= 20:
                 db.update_game_description(
                     gid,
-                    description=desc if len(desc) >= 12 else "",
+                    description=save_desc,
                     official_intro=final_off if final_off else None,
                     official_intro_source=final_src if final_off else None,
                 )
@@ -2888,18 +2946,23 @@ def batch_generate_game_descriptions(
     described_count = 0
     done_chunks = 0
     failed_chunks = 0
+    ai_failed_ids: list[int] = []
     last_err: Exception | None = None
     abort_exc: BaseException | None = None
 
     with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-desc") as ex:
-        futs = {ex.submit(_run_chunk, batch): b_idx for b_idx, batch in enumerate(chunks, 1)}
+        futs = {ex.submit(_run_chunk, batch): (b_idx, batch) for b_idx, batch in enumerate(chunks, 1)}
         for fut in as_completed(futs):
+            b_idx, batch = futs[fut]
             done_chunks += 1
             try:
                 described_count += int(fut.result() or 0)
             except Exception as exc:
                 failed_chunks += 1
                 last_err = exc
+                for g_fail in batch:
+                    ai_failed_ids.append(int(g_fail["id"]))
+                _emit_warn(f"AI 简介第 {b_idx} 批（{len(batch)} 款）异常：{type(exc).__name__}", fid=int(batch[0]["id"]) if batch else None)
             try:
                 if cancel_event and cancel_event.is_set():
                     from app.task_manager import TaskCancelledError
@@ -2930,12 +2993,15 @@ def batch_generate_game_descriptions(
     )
     if progress_cb:
         progress_cb(100, summary)
+    all_failed_ids = sorted(set(store_failed_ids + ai_failed_ids))
     return {
         "ok": True,
         "described": described_count,
         "official_fetched": off_hits,
         "total_candidates": len(pool),
         "failed_batches": failed_chunks,
+        "failed_ids": all_failed_ids,
+        "store_failed_ids": sorted(set(store_failed_ids)),
         "workers": eff_workers,
         "summary_text": summary,
     }

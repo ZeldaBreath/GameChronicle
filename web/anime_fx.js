@@ -816,6 +816,7 @@
     if (!Array.isArray(list) || !list.length) return;
     const fresh = list.filter((a) => {
       if (!a || !a.id) return false;
+      if (a.id === "ach_rinne_window" && window.__rinneCinematicActive) return false;
       if (_shownAchBannerIds.has(a.id)) return false;
       _shownAchBannerIds.add(a.id);
       return true;
@@ -837,12 +838,23 @@
     _achBannerBusyUntil = now + baseDelay + fresh.length * 1450;
   }
 
+  function _checkRinneSecretUnlockFromGuild(data) {
+    if (!data || !data.ok) return;
+    if (data.rinne_trial_met && !data.rinne_unlocked && !window.__rinneUnlockTriggered) {
+      window.__rinneUnlockTriggered = true;
+      if (typeof window.unlockAndAwakenRinne === "function") {
+        setTimeout(() => window.unlockAndAwakenRinne(), 550);
+      }
+    }
+  }
+
   window.gcCheckAchievements = async () => {
     try {
       const data = await window.api("/api/guild/state");
       if (data && data.ok) {
         fxRuntime.guildData = data;
         _enqueueUnlockedBanners(data.newly_unlocked);
+        _checkRinneSecretUnlockFromGuild(data);
         const modal = document.getElementById("guildCardModal");
         if (modal && modal.classList.contains("open")) _renderGuildCardModal();
       }
@@ -864,6 +876,7 @@
         if (data && data.ok) {
           fxRuntime.guildData = data;
           _enqueueUnlockedBanners(data.newly_unlocked);
+          _checkRinneSecretUnlockFromGuild(data);
         }
         return data;
       } catch {

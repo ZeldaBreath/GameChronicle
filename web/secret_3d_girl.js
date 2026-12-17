@@ -1,20 +1,19 @@
 /* ============================================================================
    Rinne · Winter-Window Live2D Cel-Shaded Companion Engine
-   - 2-Layer True 3D Scene:
-       Layer 1 (Back): Plumb-straight snowy-window ceramic room (ZERO tilt ever!)
-       Layer 2 (Front): Pixel-locked flat-cel RGBA character with real-time Live2D
-       GLSL shader (cursor eye-tracking, smooth expression crossfade, independent
-       organic blinking, spring hair/braid physics, headpat squish, cheek poke,
-       and WebAudio-reactive lip-sync!)
+   - 2-Layer True 3D Scene (plumb-straight snowy-window wall + Live2D RGBA cutout)
    - 100-expression random repertoire (click window to discover, zero button bar)
-   - 1,050+ curated bilingual (Mandarin + Japanese) lines + silent grounded AI mode
-   - Expressive anime-grade Mandarin / Japanese voice acting (toggleable)
+   - 1,085+ bilingual lines + smart library recommendations + silent grounded AI advisor
+   - 6 consistent anime voice presets with live audition (Gemini Seiyuu TTS + Edge fallback)
+   - Page-refresh open/size/widget persistence & Settings enable/disable sync
+   - Cinema-grade multi-act Winter-Window Awakening sequence + Hidden UR Achievement
    ============================================================================ */
 import * as THREE from "three";
 import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 
-const S3D_UNLOCK_KEY = "gc_secret_3d_unlocked_v1";
+const S3D_OPEN_KEY = "gc_secret_3d_open_v1";
+const S3D_LARGE_KEY = "gc_secret_3d_large_v1";
+const S3D_WIDGET_KEY = "gc_secret_3d_widget_v1";
 const S3D_POS_KEY = "gc_secret_3d_pos_v1";
 
 /* ── 10 Pixel-Locked Flat-Cel Base Faces ── */
@@ -31,11 +30,10 @@ const FACE_KEYS = [
   "blink_closed",
 ];
 
-// Which base faces have open pupils that should smoothly track the mouse cursor
 const OPEN_EYE_WEIGHT = {
   calm_smirk:   1.0,
   gentle_smile: 0.0,
-  wink_tease:   0.52, // left eye open!
+  wink_tease:   0.52,
   shy_avert:    0.72,
   curious_wide: 1.0,
   sleepy_daze:  0.80,
@@ -49,16 +47,16 @@ const CLOSED_EYE_FACES = new Set(["gentle_smile", "laugh_bright", "blink_closed"
 
 /* ── 100 Distinct Random Expressions (10 base faces × 10 nuanced Live2D states) ── */
 const _BASE_MOOD_SPEC = [
-  { face: "calm_smirk",   moods: ["smirk", "tease", "cool"],        vrm: "relaxed",   blushBase: 0.06 },
-  { face: "gentle_smile", moods: ["smile", "warm"],                 vrm: "happy",     blushBase: 0.14 },
-  { face: "wink_tease",   moods: ["wink", "tease", "smirk"],        vrm: "happy",     blushBase: 0.16 },
-  { face: "shy_avert",    moods: ["shy", "warm"],                   vrm: "relaxed",   blushBase: 0.56 },
-  { face: "curious_wide", moods: ["curious", "surprised"],          vrm: "surprised", blushBase: 0.10 },
-  { face: "sleepy_daze",  moods: ["sleepy", "warm"],                vrm: "relaxed",   blushBase: 0.12 },
-  { face: "pout_hmph",    moods: ["pout", "tease"],                 vrm: "angry",     blushBase: 0.28 },
-  { face: "laugh_bright", moods: ["laugh", "smile", "wink"],        vrm: "happy",     blushBase: 0.26 },
-  { face: "serious_cool", moods: ["cool", "serious", "curious"],    vrm: "neutral",   blushBase: 0.00 },
-  { face: "blink_closed", moods: ["warm", "sleepy", "smile"],       vrm: "relaxed",   blushBase: 0.10 },
+  { face: "calm_smirk",   moods: ["smirk", "tease", "cool"],     vrm: "relaxed",   blushBase: 0.06 },
+  { face: "gentle_smile", moods: ["smile", "warm"],              vrm: "happy",     blushBase: 0.14 },
+  { face: "wink_tease",   moods: ["wink", "tease", "smirk"],     vrm: "happy",     blushBase: 0.16 },
+  { face: "shy_avert",    moods: ["shy", "warm"],                vrm: "relaxed",   blushBase: 0.56 },
+  { face: "curious_wide", moods: ["curious", "surprised"],       vrm: "surprised", blushBase: 0.10 },
+  { face: "sleepy_daze",  moods: ["sleepy", "warm"],             vrm: "relaxed",   blushBase: 0.12 },
+  { face: "pout_hmph",    moods: ["pout", "tease"],              vrm: "angry",     blushBase: 0.28 },
+  { face: "laugh_bright", moods: ["laugh", "smile", "wink"],     vrm: "happy",     blushBase: 0.26 },
+  { face: "serious_cool", moods: ["cool", "serious", "curious"], vrm: "neutral",   blushBase: 0.00 },
+  { face: "blink_closed", moods: ["warm", "sleepy", "smile"],    vrm: "relaxed",   blushBase: 0.10 },
 ];
 
 const _MICRO_VARIANTS = [
@@ -79,7 +77,6 @@ for (let b = 0; b < _BASE_MOOD_SPEC.length; b++) {
   const spec = _BASE_MOOD_SPEC[b];
   for (let v = 0; v < _MICRO_VARIANTS.length; v++) {
     const mv = _MICRO_VARIANTS[v];
-    // Contextualize emote slightly for sleepy/pout/curious so it always fits personality!
     let emote = mv.emote;
     if (spec.face === "sleepy_daze" && (v === 4 || v === 7)) emote = "zz";
     if (spec.face === "curious_wide" && (v === 1 || v === 8)) emote = "!";
@@ -106,7 +103,6 @@ for (let b = 0; b < _BASE_MOOD_SPEC.length; b++) {
   }
 }
 
-/* ── Live2D 2nd-Order Spring Damper ── */
 class Spring {
   constructor(val = 0, stiffness = 95, damping = 14) {
     this.val = val;
@@ -115,9 +111,7 @@ class Spring {
     this.stiffness = stiffness;
     this.damping = damping;
   }
-  impulse(v) {
-    this.vel += v;
-  }
+  impulse(v) { this.vel += v; }
   step(dt) {
     const f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
     this.vel += f * dt;
@@ -126,7 +120,6 @@ class Spring {
   }
 }
 
-/* ── Hit Zones (normalized stage coordinates 0..1, matching rinne_rig_meta.json) ── */
 const HIT_ZONES = {
   headpat: { x0: 0.27, x1: 0.69, y0: 0.06, y1: 0.34 },
   cheek_l: { x0: 0.33, x1: 0.45, y0: 0.42, y1: 0.53 },
@@ -136,7 +129,7 @@ const HIT_ZONES = {
   clasp:   { x0: 0.43, x1: 0.56, y0: 0.68, y1: 0.86 },
 };
 
-/* ── State ── */
+/* ── Runtime State ── */
 let dockEl = null;
 let stageEl = null;
 let speechEl = null;
@@ -150,7 +143,7 @@ let camera = null;
 let rafId = 0;
 let clock = null;
 
-let activeMode = "builtin"; // "builtin" | "vrm" | "glb"
+let activeMode = "builtin";
 let activeModelName = "builtin";
 let modelsCache = [];
 let builtinRig = null;
@@ -160,7 +153,6 @@ let lookTargetObj = null;
 let snowBackPoints = null;
 let snowFrontPoints = null;
 
-// Live2D continuous animation & spring rig
 const pointerNdc = { x: 0, y: 0 };
 const spGazeX = new Spring(0, 62, 12);
 const spGazeY = new Spring(0, 62, 12);
@@ -170,7 +162,7 @@ const spHeadZ = new Spring(0, 58, 11);
 const spHeadX = new Spring(0, 64, 12);
 const spHeadY = new Spring(0, 64, 12);
 const spLeanZ = new Spring(0, 55, 11);
-const spHairX = new Spring(0, 38, 6.2);  // lower damping = lively anime hair & braid follow-through!
+const spHairX = new Spring(0, 38, 6.2);
 const spHairY = new Spring(0, 42, 7.0);
 const spSquish = new Spring(0, 110, 13);
 const spPokeX = new Spring(0, 130, 12);
@@ -187,7 +179,6 @@ let blinkPhase = 0;
 let nextBlinkAt = 2.8;
 let doubleBlinkPending = false;
 
-// Interactive touch / petting state
 let hoverZone = "";
 let isPetting = false;
 let petStrokeAccum = 0;
@@ -198,12 +189,17 @@ let lastSparkAt = 0;
 let petHighlightTimer = 0;
 let pokeUv = { x: 0.5, y: 0.5 };
 
-// Dialogue, AI Mode & Bilingual TTS
+// Persisted Rinne settings & voice audition state
+let rinneUnlocked = false;
+let rinneEnabled = true;
 let voiceEnabled = true;
-let voiceLang = "zh"; // "zh" | "ja"
+let voiceLang = "zh";
+let voicePreset = "rinne_gentle_wife";
+let voicePresetsMeta = null;
+let auditioningPresetId = "";
 let aiMode = false;
 let hasAiKey = false;
-let libContext = { count: 0, hours: 0, recent_games: [], platforms: [] };
+let libContext = { count: 0, hours: 0, recent_games: [], favorites: [], backlog_gems: [], unfinished: [], retro_gems: [], platforms: [], top_genres: [] };
 let allLines = [];
 let linesLoaded = false;
 let usedLineIds = new Set();
@@ -245,10 +241,26 @@ function detectHitZone(ux, uy) {
   return "";
 }
 
+function _saveOpenPrefs() {
+  try {
+    const isOpen = Boolean(dockEl && dockEl.classList.contains("open"));
+    localStorage.setItem(S3D_OPEN_KEY, isOpen ? "1" : "0");
+    localStorage.setItem(S3D_LARGE_KEY, isLarge ? "1" : "0");
+    localStorage.setItem(S3D_WIDGET_KEY, isWidgetMode ? "1" : "0");
+  } catch { }
+}
+
+function _syncGlobalEntryVisibility() {
+  const btn = document.getElementById("btnMascotSecret3D");
+  if (btn) btn.style.display = (rinneUnlocked && rinneEnabled) ? "inline-flex" : "none";
+  const row = document.getElementById("settingsRinneRow");
+  if (row) row.style.display = rinneUnlocked ? "" : "none";
+  const chk = document.getElementById("setRinneEnabled");
+  if (chk) chk.checked = rinneEnabled;
+}
+
 /* ============================================================================
    1. 2-Layer Live2D Cel-Shaded Stage Builder
-      - Layer 1 (bgMesh): Plumb-straight snowy-window ceramic room (rotation = 0 ALWAYS!)
-      - Layer 2 (charMesh): Transparent RGBA Rinne relief mesh with GLSL Live2D shader
    ============================================================================ */
 function buildTwoLayerLive2DCharacter() {
   const container = new THREE.Group();
@@ -263,23 +275,22 @@ function buildTwoLayerLive2DCharacter() {
     return tx;
   };
 
-  // Layer 1: Stationary plumb-straight background wall & snowy window
+  // Layer 1: Stationary plumb-straight snowy-window wall (rotation === 0 ALWAYS!)
   const bgTex = loadTex("/static/mascots/rinne_bg_window.webp?v=3");
   const bgGeo = new THREE.PlaneGeometry(3.04, 3.04, 1, 1);
   const bgMat = new THREE.MeshBasicMaterial({ map: bgTex, depthWrite: false });
   const bgMesh = new THREE.Mesh(bgGeo, bgMat);
   bgMesh.position.set(0, 0, -0.44);
-  bgMesh.rotation.set(0, 0, 0); // LOCKED UPRIGHT FOREVER — ZERO CROOKED WALLS!
+  bgMesh.rotation.set(0, 0, 0);
   container.add(bgMesh);
 
-  // Layer 2: Pixel-locked 10 RGBA faces + Live2D interaction mask
+  // Layer 2: 10 Pixel-locked flat-cel RGBA faces + Live2D interaction mask
   const textures = {};
   for (const k of FACE_KEYS) {
     textures[k] = loadTex(`/static/mascots/rinne_face_${k}.webp?v=3`);
   }
   const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=3", true);
 
-  // Sculpted 3D relief mesh for foreground character ONLY
   const charGeo = new THREE.PlaneGeometry(2.38, 2.38, 44, 44);
   const pos = charGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
@@ -294,24 +305,24 @@ function buildTwoLayerLive2DCharacter() {
   charGeo.computeVertexNormals();
 
   const uniforms = {
-    uTexPrev:       { value: textures.calm_smirk },
-    uTexCurr:       { value: textures.calm_smirk },
-    uTexBlink:      { value: textures.blink_closed },
-    uMask:          { value: maskTex },
-    uExprMix:       { value: 1.0 },
-    uBlink:         { value: 0.0 },
-    uEyeOffset:     { value: new THREE.Vector2(0, 0) },
-    uEyeTrackW:     { value: 1.0 },
-    uHairSway:      { value: new THREE.Vector2(0, 0) },
-    uBlush:         { value: 0.06 },
-    uTalk:          { value: 0.0 },
-    uBreath:        { value: 0.0 },
-    uSquish:        { value: 0.0 },
-    uPokeUv:        { value: new THREE.Vector2(0.5, 0.5) },
-    uPokeForce:     { value: 0.0 },
-    uHeadPivotRot:  { value: new THREE.Vector3(0, 0, 0) },
-    uLight:         { value: new THREE.Vector2(0, 0) },
-    uTint:          { value: new THREE.Vector3(1, 1, 1) },
+    uTexPrev:      { value: textures.calm_smirk },
+    uTexCurr:      { value: textures.calm_smirk },
+    uTexBlink:     { value: textures.blink_closed },
+    uMask:         { value: maskTex },
+    uExprMix:      { value: 1.0 },
+    uBlink:        { value: 0.0 },
+    uEyeOffset:    { value: new THREE.Vector2(0, 0) },
+    uEyeTrackW:    { value: 1.0 },
+    uHairSway:     { value: new THREE.Vector2(0, 0) },
+    uBlush:        { value: 0.06 },
+    uTalk:         { value: 0.0 },
+    uBreath:       { value: 0.0 },
+    uSquish:       { value: 0.0 },
+    uPokeUv:       { value: new THREE.Vector2(0.5, 0.5) },
+    uPokeForce:    { value: 0.0 },
+    uHeadPivotRot: { value: new THREE.Vector3(0, 0, 0) },
+    uLight:        { value: new THREE.Vector2(0, 0) },
+    uTint:         { value: new THREE.Vector3(1, 1, 1) },
   };
 
   const charMat = new THREE.ShaderMaterial({
@@ -326,48 +337,35 @@ function buildTwoLayerLive2DCharacter() {
       uniform vec3  uHeadPivotRot;
       varying vec2 vUv;
       varying float vDepth;
-
       void main() {
         vUv = uv;
         vec3 p = position;
-
-        // Torso-anchored Live2D neck articulation: head turns & tilts MORE than lower shoulders/cape!
         float headWeight = smoothstep(0.32, 0.68, uv.y);
         vec2 pivot = vec2(0.0, -0.18);
         vec2 rel = p.xy - pivot;
-
-        // Smooth head roll around neck pivot (ONLY foreground character — background wall stays 100% plumb!)
         float rz = uHeadPivotRot.z * headWeight;
         float cz = cos(rz);
         float sz = sin(rz);
-        vec2 rotXY = vec2(rel.x * cz - rel.y * sz, rel.x * sz + rel.y * cz);
-        p.xy = pivot + rotXY;
-
-        // Subtle head yaw/pitch perspective parallax relative to shoulders
+        p.xy = pivot + vec2(rel.x * cz - rel.y * sz, rel.x * sz + rel.y * cz);
         p.x += uHeadPivotRot.y * 0.14 * headWeight * (0.4 + p.z * 2.2);
         p.y += uHeadPivotRot.x * 0.11 * headWeight;
         p.z += uHeadPivotRot.y * rel.x * 0.22 * headWeight;
 
-        // Organic chest breathing (gentle rise & subtle shoulder expansion)
         float chestW = smoothstep(0.05, 0.50, uv.y) * (1.0 - smoothstep(0.65, 0.96, uv.y));
         p.y += uBreath * 0.015 * smoothstep(0.04, 0.85, uv.y);
         p.x *= 1.0 + uBreath * 0.006 * chestW;
 
-        // Headpat elastic crown squish (soft squash & stretch when stroked!)
         if (abs(uSquish) > 0.0005) {
           float topW = smoothstep(0.34, 0.92, uv.y);
           p.y -= uSquish * 0.055 * topW;
           p.x *= 1.0 + uSquish * 0.022 * topW;
         }
-
-        // Cheek poke gentle localized elastic nudge
         if (abs(uPokeForce) > 0.0005) {
           float dPoke = length(uv - uPokeUv);
           float pokeW = exp(-dPoke * dPoke * 34.0);
           p.x += uPokeForce * 0.055 * pokeW;
           p.z -= abs(uPokeForce) * 0.03 * pokeW;
         }
-
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
@@ -386,66 +384,36 @@ function buildTwoLayerLive2DCharacter() {
       uniform float uTalk;
       uniform vec2  uLight;
       uniform vec3  uTint;
-
       varying vec2 vUv;
       varying float vDepth;
-
       vec4 sampleFace(sampler2D tex, vec2 uv) {
         return texture2D(tex, clamp(uv, vec2(0.001), vec2(0.999)));
       }
-
       void main() {
         vec4 m = texture2D(uMask, vUv);
-        float irisM  = m.r; // Open-eye iris zone
-        float hairM  = m.g; // Silver bangs & side-braid sway zone
-        float blushM = m.b; // Rosy cheeks zone
-        float mouthM = m.a; // Lips talking zone
-
-        // 1. Live2D secondary spring hair & side-braid sway
+        float irisM = m.r, hairM = m.g, blushM = m.b, mouthM = m.a;
         vec2 uv = vUv;
         uv.x -= uHairSway.x * 0.011 * hairM;
         uv.y -= uHairSway.y * 0.007 * hairM;
-
-        // 2. Live2D smooth mouse-pointer eye tracking (shifts iris smoothly inside sclera!)
         if (irisM > 0.02 && uEyeTrackW > 0.01) {
           vec2 eyeUv = uv - uEyeOffset * irisM * uEyeTrackW;
-          // Only pull pixels inside the eye opening (preserve dark upper lash line cleanly!)
           uv = mix(uv, eyeUv, smoothstep(0.05, 0.55, irisM));
         }
-
-        // 3. Subtle audio-reactive lip-sync motion while speaking
         if (mouthM > 0.03 && uTalk > 0.01) {
-          float mouthDy = (vUv.y - 0.488) * uTalk * 0.22 * mouthM;
-          uv.y -= mouthDy;
+          uv.y -= (vUv.y - 0.488) * uTalk * 0.22 * mouthM;
         }
-
-        // 4. Smooth continuous expression crossfade (zero harsh snapping!)
-        vec4 cPrev = sampleFace(uTexPrev, uv);
-        vec4 cCurr = sampleFace(uTexCurr, uv);
-        float mixK = smoothstep(0.0, 1.0, clamp(uExprMix, 0.0, 1.0));
-        vec4 col = mix(cPrev, cCurr, mixK);
-
-        // 5. Independent natural eyelid blinking layer (using exact aligned blink_closed!)
+        vec4 col = mix(sampleFace(uTexPrev, uv), sampleFace(uTexCurr, uv), smoothstep(0.0, 1.0, clamp(uExprMix, 0.0, 1.0)));
         if (uBlink > 0.005) {
-          vec4 cBlink = sampleFace(uTexBlink, vUv);
-          col.rgb = mix(col.rgb, cBlink.rgb, clamp(uBlink, 0.0, 1.0));
+          col.rgb = mix(col.rgb, sampleFace(uTexBlink, vUv).rgb, clamp(uBlink, 0.0, 1.0));
         }
-
-        // Preserve exact crisp master silhouette alpha
         float alpha = texture2D(uTexCurr, clamp(vUv - vec2(uHairSway.x * 0.008 * hairM, 0.0), vec2(0.001), vec2(0.999))).a;
         if (alpha < 0.02) discard;
-
-        // 6. Soft dynamic rosy anime blush bloom (headpat / cheek poke / shy)
         if (uBlush > 0.02 && blushM > 0.01) {
-          float bAmt = clamp(blushM * uBlush * 0.42, 0.0, 0.44);
-          col.rgb = mix(col.rgb, vec3(0.99, 0.62, 0.69), bAmt);
+          col.rgb = mix(col.rgb, vec3(0.99, 0.62, 0.69), clamp(blushM * uBlush * 0.42, 0.0, 0.44));
         }
-
-        // 7. Gentle snowy-window daylight sheen & mood ambient tint
         float rim = smoothstep(0.02, 0.22, vDepth);
         float glint = clamp((vUv.x - 0.48) * uLight.x * 0.07 + (vUv.y - 0.5) * uLight.y * 0.05, -0.025, 0.045);
         col.rgb = col.rgb * mix(vec3(1.0), uTint, 0.45) + vec3(0.94, 0.97, 1.0) * glint * rim;
-
         gl_FragColor = vec4(col.rgb, alpha);
       }
     `,
@@ -455,15 +423,7 @@ function buildTwoLayerLive2DCharacter() {
   charMesh.position.set(0, -0.02, 0.04);
   container.add(charMesh);
 
-  return {
-    root: container,
-    bgMesh,
-    charMesh,
-    uniforms,
-    textures,
-    curTint: new THREE.Vector3(1, 1, 1),
-    curEyeTrackW: 1.0,
-  };
+  return { root: container, bgMesh, charMesh, uniforms, textures, curTint: new THREE.Vector3(1, 1, 1), curEyeTrackW: 1.0 };
 }
 
 /* ============================================================================
@@ -493,7 +453,6 @@ function initThreeStage() {
   stageEl.appendChild(renderer.domElement);
 
   scene = new THREE.Scene();
-
   const w = Math.max(240, stageEl.clientWidth || 336);
   const h = Math.max(240, stageEl.clientHeight || 336);
   camera = new THREE.PerspectiveCamera(31, w / h, 0.1, 40);
@@ -501,8 +460,7 @@ function initThreeStage() {
   camera.lookAt(0, 0.0, 0);
   renderer.setSize(w, h, false);
 
-  const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x7c86a8, 1.35);
-  scene.add(hemi);
+  scene.add(new THREE.HemisphereLight(0xf4f8ff, 0x7c86a8, 1.35));
   const keyLight = new THREE.DirectionalLight(0xfff7f2, 1.2);
   keyLight.position.set(2.2, 3.0, 2.8);
   scene.add(keyLight);
@@ -514,7 +472,6 @@ function initThreeStage() {
   lookTargetObj.position.set(0, 0.25, 2.2);
   scene.add(lookTargetObj);
 
-  // Snowflakes ONLY in the snowy window band / airy 3D depth (subtle & dreamy!)
   snowBackPoints = createSnowField(26, -0.26, -0.08, 0.024, 0.55);
   snowFrontPoints = createSnowField(12, 0.26, 0.52, 0.020, 0.34);
   scene.add(snowBackPoints);
@@ -526,19 +483,13 @@ function initThreeStage() {
 }
 
 function clearActiveModels() {
-  if (builtinRig && builtinRig.root) {
-    scene.remove(builtinRig.root);
-    builtinRig = null;
-  }
+  if (builtinRig && builtinRig.root) { scene.remove(builtinRig.root); builtinRig = null; }
   if (currentVrm) {
     scene.remove(currentVrm.scene);
     try { VRMUtils.deepDispose(currentVrm.scene); } catch { }
     currentVrm = null;
   }
-  if (currentGlb) {
-    scene.remove(currentGlb);
-    currentGlb = null;
-  }
+  if (currentGlb) { scene.remove(currentGlb); currentGlb = null; }
 }
 
 function loadBuiltinCharacter() {
@@ -578,7 +529,6 @@ async function loadLocalCustomModel(filename, url) {
       scene.add(vrm.scene);
       currentVrm = vrm;
       activeMode = "vrm";
-
       const hum = vrm.humanoid;
       if (hum) {
         const lArm = hum.getNormalizedBoneNode("leftUpperArm");
@@ -650,8 +600,7 @@ function updateAudioAmplitude() {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / audioDataArr.length);
-  const target = Math.min(1.0, rms * 5.2);
-  voiceEnergy += (target - voiceEnergy) * 0.38;
+  voiceEnergy += (Math.min(1.0, rms * 5.2) - voiceEnergy) * 0.38;
 }
 
 function startLoop() {
@@ -662,15 +611,9 @@ function startLoop() {
 
     const dt = Math.min(0.05, clock.getDelta());
     const t = clock.elapsedTime;
-
     updateAudioAmplitude();
 
-    // Advance smooth expression crossfade (240ms Live2D morph!)
-    if (exprCrossfade < 1.0) {
-      exprCrossfade = Math.min(1.0, exprCrossfade + dt * 4.4);
-    }
-
-    // Petting highlight decays smoothly when hand leaves head
+    if (exprCrossfade < 1.0) exprCrossfade = Math.min(1.0, exprCrossfade + dt * 4.4);
     if (petHighlightTimer > 0) {
       petHighlightTimer = Math.max(0, petHighlightTimer - dt);
       if (petHighlightTimer <= 0 && isPetting) {
@@ -678,19 +621,12 @@ function startLoop() {
         if (stageEl) stageEl.classList.remove("petting");
       }
     }
-
-    // Idle return gently toward signature calm_smirk after 16s of silence
     if (exprIdleTimer > 0 && !isPetting && !isSpeaking) {
       exprIdleTimer -= dt;
-      if (exprIdleTimer <= 0 && activeExpr.idx !== 0) {
-        applyExpressionObj(RINNE_100_EXPRESSIONS[0], false);
-      }
+      if (exprIdleTimer <= 0 && activeExpr.idx !== 0) applyExpressionObj(RINNE_100_EXPRESSIONS[0], false);
     }
 
-    // Organic irregular blinking + occasional natural double-blink
-    if (t >= nextBlinkAt && blinkPhase === 0) {
-      blinkPhase = 0.001;
-    }
+    if (t >= nextBlinkAt && blinkPhase === 0) blinkPhase = 0.001;
     if (blinkPhase > 0) {
       blinkPhase += dt * 7.8;
       if (blinkPhase < 1.0) blinkVal = blinkPhase;
@@ -698,37 +634,28 @@ function startLoop() {
       else {
         blinkVal = 0;
         blinkPhase = 0;
-        if (doubleBlinkPending) {
-          doubleBlinkPending = false;
-          nextBlinkAt = t + 0.14;
-        } else {
-          doubleBlinkPending = Math.random() < 0.18;
-          nextBlinkAt = t + 2.4 + Math.random() * 3.2;
-        }
+        if (doubleBlinkPending) { doubleBlinkPending = false; nextBlinkAt = t + 0.14; }
+        else { doubleBlinkPending = Math.random() < 0.18; nextBlinkAt = t + 2.4 + Math.random() * 3.2; }
       }
     }
 
-    // Update 2nd-order Live2D spring targets!
     spGazeX.target = pointerNdc.x;
     spGazeY.target = pointerNdc.y;
     const gx = spGazeX.step(dt);
     const gy = spGazeY.step(dt);
 
-    // Eyes track mouse pointer swiftly + subtle expression bias
     spEyeX.target = Math.max(-1, Math.min(1, pointerNdc.x * 0.92 + activeExpr.eyeX));
     spEyeY.target = Math.max(-1, Math.min(1, pointerNdc.y * 0.85 + activeExpr.eyeY));
     const ex = spEyeX.step(dt);
     const ey = spEyeY.step(dt);
 
-    // Head turns & tilts smoothly toward cursor + expression pose + speaking nod
     const speakNod = isSpeaking ? Math.sin(t * 7.2) * voiceEnergy * 0.035 : 0;
     const speakTilt = isSpeaking ? Math.sin(t * 3.1) * voiceEnergy * 0.018 : 0;
-    const idleSwayZ = Math.sin(t * 0.85) * 0.010;
     const petLeanZ = isPetting ? Math.sin(t * 6.5) * 0.032 : 0;
 
     spHeadY.target = gx * 0.20 + activeExpr.turnY + Math.sin(t * 0.55) * 0.016;
     spHeadX.target = -gy * 0.12 + activeExpr.nodX + speakNod + (isPetting ? 0.055 : 0);
-    spHeadZ.target = activeExpr.tiltZ + idleSwayZ + speakTilt + petLeanZ + gx * 0.025;
+    spHeadZ.target = activeExpr.tiltZ + Math.sin(t * 0.85) * 0.010 + speakTilt + petLeanZ + gx * 0.025;
     spLeanZ.target = activeExpr.leanZ + (isPetting ? 0.07 : 0);
 
     const hy = spHeadY.step(dt);
@@ -736,7 +663,6 @@ function startLoop() {
     const hz = spHeadZ.step(dt);
     const lz = spLeanZ.step(dt);
 
-    // Hair & side-braid spring physics: dragged smoothly by head velocity + gentle winter breeze!
     spHairX.target = -spHeadY.vel * 0.32 - spHeadZ.vel * 1.15 + Math.sin(t * 1.35) * 0.14;
     spHairY.target = -spHeadX.vel * 0.25 + Math.cos(t * 1.65) * 0.08;
     const hairX = spHairX.step(dt);
@@ -744,52 +670,42 @@ function startLoop() {
 
     spSquish.target = isPetting ? 0.58 + Math.sin(t * 8.5) * 0.14 : 0.0;
     const squish = spSquish.step(dt);
-
     spPokeX.target = 0.0;
     const pokeX = spPokeX.step(dt);
-
     spBlush.target = Math.min(1.0, activeExpr.blush + (isPetting ? 0.45 : 0) + (hoverZone === "cheek" ? 0.16 : 0));
     const blush = spBlush.step(dt);
 
-    // Snowfall layers
     stepSnowField(snowBackPoints, dt, t, 0.12);
     stepSnowField(snowFrontPoints, dt, t, 0.17);
 
     if (activeMode === "builtin" && builtinRig) {
       const bSpd = activeExpr.breathSpd || 1.65;
-      // Organic breath curve (gentle pause at exhale)
       const breath = Math.sin(t * bSpd) * 0.8 + Math.sin(t * bSpd * 0.5) * 0.2;
 
-      // Layer 1 (Background): ALWAYS 100.00% STRAIGHT & UPRIGHT (rotation === 0 ALWAYS!)
+      // Layer 1: Background ALWAYS 100.00% straight & upright!
       builtinRig.bgMesh.visible = !isWidgetMode;
       builtinRig.bgMesh.rotation.set(0, 0, 0);
       builtinRig.bgMesh.position.x = -gx * 0.048;
       builtinRig.bgMesh.position.y = -gy * 0.032;
 
-      // Layer 2 (Foreground Character): Alive, fluid Live2D motion!
+      // Layer 2: Foreground Live2D motion
       builtinRig.charMesh.position.x = gx * 0.038;
       builtinRig.charMesh.position.y = -0.02 + breath * 0.011;
       builtinRig.charMesh.position.z = 0.04 + lz;
-      // Subtle 3D relief parallax rotation (torso stays grounded; head articulates in shader!)
       builtinRig.charMesh.rotation.y = hy * 0.55;
       builtinRig.charMesh.rotation.x = hx * 0.42;
-      builtinRig.charMesh.rotation.z = hz * 0.22; // major head roll happens cleanly around neck pivot in vertex shader!
+      builtinRig.charMesh.rotation.z = hz * 0.22;
 
       const u = builtinRig.uniforms;
       u.uTexPrev.value = builtinRig.textures[prevFaceKey] || builtinRig.textures.calm_smirk;
       u.uTexCurr.value = builtinRig.textures[currFaceKey] || builtinRig.textures.calm_smirk;
       u.uExprMix.value = exprCrossfade;
+      u.uBlink.value = (!CLOSED_EYE_FACES.has(currFaceKey) && !isPetting) ? blinkVal : 0.0;
 
-      // Blink ONLY when current face has open eyes (never fight closed-eye smiles!)
-      const allowBlink = !CLOSED_EYE_FACES.has(currFaceKey) && !isPetting;
-      u.uBlink.value = allowBlink ? blinkVal : 0.0;
-
-      // Smooth Live2D eye-tracking UV shift (left/right/up/down clamped gently inside sclera!)
       const targetEyeW = isPetting ? 0.0 : (OPEN_EYE_WEIGHT[currFaceKey] ?? 0.8);
       builtinRig.curEyeTrackW += (targetEyeW - builtinRig.curEyeTrackW) * Math.min(1, dt * 10);
       u.uEyeTrackW.value = builtinRig.curEyeTrackW;
       u.uEyeOffset.value.set(ex * 0.0135, ey * 0.0082);
-
       u.uHairSway.value.set(hairX, hairY);
       u.uBlush.value = blush;
       u.uTalk.value = voiceEnergy;
@@ -807,18 +723,11 @@ function startLoop() {
       u.uTint.value.copy(builtinRig.curTint);
     } else if (activeMode === "vrm" && currentVrm) {
       const hum = currentVrm.humanoid;
-      if (lookTargetObj) {
-        const baseY = camera.position.y + 0.04;
-        lookTargetObj.position.set(gx * 0.95, baseY + gy * 0.55, 1.6);
-      }
+      if (lookTargetObj) lookTargetObj.position.set(gx * 0.95, camera.position.y + 0.04 + gy * 0.55, 1.6);
       if (hum) {
         const head = hum.getNormalizedBoneNode("head");
         const spine = hum.getNormalizedBoneNode("spine");
-        if (head) {
-          head.rotation.y = hy * 1.2;
-          head.rotation.x = hx * 1.1;
-          head.rotation.z = hz * 1.1;
-        }
+        if (head) { head.rotation.y = hy * 1.2; head.rotation.x = hx * 1.1; head.rotation.z = hz * 1.1; }
         if (spine) spine.rotation.x = Math.sin(t * 1.7) * 0.016;
       }
       const em = currentVrm.expressionManager;
@@ -842,7 +751,7 @@ function startLoop() {
 }
 
 /* ============================================================================
-   4. 100-Expression Selector, 1,050+ Dialogue Engine, Silent AI Mode & Voice
+   4. Smart Dynamic Library Recommendations, AI Advisor, Expressions & Voice
    ============================================================================ */
 function applyExpressionObj(expr, showEmote = true) {
   if (!expr) return;
@@ -853,8 +762,6 @@ function applyExpressionObj(expr, showEmote = true) {
   }
   activeExpr = expr;
   exprIdleTimer = 16.0;
-
-  // Lively Live2D spring micro-impulse on expression transition
   spHeadZ.impulse((expr.tiltZ - spHeadZ.val) * 5.2);
   spHairX.impulse((Math.random() - 0.5) * 0.7);
   spSquish.impulse(0.24);
@@ -874,32 +781,46 @@ function applyExpressionObj(expr, showEmote = true) {
 function pickExpressionForMood(mood) {
   const m = String(mood || "").toLowerCase();
   let pool = RINNE_100_EXPRESSIONS.filter((e) => e.moods.includes(m) && e.idx !== activeExpr.idx);
-  if (!pool.length) {
-    pool = RINNE_100_EXPRESSIONS.filter((e) => e.idx !== activeExpr.idx);
-  }
+  if (!pool.length) pool = RINNE_100_EXPRESSIONS.filter((e) => e.idx !== activeExpr.idx);
   return pool[Math.floor(Math.random() * pool.length)] || RINNE_100_EXPRESSIONS[0];
+}
+
+function _pickRand(arr) {
+  return (Array.isArray(arr) && arr.length) ? arr[Math.floor(Math.random() * arr.length)] : null;
 }
 
 function formatDynamicTemplate(text) {
   let out = String(text || "");
   if (!out.includes("{")) return out;
-  const recent = (libContext && libContext.recent_games) || [];
-  const gObj = recent.length ? recent[Math.floor(Math.random() * recent.length)] : null;
-  const gameName = (gObj && gObj.name) || "心爱的游戏";
-  const plats = (libContext && libContext.platforms) || [];
-  const plat = (gObj && gObj.platform) || (plats.length ? plats[Math.floor(Math.random() * plats.length)] : "PC");
-  const count = (libContext && libContext.count) || 1;
-  const hours = (libContext && libContext.hours) || 1;
+  const ctx = libContext || {};
+  const gRec = _pickRand(ctx.recent_games) || _pickRand(ctx.favorites);
+  const gBack = _pickRand(ctx.backlog_gems) || gRec;
+  const gUnfin = _pickRand(ctx.unfinished) || gRec;
+  const gFav = _pickRand(ctx.favorites) || gRec;
+  const gRetro = _pickRand(ctx.retro_gems) || gBack;
+  const plat = (gRec && gRec.platform) || _pickRand(ctx.platforms) || "PC";
+  const favGenre = _pickRand(ctx.top_genres) || "角色扮演";
+
   return out
-    .replaceAll("{game}", gameName)
+    .replaceAll("{game}", (gRec && gRec.name) || "心爱的游戏")
     .replaceAll("{platform}", plat)
-    .replaceAll("{count}", String(count))
-    .replaceAll("{hours}", String(hours));
+    .replaceAll("{count}", String(ctx.count || 1))
+    .replaceAll("{hours}", String(ctx.hours || 1))
+    .replaceAll("{backlog_game}", (gBack && gBack.name) || "心愿佳作")
+    .replaceAll("{backlog_score}", String((gBack && gBack.score) || 88))
+    .replaceAll("{backlog_plat}", (gBack && gBack.platform) || plat)
+    .replaceAll("{unfinished_game}", (gUnfin && gUnfin.name) || "未完冒险")
+    .replaceAll("{unfinished_hours}", String((gUnfin && gUnfin.hours) || 12))
+    .replaceAll("{fav_game}", (gFav && gFav.name) || "本命大作")
+    .replaceAll("{fav_hours}", String((gFav && gFav.hours) || 80))
+    .replaceAll("{fav_genre}", favGenre)
+    .replaceAll("{retro_game}", (gRetro && gRetro.name) || "经典老游")
+    .replaceAll("{retro_sub}", (gRetro && (gRetro.sub_platform || gRetro.platform)) || "复古主机");
 }
 
 function pickNextLine(preferredCat = "") {
-  // If AI Mode is ON and this is a general click (not specific touch reaction), blend ephemeral grounded lines (~30%)
-  if (!preferredCat && aiMode && aiLineQueue.length > 0 && Math.random() < 0.34) {
+  // 1. When AI Mode is ON, prioritize fresh grounded AI game introductions / advice / live news (~45%)
+  if (!preferredCat && aiMode && aiLineQueue.length > 0 && Math.random() < 0.45) {
     const aiItem = aiLineQueue.shift();
     if (aiItem && aiItem.zh) return aiItem;
   }
@@ -909,49 +830,40 @@ function pickNextLine(preferredCat = "") {
     const catPool = allLines.filter((x) => x.cat === preferredCat);
     if (catPool.length) pool = catPool;
   } else {
-    // General click: draw from all non-touch categories (or all lines)
-    const genPool = allLines.filter((x) => !String(x.cat || "").startsWith("touch_"));
-    if (genPool.length) pool = genPool;
+    // 2. Smart natural weighting (~32%) toward dynamic personalized game recommendations & library observations!
+    const hasRichLib = (libContext && libContext.count >= 5);
+    if (hasRichLib && Math.random() < 0.32) {
+      const dynPool = allLines.filter((x) => x.cat === "recommend" || x.cat === "library");
+      if (dynPool.length) pool = dynPool;
+    } else {
+      const genPool = allLines.filter((x) => !String(x.cat || "").startsWith("touch_"));
+      if (genPool.length) pool = genPool;
+    }
   }
 
   if (!pool.length) {
-    return {
-      id: "fallback",
-      zh: "窗外的雪落得真安静，今天想聊点什么？",
-      ja: "外の雪、すごく静かだね。今日は何の話をしようか？",
-      mood: "smile",
-    };
+    return { id: "fallback", zh: "窗外的雪落得真安静，今天想聊点什么？", ja: "外の雪、すごく静かだね。今日は何の話をしようか？", mood: "smile" };
   }
-
   let fresh = pool.filter((x) => !usedLineIds.has(x.id));
   if (!fresh.length) {
-    // Reset only this pool's IDs so we cycle cleanly without short-term repeats
     pool.forEach((x) => usedLineIds.delete(x.id));
     fresh = pool;
   }
   const chosen = fresh[Math.floor(Math.random() * fresh.length)];
   usedLineIds.add(chosen.id);
-  return {
-    ...chosen,
-    zh: formatDynamicTemplate(chosen.zh),
-    ja: formatDynamicTemplate(chosen.ja),
-  };
+  return { ...chosen, zh: formatDynamicTemplate(chosen.zh), ja: formatDynamicTemplate(chosen.ja) };
 }
 
 function stopCurrentVoice() {
-  if (audioFetchCtrl) {
-    try { audioFetchCtrl.abort(); } catch { }
-    audioFetchCtrl = null;
-  }
+  if (audioFetchCtrl) { try { audioFetchCtrl.abort(); } catch { } audioFetchCtrl = null; }
   if (currentAudio) {
-    try {
-      currentAudio.pause();
-      currentAudio.currentTime = 0;
-    } catch { }
+    try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { }
   }
   isSpeaking = false;
   voiceEnergy = 0;
+  auditioningPresetId = "";
   if (dotEl) dotEl.classList.remove("speaking");
+  _updateAuditionBtnStates();
 }
 
 function ensureAudioElementAndAnalyser() {
@@ -960,11 +872,15 @@ function ensureAudioElementAndAnalyser() {
     currentAudio.preload = "auto";
     currentAudio.addEventListener("ended", () => {
       isSpeaking = false;
+      auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
+      _updateAuditionBtnStates();
     });
     currentAudio.addEventListener("error", () => {
       isSpeaking = false;
+      auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
+      _updateAuditionBtnStates();
     });
   }
   if (!audioCtx) {
@@ -981,22 +897,25 @@ function ensureAudioElementAndAnalyser() {
       }
     } catch { }
   }
-  if (audioCtx && audioCtx.state === "suspended") {
-    audioCtx.resume().catch(() => { });
-  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => { });
 }
 
-async function speakLineVoice(lineObj) {
+async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false) {
   stopCurrentVoice();
-  if (!voiceEnabled || !lineObj) return;
+  if ((!voiceEnabled && !forcePlay) || !lineObj) return;
   const lang = voiceLang === "ja" ? "ja" : "zh";
   const text = (lang === "ja" ? lineObj.ja : lineObj.zh) || lineObj.zh || "";
-  const mood = lineObj.mood || "smile";
+  const mood = lineObj.mood || "warm";
+  const effPreset = presetOverride || voicePreset;
   if (!text.trim()) return;
 
-  const cacheKey = `${lang}|${mood}|${text}`;
+  const cacheKey = `${effPreset}|${lang}|${mood}|${text}`;
   const ctrl = new AbortController();
   audioFetchCtrl = ctrl;
+  if (presetOverride) {
+    auditioningPresetId = presetOverride;
+    _updateAuditionBtnStates();
+  }
 
   try {
     let blobUrl = ttsBlobCache.get(cacheKey);
@@ -1004,14 +923,21 @@ async function speakLineVoice(lineObj) {
       const resp = await fetch("/api/rinne/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, lang, mood }),
+        body: JSON.stringify({ text, lang, mood, preset: effPreset }),
         signal: ctrl.signal,
       });
-      if (ctrl.signal.aborted || resp.status !== 200) return;
+      if (ctrl.signal.aborted || resp.status !== 200) {
+        auditioningPresetId = "";
+        _updateAuditionBtnStates();
+        return;
+      }
       const blob = await resp.blob();
-      if (ctrl.signal.aborted || !blob || blob.size < 400) return;
+      if (ctrl.signal.aborted || !blob || blob.size < 400) {
+        auditioningPresetId = "";
+        _updateAuditionBtnStates();
+        return;
+      }
       blobUrl = URL.createObjectURL(blob);
-      // Trim memory cache cleanly
       if (ttsBlobCache.size >= 60) {
         const firstKey = ttsBlobCache.keys().next().value;
         const oldUrl = ttsBlobCache.get(firstKey);
@@ -1020,18 +946,20 @@ async function speakLineVoice(lineObj) {
       }
       ttsBlobCache.set(cacheKey, blobUrl);
     }
-
-    if (ctrl.signal.aborted || !dockEl || !dockEl.classList.contains("open")) return;
+    if (ctrl.signal.aborted) return;
     ensureAudioElementAndAnalyser();
     currentAudio.src = blobUrl;
     isSpeaking = true;
     if (dotEl) dotEl.classList.add("speaking");
     await currentAudio.play().catch(() => {
       isSpeaking = false;
+      auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
+      _updateAuditionBtnStates();
     });
   } catch {
-    // Silent fallback when aborted or offline
+    auditioningPresetId = "";
+    _updateAuditionBtnStates();
   }
 }
 
@@ -1044,33 +972,28 @@ function showSubtitle(lineObj) {
   }
   speechEl.classList.add("show");
   clearTimeout(speechTimer);
-  const holdMs = Math.max(4600, Math.min(9200, (lineObj.zh || "").length * 145 + 2400));
+  const holdMs = Math.max(5000, Math.min(10500, (lineObj.zh || "").length * 145 + 2600));
   speechTimer = setTimeout(() => {
     if (speechEl && !isSpeaking) speechEl.classList.remove("show");
-    else if (speechEl) {
-      // Wait gently until voice finishes
-      speechTimer = setTimeout(() => speechEl && speechEl.classList.remove("show"), 2600);
-    }
+    else if (speechEl) speechTimer = setTimeout(() => speechEl && speechEl.classList.remove("show"), 2800);
   }, holdMs);
 }
 
-function triggerDialogue(lineObj, exprOverride = null) {
+function triggerDialogue(lineObj, exprOverride = null, speakAudio = true) {
   const expr = exprOverride || pickExpressionForMood(lineObj.mood);
   applyExpressionObj(expr, true);
   showSubtitle(lineObj);
-  speakLineVoice(lineObj);
+  if (speakAudio) speakLineVoice(lineObj);
 
-  // Low-frequency silent AI background prefetch (never blocks, never surfaces errors!)
   if (aiMode) {
     aiInteractionsSinceFetch++;
     const elapsed = Date.now() - lastAiFetchAt;
-    if ((aiLineQueue.length <= 2 && aiInteractionsSinceFetch >= 6) || elapsed > 10 * 60 * 1000) {
+    if ((aiLineQueue.length <= 2 && aiInteractionsSinceFetch >= 5) || elapsed > 10 * 60 * 1000) {
       prefetchSilentAiLines();
     }
   }
 }
 
-/* ── Silent Low-Frequency Grounded AI Prefetch ── */
 function prefetchSilentAiLines() {
   if (!aiMode || aiFetchInFlight) return;
   aiFetchInFlight = true;
@@ -1086,20 +1009,23 @@ function prefetchSilentAiLines() {
         if (aiLineQueue.length > 18) aiLineQueue = aiLineQueue.slice(-18);
       }
     })
-    .catch(() => { /* 100% silent by design */ })
+    .catch(() => { })
     .finally(() => { aiFetchInFlight = false; });
 }
 
-/* ── Load State & 1,050+ Corpus from Backend ── */
 async function ensurePersonaDataLoaded() {
   try {
     const st = await fetch("/api/rinne/state").then((r) => r.json());
     if (st && st.ok) {
+      rinneUnlocked = Boolean(st.unlocked);
+      rinneEnabled = st.enabled !== false;
       voiceEnabled = Boolean(st.voice_enabled);
       voiceLang = st.voice_lang === "ja" ? "ja" : "zh";
+      if (st.voice_preset) voicePreset = st.voice_preset;
       aiMode = Boolean(st.ai_mode);
       hasAiKey = Boolean(st.has_ai_key);
       if (st.context) libContext = st.context;
+      _syncGlobalEntryVisibility();
       syncTopBarControls();
     }
   } catch { }
@@ -1114,10 +1040,89 @@ async function ensurePersonaDataLoaded() {
     } catch { }
   }
 
-  // Kick off one quiet background prefetch if AI mode is enabled
   if (aiMode && aiLineQueue.length === 0) {
-    setTimeout(() => prefetchSilentAiLines(), 3200);
+    setTimeout(() => prefetchSilentAiLines(), 2400);
   }
+}
+
+async function loadVoicePresetsList() {
+  try {
+    const res = await fetch("/api/rinne/voices").then((r) => r.json());
+    if (res && res.ok) {
+      voicePresetsMeta = res;
+      if (res.current) voicePreset = res.current;
+      renderVoicePresetsDrawer();
+    }
+  } catch { }
+}
+
+function _updateAuditionBtnStates() {
+  const listEl = document.getElementById("s3dVoiceList");
+  if (!listEl) return;
+  listEl.querySelectorAll(".s3d-voice-play-btn").forEach((btn) => {
+    const pid = btn.dataset.preset || "";
+    const active = auditioningPresetId && auditioningPresetId === pid;
+    btn.textContent = active ? "⏹ 停止" : "▶ 试听";
+    btn.classList.toggle("active", active);
+  });
+}
+
+function renderVoicePresetsDrawer() {
+  const box = document.getElementById("s3dVoiceList");
+  if (!box || !voicePresetsMeta || !Array.isArray(voicePresetsMeta.presets)) return;
+  box.innerHTML = voicePresetsMeta.presets.map((p) => {
+    const isSel = p.id === voicePreset;
+    return `
+      <div class="s3d-voice-row ${isSel ? "active" : ""}" data-preset="${_esc(p.id)}">
+        <div class="s3d-voice-meta">
+          <div class="s3d-voice-name">
+            <span>${_esc(p.label)}</span>
+            <span class="s3d-voice-tag">${_esc(p.tag)}</span>
+          </div>
+          <div class="s3d-voice-desc" title="${_esc(p.desc)}">${_esc(p.desc)}</div>
+        </div>
+        <button type="button" class="s3d-ico s3d-voice-play-btn" data-preset="${_esc(p.id)}" title="试听此声线">▶ 试听</button>
+      </div>
+    `;
+  }).join("");
+
+  box.querySelectorAll(".s3d-voice-row").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".s3d-voice-play-btn")) return;
+      const pid = row.dataset.preset || "";
+      if (!pid) return;
+      voicePreset = pid;
+      renderVoicePresetsDrawer();
+      persistRinneSetting({ voice_preset: pid });
+      const sample = {
+        zh: voicePresetsMeta.audition_zh || "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。",
+        ja: voicePresetsMeta.audition_ja || "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。",
+        mood: "warm",
+      };
+      showSubtitle(sample);
+      speakLineVoice(sample, pid, true);
+    });
+  });
+
+  box.querySelectorAll(".s3d-voice-play-btn").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pid = btn.dataset.preset || "";
+      if (!pid) return;
+      if (auditioningPresetId === pid) {
+        stopCurrentVoice();
+        return;
+      }
+      const sample = {
+        zh: voicePresetsMeta.audition_zh || "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。",
+        ja: voicePresetsMeta.audition_ja || "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。",
+        mood: "warm",
+      };
+      showSubtitle(sample);
+      speakLineVoice(sample, pid, true);
+    });
+  });
+  _updateAuditionBtnStates();
 }
 
 async function persistRinneSetting(patch) {
@@ -1154,8 +1159,6 @@ function handleStagePointerMove(e) {
   stageEl.classList.toggle("zone-headpat", zone === "headpat");
 
   const now = performance.now();
-
-  // Continuous Live2D Headpat Stroking (works naturally just by gently rubbing cursor over her hair!)
   if (zone === "headpat") {
     if (lastPetAt && now - lastPetAt < 380) {
       const dx = e.clientX - lastPetX;
@@ -1165,39 +1168,29 @@ function handleStagePointerMove(e) {
         isPetting = true;
         petHighlightTimer = 0.65;
         stageEl.classList.add("petting");
-
-        // Follow stroke direction organically with head tilt & hair sway!
         spHeadZ.impulse(dx * 0.0045);
         spHairX.impulse(-dx * 0.025);
-
-        // Morph gently to happy closed-eyes smile while being petted
         if (currFaceKey !== "gentle_smile" && currFaceKey !== "shy_avert" && currFaceKey !== "laugh_bright") {
           prevFaceKey = currFaceKey;
           currFaceKey = "gentle_smile";
           exprCrossfade = 0.0;
         }
-
         if (now - lastSparkAt > 210) {
           lastSparkAt = now;
           const isH = Math.random() < 0.65;
           spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, isH ? "♡" : "✦", isH);
         }
-
         if (petStrokeAccum > 145 && now - lastPetSpeakAt > 4600) {
           petStrokeAccum = 0;
           lastPetSpeakAt = now;
-          const line = pickNextLine("touch_headpat");
-          triggerDialogue(line);
+          triggerDialogue(pickNextLine("touch_headpat"));
         }
       }
     }
     lastPetX = e.clientX;
     lastPetAt = now;
-  } else if (zone === "braid") {
-    // Gently swishing cursor past her side braid sends a spring ripple through the braid!
-    if (e.movementX && Math.abs(e.movementX) > 2) {
-      spHairX.impulse(Math.max(-1.2, Math.min(1.2, -e.movementX * 0.04)));
-    }
+  } else if (zone === "braid" && e.movementX && Math.abs(e.movementX) > 2) {
+    spHairX.impulse(Math.max(-1.2, Math.min(1.2, -e.movementX * 0.04)));
   }
 }
 
@@ -1217,11 +1210,9 @@ function handleStageClick(e) {
     spHairX.impulse((Math.random() - 0.5) * 1.1);
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 12, py - 8, "✦", false);
-    const line = pickNextLine("touch_headpat");
-    triggerDialogue(line);
+    triggerDialogue(pickNextLine("touch_headpat"));
     return;
   }
-
   if (zone === "cheek") {
     pokeUv = { x: ux, y: uy };
     const dir = ux < 0.48 ? 1 : -1;
@@ -1229,37 +1220,293 @@ function handleStageClick(e) {
     spHeadZ.impulse(-dir * 0.38);
     spHairX.impulse(dir * 0.9);
     spawnTouchSpark(px, py, "✿", true);
-    const line = pickNextLine("touch_cheek");
-    triggerDialogue(line);
+    triggerDialogue(pickNextLine("touch_cheek"));
     return;
   }
-
   if (zone === "braid") {
     spHairX.impulse(2.4);
     spHairY.impulse(1.1);
     spHeadZ.impulse(0.26);
     spawnTouchSpark(px, py, "♪", false);
-    const line = pickNextLine("touch_braid");
-    triggerDialogue(line);
+    triggerDialogue(pickNextLine("touch_braid"));
     return;
   }
-
   if (zone === "hand" || zone === "clasp") {
     spSquish.impulse(0.6);
     spawnTouchSpark(px, py, zone === "clasp" ? "☾" : "✦", false);
-    const line = pickNextLine("touch_hand");
-    triggerDialogue(line);
+    triggerDialogue(pickNextLine("touch_hand"));
     return;
   }
 
-  // Click anywhere else: fresh expression from the 100-expression repertoire + fresh line from 1,050+ corpus!
   spawnTouchSpark(px, py, "✦", false);
-  const line = pickNextLine("");
-  triggerDialogue(line);
+  triggerDialogue(pickNextLine(""));
 }
 
 /* ============================================================================
-   6. Minimalist Immersive UI Shell, Controls & Quiet Settings Drawer
+   6. CINEMA-GRADE MULTI-ACT WINTER-WINDOW AWAKENING ANIMATION
+      - Act I  (0.0-1.4s): Procedural branching fractal frost crystals + Celesta chime
+      - Act II (1.4-2.9s): Rotating silver astrolabe & crescent + 3D double-leaf window opens
+      - Act III(2.9-5.3s): Illuminated Rinne reveal + UR Achievement Plaque + Acted Voice
+      - Act IV (5.3-6.4s): Graceful snow-mist dissolve directly into live desktop dock!
+   ============================================================================ */
+function _playWinterCelestaScore() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    if (ctx.state === "suspended") ctx.resume().catch(() => { });
+    const master = ctx.createGain();
+    master.gain.value = 0.22;
+    master.connect(ctx.destination);
+
+    // Ethereal D-flat / E-flat Lydian winter celesta arpeggio -> shimmering major 9th chord
+    const notes = [
+      [554.37, 0.05, 1.3], [659.25, 0.28, 1.3], [830.61, 0.52, 1.4],
+      [1046.50, 0.78, 1.6], [1108.73, 1.10, 1.7], [1318.51, 1.48, 2.0],
+      // Window-open glowing triad + bell overtone
+      [554.37, 2.05, 2.8], [830.61, 2.08, 2.8], [1046.50, 2.12, 2.9], [1661.22, 2.18, 2.7],
+      // Achievement silver bell sparkle
+      [1244.51, 3.15, 2.4], [1661.22, 3.30, 2.6], [2093.00, 3.45, 2.8],
+    ];
+    const now = ctx.currentTime;
+    for (const [freq, delay, dur] of notes) {
+      const osc = ctx.createOscillator();
+      const over = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      over.type = "triangle";
+      osc.frequency.setValueAtTime(freq, now + delay);
+      over.frequency.setValueAtTime(freq * 2.0, now + delay);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.linearRampToValueAtTime(0.32, now + delay + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + delay + dur);
+      const og = ctx.createGain();
+      og.gain.value = 0.14;
+      osc.connect(g);
+      over.connect(og);
+      og.connect(g);
+      g.connect(master);
+      osc.start(now + delay);
+      over.start(now + delay);
+      osc.stop(now + delay + dur + 0.05);
+      over.stop(now + delay + dur + 0.05);
+    }
+    setTimeout(() => { try { ctx.close(); } catch { } }, 7000);
+  } catch { }
+}
+
+window.playRinneAwakeningCinematic = (isReplay = false) => {
+  return new Promise((resolve) => {
+    const old = document.getElementById("gcRinneAwakening");
+    if (old) old.remove();
+
+    window.__rinneCinematicActive = true;
+    const overlay = document.createElement("div");
+    overlay.id = "gcRinneAwakening";
+    overlay.className = "rw-cine";
+    const firstLine = {
+      zh: "哼哼……你居然真的穿越风雪，推开了这扇藏在角落的雪窗呀。初次见面，我是凛音。",
+      ja: "ふふ……本当に雪を越えて、この秘密の窓を開けてくれたんだね。はじめまして、凛音だよ。",
+      mood: "warm",
+    };
+    overlay.innerHTML = `
+      <canvas class="rw-cine-canvas" id="rwCineCanvas"></canvas>
+      <div class="rw-sunbeam"></div>
+      <div class="rw-window-stage">
+        <div class="rw-window-frame">
+          <div class="rw-portrait-wrap">
+            <img class="rw-portrait-img" src="/static/mascots/rinne_face_gentle_smile.webp?v=3" alt="凛音" />
+            <div class="rw-sheen"></div>
+          </div>
+          <div class="rw-sash rw-sash-left"></div>
+          <div class="rw-sash rw-sash-right"></div>
+          <div class="rw-crest">☾</div>
+        </div>
+      </div>
+      <div class="rw-plaque">
+        <div class="rw-plaque-kicker">✦ SECRET RESONANCE · UR 传说隐藏成就 ✦</div>
+        <div class="rw-plaque-title">❄️ 推开雪窗之人 <span class="rw-plaque-exp">+1,200 EXP</span></div>
+        <div class="rw-plaque-sub">你在风雪尽头，推开了只属于冬日的秘密雪窗。</div>
+        <div class="rw-plaque-line">「${_esc(voiceLang === "ja" ? firstLine.ja : firstLine.zh)}」</div>
+      </div>
+      <button type="button" class="rw-skip-btn" id="rwSkipBtn">跳过演出 ⏭</button>
+    `;
+    document.body.appendChild(overlay);
+
+    const canvas = overlay.querySelector("#rwCineCanvas");
+    const ctx = canvas.getContext("2d");
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const resize = () => {
+      canvas.width = Math.floor(window.innerWidth * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+
+    // Generate 4 corner frost fern roots + 90 layered depth snowflakes
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const frostBranches = [];
+    const spawnFern = (x, y, ang, len, depth, delay) => {
+      if (depth <= 0 || len < 14) return;
+      const ex = x + Math.cos(ang) * len;
+      const ey = y + Math.sin(ang) * len;
+      frostBranches.push({ x1: x, y1: y, x2: ex, y2: ey, w: Math.max(0.7, depth * 0.65), delay });
+      spawnFern(ex, ey, ang + (Math.random() - 0.5) * 0.28, len * 0.72, depth - 1, delay + 0.14);
+      spawnFern(x + (ex - x) * 0.55, y + (ey - y) * 0.55, ang + 0.56, len * 0.56, depth - 1, delay + 0.18);
+      spawnFern(x + (ex - x) * 0.55, y + (ey - y) * 0.55, ang - 0.56, len * 0.56, depth - 1, delay + 0.18);
+    };
+    const cornerSeeds = [
+      [0, 0, 0.62], [0, 0, 0.96], [W, 0, Math.PI - 0.62], [W, 0, Math.PI - 0.96],
+      [0, H, -0.62], [0, H, -0.96], [W, H, -Math.PI + 0.62], [W, H, -Math.PI + 0.96],
+    ];
+    for (const [cx, cy, a] of cornerSeeds) {
+      spawnFern(cx, cy, a, Math.min(W, H) * 0.145, 4, 0.05);
+    }
+
+    const flakes = Array.from({ length: 95 }, () => ({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      r: 1.0 + Math.random() * 2.8,
+      vx: -18 - Math.random() * 28,
+      vy: 28 + Math.random() * 58,
+      a: 0.25 + Math.random() * 0.65,
+      ph: Math.random() * Math.PI * 2,
+    }));
+
+    let cRaf = 0;
+    let finished = false;
+    const t0 = performance.now();
+    const timers = [];
+
+    const drawFrame = (now) => {
+      if (finished) return;
+      cRaf = requestAnimationFrame(drawFrame);
+      const sec = (now - t0) / 1000;
+      const cw = window.innerWidth;
+      const ch = window.innerHeight;
+      ctx.clearRect(0, 0, cw, ch);
+
+      // 1. Growing fractal ice dendrites from all 4 screen corners
+      ctx.save();
+      ctx.lineCap = "round";
+      for (const br of frostBranches) {
+        const prog = Math.max(0, Math.min(1, (sec - br.delay) / 0.55));
+        if (prog <= 0) continue;
+        const bx = br.x1 + (br.x2 - br.x1) * prog;
+        const by = br.y1 + (br.y2 - br.y1) * prog;
+        ctx.strokeStyle = `rgba(219, 234, 254, ${0.42 * prog})`;
+        ctx.lineWidth = br.w;
+        ctx.beginPath();
+        ctx.moveTo(br.x1, br.y1);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 2. Center rotating silver astronomical astrolabe halo
+      const haloAlpha = Math.max(0, Math.min(0.65, sec * 0.65)) * (sec > 3.6 ? Math.max(0.18, 1 - (sec - 3.6) * 0.35) : 1);
+      if (haloAlpha > 0.02) {
+        const cx = cw / 2;
+        const cy = ch / 2 - 58;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.strokeStyle = `rgba(216, 226, 255, ${haloAlpha * 0.55})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 198, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.rotate(sec * 0.28);
+        ctx.setLineDash([5, 9]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 218, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 12 precision degree ticks
+        for (let i = 0; i < 12; i++) {
+          const ang = (i / 12) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(ang) * 190, Math.sin(ang) * 190);
+          ctx.lineTo(Math.cos(ang) * 206, Math.sin(ang) * 206);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 3. Layered parallax snowstorm particles
+      const windBoost = sec > 1.9 ? 1.55 : 0.85;
+      for (const f of flakes) {
+        f.x += (f.vx * windBoost + Math.sin(sec * 1.4 + f.ph) * 14) * 0.016;
+        f.y += f.vy * windBoost * 0.016;
+        if (f.x < -12) f.x = cw + 12;
+        if (f.y > ch + 12) { f.y = -12; f.x = Math.random() * cw; }
+        ctx.fillStyle = `rgba(241, 245, 255, ${f.a})`;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      cancelAnimationFrame(cRaf);
+      timers.forEach((id) => clearTimeout(id));
+      document.removeEventListener("keydown", onEsc);
+      overlay.classList.add("fade-out");
+      setTimeout(() => {
+        overlay.remove();
+        window.__rinneCinematicActive = false;
+        resolve();
+      }, 620);
+    };
+
+    const onEsc = (ev) => {
+      if (ev.key === "Escape") cleanup();
+    };
+    document.addEventListener("keydown", onEsc);
+    const skipBtn = overlay.querySelector("#rwSkipBtn");
+    skipBtn.addEventListener("click", cleanup);
+
+    requestAnimationFrame(() => {
+      overlay.classList.add("show");
+      cRaf = requestAnimationFrame(drawFrame);
+      _playWinterCelestaScore();
+    });
+
+    // Multi-act choreography
+    timers.push(setTimeout(() => overlay.classList.add("act-seal"), 320));
+    timers.push(setTimeout(() => skipBtn.classList.add("visible"), 1100));
+    timers.push(setTimeout(() => overlay.classList.add("act-open"), 1750));
+    timers.push(setTimeout(() => {
+      overlay.classList.add("act-reveal");
+      if (!isReplay || voiceEnabled) speakLineVoice(firstLine, "", false);
+    }, 2650));
+    timers.push(setTimeout(cleanup, 6400));
+  });
+};
+
+window.unlockAndAwakenRinne = async () => {
+  try {
+    await fetch("/api/rinne/unlock", { method: "POST" });
+  } catch { }
+  rinneUnlocked = true;
+  rinneEnabled = true;
+  _syncGlobalEntryVisibility();
+
+  await window.playRinneAwakeningCinematic(false);
+
+  // Gracefully open Rinne's floating window right after the cinematic dissolves!
+  await window.openSecret3DCompanion("", { silentGreeting: true });
+  if (typeof window.gcCheckAchievements === "function") {
+    window.gcCheckAchievements().catch(() => { });
+  }
+};
+
+/* ============================================================================
+   7. Minimalist Immersive UI Shell, Voice Picker & Refresh Persistence
    ============================================================================ */
 function updateHeaderTitle(name) {
   const tEl = document.getElementById("s3dTitle");
@@ -1289,8 +1536,8 @@ function syncTopBarControls() {
   }
   if (aiHint) {
     aiHint.textContent = aiMode
-      ? (hasAiKey ? "已开启 · 偶发结合现实动态与游戏库生成临时台词" : "已开启 · 在设置页配置 API Key 后自动生效")
-      : "开启后偶发结合现实热点、电影动画与游戏库生成临时台词";
+      ? (hasAiKey ? "已开启 · 结合游戏库推荐作品、给出游玩建议并捕捉近期动态" : "已开启 · 在设置页配置 API Key 后自动生效")
+      : "开启后结合游戏库推荐作品、介绍玩法建议并捕捉现实动态";
   }
 }
 
@@ -1303,10 +1550,7 @@ async function refreshModelsList(autoLoadActive = false) {
     if (autoLoadActive) {
       if (active !== "builtin") {
         const hit = modelsCache.find((m) => m.filename === active);
-        if (hit) {
-          await loadLocalCustomModel(hit.filename, hit.url);
-          return;
-        }
+        if (hit) { await loadLocalCustomModel(hit.filename, hit.url); return; }
       }
       if (activeMode !== "builtin") loadBuiltinCharacter();
     }
@@ -1414,7 +1658,7 @@ function ensureDockDom() {
         <button type="button" class="s3d-ico" id="s3dBtnLang" title="切换配音语言（普通话 / 日语）">中</button>
         <button type="button" class="s3d-ico" id="s3dBtnSize" title="切换窗口尺寸">⤢</button>
         <button type="button" class="s3d-ico" id="s3dBtnWidget" title="无框透明挂件模式">🪟</button>
-        <button type="button" class="s3d-ico" id="s3dBtnSettings" title="对话灵感与外观设置">⚙</button>
+        <button type="button" class="s3d-ico" id="s3dBtnSettings" title="声线试听、AI 灵感与外观设置">⚙</button>
         <button type="button" class="s3d-ico" id="s3dBtnClose" title="收起">✕</button>
       </div>
     </div>
@@ -1427,18 +1671,24 @@ function ensureDockDom() {
     <div class="s3d-drawer" id="s3dDrawer">
       <div class="s3d-set-row">
         <div class="s3d-set-label">
-          <span class="s3d-set-title">✨ AI 灵感模式</span>
-          <span class="s3d-set-desc" id="s3dAiHint">开启后偶发结合现实热点、电影动画与游戏库生成临时台词</span>
+          <span class="s3d-set-title">✨ AI 灵感与推荐模式</span>
+          <span class="s3d-set-desc" id="s3dAiHint">开启后结合游戏库推荐作品、介绍玩法建议并捕捉现实动态</span>
         </div>
-        <button type="button" class="s3d-switch" id="s3dSwitchAi" role="switch" aria-checked="false" title="开启 / 关闭 AI 灵感模式"></button>
+        <button type="button" class="s3d-switch" id="s3dSwitchAi" role="switch" aria-checked="false"></button>
       </div>
+      <div class="s3d-divider"></div>
+      <div class="s3d-set-label">
+        <span class="s3d-set-title">🎙 声线选择与试听（单一固定声色）</span>
+        <span class="s3d-set-desc">点击行切换声线，点右侧「试听」即时听取中/日语效果</span>
+      </div>
+      <div class="s3d-voice-list" id="s3dVoiceList"></div>
       <div class="s3d-divider"></div>
       <div class="s3d-set-row">
         <span class="s3d-set-title">外观与形象</span>
         <button type="button" class="s3d-ico active" id="s3dUploadBtn">+ 导入 .vrm / .glb</button>
       </div>
       <input type="file" id="s3dFileInput" accept=".vrm,.glb" style="display:none" />
-      <div id="s3dModelsList" style="display:flex;flex-direction:column;gap:5px;max-height:110px;overflow-y:auto"></div>
+      <div id="s3dModelsList" style="display:flex;flex-direction:column;gap:5px;max-height:92px;overflow-y:auto"></div>
     </div>
   `;
   document.body.appendChild(dockEl);
@@ -1450,7 +1700,7 @@ function ensureDockDom() {
   loadingEl = document.getElementById("s3dLoading");
   dotEl = document.getElementById("s3dDot");
 
-  // Restore saved floating position cleanly within viewport
+  // Restore saved position, size & transparent widget state across reloads!
   try {
     const p = JSON.parse(localStorage.getItem(S3D_POS_KEY) || "null");
     if (p && typeof p.left === "number" && typeof p.top === "number") {
@@ -1459,9 +1709,19 @@ function ensureDockDom() {
       dockEl.style.left = `${Math.max(12, Math.min(window.innerWidth - 344, p.left))}px`;
       dockEl.style.top = `${Math.max(12, Math.min(window.innerHeight - 200, p.top))}px`;
     }
+    if (localStorage.getItem(S3D_LARGE_KEY) === "1") {
+      isLarge = true;
+      dockEl.classList.add("large");
+      document.getElementById("s3dBtnSize")?.classList.add("active");
+    }
+    if (localStorage.getItem(S3D_WIDGET_KEY) === "1") {
+      isWidgetMode = true;
+      dockEl.classList.add("widget-mode");
+      document.getElementById("s3dBtnWidget")?.classList.add("active");
+    }
   } catch { }
 
-  // Drag handle
+  // Dragging
   const head = document.getElementById("s3dDragHead");
   let dragging = false, dx = 0, dy = 0;
   head.addEventListener("pointerdown", (e) => {
@@ -1488,7 +1748,6 @@ function ensureDockDom() {
     try { localStorage.setItem(S3D_POS_KEY, JSON.stringify({ left: Math.round(r.left), top: Math.round(r.top) })); } catch { }
   });
 
-  // Global smooth mouse gaze tracking across the entire browser window!
   window.addEventListener("pointermove", (e) => {
     if (!dockEl || !dockEl.classList.contains("open") || !stageEl) return;
     const r = stageEl.getBoundingClientRect();
@@ -1498,7 +1757,6 @@ function ensureDockDom() {
     pointerNdc.y = Math.max(-1, Math.min(1, -(e.clientY - cy) / Math.max(180, window.innerHeight * 0.30)));
   });
 
-  // Stage interactive petting, cheek poke, braid sway & 100-expression discovery
   stageEl.addEventListener("pointermove", handleStagePointerMove);
   stageEl.addEventListener("pointerleave", () => {
     hoverZone = "";
@@ -1507,7 +1765,6 @@ function ensureDockDom() {
   });
   stageEl.addEventListener("click", handleStageClick);
 
-  // Voice toggle
   document.getElementById("s3dBtnVoice").addEventListener("click", () => {
     voiceEnabled = !voiceEnabled;
     if (!voiceEnabled) stopCurrentVoice();
@@ -1515,60 +1772,60 @@ function ensureDockDom() {
     persistRinneSetting({ voice_enabled: voiceEnabled });
   });
 
-  // Language switch (Mandarin / Japanese)
   document.getElementById("s3dBtnLang").addEventListener("click", () => {
     voiceLang = voiceLang === "ja" ? "zh" : "ja";
     syncTopBarControls();
     persistRinneSetting({ voice_lang: voiceLang });
     const greet = voiceLang === "ja"
-      ? { zh: "好呀，接下来就用日语陪你聊吧。", ja: "うん、ここからは日本語でお話ししようね。", mood: "wink" }
-      : { zh: "切回普通话啦，听起来顺耳吗？", ja: "中国語に戻したよ、こっちのほうが馴染むかな？", mood: "smile" };
+      ? { zh: "好呀，接下来就用日语陪你聊吧。", ja: "うん、ここからは日本語でお話ししようね。", mood: "warm" }
+      : { zh: "切回普通话啦，听起来温柔吗？", ja: "中国語に戻したよ、こっちのほうが馴染むかな？", mood: "warm" };
     triggerDialogue(greet);
   });
 
-  // Size toggle
   document.getElementById("s3dBtnSize").addEventListener("click", (e) => {
     isLarge = !isLarge;
     dockEl.classList.toggle("large", isLarge);
     e.currentTarget.classList.toggle("active", isLarge);
+    _saveOpenPrefs();
     setTimeout(resizeRenderer, 230);
   });
 
-  // Transparent cutout widget toggle
   document.getElementById("s3dBtnWidget").addEventListener("click", (e) => {
     isWidgetMode = !isWidgetMode;
     dockEl.classList.toggle("widget-mode", isWidgetMode);
     e.currentTarget.classList.toggle("active", isWidgetMode);
+    _saveOpenPrefs();
   });
 
-  // Quiet settings drawer toggle
   document.getElementById("s3dBtnSettings").addEventListener("click", (e) => {
     isDrawerOpen = !isDrawerOpen;
     document.getElementById("s3dDrawer").classList.toggle("open", isDrawerOpen);
     dockEl.classList.toggle("drawer-open", isDrawerOpen);
     e.currentTarget.classList.toggle("active", isDrawerOpen);
-    if (isDrawerOpen) refreshModelsList(false);
+    if (isDrawerOpen) {
+      refreshModelsList(false);
+      loadVoicePresetsList();
+      requestAnimationFrame(() => {
+        const r = dockEl.getBoundingClientRect();
+        if (r.bottom > window.innerHeight - 12 && dockEl.style.top && dockEl.style.top !== "auto") {
+          dockEl.style.top = `${Math.max(12, window.innerHeight - r.height - 14)}px`;
+        }
+      });
+    }
   });
 
-  // AI Mode switch
   document.getElementById("s3dSwitchAi").addEventListener("click", () => {
     aiMode = !aiMode;
     syncTopBarControls();
     persistRinneSetting({ ai_mode: aiMode });
-    if (aiMode) {
-      prefetchSilentAiLines();
-    } else {
-      aiLineQueue = [];
-    }
+    if (aiMode) prefetchSilentAiLines();
+    else aiLineQueue = [];
   });
 
-  // Close
   document.getElementById("s3dBtnClose").addEventListener("click", () => {
-    stopCurrentVoice();
-    dockEl.classList.remove("open");
+    window.closeSecret3DCompanion();
   });
 
-  // Custom local .vrm/.glb import
   const fileInp = document.getElementById("s3dFileInput");
   document.getElementById("s3dUploadBtn").addEventListener("click", () => {
     fileInp.value = "";
@@ -1586,17 +1843,11 @@ function ensureDockDom() {
   syncTopBarControls();
 }
 
-function revealHiddenEntry() {
-  try { localStorage.setItem(S3D_UNLOCK_KEY, "1"); } catch { }
-  const btn = document.getElementById("btnMascotSecret3D");
-  if (btn) btn.style.display = "inline-flex";
-}
-
-window.openSecret3DCompanion = async (greeting = "") => {
-  revealHiddenEntry();
+window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   ensureDockDom();
   const wasOpen = dockEl.classList.contains("open");
   dockEl.classList.add("open");
+  _saveOpenPrefs();
   if (!isInitialized) {
     initThreeStage();
     await Promise.all([refreshModelsList(true), ensurePersonaDataLoaded()]);
@@ -1604,54 +1855,74 @@ window.openSecret3DCompanion = async (greeting = "") => {
     resizeRenderer();
     ensurePersonaDataLoaded();
   }
-  if (!wasOpen) {
-    const line = greeting
-      ? { zh: greeting, ja: greeting, mood: "smile" }
-      : pickNextLine("");
-    triggerDialogue(line);
+  if (!wasOpen && !opts.silentGreeting) {
+    const line = greeting ? { zh: greeting, ja: greeting, mood: "warm" } : pickNextLine("");
+    triggerDialogue(line, null, !opts.noAudio);
   }
 };
 
 window.closeSecret3DCompanion = () => {
   stopCurrentVoice();
   if (dockEl) dockEl.classList.remove("open");
+  _saveOpenPrefs();
 };
 
 window.toggleSecret3DCompanion = () => {
+  if (!rinneUnlocked) {
+    window.unlockAndAwakenRinne();
+    return;
+  }
+  if (!rinneEnabled) {
+    if (typeof window.toast === "function") window.toast("雪窗伙伴当前已在设置中关闭，可前往「设置与 AI」重新启用");
+    return;
+  }
   if (dockEl && dockEl.classList.contains("open")) window.closeSecret3DCompanion();
   else window.openSecret3DCompanion();
 };
 
-// Expose quiet inspection helper for runtime sanity checks
+window.setRinneEnabledFromSettings = (enabled) => {
+  rinneEnabled = Boolean(enabled);
+  _syncGlobalEntryVisibility();
+  persistRinneSetting({ enabled: rinneEnabled });
+  if (!rinneEnabled) {
+    window.closeSecret3DCompanion();
+  }
+};
+
 window.__rinneDebug = () => ({
   expressionCount: RINNE_100_EXPRESSIONS.length,
   lineCount: allLines.length,
-  activeFace: currFaceKey,
-  activeExprIdx: activeExpr.idx,
+  unlocked: rinneUnlocked,
+  enabled: rinneEnabled,
+  voicePreset,
   voiceEnabled,
   voiceLang,
   aiMode,
   bgRotZ: builtinRig ? builtinRig.bgMesh.rotation.z : null,
-  triggerExpr: (idx) => {
-    const e = RINNE_100_EXPRESSIONS[idx % RINNE_100_EXPRESSIONS.length];
-    applyExpressionObj(e, true);
-    return { idx: e.idx, face: e.face, tiltZ: e.tiltZ, bgRotZ: builtinRig ? builtinRig.bgMesh.rotation.z : 0 };
-  },
-  simulateHeadpat: () => {
-    isPetting = true;
-    petHighlightTimer = 2.0;
-    spSquish.impulse(1.8);
-    const line = pickNextLine("touch_headpat");
-    triggerDialogue(line);
-    return line;
-  },
 });
 
 document.addEventListener("DOMContentLoaded", () => {
-  if (localStorage.getItem(S3D_UNLOCK_KEY) === "1" || localStorage.getItem("gc_secret_arcade_unlocked_v1") === "1") {
-    const btn = document.getElementById("btnMascotSecret3D");
-    if (btn) btn.style.display = "inline-flex";
+  // Bind Settings page toggle for Rinne immediately when available
+  const chkRinne = document.getElementById("setRinneEnabled");
+  if (chkRinne) {
+    chkRinne.addEventListener("change", () => {
+      window.setRinneEnabledFromSettings(chkRinne.checked);
+    });
   }
+
+  // Bootstrap persisted unlock state, Settings toggle visibility, and auto-restore open window on page refresh!
+  (async () => {
+    await ensurePersonaDataLoaded();
+    if (rinneUnlocked && rinneEnabled) {
+      try {
+        if (localStorage.getItem(S3D_OPEN_KEY) === "1") {
+          await window.openSecret3DCompanion("", { silentGreeting: true, noAudio: true });
+        }
+      } catch { }
+    }
+  })();
+
+  // Secret ritual shortcut: Alt + Shift + 3 (plays full cinematic awakening if not yet unlocked!)
   document.addEventListener("keydown", (e) => {
     if (e.altKey && e.shiftKey && (e.code === "Digit3" || e.key === "3" || e.key === "#")) {
       e.preventDefault();

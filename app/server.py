@@ -1611,6 +1611,53 @@ def api_clear_finished_tasks() -> dict[str, Any]:
     return {"ok": True, "removed": task_manager.clear_finished()}
 
 
+@app.post("/api/tasks/{task_id}/retry-failed")
+def api_retry_failed_task_items(task_id: str) -> dict[str, Any]:
+    """Re-run only the games that hit timeouts/warnings in a previous background task."""
+    t = task_manager.get_task(task_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="未找到该后台任务")
+    fids = list(t.get("failed_ids") or [])
+    if not fids and isinstance(t.get("result"), dict):
+        fids = list(t["result"].get("failed_ids") or [])
+    fids = sorted({int(x) for x in fids if str(x).isdigit()})
+    if not fids:
+        raise HTTPException(status_code=400, detail="该任务暂无可重试的失败游戏记录")
+
+    rkind = str(t.get("retry_kind") or t.get("kind") or "").strip().lower()
+
+    def _job(rep: TaskReporter) -> dict[str, Any]:
+        rep.set_retry_kind(rkind or "descriptions")
+        if rkind in ("covers", "covers_batch"):
+            res = cover_fetcher.fetch_missing_covers(
+                only_missing=False,
+                game_ids=fids,
+                progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+                cancel_event=rep.cancel_event,
+            )
+            return res
+        res = ai_service.batch_generate_game_descriptions(
+            game_ids=fids,
+            only_missing=False,
+            workers=8,
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+            warn_cb=rep.warn,
+        )
+        return res
+
+    new_task = task_manager.submit(
+        kind="retry_failed",
+        title=f"重试异常项（{len(fids)} 款）",
+        fn=_job,
+        detail=f"正在重试上次超时的 {len(fids)} 款游戏...",
+        indeterminate=False,
+        refresh_hint="games",
+        dedup_key=f"retry_failed:{task_id}",
+    )
+    return {"ok": True, "count": len(fids), "task": new_task}
+
+
 # --- Custom Historical Screenshot Directories (Optional, Add / Remove / Toggle anytime) ---
 
 @app.get("/api/sources")
@@ -3302,6 +3349,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             cursor += span
             parts.append(f"搜索索引 {r3.get('indexed', 0)} 款")
         if body.ai_descriptions:
+            rep.set_retry_kind("descriptions")
             span = (18.0 / total_w) * 100.0
             r_desc = ai_service.batch_generate_game_descriptions(
                 only_missing=pending,
@@ -3513,8 +3561,10 @@ def api_list_3d_models() -> dict[str, Any]:
 
 
 class RinneSettingsReq(BaseModel):
+    enabled: bool | None = None
     voice_enabled: bool | None = None
     voice_lang: str | None = None
+    voice_preset: str | None = None
     ai_mode: bool | None = None
     use_voicevox: bool | None = None
 
@@ -3523,6 +3573,7 @@ class RinneTtsReq(BaseModel):
     text: str = ""
     lang: str = "zh"
     mood: str = "smirk"
+    preset: str = ""
 
 
 @app.get("/api/rinne/state")
@@ -3530,17 +3581,29 @@ def api_rinne_state() -> dict[str, Any]:
     s = db.get_all_settings()
     prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
     has_ai = prov == "ollama" or bool((s.get("ai_api_key") or "").strip())
+    has_gem = prov == "gemini" and bool((s.get("ai_api_key") or "").strip())
     lines = rinne_persona.get_all_lines()
+    saved_ach = s.get("gc_unlocked_achievements") or {}
+    unlocked = bool(s.get("rinne_unlocked", False)) or (isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window")))
     return {
         "ok": True,
+        "unlocked": unlocked,
+        "enabled": bool(s.get("rinne_enabled", True)),
         "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
         "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
+        "voice_preset": str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET),
         "ai_mode": bool(s.get("rinne_ai_mode", False)),
         "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
         "has_ai_key": has_ai,
+        "has_gemini_tts": has_gem,
         "line_count": len(lines),
         "context": rinne_persona.get_library_context(),
     }
+
+
+@app.get("/api/rinne/voices")
+def api_rinne_voices() -> dict[str, Any]:
+    return rinne_voice.list_voice_presets()
 
 
 @app.get("/api/rinne/lines")
@@ -3552,10 +3615,14 @@ def api_rinne_lines() -> dict[str, Any]:
 @app.post("/api/rinne/settings")
 def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
     patch: dict[str, Any] = {}
+    if body.enabled is not None:
+        patch["rinne_enabled"] = bool(body.enabled)
     if body.voice_enabled is not None:
         patch["rinne_voice_enabled"] = bool(body.voice_enabled)
     if body.voice_lang is not None:
         patch["rinne_voice_lang"] = "ja" if str(body.voice_lang).strip().lower() == "ja" else "zh"
+    if body.voice_preset is not None and str(body.voice_preset).strip():
+        patch["rinne_voice_preset"] = str(body.voice_preset).strip()
     if body.ai_mode is not None:
         patch["rinne_ai_mode"] = bool(body.ai_mode)
     if body.use_voicevox is not None:
@@ -3565,10 +3632,29 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
     s = db.get_all_settings()
     return {
         "ok": True,
+        "unlocked": bool(s.get("rinne_unlocked", False)),
+        "enabled": bool(s.get("rinne_enabled", True)),
         "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
         "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
+        "voice_preset": str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET),
         "ai_mode": bool(s.get("rinne_ai_mode", False)),
         "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
+    }
+
+
+@app.post("/api/rinne/unlock")
+def api_rinne_unlock() -> dict[str, Any]:
+    """Persist Rinne Snow-Window unlock and officially grant the hidden UR achievement `ach_rinne_window`."""
+    s = db.get_all_settings()
+    was_unlocked = bool(s.get("rinne_unlocked", False))
+    db.update_settings({"rinne_unlocked": True, "rinne_enabled": True})
+    guild_state = guild_system.record_interaction_event("rinne_unlocked", 1)
+    return {
+        "ok": True,
+        "first_unlock": not was_unlocked,
+        "unlocked": True,
+        "enabled": True,
+        "guild": guild_state,
     }
 
 
@@ -3594,6 +3680,7 @@ async def api_rinne_tts(body: RinneTtsReq) -> Response:
             text=text,
             lang=body.lang,
             mood=body.mood,
+            preset_override=body.preset,
         )
         return Response(
             content=audio_bytes,

@@ -1081,6 +1081,57 @@ def _prepare_emulator_rom_path(rom_path: str) -> str:
         return raw
 
 
+def _build_emulator_launch_cmd(emu_p: Path, launch_rom: str, extra_args: list[str]) -> list[str]:
+    """Build exact per-emulator direct-boot CLI flags so games launch straight into gameplay (skipping idle ROM lists!)."""
+    exe_l = emu_p.name.lower()
+    args = [str(a) for a in (extra_args or []) if str(a).strip()]
+    args_l = {a.lower() for a in args}
+
+    # 1. RetroArch: retroarch.exe -L core.dll rom_path
+    if "retroarch" in exe_l or (args and args[0] == "-L"):
+        return [str(emu_p), *args, launch_rom]
+
+    # 2. Dolphin (NGC/Wii): `-b -e <rom>` boots directly into game & closes cleanly on exit (zero lingering ROM list!)
+    if exe_l.startswith("dolphin"):
+        if not ({"-e", "--exec"} & args_l):
+            prefix = [] if ({"-b", "--batch"} & args_l) else ["-b"]
+            return [str(emu_p), *prefix, "-e", launch_rom, *args]
+        return [str(emu_p), *args, launch_rom]
+
+    # 3. Cemu (Wii U): REQUIRES `-g <rom>` (bare positional ROM path only opens Cemu's game list!)
+    if exe_l.startswith("cemu"):
+        if not ({"-g", "--game"} & args_l):
+            return [str(emu_p), "-g", launch_rom, *args]
+        return [str(emu_p), *args, launch_rom]
+
+    # 4. PCSX2 Qt (1.7+/2.x): `-batch -- <rom>` boots directly into PS2 game & exits cleanly without idle lobby!
+    if exe_l.startswith("pcsx2") and "qt" in exe_l:
+        if not ({"-batch", "--batch", "--nogui"} & args_l):
+            return [str(emu_p), "-batch", *args, "--", launch_rom]
+        return [str(emu_p), *args, launch_rom]
+
+    # 5. DuckStation Qt (PS1): `-batch -- <rom>` boots straight into game & exits cleanly
+    if exe_l.startswith("duckstation"):
+        if not ({"-batch", "--batch"} & args_l):
+            return [str(emu_p), "-batch", *args, "--", launch_rom]
+        return [str(emu_p), *args, launch_rom]
+
+    # 6. RPCS3 (PS3): `--no-gui <eboot/rom>` skips idle game-list window and closes cleanly on exit
+    if exe_l.startswith("rpcs3"):
+        if "--no-gui" not in args_l:
+            return [str(emu_p), "--no-gui", *args, launch_rom]
+        return [str(emu_p), *args, launch_rom]
+
+    # 7. xemu (Original Xbox): `-dvd_path <iso>`
+    if exe_l.startswith("xemu"):
+        if "-dvd_path" not in args_l:
+            return [str(emu_p), "-dvd_path", launch_rom, *args]
+        return [str(emu_p), *args]
+
+    # 8. All other standalone emulators (PPSSPP, Citra/Azahar, yuzu/Ryujinx/Eden, Flycast, Redream, Xenia, mGBA, melonDS, Mesen, Snes9x, Ares, Project64, RMG, SameBoy, BGB, BizHawk, MedSat, etc.)
+    return [str(emu_p), launch_rom, *args]
+
+
 def _spawn_exe_with_uac_fallback(cmd: list[str], cwd: str | None, flags: int) -> subprocess.Popen | None:
     """Spawn a Windows executable; if UAC elevation is required (WinError 740, e.g. WeGame), fall back to ShellExecuteW."""
     try:
@@ -1142,11 +1193,7 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
             if not Path(target).is_file():
                 raise RuntimeError(f"ROM 文件不存在：{target}")
             launch_rom = _prepare_emulator_rom_path(target)
-            # RetroArch expects: retroarch.exe -L core.dll rom_path; standalone expects: emu.exe rom_path
-            if args and args[0] == "-L":
-                cmd = [str(emu_p), *args, launch_rom]
-            else:
-                cmd = [str(emu_p), launch_rom, *args]
+            cmd = _build_emulator_launch_cmd(emu_p, launch_rom, args)
             proc = _spawn_exe_with_uac_fallback(cmd, cwd=str(emu_p.parent), flags=flags)
         elif kind in ("launcher", "exe"):
             exe_p = Path(target.strip('"'))

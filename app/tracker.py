@@ -78,16 +78,31 @@ _CRASH_HELPER_EXES = {
 
 _EMU_TELEMETRY_RE = re.compile(
     r"(?:\bfps\s*[:=]|\bvps\s*[:=]|\bee\s*[:=]|\bgs\s*[:=]|\bspeed\s*[:=]|\bjit(?:64|arm)\b|"
-    r"\[(?:SLUS|SLPS|SLES|SCUS|SCPS|SCES|SLPM|ULUS|ULES|ULJM|NPJB|NPUH|BLUS|BLES|BCUS|BCES|0100)[A-Z0-9\-]*\]|"
-    r"\([A-Z]{2,4}\d{4,}\))",
+    r"\b(?:vulkan|d3d1[12]|direct3d|opengl|hle|lle)\b.*\|"
+    r"|\[(?:SLUS|SLPS|SLES|SCUS|SCPS|SCES|SLPM|ULUS|ULES|ULJM|NPJB|NPUH|BLUS|BLES|BCUS|BCES|0100)[A-Z0-9\-]*\]|"
+    r"\([A-Z]{2,4}[A-Z0-9]{2,}\))",
+    re.I,
+)
+
+# Settings / Config / Controller / Debugger / Open-ROM / Shader-Cache dialogs owned by an emulator PID (NEVER capture these as gameplay!)
+_EMU_DIALOG_TITLE_RE = re.compile(
+    r"(?:^|\b)(?:settings?|config(?:uration)?|preferences?|options?|properties|controllers?|gamepad|input\s+config|"
+    r"graphics(?:\s+config|\s+settings)?|audio(?:\s+config|\s+settings)?|hotkeys?|cheats?|memory\s*cards?|"
+    r"debugger|disassembler|register|log(?:\s+viewer|\s+window)?|console\s+log|about\s+|select\s+(?:a\s+)?(?:rom|iso|file|folder|game)|"
+    r"open\s+(?:file|rom|iso|image)|bios\s+selection|firmware|install\s+(?:firmware|pkg|dlc)|"
+    r"compiling\s+shaders?|shader\s+cache|building\s+pipelines?|no\s+game\s+running)(?:\b|$)|"
+    r"(?:图形设置|图形配置|显示设置|音频设置|控制器|手柄设置|按键设置|快捷键|首选项|系统设置|常规设置|高级设置|"
+    r"属性|金手指|作弊码|记忆卡|内存卡|调试器|日志|打开文件|打开\s*ROM|选择文件|选择目录|安装固件|关于\s*|"
+    r"正在编译着色器|着色器缓存|没有正在运行的游戏|无运行中游戏|游戏列表)",
     re.I,
 )
 
 _EMU_SHELL_NOISE_RE = re.compile(
     r"\b(?:pcsx2(?:\s*qt)?|duckstation|dolphin(?:\s*emulator)?|ppsspp|rpcs3|citra|lime3ds|azahar|"
     r"ryujinx|yuzu|suyu|eden|citron|sudachi|cemu|flycast|xenia|canary|xemu|mgba|desmume|melonds|retroarch|"
-    r"snes9x|bsnes|mesen|fceux|nestopia|project64|ares|simple64|rmg|bizhawk|emuhawk|sameboy|bgb|medsat|"
-    r"kronos|ymir|redream|vita3k|emulator|emu|"
+    r"snes9x|bsnes|mesen|fceux|nestopia|punes|project64|ares|simple64|rmg|gopher64|bizhawk|emuhawk|sameboy|bgb|"
+    r"medsat|kronos|ymir|ssf|mednafen|redream|vita3k|shadps4|fbneo|mame|hbmame|epsxe|vba-?m|blastem|fusion|"
+    r"emulator|emu|"
     r"nightly|stable|beta|alpha|dev|debug|release|ltcg|qt6?|sdl2?|gtk|avx2|avx|sse4|sse2|x64|x86|arm64|"
     r"64-?bit|win64|win32|msvc|windows|official|master|main|head|git|build|rev|pr-\d+|r\d+|"
     r"v?\d+(?:[._-]\d+)*[a-z]?|g?[0-9a-f]{7,12}(?=\b)|no\s+games|game\s+list)\b",
@@ -117,16 +132,16 @@ def _find_pid_error_dialog(pid: int, windows: list[dict[str, Any]]) -> str:
 
 
 def _is_emulator_idle_shell(exe_l: str, title: str, hwnd: int = 0) -> bool:
-    """Return True if an emulator window is sitting idle on its main menu / ROM browser (no game booted)."""
-    if exe_l not in config.KNOWN_EMULATOR_EXES:
-        return False
-    if hwnd and capture.is_window_fullscreen(hwnd):
+    """Return True if an emulator window is idle on its ROM browser OR is a config/settings/log dialog (no gameplay!)."""
+    if config.match_known_emulator_exe(exe_l) is None:
         return False
     t = (title or "").strip()
     if not t:
         return True
-    if _is_error_or_blocker_title(t):
+    if _is_error_or_blocker_title(t) or _EMU_DIALOG_TITLE_RE.search(t):
         return True
+    if hwnd and capture.is_window_fullscreen(hwnd):
+        return False
     if _EMU_TELEMETRY_RE.search(t):
         return False
     # Strip emulator brand, version/YYMM-patch numbers (e.g. "Dolphin 2606-13"), build flags & separators.
@@ -134,6 +149,42 @@ def _is_emulator_idle_shell(exe_l: str, title: str, hwnd: int = 0) -> bool:
     stripped = _EMU_SHELL_NOISE_RE.sub(" ", t)
     stripped = re.sub(r"[\s\-–—|:;/\\()\[\]{},._+~0-9]+", "", stripped)
     return len(stripped) < 2
+
+
+def _pick_best_emulator_render_window(
+    pid: int,
+    windows: list[dict[str, Any]],
+    fallback_win: dict[str, Any],
+) -> dict[str, Any]:
+    """When a multi-window emulator (Dolphin, RPCS3, PCSX2, Vita3K, BizHawk) owns BOTH a GUI/settings window
+    AND a live game render viewport under the same PID, ALWAYS pick the actual Game Render Viewport!"""
+    if not pid or not windows:
+        return fallback_win
+    cands: list[tuple[int, dict[str, Any]]] = []
+    for w in windows:
+        if int(w.get("pid") or 0) != int(pid):
+            continue
+        if not _is_valid_main_game_window(w):
+            continue
+        ex = (w.get("exe_name") or "").lower()
+        ttl = str(w.get("title") or "")
+        hw = int(w.get("hwnd") or 0)
+        if _is_emulator_idle_shell(ex, ttl, hw):
+            continue
+        score = 0
+        if _EMU_TELEMETRY_RE.search(ttl):
+            score += 120
+        if hw and capture.is_window_fullscreen(hw):
+            score += 90
+        if w.get("is_foreground"):
+            score += 20
+        area = int(w.get("width") or 0) * int(w.get("height") or 0)
+        score += min(60, area // 40000)
+        cands.append((score, w))
+    if not cands:
+        return fallback_win
+    cands.sort(key=lambda pair: pair[0], reverse=True)
+    return cands[0][1]
 
 
 def _is_valid_main_game_window(w: dict[str, Any]) -> bool:
@@ -722,8 +773,9 @@ class GameTracker:
                 exe_l = capture._get_exe_name(pid).lower()
         except Exception:
             pass
-        if exe_l in config.KNOWN_EMULATOR_EXES:
-            return True, int(config.KNOWN_EMULATOR_EXES[exe_l][2])
+        emu_meta = config.match_known_emulator_exe(exe_l)
+        if emu_meta is not None:
+            return True, int(emu_meta[2])
         if not capture.is_window_fullscreen(hwnd):
             return True, 0
         return False, 0
@@ -736,13 +788,14 @@ class GameTracker:
     ) -> tuple[dict[str, Any] | None, int | None]:
         """3-tier emulator recognition: reject idle shells / error popups, then Tier 1 (title) -> Tier 2 (cmdline)."""
         exe_l = (win.get("exe_name") or "").lower()
-        if exe_l not in config.KNOWN_EMULATOR_EXES:
+        emu_meta = config.match_known_emulator_exe(exe_l)
+        if emu_meta is None:
             return None, None
         title = win.get("title") or ""
         hwnd = int(win.get("hwnd") or 0)
         pid = int(win.get("pid") or 0)
 
-        # NEVER match an emulator sitting idle on its ROM browser (e.g. "PCSX2 Nightly - v1.7.2891") or showing an Error dialog!
+        # NEVER match an emulator sitting idle on its ROM browser (e.g. "Dolphin 2606-13"), a Settings/Config dialog, or showing an Error dialog!
         if _is_emulator_idle_shell(exe_l, title, hwnd):
             return None, None
         if pid and _find_pid_error_dialog(pid, windows or []):
@@ -750,8 +803,9 @@ class GameTracker:
 
         title_clean = config.clean_emulator_game_name(title).lower()
         title_l = title.lower()
+        emu_sub = emu_meta[1]
 
-        # Tier 1: match window title against edition ROM stem / game name / window_keywords
+        # Tier 1: match window title against edition ROM stem / window_keywords / en_name / cross-language aliases
         if title_clean and not config.is_non_game_or_launcher(name=title_clean):
             for g in games:
                 for ed in g.get("editions") or []:
@@ -761,12 +815,31 @@ class GameTracker:
                         return g, int(ed["id"])
                 if _match_window_to_game(g, exe_l, title):
                     ed_id = None
-                    emu_sub = config.KNOWN_EMULATOR_EXES[exe_l][1]
                     for ed in g.get("editions") or []:
                         if emu_sub and ed.get("sub_platform") == emu_sub:
                             ed_id = int(ed["id"])
                             break
                     return g, ed_id
+                # Match internal English/Japanese disc header titles (e.g. "Calling (SJCE18)" -> "鬼来电") via en_name & aliases!
+                g_plat = str(g.get("platform") or "")
+                g_sub = str(g.get("sub_platform") or "")
+                g_procs = [p.lower() for p in (g.get("process_names") or []) if p]
+                emu_compatible = (
+                    exe_l in g_procs
+                    or (emu_sub and (g_sub == emu_sub or any(e.get("sub_platform") == emu_sub for e in (g.get("editions") or []))))
+                    or g_plat == "模拟器"
+                )
+                if emu_compatible:
+                    cand_names = [str(g.get("en_name") or "").strip(), *(str(a).strip() for a in (g.get("aliases") or []))]
+                    for cn in cand_names:
+                        cn_l = cn.lower()
+                        if len(cn_l) >= 4 and (cn_l in title_l or cn_l in title_clean):
+                            ed_id = None
+                            for ed in g.get("editions") or []:
+                                if emu_sub and ed.get("sub_platform") == emu_sub:
+                                    ed_id = int(ed["id"])
+                                    break
+                            return g, ed_id
 
         # Tier 2: safe read-only process cmdline inspection (ONLY after confirming emulator is NOT idle!)
         if pid:
@@ -811,23 +884,28 @@ class GameTracker:
             pid = int(w.get("pid") or 0)
             hwnd = int(w.get("hwnd") or 0)
             is_fg = bool(fg and hwnd == fg.get("hwnd"))
-            if exe_l in config.KNOWN_EMULATOR_EXES:
+            emu_meta = config.match_known_emulator_exe(exe_l)
+            if emu_meta is not None:
                 err_dlg = _find_pid_error_dialog(pid, windows) if pid else ""
                 if err_dlg:
                     blocked_reason = f"检测到模拟器弹出报错窗口（{err_dlg}），暂不记录历程"
                     continue
                 if _is_emulator_idle_shell(exe_l, w.get("title") or "", hwnd):
                     continue
-                mg, med = self._match_emulator_by_cmdline_or_edition(games, w, windows)
+                # For multi-window emulators (Dolphin/RPCS3/PCSX2/BizHawk), always target the live game render viewport!
+                render_w = _pick_best_emulator_render_window(pid, windows, w)
+                r_hwnd = int(render_w.get("hwnd") or hwnd)
+                r_fg = bool(fg and r_hwnd == fg.get("hwnd"))
+                mg, med = self._match_emulator_by_cmdline_or_edition(games, render_w, windows)
                 if mg:
-                    return mg, hwnd, is_fg, med, None, ""
-                if unmatched_emu is None and w.get("width", 0) >= 200 and w.get("height", 0) >= 160:
-                    emu_lbl, emu_sub, _ = config.KNOWN_EMULATOR_EXES[exe_l]
+                    return mg, r_hwnd, r_fg, med, None, ""
+                if unmatched_emu is None and render_w.get("width", 0) >= 200 and render_w.get("height", 0) >= 160:
+                    emu_lbl, emu_sub, _ = emu_meta
                     unmatched_emu = {
-                        "hwnd": hwnd,
+                        "hwnd": r_hwnd,
                         "pid": pid,
-                        "exe_name": w["exe_name"],
-                        "title": w.get("title") or emu_lbl,
+                        "exe_name": render_w["exe_name"],
+                        "title": render_w.get("title") or emu_lbl,
                         "emulator_label": emu_lbl,
                         "sub_platform": emu_sub,
                     }
@@ -845,19 +923,20 @@ class GameTracker:
         """Check whether an active game is still open and genuinely running (not returned to an idle emulator shell)."""
         for w in windows:
             exe_l = (w.get("exe_name") or "").lower()
-            if exe_l in config.KNOWN_EMULATOR_EXES:
+            if config.match_known_emulator_exe(exe_l) is not None:
                 if _is_emulator_idle_shell(exe_l, w.get("title") or "", int(w.get("hwnd") or 0)):
                     continue
-                mg, _ = self._match_emulator_by_cmdline_or_edition([game], w, windows)
+                render_w = _pick_best_emulator_render_window(int(w.get("pid") or 0), windows, w)
+                mg, _ = self._match_emulator_by_cmdline_or_edition([game], render_w, windows)
                 if mg and int(mg["id"]) == int(game["id"]):
-                    return True, int(w["hwnd"]), bool(w.get("is_foreground"))
+                    return True, int(render_w["hwnd"]), bool(render_w.get("is_foreground"))
                 continue
             if _match_window_to_game(game, w["exe_name"], w["title"]) and _is_valid_main_game_window(w):
                 return True, int(w["hwnd"]), bool(w.get("is_foreground"))
         procs = [p.lower() for p in game.get("process_names") or [] if p]
         kws = [k.lower() for k in game.get("window_keywords") or [] if k]
         # Never keep an emulator game alive solely by bare emulator exe name when it returned to idle shell!
-        if procs and not kws and not any(p in config.KNOWN_EMULATOR_EXES for p in procs):
+        if procs and not kws and not any(config.match_known_emulator_exe(p) is not None for p in procs):
             for proc in psutil.process_iter(["name"]):
                 try:
                     nm = (proc.info.get("name") or "").lower()
@@ -878,12 +957,12 @@ class GameTracker:
     def _has_idle_emulator_shell(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> bool:
         """Return True if an emulator associated with `game` is currently sitting on its idle ROM-list window."""
         procs = {p.lower() for p in (game.get("process_names") or []) if p}
-        is_emu_game = (game.get("platform") == "模拟器") or bool(procs & set(config.KNOWN_EMULATOR_EXES))
+        is_emu_game = (game.get("platform") == "模拟器") or any(config.match_known_emulator_exe(p) is not None for p in procs)
         if not is_emu_game:
             return False
         for w in windows:
             exe_l = (w.get("exe_name") or "").lower()
-            if exe_l in config.KNOWN_EMULATOR_EXES and (not procs or exe_l in procs):
+            if config.match_known_emulator_exe(exe_l) is not None and (not procs or exe_l in procs):
                 if _is_emulator_idle_shell(exe_l, w.get("title") or "", int(w.get("hwnd") or 0)):
                     return True
         return False

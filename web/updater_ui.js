@@ -14,6 +14,75 @@
     loadingReleases: false,
   };
 
+  const UPD_DISMISS_KEY = "gc_upd_dismissed_ver_v1";
+
+  function _dismissKeyForCheck(chk) {
+    if (!chk) return "";
+    return `${chk.update_kind || ""}:${chk.latest_version || ""}:${chk.latest_commit || ""}`;
+  }
+
+  function _hideUpdateBanner() {
+    const el = document.getElementById("gcUpdateBanner");
+    if (el) el.remove();
+  }
+
+  function _showUpdateBanner(chk, forceShow = false) {
+    if (!chk || !chk.ok || !chk.has_update) {
+      _hideUpdateBanner();
+      return;
+    }
+    const key = _dismissKeyForCheck(chk);
+    if (!forceShow) {
+      try {
+        if (key && localStorage.getItem(UPD_DISMISS_KEY) === key) return;
+      } catch { }
+    }
+    _hideUpdateBanner();
+    const banner = document.createElement("div");
+    banner.id = "gcUpdateBanner";
+    banner.className = "gc-upd-banner";
+    const headline = chk.update_kind === "release"
+      ? `发现新版本 v${chk.latest_version}`
+      : `发现 ${chk.behind_commits || "最新"} 个开源更新提交`;
+    const subTxt = (chk.release_notes || chk.message || "点击查看更新内容并一键安全备份升级")
+      .replace(/\s+/g, " ")
+      .slice(0, 72);
+    banner.innerHTML = `
+      <div class="gc-upd-banner-ico">🎉</div>
+      <div class="gc-upd-banner-body">
+        <div class="gc-upd-banner-title">${_e(headline)}</div>
+        <div class="gc-upd-banner-sub">${_e(subTxt)}</div>
+      </div>
+      <div class="gc-upd-banner-ops">
+        <button type="button" class="btn btn-xs btn-accent" id="gcUpdGoBtn">立即查看</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="gcUpdSkipBtn" title="本次版本不再提示">忽略</button>
+      </div>
+    `;
+    document.body.appendChild(banner);
+    banner.querySelector("#gcUpdGoBtn").addEventListener("click", () => {
+      _hideUpdateBanner();
+      if (typeof switchView === "function") switchView("settings");
+      setTimeout(() => {
+        const panel = document.getElementById("settingsUpdatePanel");
+        if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 160);
+    });
+    banner.querySelector("#gcUpdSkipBtn").addEventListener("click", () => {
+      try { if (key) localStorage.setItem(UPD_DISMISS_KEY, key); } catch { }
+      _hideUpdateBanner();
+    });
+  }
+
+  window.previewUpdateBanner = (mockVer = "1.2.0") => {
+    _showUpdateBanner({
+      ok: true,
+      has_update: true,
+      update_kind: "release",
+      latest_version: mockVer,
+      release_notes: "新增雪窗双语声优演播、模拟器启动防误捕强化与后台异常一键重试。",
+    }, true);
+  };
+
   function _setSidebarBadge(show) {
     const navBtn = document.querySelector('#mainNav .nav-item[data-view="settings"]');
     if (!navBtn) return;
@@ -111,6 +180,9 @@
       if (repoInp) repoInp.value = meta.repo || "ZeldaBreath/GameChronicle";
       if (chanSel) chanSel.value = meta.channel || "auto";
       _renderCard();
+      if (meta && meta.cached_check && meta.cached_check.has_update && meta.auto_check !== false) {
+        _showUpdateBanner(meta.cached_check, false);
+      }
       if (silentAutoCheck && meta.auto_check !== false && !meta.cached_check) {
         window.checkAppUpdates(false, true);
       }
@@ -130,7 +202,9 @@
         body: JSON.stringify({ force, repo, channel }),
       });
       up.latestCheck = res;
-      _setSidebarBadge(Boolean(res && res.ok && res.has_update));
+      const hasUpd = Boolean(res && res.ok && res.has_update);
+      _setSidebarBadge(hasUpd);
+      if (hasUpd) _showUpdateBanner(res, !silent);
       if (!silent && typeof toast === "function") {
         if (!res.ok) toast(res.error || "检查更新失败", true);
         else if (res.has_update) toast(`🎉 ${res.message}`);
@@ -316,6 +390,17 @@
     if (bRb) bRb.addEventListener("click", () => window.rollbackToSelectedVersion());
     const bRefBk = document.getElementById("btnRefreshBackups");
     if (bRefBk) bRefBk.addEventListener("click", () => window.refreshDbBackups());
+    const autoChk = document.getElementById("setUpdateAutoCheck");
+    if (autoChk) {
+      autoChk.addEventListener("change", () => {
+        api("/api/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ update_auto_check: autoChk.checked }),
+        }).catch(() => { });
+        if (!autoChk.checked) _hideUpdateBanner();
+      });
+    }
     const drawer = document.getElementById("updRollbackDrawer");
     if (drawer) {
       drawer.addEventListener("toggle", () => {

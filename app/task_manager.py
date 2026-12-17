@@ -56,9 +56,13 @@ class TaskReporter:
         self.check_cancelled()
         self._mgr._update(self._id, progress=progress, detail=detail, title=title)
 
-    def warn(self, message: str) -> None:
+    def warn(self, message: str, failed_id: int | None = None) -> None:
         """Record a non-fatal warning / timeout / partial failure so the floating task dock surfaces it live."""
-        self._mgr._add_warning(self._id, message)
+        self._mgr._add_warning(self._id, message, failed_id=failed_id)
+
+    def set_retry_kind(self, retry_kind: str) -> None:
+        """Declare which targeted retry handler should re-run failed_ids for this task."""
+        self._mgr._set_retry_kind(self._id, retry_kind)
 
 
 class TaskManager:
@@ -117,6 +121,8 @@ class TaskManager:
                 "error": "",
                 "warnings": [],
                 "warning_count": 0,
+                "failed_ids": [],
+                "retry_kind": "",
                 "created_at": now,
                 "updated_at": now,
                 "finished_at": "",
@@ -251,7 +257,13 @@ class TaskManager:
             t["_heartbeat_ts"] = time.monotonic()
             t["updated_at"] = _now_iso()
 
-    def _add_warning(self, task_id: str, message: str) -> None:
+    def _set_retry_kind(self, task_id: str, retry_kind: str) -> None:
+        with self._lock:
+            t = self._tasks.get(task_id)
+            if t:
+                t["retry_kind"] = str(retry_kind or "").strip()
+
+    def _add_warning(self, task_id: str, message: str, failed_id: int | None = None) -> None:
         msg = str(message or "").strip()
         if not msg:
             return
@@ -262,8 +274,14 @@ class TaskManager:
             t["warning_count"] = int(t.get("warning_count") or 0) + 1
             ws = list(t.get("warnings") or [])
             stamp = datetime.now().strftime("%H:%M:%S")
-            ws.append(f"[{stamp}] {msg[:180]}")
-            t["warnings"] = ws[-12:]
+            ws.append(f"[{stamp}] {msg[:200]}")
+            t["warnings"] = ws[-200:]
+            if failed_id is not None:
+                fids = list(t.get("failed_ids") or [])
+                fid_i = int(failed_id)
+                if fid_i not in fids:
+                    fids.append(fid_i)
+                    t["failed_ids"] = fids[:500]
             t["_heartbeat_ts"] = time.monotonic()
             t["updated_at"] = _now_iso()
 

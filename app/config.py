@@ -108,9 +108,12 @@ DEFAULT_SETTINGS = {
     "fx_mascot_name": "星璃",
     "fx_mascot_preset": "lapwing_3d",  # "lapwing_3d" | "xingli_3d" | "cozy_3d" | "svg_chibi"
     "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
-    # Rinne (Hidden Winter-Window Companion) Voice & Silent Grounded AI Mode
+    # Rinne (Hidden Winter-Window Companion) Voice, Unlock & Silent Grounded AI Mode
+    "rinne_unlocked": False,        # Persisted once hard secret trial is completed
+    "rinne_enabled": True,          # Toggleable in Settings once unlocked
     "rinne_voice_enabled": True,
     "rinne_voice_lang": "zh",       # "zh" | "ja"
+    "rinne_voice_preset": "rinne_gentle_wife",  # Consistent single-speaker anime voice preset
     "rinne_ai_mode": False,         # Optional silent low-frequency grounded AI dialogue
     "rinne_use_voicevox": False,
     "rinne_voicevox_speaker": 23,
@@ -681,12 +684,116 @@ KNOWN_EMULATOR_EXES: dict[str, tuple[str, str, int]] = {
     "vita3k.exe": ("Vita3K", "PSV", 24),
     "ymir.exe": ("Ymir", "SS", 22),
     "kronos.exe": ("Kronos", "SS", 22),
+    "ssf.exe": ("SSF", "SS", 22),
+    "mednafen.exe": ("Mednafen", "SS", 0),
     "rmg.exe": ("RMG", "N64", 22),
+    "mupen64plus-gui.exe": ("Mupen64Plus", "N64", 22),
+    "rosaliesmupengui.exe": ("RMG", "N64", 22),
+    "gopher64.exe": ("Gopher64", "N64", 0),
     "mesen.exe": ("Mesen", "SFC", 22),
     "snes9x.exe": ("Snes9x", "SFC", 22),
     "snes9x-x64.exe": ("Snes9x", "SFC", 22),
+    "bsnes.exe": ("bsnes", "SFC", 22),
+    "fceux.exe": ("FCEUX", "FC", 22),
+    "fceux64.exe": ("FCEUX", "FC", 22),
+    "nestopia.exe": ("Nestopia", "FC", 22),
+    "punes.exe": ("puNES", "FC", 22),
+    "blastem.exe": ("BlastEm", "MD", 0),
+    "fusion.exe": ("Kega Fusion", "MD", 22),
+    "kegafusion.exe": ("Kega Fusion", "MD", 22),
     "redream.exe": ("Redream", "DC", 0),
+    "epsxe.exe": ("ePSXe", "PS1", 22),
+    "visualboyadvance-m.exe": ("VBA-M", "GBA", 22),
+    "vba-m.exe": ("VBA-M", "GBA", 22),
+    "fbneo.exe": ("FBNeo", "街机 Arcade", 22),
+    "fbneo64.exe": ("FBNeo", "街机 Arcade", 22),
+    "mame.exe": ("MAME", "街机 Arcade", 0),
+    "mame64.exe": ("MAME", "街机 Arcade", 0),
+    "hbmame.exe": ("HBMAME", "街机 Arcade", 0),
+    "hbmame64.exe": ("HBMAME", "街机 Arcade", 0),
+    "demul.exe": ("DEmul", "DC", 22),
+    "supermodel.exe": ("Supermodel", "街机 Arcade", 0),
+    "shadps4.exe": ("shadPS4", "PS4", 0),
+    "shadps4-qt.exe": ("shadPS4", "PS4", 24),
+    "ryujinx-ava.exe": ("Ryujinx", "Switch 模拟", 24),
+    "dolphin-qt.exe": ("Dolphin", "Wii", 24),
+    "dolphin-emu.exe": ("Dolphin", "Wii", 24),
+    "azahar-qt.exe": ("Azahar", "3DS", 24),
+    "lime3ds-qt.exe": ("Lime3DS", "3DS", 24),
+    "cemu_wx.exe": ("Cemu", "Wii U", 22),
 }
+
+# Prefix fallback rules so renamed nightly/Qt/AVX2/LTCG emulator binaries NEVER bypass idle-lobby detection!
+_EMU_EXE_PREFIX_RULES: tuple[tuple[str, tuple[str, str, int]], ...] = (
+    ("pcsx2", ("PCSX2", "PS2", 24)),
+    ("duckstation", ("DuckStation", "PS1", 24)),
+    ("dolphin", ("Dolphin", "Wii", 24)),
+    ("ppsspp", ("PPSSPP", "PSP", 22)),
+    ("rpcs3", ("RPCS3", "PS3", 0)),
+    ("cemu", ("Cemu", "Wii U", 22)),
+    ("citra", ("Citra", "3DS", 24)),
+    ("lime3ds", ("Lime3DS", "3DS", 24)),
+    ("azahar", ("Azahar", "3DS", 24)),
+    ("yuzu", ("yuzu", "Switch 模拟", 24)),
+    ("ryujinx", ("Ryujinx", "Switch 模拟", 24)),
+    ("suyu", ("suyu", "Switch 模拟", 24)),
+    ("eden", ("Eden", "Switch 模拟", 24)),
+    ("citron", ("Citron", "Switch 模拟", 24)),
+    ("sudachi", ("Sudachi", "Switch 模拟", 24)),
+    ("flycast", ("Flycast", "DC", 0)),
+    ("redream", ("Redream", "DC", 0)),
+    ("xenia", ("Xenia", "Xbox / 360", 0)),
+    ("xemu", ("xemu", "Xbox / 360", 22)),
+    ("mgba", ("mGBA", "GBA", 22)),
+    ("melonds", ("melonDS", "NDS", 22)),
+    ("desmume", ("DeSmuME", "NDS", 22)),
+    ("sameboy", ("SameBoy", "GB / GBC", 0)),
+    ("bgb", ("BGB", "GB / GBC", 0)),
+    ("snes9x", ("Snes9x", "SFC", 22)),
+    ("bsnes", ("bsnes", "SFC", 22)),
+    ("mesen", ("Mesen", "SFC", 22)),
+    ("fceux", ("FCEUX", "FC", 22)),
+    ("nestopia", ("Nestopia", "FC", 22)),
+    ("punes", ("puNES", "FC", 22)),
+    ("ares", ("ares", "N64", 22)),
+    ("project64", ("Project64", "N64", 22)),
+    ("simple64", ("simple64", "N64", 22)),
+    ("rmg", ("RMG", "N64", 22)),
+    ("emuhawk", ("BizHawk", "SS", 24)),
+    ("medsat", ("MedSat", "SS", 0)),
+    ("kronos", ("Kronos", "SS", 22)),
+    ("ymir", ("Ymir", "SS", 22)),
+    ("ssf", ("SSF", "SS", 22)),
+    ("mednafen", ("Mednafen", "SS", 0)),
+    ("vita3k", ("Vita3K", "PSV", 24)),
+    ("shadps4", ("shadPS4", "PS4", 24)),
+    ("retroarch", ("RetroArch", "", 0)),
+    ("fbneo", ("FBNeo", "街机 Arcade", 22)),
+    ("hbmame", ("HBMAME", "街机 Arcade", 0)),
+    ("mame", ("MAME", "街机 Arcade", 0)),
+    ("epsxe", ("ePSXe", "PS1", 22)),
+    ("visualboyadvance", ("VBA-M", "GBA", 22)),
+    ("vba-m", ("VBA-M", "GBA", 22)),
+)
+
+
+def match_known_emulator_exe(exe_name: str) -> tuple[str, str, int] | None:
+    """Match an executable filename against known emulators (exact table + nightly/Qt/AVX2 prefix fallback)."""
+    e = (exe_name or "").strip().lower()
+    if not e:
+        return None
+    hit = KNOWN_EMULATOR_EXES.get(e)
+    if hit is not None:
+        return hit
+    if not e.endswith(".exe"):
+        return None
+    stem = e[:-4]
+    for pref, meta in _EMU_EXE_PREFIX_RULES:
+        if stem == pref or stem.startswith(pref + "-") or stem.startswith(pref + "_") or stem.startswith(pref + " "):
+            return meta
+        if pref in ("pcsx2", "ppsspp", "dolphin", "duckstation", "fbneo", "mame", "hbmame", "snes9x", "fceux") and stem.startswith(pref):
+            return meta
+    return None
 
 STATUS_LABELS = {
     "playing": "在玩",
