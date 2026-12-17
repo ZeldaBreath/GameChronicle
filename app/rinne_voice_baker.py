@@ -47,8 +47,8 @@ DYNAMIC_POOL_PATH = VOICE_PACK_DIR / "dynamic_baked_pool.json"
 REF_AUDIO_PATH = WEB_DIR / "mascots" / "rinne_cool_muse_ref.wav"
 REF_AUDIO_ZH_PATH = WEB_DIR / "mascots" / "rinne_cool_muse_ref_zh.wav"
 REF_AUDIO_FALLBACK = DATA_DIR / "voice_refs" / "rinne_cool_muse_ja_ref.wav"
-REF_TEXT_JA = "外の雪、すごく静かだね。手、冷たくない？こっちにおいで、温めてあげる。"
-REF_TEXT_ZH = "窗外的雪落得真安静。手冷了吧？过来让我给你暖暖。"
+REF_TEXT_JA = "外の雪、すごく静かだね。手、冷たくない？こっちにおいで。温めてあげる。"
+REF_TEXT_ZH = "窗外的雪，落得好安静呢……手是不是冷了？别总撑着呀，过来一点，让我替你暖暖吧。"
 
 WORKER_HOST = "127.0.0.1"
 WORKER_PORT = 18766
@@ -534,10 +534,11 @@ def shutdown_worker() -> None:
                     pass
 
 
-def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260401, timeout: float = 90.0) -> bytes | None:
+def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260410, timeout: float = 90.0) -> bytes | None:
     """Call local Qwen3-TTS worker to synthesize WAV bytes in Rinne's locked bilingual voice."""
     lang_k = "ja" if str(lang).lower().startswith("ja") else "zh"
     ref, ref_txt, xvec = get_reference_anchor(lang_k)
+    ja_master = get_reference_audio_path()
     if not ref.is_file():
         return None
     if not ensure_worker_started():
@@ -552,6 +553,7 @@ def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260401, timeo
                 "ref_text": ref_txt,
                 "seed": int(seed),
                 "x_vector_only": bool(xvec),
+                "spk_ref_audio": str(ja_master.resolve()) if ja_master.is_file() else "",
             },
             timeout=timeout,
         )
@@ -565,7 +567,7 @@ def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260401, timeo
 def synthesize_batch_via_local_clone(
     texts: list[str],
     lang: str,
-    seed: int = 20260401,
+    seed: int = 20260410,
     timeout: float = 180.0,
 ) -> list[bytes] | None:
     """Batched GPU synthesis (4-8x faster than single-line calls on RTX 40/50 series!)."""
@@ -574,6 +576,7 @@ def synthesize_batch_via_local_clone(
         return []
     lang_k = "ja" if str(lang).lower().startswith("ja") else "zh"
     ref, ref_txt, xvec = get_reference_anchor(lang_k)
+    ja_master = get_reference_audio_path()
     if not ref.is_file():
         return None
     if not ensure_worker_started():
@@ -588,6 +591,7 @@ def synthesize_batch_via_local_clone(
                 "ref_text": ref_txt,
                 "seed": int(seed),
                 "x_vector_only": bool(xvec),
+                "spk_ref_audio": str(ja_master.resolve()) if ja_master.is_file() else "",
             },
             timeout=timeout,
         )
@@ -821,7 +825,7 @@ class RinneIdleBaker:
                         continue
                     if _tag == "ui_audition" and lang_k == "ja" and get_reference_audio_path().is_file():
                         continue
-                    wav = synthesize_via_local_clone(u_txt, lang_k, seed=20260401)
+                    wav = synthesize_via_local_clone(u_txt, lang_k, seed=20260410)
                     if wav:
                         comp, ext = _wav_bytes_to_ogg_opus(wav)
                         _dynamic_audio_path(h, lang_k, ext).write_bytes(comp)
@@ -875,7 +879,7 @@ class RinneIdleBaker:
                     b_texts = [t for _, t in batch]
                     self._state["last_line"] = b_texts[0][:36]
 
-                    wavs = synthesize_batch_via_local_clone(b_texts, lang_k, seed=20260401)
+                    wavs = synthesize_batch_via_local_clone(b_texts, lang_k, seed=20260410)
                     if wavs and len(wavs) == len(batch):
                         for (lid, _), wav in zip(batch, wavs):
                             comp, ext = _wav_bytes_to_ogg_opus(wav)
@@ -887,7 +891,7 @@ class RinneIdleBaker:
                         for lid, txt in batch:
                             if (cancel_event and cancel_event.is_set()) or self._stop_event.is_set():
                                 break
-                            wav = synthesize_via_local_clone(txt, lang_k, seed=20260401)
+                            wav = synthesize_via_local_clone(txt, lang_k, seed=20260410)
                             if wav:
                                 comp, ext = _wav_bytes_to_ogg_opus(wav)
                                 _static_audio_path(lid, lang_k, ext).write_bytes(comp)
@@ -968,7 +972,7 @@ class RinneIdleBaker:
                     if any(_dynamic_audio_path(h, lang_k, e).is_file() for e in (".ogg", ".wav")):
                         any_ready = True
                         continue
-                    wav = synthesize_via_local_clone(txt, lang_k, seed=20260401)
+                    wav = synthesize_via_local_clone(txt, lang_k, seed=20260410)
                     if wav:
                         comp, ext = _wav_bytes_to_ogg_opus(wav)
                         _dynamic_audio_path(h, lang_k, ext).write_bytes(comp)
