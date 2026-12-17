@@ -425,16 +425,47 @@ def compute_recap(
             [start_ts, end_ts, *src_params],
         ).fetchone()
 
-        top_shots = conn.execute(
+        top_shots_raw = conn.execute(
             f"""
             SELECT sc.*, g.name AS game_name
             FROM screenshots sc JOIN games g ON g.id = sc.game_id
             WHERE sc.captured_at >= ? AND sc.captured_at <= ? AND {sc_where}
             ORDER BY sc.is_highlight DESC, sc.is_ai_picked DESC, sc.captured_at DESC
-            LIMIT 18
+            LIMIT 120
             """,
             [start_ts, end_ts, *sc_params],
         ).fetchall()
+        # Interleave highlight photo wall round-robin across distinct games (max 3 per game, 1 per game per pass)
+        # so both Story Mode (top 6) and PNG Export showcase maximum variety!
+        cand_shots = [
+            dict(r) for r in top_shots_raw
+            if not (hide_demos and is_demo_or_trial_game(str(r["game_name"] or "")))
+        ]
+        by_game_q: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        game_order: list[int] = []
+        for sh in cand_shots:
+            sgid = int(sh["game_id"])
+            if sgid not in by_game_q:
+                game_order.append(sgid)
+            by_game_q[sgid].append(sh)
+        top_shots: list[dict[str, Any]] = []
+        used_ids: set[int] = set()
+        for rnd in range(3):
+            for sgid in game_order:
+                q = by_game_q[sgid]
+                if rnd < len(q):
+                    top_shots.append(q[rnd])
+                    used_ids.add(int(q[rnd]["id"]))
+                    if len(top_shots) >= 18:
+                        break
+            if len(top_shots) >= 18:
+                break
+        if len(top_shots) < 18:
+            for sh in cand_shots:
+                if int(sh["id"]) not in used_ids:
+                    top_shots.append(sh)
+                    if len(top_shots) >= 18:
+                        break
 
         # Screenshot count per game in period (for Champion Spotlight & Most Photogenic award)
         shot_per_game_rows = conn.execute(
@@ -446,7 +477,11 @@ def compute_recap(
             """,
             [start_ts, end_ts, *sc_params],
         ).fetchall()
-        shots_per_game: dict[int, int] = {int(r["game_id"]): int(r["cnt"] or 0) for r in shot_per_game_rows}
+        shots_per_game: dict[int, int] = {
+            int(r["game_id"]): int(r["cnt"] or 0)
+            for r in shot_per_game_rows
+            if not (hide_demos and is_demo_or_trial_game(str(game_map.get(int(r["game_id"]), {}).get("name") or "")))
+        }
 
         # Best fallback screenshot per game (so games from historical folders also show real covers!)
         game_shot_rows = conn.execute(
@@ -463,19 +498,22 @@ def compute_recap(
             if r["game_id"] not in fallback_shot_map:
                 fallback_shot_map[r["game_id"]] = dict(r)
 
-        period_rev_rows = conn.execute(
-            """
-            SELECT r.id, r.game_id, r.style, r.title, r.content, r.rating_suggested, r.created_at,
-                   g.name AS game_name
-            FROM reviews r JOIN games g ON g.id = r.game_id
-            WHERE r.created_at >= ? AND r.created_at <= ?
-            ORDER BY r.created_at DESC
-            """,
-            (start_ts, end_ts),
-        ).fetchall()
+        period_rev_rows = [
+            r for r in conn.execute(
+                """
+                SELECT r.id, r.game_id, r.style, r.title, r.content, r.rating_suggested, r.created_at,
+                       g.name AS game_name
+                FROM reviews r JOIN games g ON g.id = r.game_id
+                WHERE r.created_at >= ? AND r.created_at <= ?
+                ORDER BY r.created_at DESC
+                """,
+                (start_ts, end_ts),
+            ).fetchall()
+            if not (hide_demos and is_demo_or_trial_game(str(r["game_name"] or "")))
+        ]
         rev_count = len(period_rev_rows)
 
-        # Previous period delta (sessions + platform_daily_plays + screenshots + top game)
+        # Previous period delta (apples-to-apples: sessions + platform_daily_plays + 100%-contained multi-platform games!)
         prev = _prev_bounds(pt, s_str, e_str)
         prev_games_count = 0
         prev_hours = 0.0
@@ -497,6 +535,8 @@ def compute_recap(
             prev_day_sec: dict[tuple[int, str], int] = defaultdict(int)
             for pr in p_sess_rows:
                 pgid = int(pr["game_id"])
+                if hide_demos and is_demo_or_trial_game(str(game_map.get(pgid, {}).get("name") or "")):
+                    continue
                 psec = int(pr["sec"] or 0)
                 prev_game_sec[pgid] += psec
                 prev_day_sec[(pgid, str(pr["d"] or ""))] += psec
@@ -512,12 +552,41 @@ def compute_recap(
             ).fetchall()
             for pr in p_pdp_rows:
                 pgid = int(pr["game_id"])
-                if pgid not in game_map:
+                pg = game_map.get(pgid)
+                if not pg or (hide_demos and is_demo_or_trial_game(str(pg.get("name") or ""))):
                     continue
                 extra_p = max(0, int(pr["sec"] or 0) - prev_day_sec.get((pgid, str(pr["play_date"] or "")[:10]), 0))
                 if extra_p > 0:
                     prev_game_sec[pgid] += extra_p
-            prev_games_count = len([gid for gid, sec in prev_game_sec.items() if sec > 0])
+            # Include 100%-contained multi-platform games inside [prev[0], prev[1]] for true apples-to-apples YoY!
+            prev_cross_gids: set[int] = set()
+            prev_start_yr = int(prev[0][:4])
+            for g in all_games:
+                pgid = int(g["id"])
+                if hide_demos and is_demo_or_trial_game(str(g.get("name") or "")):
+                    continue
+                eff_tot = int(g.get("total_seconds") or 0)
+                if eff_tot < 60:
+                    continue
+                lp_d = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
+                if not (len(lp_d) == 10 and prev[0] <= lp_d <= prev[1]):
+                    continue
+                fp_c = [str(g.get("platform_first_played") or "")[:10]]
+                for ed in (g.get("editions") or []):
+                    efp = str(ed.get("first_played") or "")[:10]
+                    if len(efp) == 10:
+                        fp_c.append(efp)
+                fp_c = [x for x in fp_c if len(x) == 10]
+                fp_d = min(fp_c) if fp_c else ""
+                ry = g.get("release_year")
+                rel_in = isinstance(ry, int) and ry == prev_start_yr and pt in ("year", "custom")
+                if (fp_d and prev[0] <= fp_d <= prev[1]) or (not fp_d and rel_in):
+                    if eff_tot > prev_game_sec[pgid]:
+                        prev_game_sec[pgid] = eff_tot
+                else:
+                    prev_cross_gids.add(pgid)
+            prev_played_set = {gid for gid, sec in prev_game_sec.items() if sec > 0} | prev_cross_gids
+            prev_games_count = len(prev_played_set)
             prev_hours = round(sum(prev_game_sec.values()) / 3600.0, 1)
             if prev_game_sec:
                 best_pgid = max(prev_game_sec.items(), key=lambda kv: kv[1])[0]
@@ -665,16 +734,33 @@ def compute_recap(
             }
         )
 
-    # Platform breakdown (derived from per_game_sec so 'all' calibrated shares always sum to 100%)
+    # Platform breakdown: split multi-platform merged games via platform_breakdown so shares match Dashboard!
     plat_sec: dict[str, int] = defaultdict(int)
     plat_sess: dict[str, int] = defaultdict(int)
     plat_games: dict[str, set[int]] = defaultdict(set)
     for gid, sec in per_game_sec.items():
-        g = game_map.get(gid)
-        plat = (g.get("platform") if g else None) or "Windows"
-        plat_sec[plat] += sec
-        plat_sess[plat] += per_game_sess[gid]
-        plat_games[plat].add(gid)
+        if sec <= 0:
+            continue
+        g = game_map.get(gid) or {}
+        bd = [b for b in (g.get("platform_breakdown") or []) if int(b.get("seconds") or 0) > 0]
+        if bd and len(bd) > 1:
+            bd_tot = sum(int(b["seconds"]) for b in bd)
+            rem = sec
+            for idx_b, b in enumerate(bd):
+                bp = str(b.get("platform") or g.get("platform") or "Windows")
+                part = rem if idx_b == len(bd) - 1 else int(round(sec * int(b["seconds"]) / bd_tot))
+                part = max(0, min(rem, part))
+                rem -= part
+                if part > 0:
+                    plat_sec[bp] += part
+                    plat_games[bp].add(gid)
+            prim = str(g.get("platform") or bd[0].get("platform") or "Windows")
+            plat_sess[prim] += per_game_sess[gid]
+        else:
+            plat = str((bd[0].get("platform") if bd else None) or g.get("platform") or "Windows")
+            plat_sec[plat] += sec
+            plat_sess[plat] += per_game_sess[gid]
+            plat_games[plat].add(gid)
 
     platforms = []
     for plat, sec in sorted(plat_sec.items(), key=lambda kv: kv[1], reverse=True):
@@ -792,18 +878,20 @@ def compute_recap(
         }
 
     # --- 2. Period Awards Ceremony (up to 6 data-backed fun awards) ---
+    period_prefix_map = {"week": "本周", "month": "本月", "quarter": "本季", "year": "年度", "all": "全史", "custom": "本期"}
+    p_pfx = period_prefix_map.get(pt, "本阶段")
     awards: list[dict[str, Any]] = []
     if top_games:
         c0 = top_games[0]
         awards.append(
             {
                 "id": "most_played",
-                "badge": "👑 年度肝帝王",
+                "badge": f"👑 {p_pfx}肝帝王",
                 "title": "时间黑洞本命作",
                 "game_id": c0["id"],
                 "game_name": c0["name"],
                 "metric": f"{c0['hours']}h · 占 {c0['share_pct']}%",
-                "subtitle": f"本阶段投入最深的游戏（{c0['sub_platform'] or c0['platform']}）",
+                "subtitle": f"{p_pfx}投入最深的游戏（{c0['sub_platform'] or c0['platform']}）",
                 "cover_path": c0["cover_path"],
                 "cover_shot_id": c0["cover_shot_id"],
                 "accent": "#f59e0b",
@@ -1043,7 +1131,7 @@ def compute_recap(
         "sample_sessions": chrono_samples,
     }
 
-    # --- 4. Cross-Platform Camp Breakdown ---
+    # --- 4. Cross-Platform Camp Breakdown (derived from accurately split plat_sec/plat_games!) ---
     camp_meta = {
         "steam": ("Steam", "💨", "#1a9fff"),
         "nintendo": ("任天堂阵营", "🔴", "#ef4444"),
@@ -1054,11 +1142,10 @@ def compute_recap(
     }
     camp_sec: dict[str, int] = defaultdict(int)
     camp_games: dict[str, set[int]] = defaultdict(set)
-    for gid, sec in per_game_sec.items():
+    for plat, sec in plat_sec.items():
         if sec <= 0:
             continue
-        g = game_map.get(gid) or {}
-        p_low = str(g.get("platform") or "Windows").lower()
+        p_low = str(plat or "Windows").lower()
         if "steam" in p_low:
             ck = "steam"
         elif any(k in p_low for k in ("switch", "ns", "nintendo", "3ds", "nds", "wii", "gba", "gb")):
@@ -1067,12 +1154,12 @@ def compute_recap(
             ck = "playstation"
         elif "xbox" in p_low or "xgp" in p_low:
             ck = "xbox"
-        elif "模拟" in p_low or "emu" in p_low or "retro" in p_low:
+        elif "模拟" in p_low or "emu" in p_low or "retro" in p_low or "掌机实机" in p_low:
             ck = "retro"
         else:
             ck = "pc_other"
         camp_sec[ck] += sec
-        camp_games[ck].add(gid)
+        camp_games[ck] |= plat_games[plat]
 
     camp_breakdown = []
     for ck, sec in sorted(camp_sec.items(), key=lambda kv: kv[1], reverse=True):
@@ -1164,7 +1251,10 @@ def compute_recap(
     default_keywords: list[str] = []
     if camp_breakdown:
         default_keywords.append(f"{camp_breakdown[0]['name']}主力")
-    if genre_radar and genre_radar[0]["hours"] > 0:
+    real_genre = next((r for r in genre_radar if r["hours"] > 0 and r["genre"] != "综合冒险"), None)
+    if real_genre:
+        default_keywords.append(f"{real_genre['genre']}控")
+    elif genre_radar and genre_radar[0]["hours"] > 0:
         default_keywords.append(f"{genre_radar[0]['genre']}控")
     if release_eras["classic_pct"] >= 35:
         default_keywords.append("复古考古派")

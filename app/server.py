@@ -2000,7 +2000,7 @@ def api_get_recap(
     if tone_key not in ("warm", "roast", "chuuni", "magazine"):
         tone_key = "warm"
     data["cached_ai_by_tone"] = all_cached
-    data["cached_ai"] = all_cached.get(tone_key) or all_cached.get("warm")
+    data["cached_ai"] = all_cached.get(tone_key)
     return data
 
 
@@ -2092,6 +2092,11 @@ async def api_recap_upload_poster(
     try:
         with Image.open(io.BytesIO(raw)) as im:
             im.verify()
+        with Image.open(io.BytesIO(raw)) as im2:
+            if (im2.format or "").upper() != "PNG":
+                buf_png = io.BytesIO()
+                im2.convert("RGBA").save(buf_png, format="PNG")
+                raw = buf_png.getvalue()
     except Exception:
         raise HTTPException(status_code=400, detail="上传的文件不是有效的 PNG/图片")
 

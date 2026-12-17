@@ -678,10 +678,11 @@ def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
     inter = settings.get("gc_interaction_stats") or {}
     if not isinstance(inter, dict):
         inter = {}
+    clamped = max(0, min(10_000_000, int(inc)))
     if event_key in max_keys:
-        inter[event_key] = max(int(inter.get(event_key) or 0), max(0, int(inc)))
+        inter[event_key] = max(int(inter.get(event_key) or 0), clamped)
     else:
-        inter[event_key] = int(inter.get(event_key) or 0) + max(1, int(inc))
+        inter[event_key] = int(inter.get(event_key) or 0) + max(1, clamped)
     db.update_settings({"gc_interaction_stats": inter})
     return evaluate_guild_state()
 
