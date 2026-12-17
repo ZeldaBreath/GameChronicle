@@ -34,6 +34,10 @@ from app.task_manager import TaskReporter, task_manager
 from app.tracker import GameTracker
 
 db.init_db()
+try:
+    db.cleanup_and_merge_dlc_games()
+except Exception:
+    pass
 
 
 def _auto_summarize_callback(session_id: int) -> None:
@@ -2084,6 +2088,12 @@ def api_lol_lcu_status(game_id: int | None = None) -> dict[str, Any]:
         if g:
             install_dir = str(g.get("install_dir") or "")
     return get_lcu_status(install_dir=install_dir)
+
+
+@app.post("/api/games/merge-dlcs")
+def api_merge_dlc_games() -> dict[str, Any]:
+    """Detect standalone DLC/Goodies/OST/Upgrade entries and merge them cleanly into their base games."""
+    return db.cleanup_and_merge_dlc_games()
 
 
 @app.post("/api/games/{game_id}/lol/sync-matches")

@@ -37,7 +37,7 @@ from typing import Any, Callable
 
 import httpx
 
-from app import db, steam_import
+from app import config, db, steam_import
 from app.config import DATA_DIR, is_demo_or_trial_game, is_non_game_or_launcher
 
 STEAM_META_CACHE_FILE = DATA_DIR / "steam_meta_cache.json"
@@ -506,6 +506,32 @@ def _collect_gog_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         ).fetchall():
             ach_unlocked_map[str(r["rk"])] = (int(r["unlocked"] or 0), int(r["rare"] or 0))
 
+        # Authoritative DLC detection from GOG Galaxy 2.0: ReleaseProperties.isDlc + GamePieces[dlcs]
+        dlc_rks: set[str] = set()
+        parent_dlcs_by_rk: dict[str, list[str]] = {}
+        try:
+            tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "ReleaseProperties" in tables:
+                for r in conn.execute("SELECT releaseKey FROM ReleaseProperties WHERE isDlc = 1").fetchall():
+                    if r["releaseKey"]:
+                        dlc_rks.add(str(r["releaseKey"]))
+            dlcs_tid = type_map.get("dlcs")
+            if dlcs_tid is not None:
+                for r in conn.execute("SELECT releaseKey, value FROM GamePieces WHERE gamePieceTypeId = ?", (dlcs_tid,)).fetchall():
+                    prk = str(r["releaseKey"] or "")
+                    try:
+                        arr = json.loads(r["value"] or "{}").get("dlcs") or []
+                        for crk in arr:
+                            ck = str(crk or "")
+                            if ck and ck != prk:
+                                dlc_rks.add(ck)
+                                if ck in titles:
+                                    parent_dlcs_by_rk.setdefault(prk, []).append(titles[ck])
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
         # Union all releaseKeys across LibraryReleases, GameTimes & UserAchievements
         rel_keys: set[str] = set()
         for r in conn.execute("SELECT DISTINCT releaseKey FROM LibraryReleases").fetchall():
@@ -515,12 +541,14 @@ def _collect_gog_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
         records: list[dict[str, Any]] = []
         for rk in rel_keys:
-            if "_" not in rk:
+            if "_" not in rk or rk in dlc_rks:
                 continue
             prefix, raw_id = rk.split("_", 1)
             plat = _GOG_PLATFORM_MAP.get(prefix.lower(), prefix.upper())
             name = titles.get(rk, "")
             if not name and prefix.lower() != "steam":
+                continue
+            if name and config.split_dlc_title(name):
                 continue
 
             mm = meta_map.get(rk) or {}
@@ -543,6 +571,12 @@ def _collect_gog_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
             if ach_u > ach_t:
                 ach_t = ach_u
 
+            owned_dlcs: list[str] = []
+            for raw_dn in parent_dlcs_by_rk.get(rk, []):
+                lbl = config.extract_dlc_short_label(raw_dn, name)
+                if lbl and lbl not in owned_dlcs:
+                    owned_dlcs.append(lbl)
+
             records.append(
                 {
                     "name": name,
@@ -558,6 +592,7 @@ def _collect_gog_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
                     "rare_achievements": ach_r,
                     "release_year": rel_year,
                     "genres": genres,
+                    "dlcs": owned_dlcs,
                     "cover_url": "",
                     "is_platinum": False,
                 }
@@ -1449,6 +1484,17 @@ def run_platform_sync(
             if aid and not target.get("steam_appid"):
                 patch["steam_appid"] = aid
                 meta_changed = True
+            if rec.get("dlcs"):
+                merged_d = list(target.get("dlcs") or [])
+                added_d = False
+                for dn in rec["dlcs"]:
+                    s = str(dn or "").strip()
+                    if s and not any(x.lower() == s.lower() for x in merged_d):
+                        merged_d.append(s)
+                        added_d = True
+                if added_d:
+                    patch["dlcs"] = merged_d
+                    meta_changed = True
             if meta_changed:
                 metadata_updated += 1
 
@@ -1470,6 +1516,19 @@ def run_platform_sync(
             if is_non_game_or_launcher(name=nm, steam_appid=aid):
                 continue
             if settings.get("hide_demo_games", True) and is_demo_or_trial_game(nm):
+                continue
+            # Never import standalone DLC/Goodies/OST/Upgrade rows; attach to base game if present
+            dlc_sp = config.split_dlc_title(nm)
+            if dlc_sp:
+                base_ck = _canon_key(dlc_sp[0])
+                base_hits = by_canon_all.get(base_ck) or []
+                if base_hits:
+                    bg = base_hits[0]
+                    cur_dlcs = list(bg.get("dlcs") or [])
+                    if not any(x.lower() == dlc_sp[1].lower() for x in cur_dlcs):
+                        cur_dlcs.append(dlc_sp[1])
+                        db.update_game(bg["id"], {"dlcs": cur_dlcs})
+                        bg["dlcs"] = cur_dlcs
                 continue
             status = "perfect" if (rec.get("is_platinum") or (rec["achievements_total"] >= 3 and rec["achievements_unlocked"] >= rec["achievements_total"])) else "playing"
             created = db.create_game(
@@ -1496,6 +1555,7 @@ def run_platform_sync(
                     "playtime_source": rec["playtime_source"],
                     "playtime_synced_at": now_ts,
                     "platform_last_played": rec["last_played"],
+                    **({"dlcs": rec["dlcs"]} if rec.get("dlcs") else {}),
                 },
             )
             games_imported += 1

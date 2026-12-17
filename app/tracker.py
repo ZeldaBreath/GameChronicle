@@ -4,9 +4,10 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import os
+import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -57,6 +58,97 @@ def _parse_hotkey(spec: str) -> tuple[int, int] | None:
     return (mods, vk) if vk else None
 
 
+_ERROR_OR_BLOCKER_TITLE_RE = re.compile(
+    r"(?:^|\b)(?:error|fatal\s*error|crash(?:\s*reporter)?|bugsplat|exception|warning|failed|missing\s*bios|"
+    r"cannot\s+open|does\s+not\s+exist|updater|patching|first[\s-]time\s+setup|directx|vcredist|"
+    r"easy\s*anti-?cheat|battleye\s*launcher|riot\s*vanguard|crashpad)(?:\b|$)|"
+    r"(?:错误|报错|崩溃|异常|警告|无法启动|启动失败|未响应|更新程序|检查更新|正在安装|依赖安装)",
+    re.I,
+)
+
+_CRASH_HELPER_EXES = {
+    "crashreportclient.exe",
+    "crashreporter.exe",
+    "unitycrashhandler64.exe",
+    "unitycrashhandler32.exe",
+    "bssndrpt.exe",
+    "bssndrpt64.exe",
+    "werfault.exe",
+}
+
+_EMU_TELEMETRY_RE = re.compile(
+    r"(?:\bfps\s*[:=]|\bvps\s*[:=]|\bee\s*[:=]|\bgs\s*[:=]|\bspeed\s*[:=]|\bjit(?:64|arm)\b|"
+    r"\[(?:SLUS|SLPS|SLES|SCUS|SCPS|SCES|SLPM|ULUS|ULES|ULJM|NPJB|NPUH|BLUS|BLES|BCUS|BCES|0100)[A-Z0-9\-]*\]|"
+    r"\([A-Z]{2,4}\d{4,}\))",
+    re.I,
+)
+
+_EMU_SHELL_NOISE_RE = re.compile(
+    r"\b(?:pcsx2(?:\s*qt)?|duckstation|dolphin(?:\s*emulator)?|ppsspp|rpcs3|citra|lime3ds|azahar|"
+    r"ryujinx|yuzu|suyu|eden|cemu|flycast|xenia|canary|xemu|mgba|desmume|melonds|retroarch|"
+    r"snes9x|mesen|project64|ares|simple64|bizhawk|emuhawk|sameboy|bgb|medsat|redream|"
+    r"nightly|stable|beta|alpha|dev|debug|release|ltcg|qt|avx2|avx|sse4|sse2|x64|x86|64-?bit|win64|"
+    r"windows|official|master|main|git|build|rev|r\d+|v?\d+(?:\.\d+)+(?:-[a-z0-9_.]+)?|"
+    r"g[0-9a-f]{6,12}|no\s+games|game\s+list)\b",
+    re.I,
+)
+
+
+def _is_error_or_blocker_title(title: str) -> bool:
+    t = (title or "").strip()
+    if not t:
+        return False
+    return bool(_ERROR_OR_BLOCKER_TITLE_RE.search(t))
+
+
+def _find_pid_error_dialog(pid: int, windows: list[dict[str, Any]]) -> str:
+    """Return title of any visible Error/Crash/Blocker modal dialog belonging to `pid` (empty if healthy)."""
+    if not pid:
+        return ""
+    for w in windows:
+        if int(w.get("pid") or 0) == int(pid) and _is_error_or_blocker_title(w.get("title") or ""):
+            return str(w.get("title") or "Error")
+    # Also inspect small MessageBox/Qt dialogs omitted by list_running_windows's 180x120 filter
+    for d in capture.list_visible_dialogs_for_pid(int(pid)):
+        if _is_error_or_blocker_title(d.get("title") or ""):
+            return str(d.get("title") or "Error")
+    return ""
+
+
+def _is_emulator_idle_shell(exe_l: str, title: str, hwnd: int = 0) -> bool:
+    """Return True if an emulator window is sitting idle on its main menu / ROM browser (no game booted)."""
+    if exe_l not in config.KNOWN_EMULATOR_EXES:
+        return False
+    if hwnd and capture.is_window_fullscreen(hwnd):
+        return False
+    t = (title or "").strip()
+    if not t:
+        return True
+    if _is_error_or_blocker_title(t):
+        return True
+    if _EMU_TELEMETRY_RE.search(t):
+        return False
+    # Strip emulator brand, version numbers, build flags & separators; if nothing meaningful remains, it's idle!
+    stripped = _EMU_SHELL_NOISE_RE.sub(" ", t)
+    stripped = re.sub(r"[\s\-–—|:;/\\()\[\]{},._+~]+", "", stripped)
+    return len(stripped) < 2
+
+
+def _is_valid_main_game_window(w: dict[str, Any]) -> bool:
+    """Reject tiny splash screens / crash handlers / modal error popups as main game windows."""
+    exe_l = (w.get("exe_name") or "").lower()
+    if exe_l in _CRASH_HELPER_EXES:
+        return False
+    title = (w.get("title") or "").strip()
+    if _is_error_or_blocker_title(title):
+        return False
+    width = int(w.get("width") or 0)
+    height = int(w.get("height") or 0)
+    if width > 0 and height > 0 and (width < 420 or height < 260):
+        return False
+    return True
+
+
 def _match_window_to_game(game: dict[str, Any], exe_name: str, title: str) -> bool:
     """Match a window/process against a game's process_names and window_keywords.
 
@@ -83,6 +175,7 @@ class GameTracker:
 
     GRACE_MISSING_SECONDS = 12
     POLL_SECONDS = 2.0
+    WARMUP_SECONDS = 8.0
 
     def __init__(self, on_session_ended: Callable[[int], None] | None = None) -> None:
         self._lock = threading.RLock()
@@ -100,6 +193,14 @@ class GameTracker:
         self._active_edition_id: int | None = None
         self._active_edition_label: str = ""
         self._unmatched_emulator: dict[str, Any] | None = None
+        # Pending launch confirmation state (prevents recording failed launches / error popups / idle emulators)
+        self._pending_game: dict[str, Any] | None = None
+        self._pending_edition_id: int | None = None
+        self._pending_edition_label: str = ""
+        self._pending_hwnd: int = 0
+        self._pending_pid: int = 0
+        self._pending_since_mono: float = 0.0
+        self._pending_missed_ticks: int = 0
         self._session_start_mono: float = 0.0
         self._last_flush_mono: float = 0.0
         self._last_capture_mono: float = 0.0
@@ -237,10 +338,21 @@ class GameTracker:
                     ),
                 )
                 elapsed = max(0, int(time.monotonic() - self._session_start_mono))
+            pending_game = None
+            if active_game is None and self._pending_game is not None and self._pending_since_mono > 0:
+                p_elapsed = max(0, int(time.monotonic() - self._pending_since_mono))
+                pending_game = {
+                    "id": self._pending_game["id"],
+                    "name": self._pending_game["name"],
+                    "edition_label": self._pending_edition_label,
+                    "elapsed": min(int(self.WARMUP_SECONDS), p_elapsed),
+                    "warmup_total": int(self.WARMUP_SECONDS),
+                }
             return {
                 "running": bool(self._thread and self._thread.is_alive()),
                 "paused": self._paused,
                 "active_game": active_game,
+                "pending_game": pending_game,
                 "active_session_id": self._active_session_id,
                 "active_edition_id": self._active_edition_id,
                 "active_edition_label": self._active_edition_label,
@@ -288,12 +400,23 @@ class GameTracker:
                 self._finalize_active_session_locked(trigger_ai=trigger_ai)
         return self.get_status()
 
+    def _clear_pending_locked(self) -> None:
+        self._pending_game = None
+        self._pending_edition_id = None
+        self._pending_edition_label = ""
+        self._pending_hwnd = 0
+        self._pending_pid = 0
+        self._pending_since_mono = 0.0
+        self._pending_missed_ticks = 0
+
     def _start_session_locked(
         self,
         game: dict[str, Any],
         manual: bool = False,
         edition_id: int | None = None,
+        backdate_seconds: int = 0,
     ) -> None:
+        self._clear_pending_locked()
         ed_label = ""
         if edition_id is not None:
             ed = db.get_game_edition(int(edition_id))
@@ -301,14 +424,21 @@ class GameTracker:
                 ed_label = ed.get("edition_label") or ed.get("sub_platform") or ""
             else:
                 edition_id = None
-        sess = db.create_session(game["id"], source="manual_track" if manual else "auto", edition_id=edition_id)
+        bd = max(0, min(60, int(backdate_seconds or 0)))
+        started_at_iso = (datetime.now() - timedelta(seconds=bd)).strftime("%Y-%m-%d %H:%M:%S") if bd > 0 else None
+        sess = db.create_session(
+            game["id"],
+            started_at=started_at_iso,
+            source="manual_track" if manual else "auto",
+            edition_id=edition_id,
+        )
         now_m = time.monotonic()
         self._active_game = game
         self._active_session_id = sess["id"]
         self._active_edition_id = edition_id
         self._active_edition_label = ed_label
         self._unmatched_emulator = None
-        self._session_start_mono = now_m
+        self._session_start_mono = now_m - float(bd)
         self._last_flush_mono = now_m
         # Trigger first capture ~5s after launch to avoid initial black splash screen
         settings = db.get_all_settings()
@@ -546,16 +676,25 @@ class GameTracker:
         self,
         games: list[dict[str, Any]],
         win: dict[str, Any],
+        windows: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any] | None, int | None]:
-        """3-tier emulator recognition: Tier 1 (title/edition stem) -> Tier 2 (safe read-only cmdline ROM path)."""
+        """3-tier emulator recognition: reject idle shells / error popups, then Tier 1 (title) -> Tier 2 (cmdline)."""
         exe_l = (win.get("exe_name") or "").lower()
         if exe_l not in config.KNOWN_EMULATOR_EXES:
             return None, None
         title = win.get("title") or ""
+        hwnd = int(win.get("hwnd") or 0)
+        pid = int(win.get("pid") or 0)
+
+        # NEVER match an emulator sitting idle on its ROM browser (e.g. "PCSX2 Nightly - v1.7.2891") or showing an Error dialog!
+        if _is_emulator_idle_shell(exe_l, title, hwnd):
+            return None, None
+        if pid and _find_pid_error_dialog(pid, windows or []):
+            return None, None
+
         title_clean = config.clean_emulator_game_name(title).lower()
         title_l = title.lower()
 
-        # Build fast lookup of games/editions
         # Tier 1: match window title against edition ROM stem / game name / window_keywords
         if title_clean and not config.is_non_game_or_launcher(name=title_clean):
             for g in games:
@@ -565,7 +704,6 @@ class GameTracker:
                     if stem and len(stem) >= 3 and (stem in title_l or stem in title_clean):
                         return g, int(ed["id"])
                 if _match_window_to_game(g, exe_l, title):
-                    # Pick best matching edition for this emulator if any
                     ed_id = None
                     emu_sub = config.KNOWN_EMULATOR_EXES[exe_l][1]
                     for ed in g.get("editions") or []:
@@ -574,18 +712,20 @@ class GameTracker:
                             break
                     return g, ed_id
 
-        # Tier 2: safe read-only process cmdline inspection (ONLY on known emulators, never anti-cheat games!)
-        pid = int(win.get("pid") or 0)
+        # Tier 2: safe read-only process cmdline inspection (ONLY after confirming emulator is NOT idle!)
         if pid:
             try:
+                from app import game_launcher
+
                 cmd_args = psutil.Process(pid).cmdline()
                 rom_candidates = [
                     a for a in cmd_args[1:]
                     if a and not a.startswith("-") and (os.sep in a or "/" in a or "." in a)
                 ]
                 for arg in rom_candidates:
-                    arg_l = arg.strip('"').lower()
-                    stem_l = Path(arg.strip('"')).stem.lower()
+                    resolved = game_launcher.resolve_ascii_rom_alias(arg)
+                    arg_l = resolved.strip('"').lower()
+                    stem_l = Path(resolved.strip('"')).stem.lower()
                     for g in games:
                         for ed in g.get("editions") or []:
                             erp = (ed.get("rom_path") or "").lower()
@@ -602,23 +742,34 @@ class GameTracker:
         games: list[dict[str, Any]],
         fg: dict[str, Any] | None,
         windows: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any] | None, int, bool, int | None, dict[str, Any] | None]:
-        """Return (matched_game, hwnd, is_foreground, edition_id, unmatched_emulator_info)."""
+    ) -> tuple[dict[str, Any] | None, int, bool, int | None, dict[str, Any] | None, str]:
+        """Return (matched_game, hwnd, is_foreground, edition_id, unmatched_emulator_info, blocked_reason)."""
         ordered = ([fg] if fg else []) + [w for w in windows if not fg or w["hwnd"] != fg["hwnd"]]
         unmatched_emu: dict[str, Any] | None = None
+        blocked_reason = ""
 
         for w in ordered:
+            if not _is_valid_main_game_window(w):
+                continue
             exe_l = (w.get("exe_name") or "").lower()
-            is_fg = bool(fg and w["hwnd"] == fg["hwnd"])
+            pid = int(w.get("pid") or 0)
+            hwnd = int(w.get("hwnd") or 0)
+            is_fg = bool(fg and hwnd == fg.get("hwnd"))
             if exe_l in config.KNOWN_EMULATOR_EXES:
-                mg, med = self._match_emulator_by_cmdline_or_edition(games, w)
+                err_dlg = _find_pid_error_dialog(pid, windows) if pid else ""
+                if err_dlg:
+                    blocked_reason = f"检测到模拟器弹出报错窗口（{err_dlg}），暂不记录历程"
+                    continue
+                if _is_emulator_idle_shell(exe_l, w.get("title") or "", hwnd):
+                    continue
+                mg, med = self._match_emulator_by_cmdline_or_edition(games, w, windows)
                 if mg:
-                    return mg, w["hwnd"], is_fg, med, None
+                    return mg, hwnd, is_fg, med, None, ""
                 if unmatched_emu is None and w.get("width", 0) >= 200 and w.get("height", 0) >= 160:
                     emu_lbl, emu_sub, _ = config.KNOWN_EMULATOR_EXES[exe_l]
                     unmatched_emu = {
-                        "hwnd": w["hwnd"],
-                        "pid": w.get("pid", 0),
+                        "hwnd": hwnd,
+                        "pid": pid,
                         "exe_name": w["exe_name"],
                         "title": w.get("title") or emu_lbl,
                         "emulator_label": emu_lbl,
@@ -627,18 +778,30 @@ class GameTracker:
                 continue
             for g in games:
                 if _match_window_to_game(g, w["exe_name"], w["title"]):
-                    return g, w["hwnd"], is_fg, None, None
-        return None, 0, False, None, unmatched_emu
+                    err_dlg = _find_pid_error_dialog(pid, windows) if pid else ""
+                    if err_dlg:
+                        blocked_reason = f"检测到《{g['name']}》弹出报错/提示窗口（{err_dlg}），暂不记录历程"
+                        break
+                    return g, hwnd, is_fg, None, None, ""
+        return None, 0, False, None, unmatched_emu, blocked_reason
 
     def _is_game_process_alive(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> tuple[bool, int, bool]:
-        """Check whether an active game is still open (visible window OR running process)."""
+        """Check whether an active game is still open and genuinely running (not returned to an idle emulator shell)."""
         for w in windows:
-            if _match_window_to_game(game, w["exe_name"], w["title"]):
-                return True, w["hwnd"], w["is_foreground"]
+            exe_l = (w.get("exe_name") or "").lower()
+            if exe_l in config.KNOWN_EMULATOR_EXES:
+                if _is_emulator_idle_shell(exe_l, w.get("title") or "", int(w.get("hwnd") or 0)):
+                    continue
+                mg, _ = self._match_emulator_by_cmdline_or_edition([game], w, windows)
+                if mg and int(mg["id"]) == int(game["id"]):
+                    return True, int(w["hwnd"]), bool(w.get("is_foreground"))
+                continue
+            if _match_window_to_game(game, w["exe_name"], w["title"]) and _is_valid_main_game_window(w):
+                return True, int(w["hwnd"]), bool(w.get("is_foreground"))
         procs = [p.lower() for p in game.get("process_names") or [] if p]
         kws = [k.lower() for k in game.get("window_keywords") or [] if k]
-        # If game matches strictly by process name, keep alive even if minimized
-        if procs and not kws:
+        # Never keep an emulator game alive solely by bare emulator exe name when it returned to idle shell!
+        if procs and not kws and not any(p in config.KNOWN_EMULATOR_EXES for p in procs):
             for proc in psutil.process_iter(["name"]):
                 try:
                     nm = (proc.info.get("name") or "").lower()
@@ -741,8 +904,11 @@ class GameTracker:
                 )
                 idle_limit = int(settings.get("idle_pause_seconds", 300))
 
+                # Pause auto-screenshot whenever a modal Error/Crash dialog is covering the game window
+                has_err_overlay = bool(self._last_matched_pid and _find_pid_error_dialog(self._last_matched_pid, windows))
                 should_capture = (
                     auto_ok
+                    and not has_err_overlay
                     and hwnd != 0
                     and (is_fg or bg_ok)
                     and (bg_ok or self._unfocused_since_mono is None or (now_m - self._unfocused_since_mono) < idle_limit)
@@ -798,11 +964,56 @@ class GameTracker:
                             self._session_captures += 1
                 return
 
-            # Case 2: No active session — look for any registered game running
-            matched, hwnd, _is_fg, ed_id, unmatched_emu = self._find_running_game_window(games, fg, windows)
+            # Case 2: No active session — Smart Warmup Gate before creating any DB session
+            matched, hwnd, _is_fg, ed_id, unmatched_emu, blocked_reason = self._find_running_game_window(games, fg, windows)
             if matched:
-                self._last_matched_hwnd = hwnd
                 self._unmatched_emulator = None
-                self._start_session_locked(matched, manual=False, edition_id=ed_id)
+                pid_val = 0
+                if hwnd:
+                    try:
+                        _, pid_val = win32process.GetWindowThreadProcessId(hwnd)
+                    except Exception:
+                        pid_val = 0
+                if self._pending_game and int(self._pending_game["id"]) == int(matched["id"]):
+                    self._pending_hwnd = hwnd
+                    self._pending_pid = int(pid_val or self._pending_pid)
+                    self._pending_missed_ticks = 0
+                    if ed_id is not None:
+                        self._pending_edition_id = ed_id
+                    warmed = now_m - self._pending_since_mono
+                    if warmed >= self.WARMUP_SECONDS:
+                        self._last_matched_hwnd = hwnd
+                        self._last_matched_pid = int(pid_val or 0)
+                        self._start_session_locked(
+                            matched,
+                            manual=False,
+                            edition_id=self._pending_edition_id,
+                            backdate_seconds=int(warmed),
+                        )
+                    else:
+                        self._last_event = f"检测到《{matched['name']}》正在启动，确认进入游戏后再开始记录 ({int(warmed)}/{int(self.WARMUP_SECONDS)}s)..."
+                else:
+                    ed_lbl = ""
+                    if ed_id is not None:
+                        ed_obj = db.get_game_edition(int(ed_id))
+                        if ed_obj:
+                            ed_lbl = ed_obj.get("edition_label") or ed_obj.get("sub_platform") or ""
+                    self._pending_game = matched
+                    self._pending_edition_id = ed_id
+                    self._pending_edition_label = ed_lbl
+                    self._pending_hwnd = hwnd
+                    self._pending_pid = int(pid_val or 0)
+                    self._pending_since_mono = now_m
+                    self._pending_missed_ticks = 0
+                    self._last_event = f"检测到《{matched['name']}》正在启动，确认进入游戏后再开始记录..."
             else:
+                if self._pending_game is not None:
+                    self._pending_missed_ticks += 1
+                    # Cancel immediately if blocked by error popup, or after 1 missed tick (e.g. crashed/exited during launch)
+                    if blocked_reason or self._pending_missed_ticks >= 2:
+                        pname = self._pending_game.get("name") or "游戏"
+                        self._clear_pending_locked()
+                        self._last_event = blocked_reason or f"《{pname}》未成功进入游戏画面，已自动跳过记录"
+                elif blocked_reason:
+                    self._last_event = blocked_reason
                 self._unmatched_emulator = unmatched_emu

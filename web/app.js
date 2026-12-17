@@ -1112,6 +1112,19 @@ function renderStatus(st) {
       <button class="btn btn-outline" onclick="openGameDetail(${g.id})">查看历程</button>
       <button class="btn btn-ghost" onclick="stopActiveSession()">⏹ 结束本次</button>
     `);
+  } else if (st.pending_game) {
+    dot.className = "pulse-dot idle";
+    lDot.className = "pulse-dot idle";
+    lBar.classList.remove("recording");
+    const pg = st.pending_game;
+    const edTag = pg.edition_label ? ` [${pg.edition_label}]` : "";
+    $("#sbStateText").textContent = `确认启动：${pg.name}`;
+    $("#sbMeta").textContent = `启动预热确认中 (${pg.elapsed}/${pg.warmup_total}s)`;
+    $("#liveTitle").textContent = `⏳ 检测到《${pg.name}》${edTag} 正在启动 (${pg.elapsed}/${pg.warmup_total}s)`;
+    $("#liveSub").textContent = `确认成功进入游戏画面且无报错弹窗后再自动开始记录，避免误录空历程 · ${hk}`;
+    setLiveRightHtml(`pending:${pg.id}`, `
+      <button class="btn btn-outline" onclick="openGameDetail(${pg.id})">查看档案</button>
+    `);
   } else {
     dot.className = "pulse-dot idle";
     lDot.className = "pulse-dot idle";
@@ -4273,6 +4286,12 @@ window.openGameDetail = async (gameId, opts = {}) => {
           ${(g.custom_tags || []).map((t) => `<span class="pf-tag-pill">#${esc(t)}</span>`).join("")}
           <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="openGameTagsEditor()">${(g.custom_tags || []).length ? "✎ 管理标签" : "+ 添加/AI识别标签"}</button>
         </div>
+        ${(g.dlcs || []).length
+          ? `<div class="pf-tags-strip" style="margin-top:6px">
+               <span class="badge badge-gold" style="font-size:11px">🎁 已含 DLC / 扩展 (${g.dlcs.length})</span>
+               ${(g.dlcs || []).map((d) => `<span class="badge" style="font-size:11px">${esc(d)}</span>`).join("")}
+             </div>`
+          : ""}
         ${g.description
           ? `<div class="gc-game-desc-box" style="margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--bg-soft,rgba(127,127,127,0.06));border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--text)">
                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">

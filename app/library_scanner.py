@@ -22,7 +22,7 @@ from typing import Any
 
 from PIL import Image
 
-from app import steam_import
+from app import config, steam_import
 from app.config import COVERS_DIR, is_non_game_or_launcher
 
 KNOWN_GAME_PUBLISHERS = (
@@ -166,6 +166,10 @@ def _scan_gog() -> list[dict[str, Any]]:
                                 except Exception:
                                     return ""
                             name = _q("gameName") or _q("GAMENAME")
+                            depends_on = _q("dependsOn") or _q("DEPENDSON")
+                            if depends_on or (name and config.split_dlc_title(name)):
+                                seen.add(gid)
+                                continue
                             gpath = _q("path") or _q("PATH")
                             exe_full = _q("exe") or _q("EXE")
                             exe_file = _q("exeFile") or _q("EXEFILE")

@@ -401,14 +401,54 @@ def get_foreground_window_info() -> dict[str, Any] | None:
         title = win32gui.GetWindowText(hwnd) or ""
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
         exe = _get_exe_name(pid)
+        rect = get_window_rect(hwnd)
+        w = (rect[2] - rect[0]) if rect else 0
+        h = (rect[3] - rect[1]) if rect else 0
         return {
             "hwnd": hwnd,
             "title": title,
             "exe_name": exe,
             "pid": pid,
+            "width": w,
+            "height": h,
+            "is_foreground": True,
         }
     except Exception:
         return None
+
+
+def list_visible_dialogs_for_pid(pid: int) -> list[dict[str, Any]]:
+    """List ALL visible top-level windows/dialogs owned by a specific PID (including small error MessageBoxes).
+
+    100% pure Win32 EnumWindows metadata query — zero OpenProcess handles (anti-cheat safe).
+    """
+    if not pid:
+        return []
+    out: list[dict[str, Any]] = []
+
+    def _cb(hwnd: int, _extra: Any) -> bool:
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            _, wpid = win32process.GetWindowThreadProcessId(hwnd)
+            if int(wpid) != int(pid):
+                return True
+            title = (win32gui.GetWindowText(hwnd) or "").strip()
+            if not title:
+                return True
+            rect = get_window_rect(hwnd)
+            w = (rect[2] - rect[0]) if rect else 0
+            h = (rect[3] - rect[1]) if rect else 0
+            out.append({"hwnd": hwnd, "pid": int(wpid), "title": title, "width": w, "height": h})
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        pass
+    return out
 
 
 def list_running_windows(include_shell: bool = False) -> list[dict[str, Any]]:

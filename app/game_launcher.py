@@ -988,6 +988,99 @@ def get_batch_launch_status(game_ids: list[int]) -> dict[int, dict[str, Any]]:
     return out
 
 
+_ASCII_ROM_ALIAS_MAP: dict[str, str] = {}
+_SELF_CONTAINED_ROM_EXTS = {
+    ".iso", ".mdf", ".chd", ".cso", ".zso", ".gz", ".rvz", ".gcm", ".wbfs",
+    ".nsp", ".xci", ".cia", ".3ds", ".nds", ".gba", ".gbc", ".gb", ".nes",
+    ".sfc", ".smc", ".md", ".gen", ".z64", ".v64", ".n64", ".pbp", ".zip", ".7z",
+}
+
+
+def resolve_ascii_rom_alias(path_str: str) -> str:
+    """Resolve an internal pure-ASCII ROM bridge hardlink back to the user's original ROM path."""
+    s = str(path_str or "").strip().strip('"')
+    if not s:
+        return ""
+    return _ASCII_ROM_ALIAS_MAP.get(s.lower(), s)
+
+
+def _prepare_emulator_rom_path(rom_path: str) -> str:
+    """Ensure legacy emulators (e.g. PCSX2 v1.7 Nightly with ANSI/UTF-8 argv bug) receive a pure-ASCII path.
+
+    Strategy (zero copy, zero admin privileges):
+      1. Already ASCII -> return directly.
+      2. Windows 8.3 GetShortPathNameW -> use if ASCII.
+      3. Same-drive hidden NTFS hardlink (<drive>:\\.gc_ascii_rom\\rom_<sha1><ext>) -> 0 bytes, instant!
+    """
+    raw = str(rom_path or "").strip()
+    if not raw or raw.isascii() or os.name != "nt":
+        return raw
+    p = Path(raw)
+    if not p.is_file():
+        return raw
+
+    # 1. Try Windows 8.3 short path first
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(raw, buf, 1024)
+        if n > 0 and buf.value and buf.value.isascii() and Path(buf.value).is_file():
+            _ASCII_ROM_ALIAS_MAP[buf.value.lower()] = raw
+            return buf.value
+    except Exception:
+        pass
+
+    # 2. Same-drive hidden NTFS hardlink for self-contained ROM/disc images (0 extra bytes, no admin needed!)
+    ext = p.suffix.lower()
+    if ext not in _SELF_CONTAINED_ROM_EXTS or not p.drive:
+        return raw
+    try:
+        import ctypes
+        import hashlib
+
+        bridge_dir = Path(f"{p.drive}\\.gc_ascii_rom")
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            # Mark bridge folder hidden (FILE_ATTRIBUTE_HIDDEN = 0x2) so it stays tidy in Explorer
+            ctypes.windll.kernel32.SetFileAttributesW(str(bridge_dir), 0x02)
+        except Exception:
+            pass
+
+        digest = hashlib.sha1(raw.lower().encode("utf-8")).hexdigest()[:12]
+        link_p = bridge_dir / f"rom_{digest}{ext}"
+        need_link = True
+        if link_p.exists():
+            try:
+                if os.path.samefile(raw, str(link_p)):
+                    need_link = False
+                else:
+                    link_p.unlink()
+            except Exception:
+                try:
+                    link_p.unlink()
+                except Exception:
+                    pass
+        if need_link:
+            os.link(raw, str(link_p))
+        _ASCII_ROM_ALIAS_MAP[str(link_p).lower()] = raw
+
+        # Keep bridge folder compact (at most 40 zero-byte hardlink entries)
+        try:
+            entries = sorted(bridge_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+            for old in entries[40:]:
+                try:
+                    old.unlink()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        return str(link_p)
+    except Exception:
+        return raw
+
+
 def _spawn_exe_with_uac_fallback(cmd: list[str], cwd: str | None, flags: int) -> subprocess.Popen | None:
     """Spawn a Windows executable; if UAC elevation is required (WinError 740, e.g. WeGame), fall back to ShellExecuteW."""
     try:
@@ -1048,11 +1141,12 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
                 raise RuntimeError(f"模拟器可执行文件不存在：{emu_p}")
             if not Path(target).is_file():
                 raise RuntimeError(f"ROM 文件不存在：{target}")
+            launch_rom = _prepare_emulator_rom_path(target)
             # RetroArch expects: retroarch.exe -L core.dll rom_path; standalone expects: emu.exe rom_path
             if args and args[0] == "-L":
-                cmd = [str(emu_p), *args, target]
+                cmd = [str(emu_p), *args, launch_rom]
             else:
-                cmd = [str(emu_p), target, *args]
+                cmd = [str(emu_p), launch_rom, *args]
             proc = _spawn_exe_with_uac_fallback(cmd, cwd=str(emu_p.parent), flags=flags)
         elif kind in ("launcher", "exe"):
             exe_p = Path(target.strip('"'))

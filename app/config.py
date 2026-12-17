@@ -535,6 +535,57 @@ def is_demo_or_trial_game(name: str = "") -> bool:
     return any(p.search(s) for p in _DEMO_TRIAL_PATTERNS)
 
 
+# Unambiguous DLC / add-on / goodies / soundtrack / upgrade suffixes (never matching standalone games or compilations)
+_DLC_SUFFIX_RE = re.compile(
+    r"^(?P<base>.+?)\s*(?:[-–—:：]+\s*|\s+)(?P<dlc>(?:"
+    r"(?:Digital\s+)?Goodies(?:\s+Collection)?|"
+    r"(?:Digital\s+)?Deluxe\s+Upgrade(?:\s+Pack)?|"
+    r"(?:Ultimate|Collector'?s?|Gold)\s+Upgrade(?:\s+Pack)?|"
+    r"Upgrade\s+Pack|"
+    r"(?:Season|Expansion|Character|Fighter|Battle|Year\s+\d+)\s+Pass(?:\s+\d+)?|"
+    r"(?:Original\s+)?(?:Game\s+)?Soundtrack|"
+    r"OST|"
+    r"(?:Digital\s+)?Art\s*book(?:\s*(?:&|and|\+)\s*(?:Soundtrack|OST))?|"
+    r"(?:Explorer'?s?|Starter|Skin|Costume|Outfit|Weapon|Cosmetic|Supporter|Founder'?s?|Pre-?Order|Bonus|DLC|Expansion|Content|Mission|Map|Hero|Voice|Music)\s+(?:Pack|Bonus|Content|Bundle|Set|DLC)(?:\s+(?:Bonus|Content|Set|Pack))?(?:\s*[-–—:：].*)?|"
+    r"Add-?On(?:\s*[-–—:：].*)?|"
+    r"DLC(?:\s*\d+)?|"
+    r"(?:季票|扩展包|资料片|追加内容|原声带|原声集|美术集|设定集|外观包|皮肤包|服装包|武器包|豪华升级(?:包)?|升级包|数字特典|预约特典|特典包)"
+    r"))\s*$",
+    re.I,
+)
+
+
+def split_dlc_title(name: str = "") -> tuple[str, str] | None:
+    """If `name` clearly denotes a DLC/Add-on/Goodies/OST/Upgrade, return (base_title, dlc_label); else None."""
+    s = (name or "").strip()
+    if not s:
+        return None
+    m = _DLC_SUFFIX_RE.match(s)
+    if not m:
+        return None
+    base = m.group("base").strip(" -–—:：")
+    dlc = m.group("dlc").strip(" -–—:：")
+    if len(base) < 3 or not dlc:
+        return None
+    return base, dlc
+
+
+def extract_dlc_short_label(dlc_full_name: str, base_name: str) -> str:
+    """Turn 'Pillars of Eternity II: Deadfire - The Beast of Winter' into 'The Beast of Winter'."""
+    full = (dlc_full_name or "").strip()
+    base = (base_name or "").strip()
+    if not full:
+        return ""
+    if base and full.lower().startswith(base.lower()):
+        rem = full[len(base):].strip(" -–—:：|/·")
+        if rem:
+            return rem
+    sp = split_dlc_title(full)
+    if sp and sp[1]:
+        return sp[1]
+    return full
+
+
 PLATFORM_PRESETS = [
     "Steam",
     "Epic Games",

@@ -1,5 +1,6 @@
 """SQLite database layer for GameChronicle."""
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -342,6 +343,7 @@ def init_db() -> None:
             ("games", "launch_profiles", "TEXT NOT NULL DEFAULT '[]'"),
             ("games", "default_launch_id", "TEXT NOT NULL DEFAULT ''"),
             ("games", "description", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "dlcs", "TEXT NOT NULL DEFAULT '[]'"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -413,7 +415,7 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases", "launch_profiles"):
+    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases", "launch_profiles", "dlcs"):
         if field not in d:
             continue
         try:
@@ -929,6 +931,16 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         genres = [g.strip() for g in patch["genres"] if str(g).strip()]
         fields.append("genres = ?")
         values.append(json.dumps(genres, ensure_ascii=False))
+    if "dlcs" in patch:
+        seen_d: list[str] = []
+        seen_k: set[str] = set()
+        for item in (patch["dlcs"] or []):
+            s = str(item or "").strip()
+            if s and s.lower() not in seen_k:
+                seen_k.add(s.lower())
+                seen_d.append(s)
+        fields.append("dlcs = ?")
+        values.append(json.dumps(seen_d[:80], ensure_ascii=False))
     if "custom_tags" in patch:
         ctags = []
         for t in (patch["custom_tags"] or []):
@@ -1294,6 +1306,7 @@ def merge_games(
     merged_procs = _union(dst["process_names"], src["process_names"])
     merged_kws = _union(dst["window_keywords"], src["window_keywords"])
     merged_genres = _union(dst["genres"], src["genres"])
+    merged_dlcs = _union(dst.get("dlcs") or [], src.get("dlcs") or [])
     merged_notes = "\n".join(x for x in (dst.get("notes", "").strip(), src.get("notes", "").strip()) if x)
     dst_lp = max(str(dst.get("platform_last_played") or ""), str(dst.get("last_played_at") or ""))
     src_lp = max(str(src.get("platform_last_played") or ""), str(src.get("last_played_at") or ""))
@@ -1507,7 +1520,7 @@ def merge_games(
         conn.execute(
             """
             UPDATE games
-            SET process_names = ?, window_keywords = ?, genres = ?, notes = ?,
+            SET process_names = ?, window_keywords = ?, genres = ?, dlcs = ?, notes = ?,
                 cover_path = ?, cover_source = ?, online_cover_path = ?, steam_appid = ?, external_id = ?,
                 release_year = ?, rating = ?, capture_interval = ?,
                 auto_capture = ?, capture_in_background = ?, capture_crop = ?,
@@ -1520,6 +1533,7 @@ def merge_games(
                 json.dumps(merged_procs, ensure_ascii=False),
                 json.dumps(merged_kws, ensure_ascii=False),
                 json.dumps(merged_genres, ensure_ascii=False),
+                json.dumps(merged_dlcs[:80], ensure_ascii=False),
                 merged_notes,
                 merged_cover,
                 merged_cover_src,
@@ -1547,6 +1561,247 @@ def merge_games(
         conn.execute("DELETE FROM games WHERE id = ?", (source_game_id,))
 
     return get_game(target_game_id)  # type: ignore
+
+
+def merge_dlc_into_base_game(dlc_game_id: int, base_game_id: int, dlc_label: str = "") -> dict[str, Any]:
+    """Fold a standalone DLC row cleanly into its base game without spawning a fake edition."""
+    from app.config import extract_dlc_short_label
+
+    if dlc_game_id == base_game_id:
+        return get_game(base_game_id)  # type: ignore
+    dlc = get_game(dlc_game_id)
+    base = get_game(base_game_id)
+    if not dlc or not base:
+        raise ValueError("未找到 DLC 或本体游戏")
+
+    label = (dlc_label or "").strip() or extract_dlc_short_label(dlc.get("name") or "", base.get("name") or "")
+    existing_dlcs: list[str] = list(base.get("dlcs") or [])
+    for extra in [label, *(dlc.get("dlcs") or [])]:
+        s = str(extra or "").strip()
+        if s and not any(x.lower() == s.lower() for x in existing_dlcs):
+            existing_dlcs.append(s)
+
+    with get_db() as conn:
+        # Preserve any sessions / screenshots / reviews attached to the DLC row (rare, e.g. OST/expansion)
+        conn.execute("UPDATE sessions SET game_id = ? WHERE game_id = ?", (base_game_id, dlc_game_id))
+        conn.execute("UPDATE screenshots SET game_id = ? WHERE game_id = ?", (base_game_id, dlc_game_id))
+        conn.execute("UPDATE reviews SET game_id = ? WHERE game_id = ?", (base_game_id, dlc_game_id))
+        conn.execute("UPDATE screenshot_sources SET game_id = ? WHERE game_id = ?", (base_game_id, dlc_game_id))
+        conn.execute(
+            "UPDATE games SET dlcs = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(existing_dlcs[:80], ensure_ascii=False), now_iso(), base_game_id),
+        )
+        conn.execute("DELETE FROM game_editions WHERE game_id = ?", (dlc_game_id,))
+        conn.execute("DELETE FROM game_visual_digests WHERE game_id = ?", (dlc_game_id,))
+        conn.execute("DELETE FROM games WHERE id = ?", (dlc_game_id,))
+
+    return get_game(base_game_id)  # type: ignore
+
+
+def _load_gog_authoritative_dlc_map() -> tuple[set[str], dict[str, str], dict[str, str]]:
+    """Read authoritative DLC flags & parent base-game links from local GOG Galaxy 2.0 DB if installed.
+
+    Returns (dlc_release_keys, child_rk_to_parent_rk, rk_to_title).
+    """
+    gog_db = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "GOG.com" / "Galaxy" / "storage" / "galaxy-2.0.db"
+    if not gog_db.exists():
+        return set(), {}, {}
+    dlc_rks: set[str] = set()
+    child_to_parent: dict[str, str] = {}
+    rk_titles: dict[str, str] = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{gog_db}?mode=ro", uri=True, timeout=2)
+        conn.row_factory = sqlite3.Row
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "ReleaseProperties" in tables:
+            for r in conn.execute("SELECT releaseKey FROM ReleaseProperties WHERE isDlc = 1").fetchall():
+                if r["releaseKey"]:
+                    dlc_rks.add(str(r["releaseKey"]))
+        if "GamePieceTypes" in tables and "GamePieces" in tables:
+            tmap = {str(r["type"]): int(r["id"]) for r in conn.execute("SELECT id, type FROM GamePieceTypes").fetchall()}
+            t_id = tmap.get("title")
+            ot_id = tmap.get("originalTitle")
+            for tid in [x for x in (ot_id, t_id) if x is not None]:
+                for r in conn.execute("SELECT releaseKey, value FROM GamePieces WHERE gamePieceTypeId = ?", (tid,)).fetchall():
+                    try:
+                        t = str(json.loads(r["value"] or "{}").get("title") or "").strip()
+                        if t:
+                            rk_titles[str(r["releaseKey"])] = t
+                    except Exception:
+                        pass
+            dlcs_tid = tmap.get("dlcs")
+            if dlcs_tid is not None:
+                for r in conn.execute("SELECT releaseKey, value FROM GamePieces WHERE gamePieceTypeId = ?", (dlcs_tid,)).fetchall():
+                    parent_rk = str(r["releaseKey"] or "")
+                    if not parent_rk:
+                        continue
+                    try:
+                        arr = json.loads(r["value"] or "{}").get("dlcs") or []
+                        for child_rk in arr:
+                            ck = str(child_rk or "")
+                            if ck and ck != parent_rk:
+                                dlc_rks.add(ck)
+                                child_to_parent.setdefault(ck, parent_rk)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    # Also read local GOG Windows Registry `dependsOn` links (authoritative DLC -> base game ID!)
+    if os.name == "nt":
+        try:
+            import winreg
+
+            for root, subkey in (
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\GOG.com\Games"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\GOG.com\Games"),
+            ):
+                try:
+                    with winreg.OpenKey(root, subkey) as parent:
+                        idx = 0
+                        while True:
+                            try:
+                                gid_k = winreg.EnumKey(parent, idx)
+                                idx += 1
+                            except OSError:
+                                break
+                            try:
+                                with winreg.OpenKey(parent, gid_k) as gkey:
+                                    def _rq(k: str) -> str:
+                                        try:
+                                            v, _ = winreg.QueryValueEx(gkey, k)
+                                            return str(v).strip()
+                                        except Exception:
+                                            return ""
+                                    dep = _rq("dependsOn") or _rq("DEPENDSON")
+                                    gn = _rq("gameName") or _rq("GAMENAME")
+                                    if gn:
+                                        rk_titles.setdefault(f"gog_{gid_k}", gn)
+                                    if dep:
+                                        dlc_rks.add(f"gog_{gid_k}")
+                                        child_to_parent.setdefault(f"gog_{gid_k}", f"gog_{dep}")
+                            except Exception:
+                                continue
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    return dlc_rks, child_to_parent, rk_titles
+
+
+def cleanup_and_merge_dlc_games() -> dict[str, Any]:
+    """Identify standalone DLC/Goodies/OST/Upgrade rows in `games` and merge them into their base games."""
+    from app.config import extract_dlc_short_label, split_dlc_title
+
+    dlc_rks, child_to_parent, rk_titles = _load_gog_authoritative_dlc_map()
+    all_games = list_games()
+    if not all_games:
+        return {"ok": True, "merged_count": 0, "merged": []}
+
+    by_id: dict[int, dict[str, Any]] = {int(g["id"]): g for g in all_games}
+    by_ext: dict[str, dict[str, Any]] = {}
+    for g in all_games:
+        eid = str(g.get("external_id") or "").strip()
+        if eid:
+            by_ext[eid] = g
+            by_ext[eid.replace(":", "_")] = g
+    by_canon: dict[str, list[dict[str, Any]]] = {}
+    for g in all_games:
+        ck = _canon_name_key(g.get("name") or "")
+        if ck:
+            by_canon.setdefault(ck, []).append(g)
+
+    def _pick_base_by_name(base_title: str, prefer_platform: str, exclude_id: int) -> dict[str, Any] | None:
+        ck = _canon_name_key(base_title)
+        if not ck or len(ck) < 3:
+            return None
+        cands = [x for x in by_canon.get(ck, []) if int(x["id"]) != exclude_id]
+        if not cands:
+            # Also try trimming trailing edition words on base_title (e.g. "Shadowrun Hong Kong - Extended Edition")
+            trimmed = re.sub(r"\s*[-–—:]\s*(?:extended|definitive|enhanced|complete|goty)\s+edition$", "", base_title, flags=re.I).strip()
+            if trimmed and trimmed != base_title:
+                cands = [x for x in by_canon.get(_canon_name_key(trimmed), []) if int(x["id"]) != exclude_id]
+        if not cands:
+            return None
+        # Prefer same platform, then highest playtime
+        pref_l = (prefer_platform or "").lower()
+        cands.sort(key=lambda x: (0 if (x.get("platform") or "").lower() == pref_l else 1, -int(x.get("total_seconds") or 0)))
+        return cands[0]
+
+    merged_log: list[dict[str, Any]] = []
+    removed_ids: set[int] = set()
+
+    for g in all_games:
+        gid = int(g["id"])
+        if gid in removed_ids:
+            continue
+        name = str(g.get("name") or "").strip()
+        ext_id = str(g.get("external_id") or "").strip()
+        ext_norm = ext_id.replace(":", "_")
+        plat = str(g.get("platform") or "")
+
+        is_auth_dlc = bool(ext_norm and (ext_norm in dlc_rks or ext_id in dlc_rks))
+        sp = split_dlc_title(name)
+        if not is_auth_dlc and not sp:
+            continue
+
+        base: dict[str, Any] | None = None
+        dlc_lbl = ""
+
+        # 1. Exact GOG Galaxy / Registry parent link
+        prk = child_to_parent.get(ext_norm) or child_to_parent.get(ext_id) or ""
+        if is_auth_dlc and prk:
+            p_game = by_ext.get(prk) or by_ext.get(prk.replace("_", ":"))
+            if p_game and int(p_game["id"]) != gid and int(p_game["id"]) not in removed_ids:
+                base = p_game
+            elif prk in rk_titles:
+                base = _pick_base_by_name(rk_titles[prk], plat, gid)
+
+        # 2. Title split match (works for both GOG authoritative DLCs and Steam/PS/Xbox/Epic DLCs!)
+        if base is None and sp:
+            base = _pick_base_by_name(sp[0], plat, gid)
+            dlc_lbl = sp[1]
+
+        # 3. For authoritative GOG isDlc=1 items with "Base - Expansion" or "Base: Expansion" names
+        if base is None and is_auth_dlc:
+            for sep in (" - ", " – ", " — ", ": "):
+                if sep in name:
+                    pos = name.find(sep)
+                    cand_base = name[:pos].strip()
+                    cand_suf = name[pos + len(sep):].strip()
+                    found = _pick_base_by_name(cand_base, plat, gid)
+                    if found:
+                        base = found
+                        dlc_lbl = cand_suf
+                        break
+
+        if base is None or int(base["id"]) in removed_ids or int(base["id"]) == gid:
+            continue
+
+        # Never merge if target itself is a DLC we shouldn't target
+        if not dlc_lbl:
+            dlc_lbl = extract_dlc_short_label(name, base.get("name") or "")
+        try:
+            merge_dlc_into_base_game(gid, int(base["id"]), dlc_label=dlc_lbl)
+            removed_ids.add(gid)
+            merged_log.append({
+                "dlc_id": gid,
+                "dlc_name": name,
+                "dlc_label": dlc_lbl,
+                "base_id": int(base["id"]),
+                "base_name": base.get("name") or "",
+            })
+        except Exception:
+            continue
+
+    return {"ok": True, "merged_count": len(merged_log), "merged": merged_log}
 
 
 def list_game_sources(game_id: int) -> list[dict[str, Any]]:

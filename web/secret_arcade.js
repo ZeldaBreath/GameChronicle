@@ -731,7 +731,8 @@
       lastFrameTs = ts;
 
       if (running && !cleared && !gameOver) {
-        const padSpd = 7.5 + Math.max(0, speedFactor - 1.0) * 2.4;
+        const curBallSpd = _baseBallSpeed();
+        const padSpd = Math.max(8.0, curBallSpd * (speedFactor >= 1.8 ? 1.85 : 1.45));
         if (keys.left) paddle.x = Math.max(8, paddle.x - padSpd * dtScale);
         if (keys.right) paddle.x = Math.min(W - paddle.w - 8, paddle.x + padSpd * dtScale);
 
