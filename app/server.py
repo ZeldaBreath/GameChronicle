@@ -3246,6 +3246,43 @@ def api_arcade_music_audio(url: str = Query(..., min_length=10)) -> Response:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/arcade/music/midi-search")
+def api_arcade_midi_search(q: str = Query(..., min_length=1, max_length=100), limit: int = 16) -> dict[str, Any]:
+    items = music_rhythm.search_midi_scores(q, limit=max(1, min(30, int(limit or 16))))
+    return {"ok": True, "query": q, "count": len(items), "items": items}
+
+
+@app.get("/api/arcade/music/midi-file")
+def api_arcade_midi_file(url: str = Query(..., min_length=10)) -> Response:
+    try:
+        data = music_rhythm.fetch_midi_bytes(url)
+        return Response(
+            content=data,
+            media_type="audio/midi",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+class AiVocaloidArrangeRequest(BaseModel):
+    title: str
+    artist: str = ""
+    producer_style: str = "mitchie_m"
+
+
+@app.post("/api/arcade/music/ai-arrange")
+def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
+    try:
+        return music_rhythm.ai_arrange_vocaloid_score(
+            title=body.title,
+            artist=body.artist,
+            producer_style=body.producer_style,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/smart-organize/stats")
 def api_smart_organize_stats() -> dict[str, Any]:
     games = db.list_games()
@@ -3305,6 +3342,7 @@ def serve_index() -> HTMLResponse:
         ("src", "app.js"),
         ("src", "anime_fx.js"),
         ("src", "recap_studio.js"),
+        ("src", "vocaloid_engine.js"),
         ("src", "secret_arcade.js"),
         ("src", "power_features.js"),
         ("src", "ratings_ui.js"),
