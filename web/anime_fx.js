@@ -1774,7 +1774,7 @@
      ===================================================================== */
   const MASCOT_POS_KEY = "gc_mascot_pos_v1";
   const MASCOT_PRESETS = [
-    { id: "lapwing_3d", label: "田凫风 3D · 赛博白月光", url: "/static/mascots/lapwing_3d.webp" },
+    { id: "lapwing_3d", label: "凛音 3D · 紫发编发少女", url: "/static/mascots/lapwing_3d.webp" },
     { id: "xingli_3d", label: "星璃 3D · 樱蓝猫耳", url: "/static/mascots/xingli_3d.webp" },
     { id: "cozy_3d", label: "Lofi 3D · 深夜掌机", url: "/static/mascots/cozy_3d.webp" },
     { id: "svg_chibi", label: "经典 Q 版矢量", url: "" },

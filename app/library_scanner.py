@@ -110,9 +110,14 @@ def _scan_epic() -> list[dict[str, Any]]:
             continue
         if data.get("bIsIncompleteInstall"):
             continue
-        # Skip UE engines / tooling / DLCs
+        # Skip UE engines / tooling / Epic DLC manifests (MainGameAppName != AppName)
         cats = [str(c).lower() for c in (data.get("AppCategories") or [])]
-        if any("engines" in c or "plugins" in c for c in cats):
+        if any(k in c for c in cats for k in ("engines", "plugins", "dlc", "addons")):
+            continue
+        main_app = str(data.get("MainGameAppName") or "").strip()
+        if main_app and app_name and main_app != app_name:
+            continue
+        if config.split_dlc_title(name):
             continue
         game_dir = Path(install_loc)
         exes: list[str] = []
@@ -503,7 +508,10 @@ def scan_all_pc_libraries(
 
     # 1. Steam
     st = steam_import.scan_installed_steam_games(existing_appids=ex_steam)
+    steam_added = 0
     for g in st.get("games", []):
+        if config.split_dlc_title(g.get("name") or ""):
+            continue
         item = {
             "platform": "Steam",
             "external_id": f"steam:{g['steam_appid']}",
@@ -516,7 +524,8 @@ def scan_all_pc_libraries(
             "already_imported": g["already_imported"] or (g["name"].lower() in ex_names),
         }
         all_items.append(item)
-    counts["Steam"] = len(st.get("games", []))
+        steam_added += 1
+    counts["Steam"] = steam_added
 
     # 2. Other launchers
     other_scanners = [
@@ -539,7 +548,7 @@ def scan_all_pc_libraries(
                 name=item.get("name", ""),
                 process_names=item.get("process_names"),
                 steam_appid=item.get("steam_appid", ""),
-            ):
+            ) or config.split_dlc_title(item.get("name") or ""):
                 continue
             nl = item["name"].lower()
             if nl in seen_lower_names:

@@ -1567,6 +1567,11 @@ def run_platform_sync(
                 by_canon_plat[(ck, _platform_family(created.get("platform") or ""))] = created
                 by_canon_all.setdefault(ck, []).append(created)
 
+    try:
+        db.cleanup_and_merge_dlc_games()
+    except Exception:
+        pass
+
     steam_meta_enriched = 0
     if enrich_steam_meta:
         _rep(86, "正在补充缺失的 Steam 发行年份与游戏类型...")

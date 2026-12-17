@@ -1,5 +1,7 @@
 # GameChronicle · Windows 游戏历程记录与 AI 评测
 
+> **⚖ 开源协议与严禁商用声明**：本项目源代码采用 [PolyForm Noncommercial 1.0.0](./LICENSE) 协议，原创文档与视觉素材采用 **CC BY-NC-SA 4.0** 协议开放。欢迎个人学习、自用与非商业二创，**严禁任何形式的商业用途**（含付费打包倒卖、商业 SaaS、去署名转卖或集成至商业软件）。第三方商标与数据免责请见 [NOTICE.md](./NOTICE.md)。
+
 一款纯本地运行的 Windows 游戏编年史工具：**自动监听游戏进程 → 按游戏独立调频截屏（默认 20 秒）→ 智能去重 → 支持已存视频抽帧与历史截图目录 → 多模态 AI 总结历程 & 写评测小作文 → Steam Replay Strip 风格多时间段回顾海报一键导出**。
 
 ---
@@ -48,3 +50,11 @@ python -m venv .venv
 - `data/exports/`：默认高清回顾长图导出目录（可在设置页自定义）
 - `data/covers/`：游戏封面与用户头像
 - `data/gamechronicle.log`：静默启动日志
+- `data/backups/`：更新或版本切换前自动留存的 SQLite 数据库安全快照
+
+---
+
+## 版权与开源协议（严禁商用）
+
+- 本项目遵循 [LICENSE](./LICENSE)（**PolyForm Noncommercial 1.0.0** + **CC BY-NC-SA 4.0**），**仅供个人学习、自用与非商业交流，严禁任何形式的商业使用与盈利性分发**。
+- 第三方平台商标、封面/评分数据源、音游纯数学合成器及素材合规声明请参阅 [NOTICE.md](./NOTICE.md)。

@@ -2879,6 +2879,63 @@ def api_apply_update() -> dict[str, Any]:
     return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
 
 
+class RollbackReq(BaseModel):
+    target_tag: str
+    download_url: str = ""
+    repo: str = ""
+
+
+class RestoreBackupReq(BaseModel):
+    filename: str
+
+
+@app.get("/api/system/releases")
+def api_system_releases(repo: str = "", include_prerelease: bool = False) -> dict[str, Any]:
+    return updater.list_stable_releases(repo_override=repo, include_prerelease=include_prerelease)
+
+
+@app.post("/api/system/rollback")
+def api_system_rollback(body: RollbackReq) -> dict[str, Any]:
+    tag = (body.target_tag or "").strip()
+    if not tag:
+        raise HTTPException(status_code=400, detail="请选择目标版本")
+
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return updater.rollback_to_version(
+            target_tag=tag,
+            download_url=body.download_url,
+            repo_override=body.repo,
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="app_rollback",
+        title=f"切换 / 回退版本至 {tag}",
+        fn=_run,
+        detail="正在备份数据库快照并切换版本...",
+        indeterminate=False,
+        refresh_hint="all",
+        dedup_key="app_update",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+
+
+@app.get("/api/system/backups")
+def api_system_backups() -> dict[str, Any]:
+    return {"ok": True, "backups": updater.list_db_backups()}
+
+
+@app.post("/api/system/restore-backup")
+def api_system_restore_backup(body: RestoreBackupReq) -> dict[str, Any]:
+    try:
+        return updater.restore_database_backup(body.filename)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"恢复快照失败：{exc}") from exc
+
+
 @app.post("/api/system/restart")
 def api_system_restart() -> dict[str, Any]:
     updater.request_app_restart(delay_seconds=0.55)

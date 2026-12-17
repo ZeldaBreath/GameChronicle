@@ -699,10 +699,10 @@
             <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
               <h3 style="margin-bottom:10px">📁 本地存储目录设置</h3>
               <div class="form-row">
-                <label class="field-label">自动截屏保存目录（留空默认 F:\GameChronicle\data\screenshots）</label>
+                <label class="field-label">自动截屏保存目录（留空默认 &lt;安装目录&gt;\data\screenshots）</label>
                 <div class="row-inline" style="gap:6px">
                   <input type="text" id="setCustomShotsDir" class="input input-sm"
-                    placeholder="默认：F:\GameChronicle\data\screenshots" />
+                    placeholder="默认：&lt;安装目录&gt;\data\screenshots" />
                   <button type="button" class="btn btn-sm btn-outline" id="btnBrowseShotsDir"
                     style="white-space:nowrap">📂 浏览</button>
                   <button type="button" class="btn btn-sm btn-ghost" id="btnOpenShotsDir"
@@ -710,10 +710,10 @@
                 </div>
               </div>
               <div class="form-row" style="margin-bottom:0">
-                <label class="field-label">回顾长图导出目录（留空默认 F:\GameChronicle\data\exports）</label>
+                <label class="field-label">回顾长图导出目录（留空默认 &lt;安装目录&gt;\data\exports）</label>
                 <div class="row-inline" style="gap:6px">
                   <input type="text" id="setCustomExportsDir" class="input input-sm"
-                    placeholder="默认：F:\GameChronicle\data\exports" />
+                    placeholder="默认：&lt;安装目录&gt;\data\exports" />
                   <button type="button" class="btn btn-sm btn-outline" id="btnBrowseExportsDir"
                     style="white-space:nowrap">📂 浏览</button>
                   <button type="button" class="btn btn-sm btn-ghost" id="btnOpenExportsDir"
@@ -1079,7 +1079,7 @@
                 </label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
                   <select id="setFxMascotPreset" class="input input-sm" style="width:185px" title="选择内置 3D 看板娘形象">
-                    <option value="lapwing_3d">🌸 田凫风 3D · 赛博白月光</option>
+                    <option value="lapwing_3d">🌸 凛音 3D · 紫发编发少女</option>
                     <option value="xingli_3d">🎧 星璃 3D · 樱蓝猫耳</option>
                     <option value="cozy_3d">🎮 Lofi 3D · 深夜掌机</option>
                     <option value="svg_chibi">✨ 经典 Q 版矢量</option>
@@ -1131,6 +1131,38 @@
               <label class="checkbox-label">
                 <input type="checkbox" id="setUpdateAutoCheck" checked /> 启动时静默检查 GitHub 新版本（发现更新时在左侧菜单显示红点提示）
               </label>
+            </div>
+
+            <details id="updRollbackDrawer" style="margin-top:14px;border-top:1px dashed var(--border);padding-top:12px">
+              <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--text-primary);user-select:none">
+                ⏪ 回退 / 切换指定稳定版本 &amp; 本地数据库快照恢复
+              </summary>
+              <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+                <div class="muted" style="font-size:12px;line-height:1.55">
+                  采用「只增不破坏」的 SQLite 向前兼容表结构设计，回退旧稳定版不会破坏你的游玩记录与截图；且每次更新/回退前均会自动在 <code>data/backups/</code> 生成在线快照，可随时一键恢复。
+                </div>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <select id="updReleaseSelect" class="input input-sm" style="flex:1;min-width:220px">
+                    <option value="">点击右侧「拉取稳定版列表」加载历史 Release...</option>
+                  </select>
+                  <button type="button" class="btn btn-sm btn-outline" id="btnFetchReleases">📋 拉取稳定版列表</button>
+                  <button type="button" class="btn btn-sm btn-accent" id="btnRollbackVersion" disabled>⏪ 切换至此版本</button>
+                </div>
+                <div id="updReleasesNote" class="muted" style="font-size:11.5px"></div>
+
+                <div style="border-top:1px solid var(--border);padding-top:10px">
+                  <div class="row-inline" style="justify-content:space-between;margin-bottom:6px">
+                    <strong style="font-size:12.5px">🗄 自动留存的数据库快照（data/backups）</strong>
+                    <button type="button" class="btn btn-xs btn-ghost" id="btnRefreshBackups">↻ 刷新快照</button>
+                  </div>
+                  <div id="updBackupsList" class="muted" style="font-size:12px">打开本折叠栏将自动列出本地快照。</div>
+                </div>
+              </div>
+            </details>
+
+            <div style="margin-top:14px;padding:10px 12px;border-radius:10px;background:var(--bg-subtle);border:1px solid var(--border);font-size:12px;line-height:1.6;color:var(--text-secondary)">
+              <strong>⚖ 开源协议与严禁商用声明：</strong>
+              GameChronicle 采用 <strong>PolyForm Noncommercial 1.0.0</strong>（源码）与 <strong>CC BY-NC-SA 4.0</strong>（原创文档与原创视觉素材）开放源代码。欢迎个人学习、自用与非商业二次创作，<strong>严禁任何形式的商业用途</strong>（包括但不限于收费打包售卖、商业 SaaS 托管、去署名转卖或集成至付费软件）。游戏封面、评分、试听与曲谱均由用户本机实时拉取自第三方公开接口，版权归各自权利人所有。
             </div>
           </div>
         </div>
@@ -1270,7 +1302,7 @@
           <div class="span-2">
             <label class="field-label">游戏安装目录（用于一键定位目录、扫描 MOD 与直接启动，留空自动识别）</label>
             <div class="row-inline" style="gap:8px">
-              <input type="text" id="gmInstallDir" class="input input-sm" style="flex:1" placeholder="例如：F:\SteamLibrary\steamapps\common\ELDEN RING" />
+              <input type="text" id="gmInstallDir" class="input input-sm" style="flex:1" placeholder="例如：D:\SteamLibrary\steamapps\common\ELDEN RING" />
               <button type="button" class="btn btn-sm btn-outline" id="btnGmBrowseDir">📂 浏览</button>
             </div>
           </div>
@@ -1312,7 +1344,7 @@
             <span class="muted" style="font-size:11.5px">识别硬盘免安装/独立/非平台游戏，自动过滤工具与非游戏并匹配主进程</span>
           </div>
           <div class="row-inline" style="gap:8px;margin-top:8px">
-            <input type="text" id="libAiScanDir" class="input input-sm" style="flex:1" placeholder="输入或浏览硬盘游戏目录，例如：F:\Games 或 D:\单机游戏" />
+            <input type="text" id="libAiScanDir" class="input input-sm" style="flex:1" placeholder="输入或浏览硬盘游戏目录，例如：D:\Games 或 E:\单机游戏" />
             <button type="button" class="btn btn-sm btn-outline" id="btnLibAiBrowse">📂 浏览</button>
             <button type="button" class="btn btn-sm btn-accent" id="btnLibAiScan">✨ AI 智能扫描</button>
           </div>

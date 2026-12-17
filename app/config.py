@@ -1,4 +1,4 @@
-"""Configuration & paths for GameChronicle (all stored under F:\\GameChronicle)."""
+"""Configuration & paths for GameChronicle (stored locally under BASE_DIR/data)."""
 import re
 from pathlib import Path
 
@@ -39,7 +39,7 @@ DEFAULT_SETTINGS = {
     "perf_sample_interval": 10,              # hardware telemetry interval (seconds)
     "cover_priority": ["local", "online", "screenshot"],  # ordered fallback priority: local > online > screenshot
     "steam_screenshots_dir": "",             # auto-detected if empty
-    # Custom storage paths (empty = use default F:\GameChronicle\data\...)
+    # Custom storage paths (empty = use default <BASE_DIR>\data\...)
     "custom_screenshots_dir": "",
     "custom_exports_dir": "",
     # AI Settings (Dual-tier: Vision summarizer + Flagship essay writer)
@@ -539,7 +539,7 @@ def is_demo_or_trial_game(name: str = "") -> bool:
 _DLC_SUFFIX_RE = re.compile(
     r"^(?P<base>.+?)\s*(?:[-–—:：]+\s*|\s+)(?P<dlc>(?:"
     r"(?:Digital\s+)?Goodies(?:\s+Collection)?|"
-    r"(?:Digital\s+)?Deluxe\s+Upgrade(?:\s+Pack)?|"
+    r"(?:Digital\s+)?Deluxe\s+(?:Upgrade(?:\s+Pack)?|Kit|Pack|DLC)|"
     r"(?:Ultimate|Collector'?s?|Gold)\s+Upgrade(?:\s+Pack)?|"
     r"Upgrade\s+Pack|"
     r"(?:Season|Expansion|Character|Fighter|Battle|Year\s+\d+)\s+Pass(?:\s+\d+)?|"

@@ -1,0 +1,23 @@
+# GameChronicle Non-Commercial Open-Source License & Terms
+
+Copyright (c) 2026 GameChronicle Contributors (ZeldaBreath). All rights reserved.
+
+## 1. 源代码许可（严禁商用） / Source Code License (Strictly Non-Commercial)
+
+本项目源代码在 **PolyForm Noncommercial License 1.0.0** 条款下对外开放：
+- 完整英文许可文本请参阅官方页面：https://polyformproject.org/licenses/noncommercial/1.0.0/
+- **允许的行为（非商业用途）**：个人学习、研究、本地自用、Fork、修改源码以及在保留本版权与非商用声明的前提下进行非商业性分享与二次创作。
+- **严禁的行为（商业用途）**：未经著作权人事先书面授权，**严禁将本项目（含全部或部分源码、打包发行版或二次衍生作品）用于任何商业用途**，包括但不限于：
+  1. 付费售卖、打包倒卖、网盘付费资源分发或捆绑收费软件；
+  2. 商业化 SaaS / 云端托管服务、会员订阅或广告变现平台；
+  3. 去除原作者署名或将本项目伪装为自有商业产品对外提供；
+  4. 任何营利性企业/机构内部生产环境的商业集成。
+
+## 2. 原创文档与原创视觉素材许可 / Original Documentation & Artwork
+
+本仓库内由项目作者原创生成的文档、图标与看板娘立绘（如 `web/mascots/*.webp`）采用 **CC BY-NC-SA 4.0（知识共享 署名-非商业性使用-相同方式共享 4.0 国际许可协议）** 发布：
+- 完整条款请参阅：https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans
+
+## 3. 免责声明 / Disclaimer
+
+本软件按“现状”（AS IS）提供，不附带任何明示或暗示的担保。使用者自行承担使用本软件及相关第三方接口的风险。详见同目录下的 [NOTICE.md](./NOTICE.md)。

@@ -41,8 +41,8 @@ _EMU_SCAN_LOCK = threading.Lock()
 
 # Default auto-detected root candidates (only included if they actually exist on this PC)
 _DEFAULT_ROOT_CANDIDATES = (
-    r"F:\games\Pegasus G quick\Pegasus G",
     str(Path.home() / "Desktop" / "模拟器"),
+    str(Path.home() / "Emulators"),
 )
 
 # Extensions recognized as playable ROMs / disc images

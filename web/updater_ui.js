@@ -9,6 +9,9 @@
     latestCheck: null,
     checking: false,
     restarting: false,
+    releases: [],
+    backups: [],
+    loadingReleases: false,
   };
 
   function _setSidebarBadge(show) {
@@ -189,6 +192,117 @@
     }
   };
 
+  function _renderBackups() {
+    const box = document.getElementById("updBackupsList");
+    if (!box) return;
+    if (!up.backups.length) {
+      box.innerHTML = `<span class="muted">暂无快照（首次执行在线更新或版本切换时将自动生成 WAL 安全快照）。</span>`;
+      return;
+    }
+    box.innerHTML = up.backups.map((b) => `
+      <div class="row-inline" style="justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px dashed var(--border)">
+        <div style="min-width:0">
+          <span class="badge" style="margin-right:6px">${_e(b.kind || "快照")}</span>
+          <code style="font-size:11.5px">${_e(b.filename)}</code>
+          <span class="muted" style="margin-left:6px;font-size:11px">${_e(b.created_at)} · ${b.size_mb} MB</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-outline gc-upd-restore-btn" data-bk="${_e(b.filename)}">♻ 恢复此快照</button>
+      </div>
+    `).join("");
+    box.querySelectorAll(".gc-upd-restore-btn").forEach((btn) => {
+      btn.addEventListener("click", () => window.restoreDbBackupNow(btn.dataset.bk || ""));
+    });
+  }
+
+  function _renderReleasesSelect(noteText = "") {
+    const sel = document.getElementById("updReleaseSelect");
+    const rbBtn = document.getElementById("btnRollbackVersion");
+    const noteEl = document.getElementById("updReleasesNote");
+    if (noteEl && noteText) noteEl.textContent = noteText;
+    if (!sel) return;
+    if (!up.releases.length) {
+      sel.innerHTML = `<option value="">暂无已发布的稳定 Release（可在 GitHub 创建 Tag / Release 后拉取）</option>`;
+      if (rbBtn) rbBtn.disabled = true;
+      return;
+    }
+    sel.innerHTML = up.releases.map((r, i) => {
+      const curTag = r.is_current ? " [当前版本]" : "";
+      const dt = r.published_at ? ` · ${r.published_at}` : "";
+      return `<option value="${i}" ${r.is_current ? "selected" : ""}>${_e(r.tag_name)}${_e(curTag)} — ${_e(r.name)}${_e(dt)}</option>`;
+    }).join("");
+    if (rbBtn) rbBtn.disabled = false;
+  }
+
+  window.loadStableReleases = async (silent = false) => {
+    if (up.loadingReleases) return;
+    up.loadingReleases = true;
+    const noteEl = document.getElementById("updReleasesNote");
+    if (noteEl && !silent) noteEl.textContent = "正在拉取 GitHub 历史稳定版本列表与本地快照...";
+    try {
+      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      const res = await api(`/api/system/releases?repo=${encodeURIComponent(repo)}`);
+      up.releases = (res && res.releases) || [];
+      up.backups = (res && res.backups) || [];
+      _renderReleasesSelect((res && res.source_note) || "");
+      _renderBackups();
+    } catch (e) {
+      if (noteEl) noteEl.textContent = "拉取版本列表失败：" + e.message;
+      if (!silent && typeof toast === "function") toast("拉取版本列表失败：" + e.message, true);
+    } finally {
+      up.loadingReleases = false;
+    }
+  };
+
+  window.refreshDbBackups = async () => {
+    try {
+      const res = await api("/api/system/backups");
+      up.backups = (res && res.backups) || [];
+      _renderBackups();
+    } catch { }
+  };
+
+  window.rollbackToSelectedVersion = async () => {
+    const sel = document.getElementById("updReleaseSelect");
+    const idx = sel ? Number(sel.value) : -1;
+    const item = up.releases[idx];
+    if (!item) return;
+    if (!confirm(`确认将程序安全切换至版本 ${item.tag_name}？\n\n切换前会自动备份当前数据库快照，不会删除你的游戏记录、截图与封面。`)) return;
+    const btn = document.getElementById("btnRollbackVersion");
+    if (btn) btn.disabled = true;
+    try {
+      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      const res = await api("/api/system/rollback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_tag: item.tag_name, download_url: item.download_url || "", repo }),
+      });
+      if (res && res.task && typeof attachSubmittedTask === "function") {
+        attachSubmittedTask(res.task, true);
+        if (typeof toast === "function") toast(`已开始切换至 ${item.tag_name}（已自动留存数据库快照），完成后重启后台服务即可生效`);
+      }
+    } catch (e) {
+      if (typeof toast === "function") toast("切换版本失败：" + e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  window.restoreDbBackupNow = async (filename) => {
+    if (!filename) return;
+    if (!confirm(`确认将本地数据库恢复为快照 ${filename}？\n\n（恢复前会先为当前数据库自动留存一份保护快照，绝不丢失数据）`)) return;
+    try {
+      const res = await api("/api/system/restore-backup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename }),
+      });
+      if (typeof toast === "function") toast(res.message || "数据库快照已恢复");
+      window.refreshDbBackups();
+    } catch (e) {
+      if (typeof toast === "function") toast("恢复快照失败：" + e.message, true);
+    }
+  };
+
   document.addEventListener("DOMContentLoaded", () => {
     const bChk = document.getElementById("btnCheckUpdate");
     if (bChk) bChk.addEventListener("click", () => window.checkAppUpdates(true, false));
@@ -196,6 +310,20 @@
     if (bApp) bApp.addEventListener("click", () => window.applyAppUpdateNow());
     const bRst = document.getElementById("btnRestartBackend");
     if (bRst) bRst.addEventListener("click", () => window.restartAppBackendNow());
+    const bFetchRel = document.getElementById("btnFetchReleases");
+    if (bFetchRel) bFetchRel.addEventListener("click", () => window.loadStableReleases(false));
+    const bRb = document.getElementById("btnRollbackVersion");
+    if (bRb) bRb.addEventListener("click", () => window.rollbackToSelectedVersion());
+    const bRefBk = document.getElementById("btnRefreshBackups");
+    if (bRefBk) bRefBk.addEventListener("click", () => window.refreshDbBackups());
+    const drawer = document.getElementById("updRollbackDrawer");
+    if (drawer) {
+      drawer.addEventListener("toggle", () => {
+        if (drawer.open && !up.releases.length && !up.backups.length) {
+          window.loadStableReleases(true);
+        }
+      });
+    }
 
     // Handle tray link /#settings-update
     if (location.hash === "#settings-update") {

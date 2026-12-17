@@ -1047,11 +1047,16 @@
     let decodingMsg = "";
     let best = loadBestScores().rhythm || 0;
     let notes = [], score = 0, combo = 0, maxCombo = 0, fever = 0;
-    let hits = { perfect: 0, great: 0, miss: 0 };
+    // osu!mania 6-tier judgment counters + live hit-error tracker
+    let hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
+    let hitErrors = []; // { ms, color, t }
+    let errSumMs = 0, errCount = 0;
     let popups = [], laneFlash = [0, 0, 0, 0];
     let started = false, finished = false, rafId = 0;
     let songStartAudioTime = 0, countInSec = 0, beatPulse = 0;
-    let activeDuration = 40, activeBpm = 116, activeSpeed = 270;
+    let activeDuration = 40, activeBpm = 116, activeSpeed = 300, activePhaseOffset = 0;
+    let audioOffsetMs = Math.max(-150, Math.min(150, Number(localStorage.getItem("gc_sa_rhythm_offset_ms") || 0)));
+    let scrollMul = Math.max(0.7, Math.min(2.2, Number(localStorage.getItem("gc_sa_rhythm_hispeed") || 1.0)));
     let schedTimer = 0, nextStepIdx = 0, nextCountInBeat = 0;
     let masterGain = null, bgmGain = null, sfxGain = null, vocalBus = null, analyser = null, freqData = null, noiseBuf = null;
     let activeAudioSrc = null;
@@ -1158,15 +1163,30 @@
         <div class="sa-hud-stats">
           <div class="sa-stat"><span>SCORE</span><strong id="saRhScore">0</strong></div>
           <div class="sa-stat"><span>COMBO</span><strong id="saRhCombo" style="color:#f472b6">0</strong></div>
+          <div class="sa-stat"><span>ACC</span><strong id="saRhAcc" style="color:#38bdf8">100.0%</strong></div>
           <div class="sa-stat"><span>FEVER</span><strong id="saRhFever" style="color:#fbbf24">0%</strong></div>
           <div class="sa-stat"><span>BEST</span><strong id="saRhBest" style="color:#4ade80">${best}</strong></div>
         </div>
-        <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-          <select id="saRhDiff" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="谱面难度（搜歌/本地音频切换立即重新生谱）">
+        <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+          <select id="saRhDiff" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="谱面难度（切换立即按节拍重新生谱）">
             <option value="easy" ${difficulty === "easy" ? "selected" : ""}>🌱 简单</option>
             <option value="normal" ${difficulty === "normal" ? "selected" : ""}>⚡ 标准</option>
             <option value="hard" ${difficulty === "hard" ? "selected" : ""}>🔥 困难</option>
           </select>
+          <select id="saRhHiSpeed" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="音符下落流速倍率（类似 osu!mania Hi-Speed，不影响节拍密度）">
+            <option value="0.8" ${Math.abs(scrollMul - 0.8) < 0.05 ? "selected" : ""}>流速 0.8x</option>
+            <option value="1" ${Math.abs(scrollMul - 1.0) < 0.05 ? "selected" : ""}>流速 1.0x</option>
+            <option value="1.25" ${Math.abs(scrollMul - 1.25) < 0.05 ? "selected" : ""}>流速 1.25x</option>
+            <option value="1.5" ${Math.abs(scrollMul - 1.5) < 0.05 ? "selected" : ""}>流速 1.5x</option>
+            <option value="1.8" ${Math.abs(scrollMul - 1.8) < 0.05 ? "selected" : ""}>流速 1.8x</option>
+            <option value="2.2" ${Math.abs(scrollMul - 2.2) < 0.05 ? "selected" : ""}>流速 2.2x</option>
+          </select>
+          <div class="sa-rh-audio-box" style="gap:4px;padding:3px 7px" title="音频延迟校准（osu! 规范：若下方误差条总是偏晚 SLOW，点 +；若总是偏早 FAST，点 -；点中间归零）">
+            <span style="font-size:11px;color:#94a3b8">⏱</span>
+            <button type="button" class="sa-rh-mute" id="saRhOffDec" style="font-size:12px;padding:0 4px" title="提前 5ms">−</button>
+            <button type="button" class="sa-rh-mute" id="saRhOffVal" style="font-size:11px;min-width:44px;color:#e2e8f0;font-weight:700" title="点击归零">${audioOffsetMs >= 0 ? "+" : ""}${audioOffsetMs}ms</button>
+            <button type="button" class="sa-rh-mute" id="saRhOffInc" style="font-size:12px;padding:0 4px" title="延后 5ms">+</button>
+          </div>
           <div class="sa-rh-audio-box" title="背景音乐音量">
             <span class="sa-rh-eq" id="saRhEq"><span></span><span></span><span></span></span>
             <button type="button" class="sa-rh-mute" id="saRhMute" title="静音 / 取消静音">🔊</button>
@@ -1388,7 +1408,32 @@
         if (val > bestCorr) { bestCorr = val; bestLag = lag; }
       }
       const bpm = Math.round(Math.max(78, Math.min(180, (60 * fps) / bestLag)));
-      const sixteenthSec = (60 / bpm) / 4;
+      const beatSec = 60 / bpm;
+      const eighthSec = beatSec / 2;
+      const sixteenthSec = beatSec / 4;
+
+      // Estimate true Beat-Phase Offset (phi in [0, beatSec)) by aligning low-end kick + flux to beat grid!
+      let phaseOffset = 0;
+      let bestPhaseScore = -1;
+      const phaseSteps = 48;
+      const phaseScanFrames = Math.min(numFrames - 2, Math.round(fps * 40));
+      for (let p = 0; p < phaseSteps; p++) {
+        const phi = (p / phaseSteps) * beatSec;
+        let sc = 0;
+        for (let b = 0; ; b++) {
+          const tB = phi + b * beatSec;
+          const fi = Math.round(tB * fps);
+          if (fi >= phaseScanFrames) break;
+          // Sum narrow +/-1 frame window around candidate beat (heavily weighting kick/low-band!)
+          const e0 = Math.max(
+            flux[Math.max(0, fi - 1)] + fluxL[Math.max(0, fi - 1)] * 1.4,
+            flux[fi] + fluxL[fi] * 1.4,
+            flux[Math.min(numFrames - 1, fi + 1)] + fluxL[Math.min(numFrames - 1, fi + 1)] * 1.4
+          );
+          sc += e0 * (b % 4 === 0 ? 1.25 : 1.0);
+        }
+        if (sc > bestPhaseScore) { bestPhaseScore = sc; phaseOffset = phi; }
+      }
 
       // Adaptive local mean + std peak picking
       const win = Math.max(12, Math.round(fps * 0.34));
@@ -1396,7 +1441,7 @@
       let globalMean = 0;
       for (let f = 0; f < numFrames; f++) globalMean += flux[f];
       globalMean /= numFrames;
-      const minAbs = globalMean * 0.45;
+      const minAbs = globalMean * 0.42;
 
       for (let f = 2; f < numFrames - 2; f++) {
         const cur = flux[f];
@@ -1409,29 +1454,63 @@
         for (let k = s0; k < s1; k++) { const v = flux[k]; sum += v; sum2 += v * v; }
         const mean = sum / cnt;
         const std = Math.sqrt(Math.max(0, sum2 / cnt - mean * mean));
-        const thresh = mean + std * preset.threshMul;
+        const thresh = mean + std * (preset.threshMul * 0.88);
         if (cur >= thresh) {
           const t = f / fps;
-          if (t < 0.35 || t > dur - 0.55) continue;
+          if (t < 0.25 || t > dur - 0.50) continue;
           const strength = (cur - mean) / Math.max(1e-5, std);
           rawPeaks.push({ t, strength, lo: fluxL[f], mi: fluxM[f], hi: fluxH[f] });
         }
       }
 
-      // Softly snap closely aligned peaks to 16th-note grid & enforce human-playable density
+      // Phase-Locked Beat-Grid Bucketing: assign each peak to its nearest musical subdivision
+      // Easy: 1/8 grid (strongly favors 1/4 beats); Normal: 1/16 grid (favors 1/4 & 1/8); Hard: full 1/16 grid
+      const gridStep = diffKey === "easy" ? eighthSec : sixteenthSec;
+      const slotMap = new Map();
+      for (const pk of rawPeaks) {
+        const slot = Math.round((pk.t - phaseOffset) / gridStep);
+        const gridT = phaseOffset + slot * gridStep;
+        const dist = Math.abs(gridT - pk.t);
+        // Only accept hits genuinely aligned with the song's rhythmic grid!
+        if (dist > Math.min(0.055, gridStep * 0.46)) continue;
+        const modSub = diffKey === "easy" ? ((slot % 8) + 8) % 8 : ((slot % 16) + 16) % 16;
+        const isDownbeat = modSub === 0 || (diffKey === "easy" ? modSub === 4 : modSub === 8);
+        const isQuarter = diffKey === "easy" ? (modSub % 2 === 0) : (modSub % 4 === 0);
+        const isEighth = diffKey === "easy" ? true : (modSub % 2 === 0);
+        // Weight on-beat peaks higher so real kicks/snares ALWAYS win over weak grace transients
+        const beatBonus = isDownbeat ? 1.45 : (isQuarter ? 1.25 : (isEighth ? 1.0 : 0.72));
+        const effStrength = pk.strength * beatBonus;
+        // On Normal/Easy, filter weak 16th-note offbeats unless clearly accented
+        if (diffKey === "easy" && !isQuarter && pk.strength < preset.threshMul * 1.45) continue;
+        if (diffKey === "normal" && !isEighth && pk.strength < preset.threshMul * 1.55) continue;
+        const prev = slotMap.get(slot);
+        if (!prev || effStrength > prev.effStrength) {
+          // Softly blend toward exact phase grid so notes land dead-on the perceived beat
+          const snappedT = dist <= 0.032 ? gridT : (pk.t * 0.35 + gridT * 0.65);
+          slotMap.set(slot, { ...pk, t: snappedT, effStrength, isDownbeat, isQuarter });
+        }
+      }
+
+      const ordered = Array.from(slotMap.values()).sort((a, b) => a.t - b.t);
+      // Beat-priority gap filtering: if a strong quarter/downbeat arrives within minGap of a weaker note, replace the weaker one!
+      const kept = [];
+      for (const pk of ordered) {
+        if (!kept.length) { kept.push(pk); continue; }
+        const prev = kept[kept.length - 1];
+        if (pk.t - prev.t < preset.minGap) {
+          if (pk.effStrength > prev.effStrength * 1.12) kept[kept.length - 1] = pk;
+          continue;
+        }
+        kept.push(pk);
+      }
+
       const out = [];
-      let lastT = -9;
       let prevLane = 1;
       let laneLastT = [-9, -9, -9, -9];
       let dir = 1;
 
-      for (const pk of rawPeaks) {
-        let t = pk.t;
-        const nearestGrid = Math.round(t / sixteenthSec) * sixteenthSec;
-        if (Math.abs(nearestGrid - t) <= 0.024) t = nearestGrid;
-        if (t - lastT < preset.minGap) continue;
-
-        // Band-aware musical lane selection
+      for (const pk of kept) {
+        const t = pk.t;
         const totalB = pk.lo + pk.mi + pk.hi + 1e-6;
         const rLo = pk.lo / totalB;
         const rHi = pk.hi / totalB;
@@ -1441,13 +1520,11 @@
         } else if (rHi > 0.45) {
           lane = prevLane === 3 ? 2 : 3;
         } else {
-          // Flowing stair/wave motion across 4 lanes
           let nextL = prevLane + dir;
           if (nextL > 3) { dir = -1; nextL = 2; }
           else if (nextL < 0) { dir = 1; nextL = 1; }
           lane = nextL;
         }
-        // Prevent single-lane rapid jackhammering
         if (t - laneLastT[lane] < preset.laneGap) {
           let alt = (lane + 1) % LANES;
           for (let tries = 0; tries < 4; tries++) {
@@ -1460,10 +1537,9 @@
         out.push({ lane, time: t, judged: false });
         laneLastT[lane] = t;
         prevLane = lane;
-        lastT = t;
 
-        // Add satisfying 2-note chord hit on strong chorus/drop peaks
-        if (pk.strength >= preset.chordMul && dur > 8) {
+        // Add satisfying 2-note chord hit strictly on strong on-beat chorus/drop peaks
+        if (pk.isQuarter && pk.strength >= preset.chordMul && dur > 8) {
           const pairLane = (lane + 2) % LANES;
           if (t - laneLastT[pairLane] >= preset.laneGap) {
             out.push({ lane: pairLane, time: t, judged: false });
@@ -1472,11 +1548,10 @@
         }
       }
 
-      // Safety fallback if a super-ambient track yielded too few notes: fill steady beat pulse
+      // Safety fallback if a super-ambient track yielded too few notes: fill phase-locked steady beat pulse
       if (out.length < Math.max(8, Math.floor(dur * 0.6))) {
-        const beatSec = 60 / bpm;
-        let t = 0.8, l = 0;
-        while (t < dur - 0.8) {
+        let t = phaseOffset + beatSec, l = 0;
+        while (t < dur - 0.6) {
           out.push({ lane: l % LANES, time: t, judged: false });
           l = (l + 1) % LANES;
           t += beatSec;
@@ -1484,7 +1559,7 @@
         out.sort((a, b) => a.time - b.time);
       }
 
-      return { notes: out, bpm, speed: preset.speed };
+      return { notes: out, bpm, speed: preset.speed, phaseOffset };
     }
 
     function ensureCustomPureScorePrepared() {
@@ -2223,47 +2298,73 @@
       }
     }
 
+    function computeOsuAccuracy() {
+      const total = hits.max + hits.perfect + hits.great + hits.good + hits.bad + hits.miss;
+      if (!total) return 100.0;
+      const weighted = hits.max * 300 + hits.perfect * 300 + hits.great * 200 + hits.good * 100 + hits.bad * 50;
+      return (weighted / (total * 300)) * 100;
+    }
+
     function updateHud() {
       const s = document.getElementById("saRhScore");
       const c = document.getElementById("saRhCombo");
+      const a = document.getElementById("saRhAcc");
       const f = document.getElementById("saRhFever");
       const b = document.getElementById("saRhBest");
       if (s) s.textContent = String(score);
       if (c) c.textContent = String(combo);
+      if (a) a.textContent = `${computeOsuAccuracy().toFixed(1)}%`;
       if (f) f.textContent = fever >= 100 ? "MAX ×2!" : `${Math.round(fever)}%`;
       if (b) b.textContent = String(best);
     }
 
-    function generateChart(tr) {
-      // Build note chart directly from the track's composed lead melody & rhythmic accents!
+    function generateChart(tr, diffKey = "normal") {
+      // Build strictly beat-locked note chart from composed lead melody & bar downbeats!
       const stepSec = 60 / tr.bpm / 2;
       const out = [];
       const totalSteps = Math.floor((tr.duration - 1.2) / stepSec);
       let prevLane = 1;
       let prevMidi = 78;
+      const laneLastT = [-9, -9, -9, -9];
+      const laneGap = diffKey === "easy" ? 0.34 : (diffKey === "hard" ? 0.14 : 0.22);
+
       for (let i = 0; i < totalSteps; i++) {
         const mod64 = i % 64;
         const midi = tr.lead[mod64];
         const onBeat = i % 2 === 0;
-        // Waltz: play on melody hits on beats + lyrical 8th fills; Cyber/Boss: play melody notes closely!
+        const onBarDown = mod64 % 8 === 0;
         if (!midi) continue;
-        if (tr.id === "waltz" && !onBeat && (mod64 % 8 !== 7 && mod64 % 8 !== 3)) continue;
-        if (tr.id === "cyber" && !onBeat && (mod64 % 16 === 11)) continue;
+        // Easy: strict quarter beats only (zero awkward offbeat skips!)
+        if (diffKey === "easy" && !onBeat) continue;
+        // Normal: quarter beats + lyrical phrase-turn 8ths
+        if (diffKey === "normal" && !onBeat && tr.id === "waltz" && mod64 % 8 !== 7 && mod64 % 8 !== 3) continue;
 
+        const t = i * stepSec;
         let lane = prevLane;
         if (midi > prevMidi + 2) lane = Math.min(3, prevLane + 1);
         else if (midi < prevMidi - 2) lane = Math.max(0, prevLane - 1);
         else if (midi !== prevMidi) lane = (prevLane + (midi > prevMidi ? 1 : 3)) % LANES;
         else lane = (prevLane + (i % 4 === 0 ? 1 : 2)) % LANES;
 
+        if (t - laneLastT[lane] < laneGap) {
+          for (let tries = 1; tries <= 4; tries++) {
+            const alt = (lane + tries) % LANES;
+            if (t - laneLastT[alt] >= laneGap) { lane = alt; break; }
+          }
+        }
+
         prevLane = lane;
         prevMidi = midi;
-        const t = i * stepSec; // exact offset from songStartAudioTime!
+        laneLastT[lane] = t;
         out.push({ lane, time: t, judged: false });
 
-        // Double chord hit on dramatic bar downbeats for higher difficulty tracks
-        if (mod64 % 16 === 0 && tr.id !== "waltz") {
-          out.push({ lane: (lane + 2) % LANES, time: t, judged: false });
+        // Clean 2-note chord hit on strong bar downbeats
+        if ((diffKey === "hard" && onBarDown) || (diffKey === "normal" && mod64 % 16 === 0 && tr.id !== "waltz")) {
+          const pair = (lane + 2) % LANES;
+          if (t - laneLastT[pair] >= laneGap) {
+            out.push({ lane: pair, time: t, judged: false });
+            laneLastT[pair] = t;
+          }
         }
       }
       return out;
@@ -2271,7 +2372,8 @@
 
     function getSongElapsed() {
       if (!_saAudioCtx) return 0;
-      return _saAudioCtx.currentTime - songStartAudioTime;
+      const hwLat = Math.max(0, Math.min(0.12, Number(_saAudioCtx.outputLatency || _saAudioCtx.baseLatency || 0)));
+      return _saAudioCtx.currentTime - songStartAudioTime - hwLat - (audioOffsetMs / 1000);
     }
 
     function startPureScoreScheduler(ac, pScore) {
@@ -2349,8 +2451,11 @@
       const ac = await ensureRhythmAudio();
       score = 0; combo = 0; maxCombo = 0; fever = 0;
       prevVocalMidi = 0;
-      hits = { perfect: 0, great: 0, miss: 0 };
+      hits = { max: 0, perfect: 0, great: 0, good: 0, bad: 0, miss: 0 };
+      hitErrors = [];
+      errSumMs = 0; errCount = 0;
       popups = [];
+      activePhaseOffset = 0;
       started = true; finished = false;
 
       const activeSynthTr = sourceMode === "synth" ? TRACKS[trackIdx] : null;
@@ -2361,6 +2466,7 @@
         notes = chart.notes;
         activeBpm = pScore.bpm;
         activeSpeed = chart.speed;
+        activePhaseOffset = chart.phaseOffset || 0;
         activeDuration = pScore.duration;
         const beatSec = 60 / pScore.bpm;
         countInSec = beatSec * 4;
@@ -2370,17 +2476,16 @@
       } else if ((sourceMode === "midi" || sourceMode === "search" || sourceMode === "local") && customSong && ac) {
         const usePureMiku = Boolean(customSong.isPureOnly || synthStyle === "vocal");
         if (usePureMiku) {
-          // 100% ZERO ORIGINAL SINGER AUDIO — Pure Hatsune Miku + P-Producer Re-Arrangement!
+          // 100% ZERO ORIGINAL SINGER AUDIO — Falling notes strictly locked to Miku's sung score!
           const pScore = ensureCustomPureScorePrepared();
           if (pScore && pScore.vocal_notes && pScore.vocal_notes.length) {
-            const chart = customSong.buffer
-              ? analyzeAudioAndBuildChart(customSong.buffer, difficulty)
-              : GCV.buildChartFromScore(pScore, difficulty);
+            const chart = GCV.buildChartFromScore(pScore, difficulty);
             customSong.bpm = pScore.bpm || chart.bpm;
             customSong.noteCount = chart.notes.length;
             notes = chart.notes;
             activeBpm = pScore.bpm || chart.bpm;
             activeSpeed = chart.speed;
+            activePhaseOffset = chart.phaseOffset || 0;
             activeDuration = pScore.duration || customSong.duration;
             const beatSec = 60 / activeBpm;
             countInSec = beatSec * 4;
@@ -2388,21 +2493,21 @@
             updateNowBar();
             startPureScoreScheduler(ac, pScore);
           } else if (customSong.buffer) {
-            // Fallback to original audio if audio had zero pitchable melody
             const chart = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
-            notes = chart.notes; activeBpm = chart.bpm; activeSpeed = chart.speed; activeDuration = customSong.duration;
+            notes = chart.notes; activeBpm = chart.bpm; activeSpeed = chart.speed; activePhaseOffset = chart.phaseOffset || 0; activeDuration = customSong.duration;
             countInSec = 1.5; songStartAudioTime = ac.currentTime + 1.5;
             const src = ac.createBufferSource(); src.buffer = customSong.buffer; src.connect(bgmGain); src.start(songStartAudioTime);
             activeAudioSrc = src; updateNowBar();
           }
         } else if (customSong.buffer) {
-          // Original Master Audio Mode (🎧 原唱原曲)
+          // Original Master Audio Mode (🎧 原唱原曲) with phase-locked beatmap
           const chart = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
           customSong.bpm = chart.bpm;
           customSong.noteCount = chart.notes.length;
           notes = chart.notes;
           activeBpm = chart.bpm;
           activeSpeed = chart.speed;
+          activePhaseOffset = chart.phaseOffset || 0;
           activeDuration = customSong.duration;
           const leadIn = 1.5;
           countInSec = leadIn;
@@ -2417,11 +2522,11 @@
       } else {
         sourceMode = "synth";
         const tr = TRACKS[trackIdx];
-        const diffMul = difficulty === "easy" ? 0.85 : (difficulty === "hard" ? 1.18 : 1.0);
-        notes = generateChart(tr);
-        if (difficulty === "easy") notes = notes.filter((_, i) => i % 2 === 0 || i % 3 === 0);
+        const diffMul = difficulty === "easy" ? 0.88 : (difficulty === "hard" ? 1.18 : 1.0);
+        notes = generateChart(tr, difficulty);
         activeBpm = tr.bpm;
         activeSpeed = Math.round(tr.speed * diffMul);
+        activePhaseOffset = 0;
         activeDuration = tr.duration;
         const beatSec = 60 / tr.bpm;
         countInSec = beatSec * 4;
@@ -2439,6 +2544,7 @@
       const stopBtn = document.getElementById("saRhStop");
       if (startBtn) startBtn.textContent = "↻ 重新演奏";
       if (stopBtn) stopBtn.style.display = "inline-flex";
+      try { canvas.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { }
     }
 
     function stopTrack() {
@@ -2451,38 +2557,97 @@
       if (stopBtn) stopBtn.style.display = "none";
     }
 
+    /* ---------- osu!mania OD8 Precision 6-Tier Judgment Engine (Earliest-Note Rule) ---------- */
+    const OSU_WIN = { max: 22, perfect: 48, great: 82, good: 115, bad: 148, earlyMiss: 188 };
+
     function hitLane(lane) {
       laneFlash[lane] = 1.0;
       const btn = stage.querySelector(`.sa-rhythm-key[data-lane="${lane}"]`);
-      if (btn) { btn.classList.add("hit"); setTimeout(() => btn.classList.remove("hit"), 90); }
+      if (btn) { btn.classList.add("hit"); setTimeout(() => btn.classList.remove("hit"), 85); }
       if (!started || finished) { playTone(LANE_FREQS[lane], 0.08, "sine", 0.12); return; }
       const elapsed = getSongElapsed();
-      let bestNote = null, bestDiff = 999;
+
+      // Exact osu!mania rule: ALWAYS judge the EARLIEST unjudged note in this column within [-188ms, +148ms]
+      let target = null;
       for (const n of notes) {
         if (n.judged || n.lane !== lane) continue;
-        const diff = Math.abs(n.time - elapsed);
-        if (diff < bestDiff) { bestDiff = diff; bestNote = n; }
+        const errMs = (elapsed - n.time) * 1000; // <0 = EARLY/FAST, >0 = LATE/SLOW
+        if (errMs < -OSU_WIN.earlyMiss) break; // notes are sorted by time; no earlier candidate
+        if (errMs <= OSU_WIN.bad) {
+          target = { note: n, errMs, absMs: Math.abs(errMs) };
+          break;
+        }
       }
+      if (!target) {
+        playHitSfx("empty", lane);
+        return;
+      }
+
+      const { note, errMs, absMs } = target;
+      note.judged = true;
       const mult = fever >= 100 ? 2 : 1;
-      if (bestNote && bestDiff <= 0.10) {
-        bestNote.judged = true;
+      const dirTag = errMs < -12 ? `FAST ${Math.round(errMs)}ms` : (errMs > 12 ? `SLOW +${Math.round(errMs)}ms` : "");
+
+      const recordErr = (col) => {
+        hitErrors.push({ ms: errMs, color: col, life: 1.0 });
+        if (hitErrors.length > 28) hitErrors.shift();
+        errSumMs += errMs;
+        errCount += 1;
+      };
+
+      if (absMs <= OSU_WIN.max) {
+        combo += 1; maxCombo = Math.max(maxCombo, combo);
+        hits.max += 1;
+        fever = Math.min(100, fever + 10);
+        score += (320 + Math.min(80, combo * 2)) * mult;
+        best = saveBestScore("rhythm", score);
+        recordErr("#38f9ff");
+        popups.push({ text: fever >= 100 ? "MAX ×2!" : "MAX 300g", sub: "", color: "#38f9ff", lane, life: 1 });
+        playHitSfx("perfect", lane);
+      } else if (absMs <= OSU_WIN.perfect) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.perfect += 1;
-        fever = Math.min(100, fever + 8);
-        score += (120 + Math.min(80, combo * 2)) * mult;
+        fever = Math.min(100, fever + 7);
+        score += (300 + Math.min(60, combo * 2)) * mult;
         best = saveBestScore("rhythm", score);
-        popups.push({ text: fever >= 100 ? "PERFECT ×2!" : "PERFECT", color: "#fde047", lane, life: 1 });
+        recordErr("#fde047");
+        popups.push({ text: "PERFECT", sub: dirTag, color: "#fde047", lane, life: 1 });
         playHitSfx("perfect", lane);
-      } else if (bestNote && bestDiff <= 0.19) {
-        bestNote.judged = true;
+      } else if (absMs <= OSU_WIN.great) {
         combo += 1; maxCombo = Math.max(maxCombo, combo);
         hits.great += 1;
-        fever = Math.min(100, fever + 4);
-        score += 70 * mult;
+        fever = Math.min(100, fever + 3);
+        score += 200 * mult;
         best = saveBestScore("rhythm", score);
-        popups.push({ text: "GREAT", color: "#38bdf8", lane, life: 1 });
+        recordErr("#60a5fa");
+        popups.push({ text: "GREAT", sub: dirTag, color: "#60a5fa", lane, life: 1 });
         playHitSfx("great", lane);
+      } else if (absMs <= OSU_WIN.good) {
+        combo += 1; maxCombo = Math.max(maxCombo, combo);
+        hits.good += 1;
+        fever = Math.min(100, fever + 1);
+        score += 100 * mult;
+        best = saveBestScore("rhythm", score);
+        recordErr("#4ade80");
+        popups.push({ text: "GOOD", sub: dirTag, color: "#4ade80", lane, life: 1 });
+        playHitSfx("great", lane);
+      } else if (absMs <= OSU_WIN.bad) {
+        // osu!mania rule: 50/BAD preserves combo but drops accuracy & fever
+        combo += 1; maxCombo = Math.max(maxCombo, combo);
+        hits.bad += 1;
+        fever = Math.max(0, fever - 5);
+        score += 50 * mult;
+        best = saveBestScore("rhythm", score);
+        recordErr("#fb923c");
+        popups.push({ text: "BAD 50", sub: dirTag, color: "#fb923c", lane, life: 1 });
+        playHitSfx("empty", lane);
       } else {
+        // Early anti-mash zone (-188ms .. -148ms)
+        combo = 0;
+        hits.miss += 1;
+        fever = Math.max(0, fever - 15);
+        recordErr("#ef4444");
+        popups.push({ text: "MISS", sub: dirTag, color: "#ef4444", lane, life: 1 });
         playHitSfx("empty", lane);
       }
       updateHud();
@@ -2525,8 +2690,9 @@
       }
 
       const elapsed = started ? getSongElapsed() : 0;
+      const effSpeed = activeSpeed * scrollMul;
       if (started && !finished) {
-        const beatPhase = (((elapsed % beatSec) + beatSec) % beatSec) / beatSec;
+        const beatPhase = ((((elapsed - activePhaseOffset) % beatSec) + beatSec) % beatSec) / beatSec;
         beatPulse = Math.max(0, 1 - beatPhase * 4.5);
       } else {
         beatPulse = 0;
@@ -2547,6 +2713,27 @@
         ctx.beginPath(); ctx.moveTo(i * laneW, 0); ctx.lineTo(i * laneW, H); ctx.stroke();
       }
 
+      // Scrolling osu!mania Measure Barlines & Beat Grid Lines locked to exact beat phase!
+      if (started && !finished && beatSec > 0.15) {
+        const lookAheadSec = (JUDGE_Y + 30) / Math.max(120, effSpeed);
+        const firstBeat = Math.floor((elapsed - activePhaseOffset - 0.1) / beatSec);
+        const lastBeat = Math.ceil((elapsed - activePhaseOffset + lookAheadSec) / beatSec);
+        ctx.save();
+        for (let b = firstBeat; b <= lastBeat; b++) {
+          const bt = activePhaseOffset + b * beatSec;
+          const by = JUDGE_Y - (bt - elapsed) * effSpeed;
+          if (by < 4 || by > JUDGE_Y + 2) continue;
+          const isBar = ((b % 4) + 4) % 4 === 0;
+          ctx.strokeStyle = isBar ? "rgba(226,232,240,0.28)" : "rgba(148,163,184,0.09)";
+          ctx.lineWidth = isBar ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(0, by);
+          ctx.lineTo(W, by);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       // Beat-synced glowing judgment line
       const glowAlpha = (fever >= 100 ? 0.34 : 0.22) + beatPulse * 0.24;
       ctx.fillStyle = fever >= 100 ? `rgba(250,204,21,${glowAlpha})` : `rgba(56,189,248,${glowAlpha})`;
@@ -2555,6 +2742,57 @@
       ctx.lineWidth = 2 + beatPulse * 1.2;
       ctx.beginPath(); ctx.moveTo(0, JUDGE_Y); ctx.lineTo(W, JUDGE_Y); ctx.stroke();
       ctx.lineWidth = 1;
+
+      // Live osu!mania Hit-Error Bar directly beneath the judgment line (FAST ◄──|──► SLOW)
+      if (started && !finished) {
+        const barW = 240, barH = 7, barX = (W - barW) / 2, barY = JUDGE_Y + 20;
+        const maxSpan = OSU_WIN.bad; // +/-148ms
+        const drawZone = (ms, col) => {
+          const w = (ms / maxSpan) * barW;
+          ctx.fillStyle = col;
+          ctx.fillRect(W / 2 - w / 2, barY, w, barH);
+        };
+        ctx.save();
+        ctx.globalAlpha = 0.42;
+        drawZone(OSU_WIN.bad, "#fb923c");
+        drawZone(OSU_WIN.good, "#4ade80");
+        drawZone(OSU_WIN.great, "#60a5fa");
+        drawZone(OSU_WIN.perfect, "#fde047");
+        drawZone(OSU_WIN.max, "#38f9ff");
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(W / 2 - 1, barY - 4, 2, barH + 8);
+        // Individual hit ticks
+        for (const he of hitErrors) {
+          const clamped = Math.max(-maxSpan, Math.min(maxSpan, he.ms));
+          const tx = W / 2 + (clamped / maxSpan) * (barW / 2);
+          ctx.globalAlpha = Math.max(0.18, he.life);
+          ctx.fillStyle = he.color;
+          ctx.fillRect(tx - 1, barY - 5, 2.2, barH + 10);
+          he.life = Math.max(0.18, he.life - 0.005);
+        }
+        // Moving average error marker + labels
+        if (errCount > 0) {
+          const avg = Math.max(-maxSpan, Math.min(maxSpan, errSumMs / errCount));
+          const ax = W / 2 + (avg / maxSpan) * (barW / 2);
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.moveTo(ax, barY - 4);
+          ctx.lineTo(ax - 4, barY - 9);
+          ctx.lineTo(ax + 4, barY - 9);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.globalAlpha = 0.65;
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "700 9.5px 'Microsoft YaHei', sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillText("FAST", barX - 6, barY + 6);
+        ctx.textAlign = "left";
+        ctx.fillText("SLOW", barX + barW + 6, barY + 6);
+        ctx.restore();
+      }
 
       if (started && !finished) {
         // Time progress bar
@@ -2619,16 +2857,16 @@
         for (const n of notes) {
           if (n.judged) continue;
           const dt = n.time - elapsed;
-          if (dt < -0.22) {
+          if (dt < -(OSU_WIN.bad / 1000)) {
             n.judged = true;
             combo = 0;
             fever = Math.max(0, fever - 18);
             hits.miss += 1;
-            popups.push({ text: "MISS", color: "#ef4444", lane: n.lane, life: 1 });
+            popups.push({ text: "MISS", sub: "", color: "#ef4444", lane: n.lane, life: 1 });
             updateHud();
             continue;
           }
-          const ny = JUDGE_Y - dt * activeSpeed;
+          const ny = JUDGE_Y - dt * effSpeed;
           if (ny < -24 || ny > H + 20) continue;
           ctx.fillStyle = LANE_COLS[n.lane];
           ctx.beginPath();
@@ -2650,21 +2888,28 @@
         }
       }
 
-      // Popups
+      // Popups (with FAST / SLOW ms micro-readout)
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       for (let i = popups.length - 1; i >= 0; i--) {
         const p = popups[i];
+        const px = p.lane * laneW + laneW / 2;
+        const py = JUDGE_Y - 38 - (1 - p.life) * 28;
         ctx.globalAlpha = p.life;
         ctx.fillStyle = p.color;
-        ctx.font = "900 16px 'Microsoft YaHei', sans-serif";
-        ctx.fillText(p.text, p.lane * laneW + laneW / 2, JUDGE_Y - 34 - (1 - p.life) * 28);
+        ctx.font = "900 15.5px 'Microsoft YaHei', sans-serif";
+        ctx.fillText(p.text, px, py);
+        if (p.sub) {
+          ctx.font = "700 10.5px 'Microsoft YaHei', sans-serif";
+          ctx.fillStyle = p.sub.startsWith("FAST") ? "#67e8f9" : "#fda4af";
+          ctx.fillText(p.sub, px, py + 14);
+        }
         ctx.globalAlpha = 1;
         p.life -= 0.04;
         if (p.life <= 0) popups.splice(i, 1);
       }
 
       if (!started || finished) {
-        ctx.fillStyle = "rgba(6,9,22,0.74)";
+        ctx.fillStyle = "rgba(6,9,22,0.78)";
         ctx.fillRect(0, 0, W, H);
         ctx.fillStyle = "#ffffff";
         ctx.font = "900 24px 'Microsoft YaHei', sans-serif";
@@ -2674,32 +2919,39 @@
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
           ctx.fillText(decodingMsg, W / 2, H / 2 + 20);
         } else if (finished) {
-          const total = Math.max(1, hits.perfect + hits.great + hits.miss);
-          const acc = Math.round(((hits.perfect + hits.great * 0.7) / total) * 100);
-          const rank = acc >= 92 ? "S ★" : (acc >= 80 ? "A" : (acc >= 65 ? "B" : "C"));
-          ctx.fillText(`演奏完成！评级 ${rank}`, W / 2, H / 2 - 36);
+          const acc = computeOsuAccuracy();
+          const rank = acc >= 99.9 && hits.miss === 0 ? "SS ✦"
+            : (acc >= 95 && hits.miss === 0 ? "S ★"
+              : (acc >= 90 ? "A" : (acc >= 80 ? "B" : (acc >= 70 ? "C" : "D"))));
+          const avgErr = errCount > 0 ? Math.round(errSumMs / errCount) : 0;
+          ctx.fillText(`演奏完成！osu! 评级 ${rank} · ACC ${acc.toFixed(2)}%`, W / 2, H / 2 - 44);
           ctx.fillStyle = "#fde047";
           ctx.font = "900 28px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(`${score.toLocaleString()} 分 · MAX COMBO ${maxCombo}`, W / 2, H / 2 + 4);
+          ctx.fillText(`${score.toLocaleString()} 分 · MAX COMBO ${maxCombo}`, W / 2, H / 2 - 4);
           ctx.fillStyle = "#cbd5e1";
-          ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(`PERFECT ${hits.perfect} · GREAT ${hits.great} · MISS ${hits.miss} · 准确度 ${acc}%`, W / 2, H / 2 + 42);
-        } else {
-          ctx.fillText("⚡ 音游节拍抓拍手", W / 2, H / 2 - 28);
-          ctx.fillStyle = "#cbd5e1";
-          ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("支持纯初音 P 主调教重编 / 免费完整 MIDI 库 / AI 扒谱 / 本地音频·MIDI！", W / 2, H / 2 + 8);
+          ctx.font = "700 12.5px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(`MAX ${hits.max} · 300 ${hits.perfect} · 200 ${hits.great} · 100 ${hits.good} · 50 ${hits.bad} · MISS ${hits.miss}`, W / 2, H / 2 + 32);
           ctx.fillStyle = "#94a3b8";
+          ctx.font = "600 12px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(`平均击打偏移：${avgErr >= 0 ? "+" : ""}${avgErr}ms（${Math.abs(avgErr) <= 10 ? "节拍极准！" : (avgErr > 0 ? "略微偏晚，可在上方微调 + 延迟校准" : "略微偏早，可在上方微调 − 延迟校准")}）`, W / 2, H / 2 + 56);
+        } else {
+          ctx.fillText("⚡ 音游节拍抓拍手 · osu!mania 精密判定", W / 2, H / 2 - 30);
+          ctx.fillStyle = "#cbd5e1";
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("音符落到发光判定线时按下 D / F / J / K（或点击下方按键）", W / 2, H / 2 + 34);
+          ctx.fillText("支持纯初音 P 主重编 / 免费完整 MIDI 库 / AI 扒谱 / 本地音频·MIDI", W / 2, H / 2 + 6);
+          ctx.fillStyle = "#94a3b8";
+          ctx.font = "600 12.5px 'Microsoft YaHei', sans-serif";
+          ctx.fillText("按下 D / F / J / K 击打（兼容中文输入法）· 下方实时显示早晚偏移条", W / 2, H / 2 + 32);
         }
       }
     }
 
+    const LANE_CODES = ["KeyD", "KeyF", "KeyJ", "KeyK"];
     const onKeyDown = (e) => {
       if (!isArcadeOpen() || rt.activeTab !== "rhythm" || isTypingInField()) return;
       if (e.repeat) return;
-      const idx = LANE_KEYS.indexOf(e.key.toLowerCase());
+      let idx = LANE_CODES.indexOf(e.code);
+      if (idx < 0) idx = LANE_KEYS.indexOf((e.key || "").toLowerCase());
       if (idx >= 0) { e.preventDefault(); hitLane(idx); }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2792,17 +3044,35 @@
       try { localStorage.setItem("gc_sa_rhythm_diff", difficulty); } catch { }
       diffSel.blur();
       if (customSong && sourceMode !== "synth") {
-        if (customSong.buffer) {
-          const ch = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
-          customSong.noteCount = ch.notes.length;
-        } else if (customSong.pureScore && GCV.buildChartFromScore) {
+        const usePure = Boolean(customSong.isPureOnly || synthStyle === "vocal");
+        if (usePure && customSong.pureScore && GCV.buildChartFromScore) {
           const ch = GCV.buildChartFromScore(customSong.pureScore, difficulty);
+          customSong.noteCount = ch.notes.length;
+        } else if (customSong.buffer) {
+          const ch = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
           customSong.noteCount = ch.notes.length;
         }
         updateNowBar();
       }
       if (started && !finished) startTrack();
     });
+    const hiSpdSel = document.getElementById("saRhHiSpeed");
+    if (hiSpdSel) hiSpdSel.addEventListener("change", (e) => {
+      scrollMul = Math.max(0.7, Math.min(2.2, Number(e.target.value || 1.0)));
+      try { localStorage.setItem("gc_sa_rhythm_hispeed", String(scrollMul)); } catch { }
+      hiSpdSel.blur();
+    });
+    const updateOffsetUi = () => {
+      const el = document.getElementById("saRhOffVal");
+      if (el) el.textContent = `${audioOffsetMs >= 0 ? "+" : ""}${audioOffsetMs}ms`;
+      try { localStorage.setItem("gc_sa_rhythm_offset_ms", String(audioOffsetMs)); } catch { }
+    };
+    const offDec = document.getElementById("saRhOffDec");
+    const offInc = document.getElementById("saRhOffInc");
+    const offVal = document.getElementById("saRhOffVal");
+    if (offDec) offDec.addEventListener("click", () => { audioOffsetMs = Math.max(-150, audioOffsetMs - 5); updateOffsetUi(); });
+    if (offInc) offInc.addEventListener("click", () => { audioOffsetMs = Math.min(150, audioOffsetMs + 5); updateOffsetUi(); });
+    if (offVal) offVal.addEventListener("click", () => { audioOffsetMs = 0; updateOffsetUi(); });
     const modeSwitch = document.getElementById("saRhModeSwitch");
     const searchPanel = document.getElementById("saRhSearchPanel");
     const midiPanel = document.getElementById("saRhMidiPanel");

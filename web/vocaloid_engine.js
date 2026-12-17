@@ -816,33 +816,106 @@
   }
 
   /* =========================================================================
-     5. Build 4-Lane Rhythm Game Chart from Any Unified Score
+     5. Build Beat-Locked 4-Lane Rhythm Game Chart from Any Unified Score
      ========================================================================= */
   function buildChartFromScore(score, diffKey = "normal") {
     const vNotes = (score && score.vocal_notes) || [];
     const bpm = Math.max(70, Math.min(196, Number(score && score.bpm) || 126));
-    const speed = diffKey === "easy" ? 270 : (diffKey === "hard" ? 405 : 335);
-    const minGap = diffKey === "easy" ? 0.30 : (diffKey === "hard" ? 0.11 : 0.175);
-    const out = [];
-    let prevLane = 1, prevMidi = 72, lastT = -9;
+    const beatSec = 60 / bpm;
+    const sixteenth = beatSec / 4;
+    const speed = diffKey === "easy" ? 290 : (diffKey === "hard" ? 425 : 355);
+    const minGap = diffKey === "easy" ? Math.max(0.26, beatSec * 0.48) : (diffKey === "hard" ? Math.max(0.105, sixteenth * 0.92) : Math.max(0.165, sixteenth * 1.75));
+    const laneMinGap = diffKey === "easy" ? 0.34 : (diffKey === "hard" ? 0.14 : 0.22);
 
+    // Estimate natural phase offset from vocal note starts against beat grid
+    let phaseOffset = 0;
+    if (vNotes.length >= 6) {
+      let bestPhi = 0, bestSc = -1;
+      for (let p = 0; p < 24; p++) {
+        const phi = (p / 24) * beatSec;
+        let sc = 0;
+        for (let i = 0; i < Math.min(80, vNotes.length); i++) {
+          const pos = (vNotes[i].time - phi) / (beatSec / 2);
+          const dist = Math.abs(pos - Math.round(pos));
+          if (dist < 0.16) sc += (1 - dist / 0.16) * (Math.round(pos) % 2 === 0 ? 1.5 : 1.0);
+        }
+        if (sc > bestSc) { bestSc = sc; bestPhi = phi; }
+      }
+      phaseOffset = bestPhi;
+    }
+
+    // Score each vocal note by beat-grid hierarchy so strong beats are NEVER dropped for weak grace notes!
+    const candidates = [];
     for (let i = 0; i < vNotes.length; i++) {
       const vn = vNotes[i];
-      if (vn.time - lastT < minGap) continue;
+      let t = Number(vn.time || 0);
+      if (t < 0.05) continue;
+      // Softly tighten tiny MIDI humanization jitter (<= 18ms) onto the 1/16 beat grid
+      const qIdx = Math.round((t - phaseOffset) / sixteenth);
+      const qTime = phaseOffset + qIdx * sixteenth;
+      if (Math.abs(qTime - t) <= 0.018) t = qTime;
+
+      const mod16 = ((qIdx % 16) + 16) % 16;
+      const isDownbeat = mod16 === 0 || mod16 === 8;
+      const isBeat = mod16 % 4 === 0;
+      const isEighth = mod16 % 2 === 0;
+      const isPhraseStart = i === 0 || (vn.time - (vNotes[i - 1].time + (vNotes[i - 1].dur || 0.15))) > 0.25;
+      const strength = (isDownbeat ? 3.2 : (isBeat ? 2.4 : (isEighth ? 1.5 : 0.75)))
+        + (isPhraseStart ? 0.9 : 0)
+        + Math.min(0.6, (vn.dur || 0.15) * 0.5);
+      candidates.push({ time: t, midi: vn.midi || 72, strength, isDownbeat, isBeat, isPhraseStart });
+    }
+
+    // Beat-priority selection: if a stronger on-beat note arrives within minGap of a weaker note, replace the weaker one!
+    const kept = [];
+    for (const c of candidates) {
+      if (!kept.length) {
+        kept.push(c);
+        continue;
+      }
+      const prev = kept[kept.length - 1];
+      if (c.time - prev.time < minGap) {
+        if (c.strength > prev.strength + 0.15) {
+          kept[kept.length - 1] = c;
+        }
+        continue;
+      }
+      kept.push(c);
+    }
+
+    const out = [];
+    const laneLastT = [-9, -9, -9, -9];
+    let prevLane = 1, prevMidi = 72;
+    for (let i = 0; i < kept.length; i++) {
+      const c = kept[i];
       let lane = prevLane;
-      if (vn.midi > prevMidi + 2) lane = Math.min(3, prevLane + 1);
-      else if (vn.midi < prevMidi - 2) lane = Math.max(0, prevLane - 1);
-      else if (vn.midi !== prevMidi) lane = (prevLane + (vn.midi > prevMidi ? 1 : 3)) % 4;
+      if (c.midi > prevMidi + 2) lane = Math.min(3, prevLane + 1);
+      else if (c.midi < prevMidi - 2) lane = Math.max(0, prevLane - 1);
+      else if (c.midi !== prevMidi) lane = (prevLane + (c.midi > prevMidi ? 1 : 3)) % 4;
       else lane = (prevLane + (i % 2 === 0 ? 1 : 2)) % 4;
 
-      out.push({ lane, time: vn.time, judged: false });
-      // Add satisfying 2-note chord accent on phrase starts in hard/normal
-      if (diffKey !== "easy" && i > 0 && (vn.time - vNotes[i - 1].time) > 0.65 && (i % 3 === 0)) {
-        out.push({ lane: (lane + 2) % 4, time: vn.time, judged: false });
+      if (c.time - laneLastT[lane] < laneMinGap) {
+        for (let tries = 1; tries <= 4; tries++) {
+          const alt = (lane + tries) % 4;
+          if (c.time - laneLastT[alt] >= laneMinGap) { lane = alt; break; }
+        }
       }
-      prevLane = lane; prevMidi = vn.midi; lastT = vn.time;
+
+      out.push({ lane, time: c.time, judged: false });
+      laneLastT[lane] = c.time;
+
+      // Musical 2-note chord accent strictly on strong bar downbeats / phrase climaxes
+      if (diffKey !== "easy" && c.isDownbeat && c.isPhraseStart) {
+        const pair = (lane + 2) % 4;
+        if (c.time - laneLastT[pair] >= laneMinGap) {
+          out.push({ lane: pair, time: c.time, judged: false });
+          laneLastT[pair] = c.time;
+        }
+      }
+      prevLane = lane;
+      prevMidi = c.midi;
     }
-    return { notes: out, bpm, speed };
+    return { notes: out, bpm, speed, phaseOffset };
   }
 
   window.GCVocaloid = {
