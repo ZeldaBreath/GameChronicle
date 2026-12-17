@@ -669,8 +669,8 @@ function enhanceSearchSelect(selectId, placeholder = "输入关键词搜索或�
   }
 
   function renderOptions(filterText = "") {
-    const q = filterText.trim().toLowerCase();
-    const opts = Array.from(sel.options).filter((o) => !q || o.textContent.toLowerCase().includes(q));
+    const q = filterText.trim();
+    const opts = Array.from(sel.options).filter((o) => !q || (window.gcMatchTextQuery ? window.gcMatchTextQuery(o.textContent, q) : o.textContent.toLowerCase().includes(q.toLowerCase())));
     ctx.visibleOpts = opts;
     ctx.hiIdx = opts.findIndex((o) => o.value === sel.value);
     if (!opts.length) {
@@ -1140,8 +1140,14 @@ function populateEmuBindOptions(filterText = "") {
     return aMatch - bMatch;
   });
   for (const g of sortedGames) {
-    const hay = `${g.name} ${g.platform} ${g.sub_platform || ""} ${(g.sub_platforms || []).join(" ")}`.toLowerCase();
-    if (q && !hay.includes(q)) continue;
+    if (q) {
+      if (window.gcMatchGameQuery) {
+        if (!window.gcMatchGameQuery(g, q)) continue;
+      } else {
+        const hay = `${g.name} ${g.platform} ${g.sub_platform || ""} ${(g.sub_platforms || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+    }
     const eds = g.editions || [];
     if (eds.length > 0) {
       for (const ed of eds) {
@@ -3114,9 +3120,13 @@ function renderGamesGrid() {
     if (window.matchGameAgainstActiveCollection && !window.matchGameAgainstActiveCollection(g)) return false;
     if (window.gcLibRarityPass && !window.gcLibRarityPass(g)) return false;
     if (q) {
-      const edTxt = (g.editions || []).map((e) => `${e.edition_label} ${e.sub_platform} ${e.emulator_name}`).join(" ");
-      const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")} ${(g.custom_tags || []).join(" ")}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (window.gcMatchGameQuery) {
+        if (!window.gcMatchGameQuery(g, q)) return false;
+      } else {
+        const edTxt = (g.editions || []).map((e) => `${e.edition_label} ${e.sub_platform} ${e.emulator_name}`).join(" ");
+        const hay = `${g.name} ${g.sub_platform || ""} ${edTxt} ${(g.process_names || []).join(" ")} ${(g.genres || []).join(" ")} ${(g.custom_tags || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
     }
     return true;
   });
@@ -3312,7 +3322,11 @@ function renderGamesGrid() {
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!displayList.length) {
     renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0, { filterPlatform: fPlat, filterSubPlatform: fSub });
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。</div>`;
+    const rawQ = ($("#gameSearch").value || "").trim();
+    const aiBtn = rawQ
+      ? `<div style="margin-top:10px"><button type="button" class="btn btn-sm btn-accent" onclick="gcAiExpandSearch(document.getElementById('gameSearch').value)">✨ 用 AI 跨语言查找「${esc(rawQ)}」</button></div>`
+      : "";
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。${aiBtn}</div>`;
     return;
   }
 

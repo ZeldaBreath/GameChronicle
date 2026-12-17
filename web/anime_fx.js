@@ -1542,7 +1542,7 @@
     const q = ((document.getElementById("hofPickSearch") || {}).value || "").trim().toLowerCase();
     const vis = _visGames();
     const filtered = vis
-      .filter((g) => !q || (g.name || "").toLowerCase().includes(q) || (g.platform || "").toLowerCase().includes(q) || (g.sub_platform || "").toLowerCase().includes(q))
+      .filter((g) => !q || (window.gcMatchGameQuery ? window.gcMatchGameQuery(g, q) : ((g.name || "").toLowerCase().includes(q) || (g.platform || "").toLowerCase().includes(q) || (g.sub_platform || "").toLowerCase().includes(q))))
       .sort((a, b) => (Number(b.total_seconds || 0) - Number(a.total_seconds || 0)) || (Number(b.rating || 0) - Number(a.rating || 0)))
       .slice(0, 50);
 

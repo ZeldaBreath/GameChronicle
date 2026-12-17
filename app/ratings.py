@@ -367,7 +367,8 @@ def fetch_bangumi(client: httpx.Client, names: list[str]) -> dict[str, Any] | No
                     bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
                     return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
                             "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
-                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en}
+                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
+                            "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
         except Exception:
             continue
     return None
@@ -473,7 +474,7 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
         + "注意：重制版 / 复刻版与原版是不同作品，必须对应当前这个版本。\n"
         "最后基于全部数据给出一句 40 字内的口碑解读，并给出对综合分的修正值 adjust（-3 到 3 之间的整数，仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0）。\n"
         "返回严格 JSON：\n"
-        '{"en_name": "官方英文名", "mc_critic": {"score": 0-100 或 null, "count": 整数或 null, "url": ""}, '
+        '{"en_name": "官方英文名", "aliases": ["官方中文名", "日文原名", "常见简称"], "mc_critic": {"score": 0-100 或 null, "count": 整数或 null, "url": ""}, '
         '"opencritic": {"score": null, "url": ""}, "ps_store": {"stars": 0-5 或 null, "count": 整数或 null, "url": ""}, '
         '"other_media": [{"name": "Famitsu", "score": "36/40"}], "web_score": 0-100 或 null（仅当以上都没有时，依据权威媒体给出的综合口碑分）, '
         '"note": "口碑解读", "adjust": 0}'
@@ -510,12 +511,15 @@ def refresh_game_ratings(
         manual = {k for k, v in existing.items() if v.get("is_manual")}
         found: dict[str, dict[str, Any]] = {}
         tag_bag: dict[str, Any] = {}
+        alias_bag: list[str] = []
 
         def put(rec: dict[str, Any] | None) -> None:
             if not rec:
                 return
             if rec.get("_tags"):
                 tag_bag[rec["source"]] = rec["_tags"]
+            if rec.get("_aliases"):
+                alias_bag.extend(rec["_aliases"])
             if rec.get("score100") is not None and rec["source"] not in manual:
                 found[rec["source"]] = rec
 
@@ -654,6 +658,15 @@ def refresh_game_ratings(
                 pass
         if patch:
             db.update_game_rating_meta(game_id, patch)
+        if ai.get("aliases") and isinstance(ai.get("aliases"), list):
+            alias_bag.extend(str(x) for x in ai["aliases"] if x)
+        if en_name:
+            alias_bag.append(en_name)
+        if alias_bag:
+            try:
+                db.add_game_aliases(game_id, alias_bag)
+            except Exception:
+                pass
         comp = recompute_game(game_id)
         return {"ok": True, "game_id": game_id, "fetched": sorted(found.keys()), "composite": comp,
                 "ratings": db.list_game_ratings(game_id), "game": db.get_game(game_id)}

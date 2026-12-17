@@ -2774,6 +2774,15 @@ def api_delete_collection(col_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.get("/api/games/search-expand")
+def api_search_expand(q: str = Query(..., min_length=1, max_length=80)) -> dict[str, Any]:
+    try:
+        terms = ai_service.expand_search_query(q)
+        return {"ok": True, "query": q, "terms": terms}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/games/ai-tag")
 def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, Any]:
     def _run(rep: TaskReporter | None = None) -> dict[str, Any]:

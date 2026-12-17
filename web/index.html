@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/static/power_features.css" />
   <link rel="stylesheet" href="/static/ratings_ui.css" />
   <link rel="stylesheet" href="/static/ux_extras.css" />
+  <link rel="stylesheet" href="/static/pretty_select.css" />
 </head>
 
 <body>
@@ -236,17 +237,17 @@
       <section class="view" id="view-games">
         <div class="panel lib-toolbar-panel">
           <div class="lib-toolbar-row">
-            <input type="text" id="gameSearch" class="input" placeholder="🔍 搜索游戏名、进程名、类型或标签..." style="flex:1;min-width:200px;max-width:340px" />
+            <input type="text" id="gameSearch" class="input" placeholder="🔍 搜索中/英/日游戏名、简称、进程或标签..." style="flex:1;min-width:200px;max-width:340px" />
             <select id="gameFilterStatus" class="input" style="width:128px">
               <option value="">全部状态</option>
             </select>
             <select id="gameFilterPlatform" class="input" style="width:142px">
               <option value="">全部平台</option>
             </select>
-            <select id="gameFilterTag" class="input" style="width:138px">
+            <select id="gameFilterTag" class="input" style="width:152px">
               <option value="">全部标签</option>
             </select>
-            <select id="gameFilterRarity" class="input" style="width:118px" title="按综合口碑稀有度筛选">
+            <select id="gameFilterRarity" class="input" style="width:132px" title="按综合口碑稀有度筛选">
               <option value="">全部稀有度</option>
               <option value="UR">UR 传说</option>
               <option value="SSR+">SSR 及以上</option>
@@ -2282,6 +2283,8 @@
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>
+  <script src="/static/multilang_search.js"></script>
+  <script src="/static/pretty_select.js"></script>
 </body>
 
 </html>

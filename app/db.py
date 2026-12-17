@@ -338,6 +338,7 @@ def init_db() -> None:
             ("games", "rating_updated_at", "TEXT NOT NULL DEFAULT ''"),
         ("games", "auto_tags", "TEXT NOT NULL DEFAULT '[]'"),
         ("games", "tag_source", "TEXT NOT NULL DEFAULT ''"),
+        ("games", "aliases", "TEXT NOT NULL DEFAULT '[]'"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -409,7 +410,7 @@ def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
 
 def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]:
     d = dict(row)
-    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags"):
+    for field in ("process_names", "window_keywords", "genres", "custom_tags", "auto_tags", "aliases"):
         if field not in d:
             continue
         try:
@@ -3389,3 +3390,35 @@ def update_game_tags(
         return
     with get_db() as conn:
         conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", [*vals, game_id])
+
+
+
+def add_game_aliases(game_id: int, new_aliases: list[str]) -> None:
+    """Merge multilingual aliases (CN / EN / JP / nicknames) into games.aliases WITHOUT bumping updated_at."""
+    cleaned: list[str] = []
+    for a in new_aliases or []:
+        s = str(a or "").strip()
+        if s and len(s) <= 120 and s not in cleaned:
+            cleaned.append(s)
+    if not cleaned:
+        return
+    with get_db() as conn:
+        row = conn.execute("SELECT name, aliases FROM games WHERE id = ?", (game_id,)).fetchone()
+        if not row:
+            return
+        cur_name = str(row["name"] or "").strip().lower()
+        try:
+            existing = json.loads(row["aliases"] or "[]")
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            existing = []
+        seen = {str(x).strip().lower() for x in existing} | {cur_name}
+        changed = False
+        for s in cleaned:
+            if s.lower() not in seen:
+                existing.append(s)
+                seen.add(s.lower())
+                changed = True
+        if changed:
+            conn.execute("UPDATE games SET aliases = ? WHERE id = ?", (json.dumps(existing[:16], ensure_ascii=False), game_id))

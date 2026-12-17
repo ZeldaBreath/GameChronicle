@@ -1777,10 +1777,11 @@ def batch_tag_games(
             "你是一位精通全世代主机、掌机与 PC 游戏的资深编辑。请为以下每款游戏确定 3~5 个最能代表它的中文分类标签（2~6 字），按代表性从高到低排列。\n"
             "【平台标签】来自 Steam 玩家投票与 Bangumi 社区，括号内是相对票数，可信度高：请以它为基础，保留准确且票数高的，去掉过泛或不贴切的（如仅「独立游戏」「氛围感」），合并同义词，并补充平台标签漏掉的核心特征；平台标签为「无」时按你对该作品的了解判断，不确定就少给，不要编造。\n"
             f"优先使用以下词表中的标签（便于统一筛选），确有必要才新造：{vocab_str}\n"
-            f"如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；如果缺少「发售年」且你确信其首版发售年份，请补充整数年份（不确定填 null）。\n\n"
+            f"如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；如果缺少「发售年」且你确信其首版发售年份，请补充整数年份（不确定填 null）。\n"
+            "同时请附带该游戏 1~3 个其它语言的官方译名或常见简称放入 aliases（如英文游戏补中文/日文名，中文/日文游戏补英文原名），便于多语言搜索。\n\n"
             "【待识别游戏列表】\n" + "\n".join(lines) + "\n\n"
             "请返回严格 JSON：\n"
-            '{"items": [{"id": 123, "tags": ["魂系", "开放世界", "奇幻冒险"], "genres": ["角色扮演", "动作冒险"], "release_year": 2022}]}'
+            '{"items": [{"id": 123, "tags": ["魂系", "开放世界", "奇幻冒险"], "genres": ["角色扮演", "动作冒险"], "release_year": 2022, "aliases": ["艾尔登法环", "老头环", "エルデンリング"]}]}'
         )
         res = None
         last_exc: Exception | None = None
@@ -1828,6 +1829,11 @@ def batch_tag_games(
             if not g.get("release_year") and isinstance(it.get("release_year"), int) and 1975 <= it["release_year"] <= 2030:
                 patch["release_year"] = int(it["release_year"])
             db.update_game_tags(gid, **patch)
+            if isinstance(it.get("aliases"), list) and it["aliases"]:
+                try:
+                    db.add_game_aliases(gid, [str(x) for x in it["aliases"] if x])
+                except Exception:
+                    pass
             ok_n += 1
         return ok_n
 
@@ -1878,3 +1884,38 @@ def batch_tag_games(
         "workers": eff_workers,
         "summary_text": summary,
     }
+
+
+
+_SEARCH_EXPAND_CACHE: dict[str, list[str]] = {}
+
+
+def expand_search_query(query: str) -> list[str]:
+    """Use the fast AI model to expand a game search query into CN / EN / JP / nickname variants (cached)."""
+    q = str(query or "").strip()
+    if not q or len(q) > 80:
+        return []
+    key = q.lower()
+    if key in _SEARCH_EXPAND_CACHE:
+        return _SEARCH_EXPAND_CACHE[key]
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+    if not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="writer")
+    if not cfg.get("api_key"):
+        raise RuntimeError("尚未配置 AI API Key")
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+    prompt = (
+        f"用户在电子游戏库中搜索：「{q}」。\n"
+        "请列出该游戏/系列对应的其它语言官方译名、英文原名、日文原名、中文译名及常见简称（最多 8 个短词，不要多余解释）。\n"
+        '仅返回严格 JSON：{"terms": ["Batman: Arkham Knight", "Arkham Knight", "バットマン アーカム・ナイト"]}'
+    )
+    res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.1)
+    parsed = _extract_json(res.get("text") or "") or {}
+    terms = [str(x).strip() for x in (parsed.get("terms") or []) if str(x).strip() and len(str(x).strip()) <= 80][:10]
+    if len(_SEARCH_EXPAND_CACHE) > 200:
+        _SEARCH_EXPAND_CACHE.clear()
+    _SEARCH_EXPAND_CACHE[key] = terms
+    return terms
