@@ -5208,6 +5208,9 @@ function fillSettingsForm() {
   $("#setWriterProvider").value = s.ai_writer_provider_type || "";
   $("#setWriterKey").value = s.ai_writer_api_key || "";
   $("#setWriterBaseUrl").value = s.ai_writer_base_url || "";
+  if ($("#setUpdateAutoCheck")) $("#setUpdateAutoCheck").checked = s.update_auto_check !== false;
+  if ($("#setUpdateRepo")) $("#setUpdateRepo").value = s.update_repo || "ZeldaBreath/GameChronicle";
+  if ($("#setUpdateChannel")) $("#setUpdateChannel").value = s.update_channel || "auto";
 }
 
 function collectSettingsPatch() {
@@ -5258,6 +5261,9 @@ function collectSettingsPatch() {
     fx_sound_pack: $("#setFxSoundPack") ? $("#setFxSoundPack").value : "switch",
     fx_mascot: $("#setFxMascot") ? $("#setFxMascot").checked : true,
     fx_mascot_name: $("#setFxMascotName") ? ($("#setFxMascotName").value.trim() || "星璃") : "星璃",
+    update_auto_check: $("#setUpdateAutoCheck") ? $("#setUpdateAutoCheck").checked : true,
+    update_repo: ($("#setUpdateRepo")?.value || "ZeldaBreath/GameChronicle").trim(),
+    update_channel: $("#setUpdateChannel") ? $("#setUpdateChannel").value : "auto",
   };
 }
 

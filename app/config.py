@@ -109,6 +109,10 @@ DEFAULT_SETTINGS = {
     "gc_unlocked_achievements": {}, # {achievement_id: unlocked_iso}
     "gc_ach_initialized": False,    # Prevents initial popup flood on historical achievements
     "gc_interaction_stats": {},     # {gacha_pulls, gacha_ssr, exports, mascot_pokes, theme_switches, ai_title_gens}
+    # Open-source Auto-Update (GitHub Releases + Git Fast-Forward)
+    "update_auto_check": True,
+    "update_repo": "ZeldaBreath/GameChronicle",
+    "update_channel": "auto",       # "auto" | "release" | "main"
 }
 
 GENRE_PRESETS = [

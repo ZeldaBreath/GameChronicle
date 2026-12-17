@@ -1056,6 +1056,45 @@
               </div>
             </div>
           </div>
+
+          <div class="panel span-2" id="settingsUpdatePanel">
+            <div class="panel-head" style="margin-bottom:12px">
+              <div>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <h3 style="margin:0">🔄 软件版本与开源更新</h3>
+                  <span id="updCurrentBadge" class="row-inline" style="gap:6px"></span>
+                </div>
+                <span class="muted">支持 GitHub Releases 发行版与 Git 源码模式在线更新；更新前自动备份数据库，严格保留你的本地数据与截图</span>
+              </div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                <a class="btn btn-sm btn-ghost" id="updReleaseLink" href="https://github.com/ZeldaBreath/GameChronicle/releases" target="_blank" rel="noopener noreferrer">📦 GitHub Releases ↗</a>
+                <button type="button" class="btn btn-sm btn-outline" id="btnCheckUpdate">🔍 检查更新</button>
+                <button type="button" class="btn btn-sm btn-accent" id="btnApplyUpdate" style="display:none">⬇ 一键安全更新</button>
+                <button type="button" class="btn btn-sm btn-outline" id="btnRestartBackend">🔄 重启后台服务</button>
+              </div>
+            </div>
+            <div id="updStatusBox" class="gc-upd-status">正在读取当前版本信息...</div>
+            <div id="updNotesBox" class="gc-upd-notes" style="display:none"></div>
+            <div class="form-grid-2" style="margin-top:12px">
+              <div>
+                <label class="field-label">GitHub 开源仓库（支持自定义 Fork 仓库）</label>
+                <input type="text" id="setUpdateRepo" class="input input-sm" placeholder="ZeldaBreath/GameChronicle" />
+              </div>
+              <div>
+                <label class="field-label">更新通道</label>
+                <select id="setUpdateChannel" class="input input-sm">
+                  <option value="auto">智能自动（优先正式 Release，无发布版时跟踪主分支）</option>
+                  <option value="release">仅稳定发行版（GitHub Releases）</option>
+                  <option value="main">开发最新提交（main 分支）</option>
+                </select>
+              </div>
+            </div>
+            <div class="toggle-stack" style="margin-top:8px">
+              <label class="checkbox-label">
+                <input type="checkbox" id="setUpdateAutoCheck" checked /> 启动时静默检查 GitHub 新版本（发现更新时在左侧菜单显示红点提示）
+              </label>
+            </div>
+          </div>
         </div>
 
         <!-- Sticky Floating Save Dock for Settings Page -->
@@ -2334,6 +2373,7 @@
   <script src="/static/smart_organize.js"></script>
   <script src="/static/multilang_search.js"></script>
   <script src="/static/model_picker.js"></script>
+  <script src="/static/updater_ui.js"></script>
   <script src="/static/pretty_select.js"></script>
 </body>
 

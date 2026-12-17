@@ -32,11 +32,15 @@ def run_tray(
     port: int = PORT,
     on_exit: Callable[[], None] | None = None,
     on_restart: Callable[[], None] | None = None,
+    stop_ref: list[object] | None = None,
 ) -> None:
     url = f"http://{HOST}:{port}"
 
     def open_ui(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         webbrowser.open(url)
+
+    def open_update(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        webbrowser.open(f"{url}/#settings-update")
 
     def capture_hl(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         tracker.trigger_manual_capture(is_highlight=True)
@@ -70,6 +74,7 @@ def run_tray(
         pystray.MenuItem(pause_label, toggle_pause),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开数据与导出目录", open_data),
+        pystray.MenuItem("检查软件更新", open_update),
     ]
     if on_restart:
         menu_items.append(pystray.MenuItem("重启后台服务", restart_app))
@@ -83,4 +88,6 @@ def run_tray(
         title="GameChronicle · 游戏历程记录",
         menu=menu,
     )
+    if stop_ref is not None:
+        stop_ref.append(icon.stop)
     icon.run()

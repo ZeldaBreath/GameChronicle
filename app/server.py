@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -2696,6 +2696,51 @@ def api_browse_exe() -> dict[str, Any]:
         return {"ok": False, "path": "", "error": str(exc)}
 
 
+# --- Open-Source Software Version & Auto-Update ---
+
+class CheckUpdateReq(BaseModel):
+    force: bool = True
+    repo: str = ""
+    channel: str = ""
+
+
+@app.get("/api/system/version")
+def api_system_version() -> dict[str, Any]:
+    return updater.get_cached_update_status()
+
+
+@app.post("/api/system/check-update")
+def api_check_update(body: CheckUpdateReq | None = None) -> dict[str, Any]:
+    req = body or CheckUpdateReq()
+    return updater.check_for_updates(force=req.force, repo_override=req.repo, channel_override=req.channel)
+
+
+@app.post("/api/system/apply-update")
+def api_apply_update() -> dict[str, Any]:
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return updater.apply_update(
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="app_update",
+        title="软件在线更新（自动备份数据库）",
+        fn=_run,
+        detail="正在准备检查并下载更新...",
+        indeterminate=False,
+        refresh_hint="all",
+        dedup_key="app_update",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+
+
+@app.post("/api/system/restart")
+def api_system_restart() -> dict[str, Any]:
+    updater.request_app_restart(delay_seconds=0.55)
+    return {"ok": True, "message": "正在重启后台服务，请稍候..."}
+
+
 # --- Game MOD Manager & Safe Importer ---
 
 @app.get("/api/games/{game_id}/mods")
@@ -3074,6 +3119,7 @@ def serve_index() -> HTMLResponse:
         ("src", "pretty_select.js"),
         ("src", "multilang_search.js"),
         ("src", "model_picker.js"),
+        ("src", "updater_ui.js"),
     ):
         fpath = WEB_DIR / fname
         ver = int(fpath.stat().st_mtime) if fpath.exists() else 1

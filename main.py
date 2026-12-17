@@ -80,6 +80,27 @@ def main() -> None:
         threading.Thread(target=_wait_and_open_browser, args=(url, args.port), daemon=True).start()
 
     if args.headless:
+        def _restart_headless() -> None:
+            tracker.stop()
+            server.should_exit = True
+            cmd = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--port",
+                str(args.port),
+                "--headless",
+                "--no-browser",
+                "--wait-port",
+                "15",
+            ]
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            try:
+                subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent), creationflags=flags, close_fds=True)
+            finally:
+                os._exit(0)
+
+        from app import updater
+        updater.register_restart_handler(_restart_headless)
         print(f"GameChronicle running at {url} (Press Ctrl+C to stop)")
         try:
             server.run()
@@ -90,6 +111,7 @@ def main() -> None:
         srv_thread.start()
 
         restarting = threading.Event()
+        tray_stop_ref: list[object] = []
 
         def _shutdown() -> None:
             tracker.stop()
@@ -99,6 +121,11 @@ def main() -> None:
             if restarting.is_set():
                 return
             restarting.set()
+            if tray_stop_ref:
+                try:
+                    tray_stop_ref[0]()  # type: ignore[operator]
+                except Exception:
+                    pass
             _shutdown()
             try:
                 srv_thread.join(timeout=2.5)
@@ -124,10 +151,12 @@ def main() -> None:
             except Exception as exc:
                 print(f"Restart failed: {exc}")
 
+        from app import updater
         from app.tray import run_tray
 
+        updater.register_restart_handler(_restart)
         try:
-            run_tray(port=args.port, on_exit=_shutdown, on_restart=_restart)
+            run_tray(port=args.port, on_exit=_shutdown, on_restart=_restart, stop_ref=tray_stop_ref)
         finally:
             _shutdown()
             if restarting.is_set():
