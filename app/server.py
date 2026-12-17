@@ -3768,9 +3768,9 @@ def api_rinne_bake_dynamic(body: RinneBakeDynamicReq) -> dict[str, Any]:
 
     task = task_manager.submit(
         kind="rinne_dynamic_bake",
-        title="异步渲染游戏库专属动态音声",
+        title="为游戏库生成凛音专属语音",
         fn=_run,
-        detail="正在按你的游戏库档案离线渲染个性化推荐语音...",
+        detail="正在按你的游戏库离线生成个性化推荐语音（玩游戏会自动暂停释显存）...",
         indeterminate=False,
         refresh_hint="",
         dedup_key="rinne_dynamic_voice_bake",

@@ -49,7 +49,7 @@ VOICE_PRESETS: list[dict[str, Any]] = [
         "id": "rinne_cool_muse_clone",
         "label": "❄️ 清冷知性 · 中日同声锁频",
         "tag": "本音",
-        "desc": "以清冷知性日语原声为母版，中/日双语锁死同一声色（静态音声库 + 闲时异步渲染）",
+        "desc": "以清冷知性原声为母版，中/日双语锁死同一声色（内置千句语音 + 闲时为你的游戏库生成专属语音）",
         "engine": "local_clone",
         "gemini_voice": "",
         "style_zh": "",

@@ -534,7 +534,20 @@ def shutdown_worker() -> None:
                     pass
 
 
-def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260410, timeout: float = 90.0) -> bytes | None:
+def _shape_natural_speech_text(text: str, lang: str) -> str:
+    """Subtle breath-pause punctuation shaping ONLY for TTS synthesis (never changes displayed subtitles)."""
+    s = (text or "").strip()
+    # Turn em-dash into ellipsis so autoregressive Qwen3-TTS inserts a genuine soft breath pause
+    s = s.replace("——", "……").replace("――", "……").replace("--", "……")
+    return s
+
+
+def _organic_seed_for_text(text: str) -> int:
+    import zlib
+    return 20260400 + (zlib.crc32((text or "").encode("utf-8")) % 9973)
+
+
+def synthesize_via_local_clone(text: str, lang: str, seed: int | None = None, timeout: float = 90.0) -> bytes | None:
     """Call local Qwen3-TTS worker to synthesize WAV bytes in Rinne's locked bilingual voice."""
     lang_k = "ja" if str(lang).lower().startswith("ja") else "zh"
     ref, ref_txt, xvec = get_reference_anchor(lang_k)
@@ -543,15 +556,17 @@ def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260410, timeo
         return None
     if not ensure_worker_started():
         return None
+    shaped = _shape_natural_speech_text(text, lang_k)
+    eff_seed = int(seed) if seed is not None else _organic_seed_for_text(shaped)
     try:
         r = httpx.post(
             f"{WORKER_URL}/synthesize",
             json={
-                "text": text,
+                "text": shaped,
                 "lang": lang_k,
                 "ref_audio": str(ref.resolve()),
                 "ref_text": ref_txt,
-                "seed": int(seed),
+                "seed": eff_seed,
                 "x_vector_only": bool(xvec),
                 "spk_ref_audio": str(ja_master.resolve()) if ja_master.is_file() else "",
             },
@@ -567,7 +582,7 @@ def synthesize_via_local_clone(text: str, lang: str, seed: int = 20260410, timeo
 def synthesize_batch_via_local_clone(
     texts: list[str],
     lang: str,
-    seed: int = 20260410,
+    seed: int | None = None,
     timeout: float = 180.0,
 ) -> list[bytes] | None:
     """Batched GPU synthesis (4-8x faster than single-line calls on RTX 40/50 series!)."""
@@ -581,15 +596,17 @@ def synthesize_batch_via_local_clone(
         return None
     if not ensure_worker_started():
         return None
+    shaped_list = [_shape_natural_speech_text(t, lang_k) for t in texts]
+    eff_seed = int(seed) if seed is not None else _organic_seed_for_text(shaped_list[0])
     try:
         r = httpx.post(
             f"{WORKER_URL}/synthesize-batch",
             json={
-                "texts": texts,
+                "texts": shaped_list,
                 "lang": lang_k,
                 "ref_audio": str(ref.resolve()),
                 "ref_text": ref_txt,
-                "seed": int(seed),
+                "seed": eff_seed,
                 "x_vector_only": bool(xvec),
                 "spk_ref_audio": str(ja_master.resolve()) if ja_master.is_file() else "",
             },
@@ -825,7 +842,7 @@ class RinneIdleBaker:
                         continue
                     if _tag == "ui_audition" and lang_k == "ja" and get_reference_audio_path().is_file():
                         continue
-                    wav = synthesize_via_local_clone(u_txt, lang_k, seed=20260410)
+                    wav = synthesize_via_local_clone(u_txt, lang_k, seed=None)
                     if wav:
                         comp, ext = _wav_bytes_to_ogg_opus(wav)
                         _dynamic_audio_path(h, lang_k, ext).write_bytes(comp)
@@ -879,7 +896,7 @@ class RinneIdleBaker:
                     b_texts = [t for _, t in batch]
                     self._state["last_line"] = b_texts[0][:36]
 
-                    wavs = synthesize_batch_via_local_clone(b_texts, lang_k, seed=20260410)
+                    wavs = synthesize_batch_via_local_clone(b_texts, lang_k, seed=None)
                     if wavs and len(wavs) == len(batch):
                         for (lid, _), wav in zip(batch, wavs):
                             comp, ext = _wav_bytes_to_ogg_opus(wav)
@@ -891,7 +908,7 @@ class RinneIdleBaker:
                         for lid, txt in batch:
                             if (cancel_event and cancel_event.is_set()) or self._stop_event.is_set():
                                 break
-                            wav = synthesize_via_local_clone(txt, lang_k, seed=20260410)
+                            wav = synthesize_via_local_clone(txt, lang_k, seed=None)
                             if wav:
                                 comp, ext = _wav_bytes_to_ogg_opus(wav)
                                 _static_audio_path(lid, lang_k, ext).write_bytes(comp)
@@ -972,7 +989,7 @@ class RinneIdleBaker:
                     if any(_dynamic_audio_path(h, lang_k, e).is_file() for e in (".ogg", ".wav")):
                         any_ready = True
                         continue
-                    wav = synthesize_via_local_clone(txt, lang_k, seed=20260410)
+                    wav = synthesize_via_local_clone(txt, lang_k, seed=None)
                     if wav:
                         comp, ext = _wav_bytes_to_ogg_opus(wav)
                         _dynamic_audio_path(h, lang_k, ext).write_bytes(comp)
@@ -980,7 +997,7 @@ class RinneIdleBaker:
                         any_ready = True
                         if progress_cb:
                             pct = min(99, int((baked_now / max(1, max_new)) * 100))
-                            progress_cb(pct, f"异步渲染游戏库动态音声 {baked_now}/{max_new} · {txt[:22]}...")
+                            progress_cb(pct, f"正在为你游戏库生成专属语音 {baked_now}/{max_new} · {txt[:22]}...")
                 if any_ready:
                     self._save_dynamic_pool_entry(item)
         finally:

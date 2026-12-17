@@ -1175,11 +1175,13 @@ function renderVoicePackPanel() {
   const idleOn = vp.idle_bake_enabled !== false;
 
   const badge = ready
-    ? `🟢 ${_esc(hw.tier_label || "本地声线克隆就绪")}`
-    : `🔒 ${_esc(hw.tier_label || "仅静态音声库模式（宁缺勿滥）")}`;
+    ? `🟢 本地专属语音就绪 · ${_esc(hw.gpu_name || hw.tier)}`
+    : "🔒 使用内置固定语音包（仅 4 GB 以上 N 卡支持本地生成游戏库专属语音）";
 
-  const statTxt = `静态库：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}`
-    + (ready ? ` ｜ 动态已烤：中 ${pk.dynamic_zh_baked || 0} · 日 ${pk.dynamic_ja_baked || 0}` : " ｜ 动态台词保持静音");
+  const statTxt = ready
+    ? `内置固定语音：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}`
+      + `<br>已为你的游戏库生成专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句`
+    : `内置固定语音：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}（游戏库动态台词保持静音）`;
 
   const vramTxt = (ready && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${wk.vram_mb} MB` : "";
 
@@ -1188,13 +1190,13 @@ function renderVoicePackPanel() {
     <div class="s3d-vp-stat">${statTxt}</div>
     ${ready ? `
       <div class="s3d-vp-ops">
-        ${!hw.model_downloaded ? `<button type="button" class="s3d-ico active" id="s3dBtnDlModel" title="从 ModelScope 6 路并发高速下载本地声线克隆模型（右下角实时进度条）">⬇ 下载模型 (${_esc(hw.tier)})</button>` : ""}
-        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeStatic" title="后台分批预烘焙全部 1,000 句静态双语音声（玩游戏自动暂停释显存，支持断点续烤）">🎙 预烘焙静态库</button>
-        <button type="button" class="s3d-ico" id="s3dBtnBakeDyn" title="立刻按当前游戏库异步渲染一批动态推荐语音">⚡ 烤动态池</button>
-        ${wk.loaded ? `<button type="button" class="s3d-ico" id="s3dBtnUnloadVram" title="立刻释放本地语音占用的显卡显存">🧹 释显存</button>` : ""}
+        ${!hw.model_downloaded ? `<button type="button" class="s3d-ico active" id="s3dBtnDlModel" title="从 ModelScope 6 路并发高速下载本地语音模型（右下角实时进度条）">⬇ 下载本地语音模型 (${_esc(hw.tier)})</button>` : ""}
+        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeDyn" title="把你游戏库里的真实游戏名和推荐台词提前合成为凛音专属语音，之后聊天直接秒播、不卡顿">✨ 为游戏库生成专属语音</button>
+        ${wk.loaded ? `<button type="button" class="s3d-ico" id="s3dBtnUnloadVram" title="立刻释放本地语音占用的显卡显存">🧹 释放显存</button>` : ""}
       </div>
+      <div class="s3d-set-desc">会把你常玩、收藏与待玩的游戏名提前合成语音，聊天时秒播不占用实时性能。</div>
       <div class="s3d-set-row" style="margin-top:4px">
-        <span class="s3d-set-desc">电脑空闲时自动后台渲染游戏库动态台词（玩游戏自动停）</span>
+        <span class="s3d-set-desc">电脑空闲时自动为游戏库新游戏生成语音（玩游戏立刻暂停并释放显存）</span>
         <button type="button" class="s3d-switch ${idleOn ? "on" : ""}" id="s3dSwitchIdleBake" role="switch" aria-checked="${idleOn ? "true" : "false"}"></button>
       </div>
     ` : ""}
@@ -1205,26 +1207,10 @@ function renderVoicePackPanel() {
       const r = await fetch("/api/rinne/voice-pack/download-model", { method: "POST" });
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || "启动失败");
-      if (typeof window.toast === "function") window.toast("已开始 6 路并发下载声线模型，可在右下角进度栏查看网速与剩余时间");
+      if (typeof window.toast === "function") window.toast("已开始 6 路并发下载本地语音模型，可在右下角进度栏查看网速与剩余时间");
       if (typeof window.pollTasksNow === "function") window.pollTasksNow();
     } catch (e) {
       if (typeof window.toast === "function") window.toast(e.message || "下载失败", true);
-    }
-  });
-
-  panel.querySelector("#s3dBtnBakeStatic")?.addEventListener("click", async () => {
-    try {
-      const r = await fetch("/api/rinne/voice-pack/bake-static", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ langs: ["zh", "ja"] }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "启动失败");
-      if (typeof window.toast === "function") window.toast("已提交后台预烘焙任务，可在右下角进度栏查看或随时取消（玩游戏会自动暂停释显存）");
-      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
-    } catch (e) {
-      if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
     }
   });
 
@@ -1237,7 +1223,7 @@ function renderVoicePackPanel() {
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || "启动失败");
-      if (typeof window.toast === "function") window.toast("已开始异步渲染游戏库动态音声，完成后自动生效");
+      if (typeof window.toast === "function") window.toast("正在后台为你游戏库里的作品生成凛音专属语音，完成后自动生效");
       if (typeof window.pollTasksNow === "function") window.pollTasksNow();
     } catch (e) {
       if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
