@@ -3095,7 +3095,63 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
   `;
 }
 
+function updateLibFilterResetState() {
+  const btn = $("#btnResetLibFilters");
+  if (!btn) return;
+  const dirBtn = $("#btnGameSortDir");
+  const hasActive = Boolean(
+    ($("#gameSearch")?.value || "").trim()
+    || ($("#gameFilterStatus")?.value || "")
+    || ($("#gameFilterPlatform")?.value || "")
+    || (state.libFilterSubPlatform || "")
+    || ($("#gameFilterTag")?.value || "")
+    || ($("#gameFilterRarity")?.value || "")
+    || ($("#gameSortKey")?.value || "")
+    || (dirBtn && dirBtn.dataset.dir === "asc")
+    || (window.pfHasActiveCollectionOrTag && window.pfHasActiveCollectionOrTag())
+  );
+  btn.classList.toggle("is-active", hasActive);
+  btn.title = hasActive ? "重置全部筛选与排序" : "当前为默认筛选视图";
+}
+
+window.resetLibraryFilters = () => {
+  const dirBtn = $("#btnGameSortDir");
+  const hadAny = Boolean(
+    ($("#gameSearch")?.value || "").trim()
+    || ($("#gameFilterStatus")?.value || "")
+    || ($("#gameFilterPlatform")?.value || "")
+    || (state.libFilterSubPlatform || "")
+    || ($("#gameFilterTag")?.value || "")
+    || ($("#gameFilterRarity")?.value || "")
+    || ($("#gameSortKey")?.value || "")
+    || (dirBtn && dirBtn.dataset.dir === "asc")
+    || (window.pfHasActiveCollectionOrTag && window.pfHasActiveCollectionOrTag())
+  );
+  if ($("#gameSearch")) $("#gameSearch").value = "";
+  ["gameFilterStatus", "gameFilterPlatform", "gameFilterTag", "gameFilterRarity", "gameSortKey"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+  if (dirBtn) {
+    dirBtn.dataset.dir = "desc";
+    dirBtn.textContent = "↓";
+    dirBtn.title = "当前：降序（点击切换升序）";
+  }
+  try {
+    localStorage.removeItem("gc_gameFilterRarity");
+    localStorage.removeItem("gc_gameSortKey");
+    localStorage.setItem("gc_gameSortDir", "desc");
+  } catch { }
+  state.libFilterSubPlatform = "";
+  if (window.pfResetCollectionAndTagFilter) window.pfResetCollectionAndTagFilter();
+  if (window.gcRefreshPrettySelects) window.gcRefreshPrettySelects();
+  state.gamesPage = 1;
+  renderGamesGrid();
+  if (hadAny) toast("已重置全部筛选与排序");
+};
+
 function renderGamesGrid() {
+  updateLibFilterResetState();
   renderEmuSubPlatformBar();
   const q = ($("#gameSearch").value || "").trim().toLowerCase();
   const fStatus = $("#gameFilterStatus").value;
@@ -5500,6 +5556,8 @@ function bindEvents() {
   $("#gameSearch").addEventListener("input", () => { state.gamesPage = 1; renderGamesGrid(); });
   $("#gameFilterStatus").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   $("#gameFilterPlatform").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
+  const btnResetLib = $("#btnResetLibFilters");
+  if (btnResetLib) btnResetLib.addEventListener("click", () => window.resetLibraryFilters());
   $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
   $("#btnOpenSteamModal").addEventListener("click", openSteamModal);
 
@@ -6432,6 +6490,22 @@ function bindEvents() {
       }
     } catch (e) { toast(e.message, true); }
   });
+  const btnRefreshBoxart = $("#btnRefreshBoxartCovers");
+  if (btnRefreshBoxart) {
+    btnRefreshBoxart.addEventListener("click", async () => {
+      const ok = await showConfirm(
+        "将使用「实体卡带/盒绘优先 + 严格片名校验」重新联网刷新所有自动拉取的封面（已手动选择或上传的封面完全保留不受影响），是否立即开始？",
+        { title: "刷新全库实体盒绘", okText: "开始并发刷新" }
+      );
+      if (!ok) return;
+      try {
+        const res = await api("/api/covers/batch-fetch?overwrite_online=true&async_mode=true", { method: "POST" });
+        if (res.async && res.task) {
+          if (attachSubmittedTask(res.task, true)) toast("已开始后台刷新实体盒绘与校验封面，可在右下角查看进度");
+        }
+      } catch (e) { toast(e.message, true); }
+    });
+  }
 
   // Online Cover Picker (single game)
   async function runCoverSearch() {
@@ -6440,8 +6514,10 @@ function bindEvents() {
     const g = state.games.find((x) => x.id === gid) || {};
     if (!q && !g.steam_appid) return toast("请输入游戏名称", true);
     const srcHint = (g.platform === "模拟器" || g.sub_platform)
-      ? "天马本地盒绘 / Libretro 复古库 / Bangumi"
-      : "Steam / Bangumi / GOG";
+      ? "天马本地盒绘 / Libretro & LaunchBox 实体盒绘 / Bangumi"
+      : (["Switch / NS2", "PlayStation", "Xbox / XGP"].includes(g.platform)
+        ? "LaunchBox 实体卡带盒绘 / 平台官方库 / Bangumi"
+        : "Steam / LaunchBox 盒绘 / GOG / Bangumi");
     $("#cpStatus").textContent = `正在从 ${srcHint} 搜寻「${q || g.name}」的官方封面...`;
     $("#cpGrid").innerHTML = "";
     try {

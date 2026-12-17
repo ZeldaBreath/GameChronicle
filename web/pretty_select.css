@@ -251,3 +251,38 @@ html[data-theme-mode="light"] .ps-chk { color: var(--accent-dim); }
   color: var(--accent);
   border-color: rgba(var(--accent-rgb), 0.5);
 }
+.gc-filter-reset {
+  min-width: 34px;
+  width: 34px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  color: var(--text-muted);
+  opacity: 0.72;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease, opacity 0.16s ease, transform 0.2s ease;
+}
+.gc-filter-reset svg {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.gc-filter-reset:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.48);
+  background: rgba(var(--accent-rgb), 0.08);
+}
+.gc-filter-reset:hover svg {
+  transform: rotate(-60deg);
+}
+.gc-filter-reset.is-active {
+  opacity: 1;
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.52);
+  background: rgba(var(--accent-rgb), 0.11);
+}
+html[data-theme-mode="light"] .gc-filter-reset.is-active {
+  color: var(--accent-dim);
+  background: rgba(var(--accent-rgb), 0.12);
+}

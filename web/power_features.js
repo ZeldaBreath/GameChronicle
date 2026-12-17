@@ -837,6 +837,16 @@
     } catch { }
   };
 
+  window.pfHasActiveCollectionOrTag = () => Boolean(pf.activeTagFilter || pf.activeColId);
+
+  window.pfResetCollectionAndTagFilter = () => {
+    pf.activeTagFilter = "";
+    pf.activeColId = null;
+    const tagSel = document.getElementById("gameFilterTag");
+    if (tagSel) tagSel.value = "";
+    window.renderCollectionsBar();
+  };
+
   window.pfSelectCollection = (colId) => {
     pf.activeColId = pf.activeColId === colId ? null : colId;
     if (window.state) window.state.gamesPage = 1;

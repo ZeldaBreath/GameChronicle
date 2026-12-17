@@ -142,20 +142,24 @@ def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> 
 
 
 def rarity_for(score: float | None, confidence: str, has_critic: bool = True) -> str:
-    """7-tier strict reputation ladder: UR / SSR / SR / R / N / C / D."""
+    """7-tier strict reputation ladder: UR / SSR / SR / R / N / C / D.
+
+    Uses rounded integer score so the displayed score badge (e.g. 71) always matches its tier cutoff.
+    """
     if score is None:
         return ""
-    if score >= 92:
+    s = int(round(float(score)))
+    if s >= 92:
         return "UR" if (confidence == "high" and has_critic) else "SSR"
-    if score >= 86:
+    if s >= 86:
         return "SSR"
-    if score >= 79:
+    if s >= 79:
         return "SR"
-    if score >= 71:
+    if s >= 71:
         return "R"
-    if score >= 60:
+    if s >= 60:
         return "N"
-    if score >= 48:
+    if s >= 48:
         return "C"
     return "D"
 

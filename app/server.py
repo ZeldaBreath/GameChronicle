@@ -1155,16 +1155,31 @@ def api_search_covers(
     limit: int = 8,
 ) -> dict[str, Any]:
     editions = db.list_game_editions(game_id) if game_id else []
-    if game_id and not sub_platform:
+    extra_aliases: list[str] = []
+    external_id = ""
+    if game_id:
         g = db.get_game(game_id)
         if g:
-            sub_platform = str(g.get("sub_platform") or "")
+            external_id = str(g.get("external_id") or "")
+            if not sub_platform:
+                sub_platform = str(g.get("sub_platform") or "")
             if not platform:
                 platform, resolved_sub = cover_fetcher.resolve_latest_played_platform(g)
                 if not sub_platform:
                     sub_platform = resolved_sub
                 if platform not in ("Steam", "Windows", ""):
                     steam_appid = ""
+            # Only attach stored en_name / aliases when searching the game's own title (not a manual custom query)
+            if not q.strip() or cover_fetcher._norm(q) == cover_fetcher._norm(str(g.get("name") or "")):
+                en = str(g.get("en_name") or "").strip()
+                if en:
+                    extra_aliases.append(en)
+                al_raw = g.get("aliases")
+                if isinstance(al_raw, list):
+                    for x in al_raw[:3]:
+                        sx = str(x or "").strip()
+                        if sx and sx not in extra_aliases:
+                            extra_aliases.append(sx)
     items = cover_fetcher.search_online_covers(
         query=q,
         steam_appid=steam_appid,
@@ -1173,6 +1188,8 @@ def api_search_covers(
         editions=editions,
         limit=limit,
         batch_mode=False,
+        extra_aliases=extra_aliases,
+        external_id=external_id,
     )
     return {"ok": True, "count": len(items), "items": items}
 
@@ -1210,9 +1227,9 @@ def api_batch_fetch_covers(overwrite_online: bool = False, async_mode: bool = Tr
 
         task = task_manager.submit(
             kind="cover_fetch",
-            title="一键联网补全缺失游戏封面",
+            title="刷新全库实体盒绘与封面校验" if overwrite_online else "一键联网补全缺失游戏封面",
             fn=_job,
-            detail="正在检索官方盒绘与封面...",
+            detail="正在以实体盒绘优先策略并发检索官方封面...",
             indeterminate=False,
             refresh_hint="games",
             dedup_key="cover_fetch",

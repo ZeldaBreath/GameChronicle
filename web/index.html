@@ -270,6 +270,12 @@
               </select>
               <button type="button" class="btn btn-ghost gc-sort-dir" id="btnGameSortDir" title="切换降序 / 升序" data-dir="desc">↓</button>
             </div>
+            <button type="button" class="btn btn-ghost gc-filter-reset" id="btnResetLibFilters" title="重置全部筛选与排序" aria-label="重置筛选">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                <path d="M3 3v5h5"></path>
+              </svg>
+            </button>
             <div class="spacer"></div>
             <div class="gc-menu-wrap">
               <button type="button" class="btn btn-outline gc-menu-trigger">📥 导入 ▾</button>
@@ -294,6 +300,7 @@
                 <div class="gc-menu-group-lbl">其它</div>
                 <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
                 <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 补全封面</button>
+                <button type="button" class="gc-menu-item" id="btnRefreshBoxartCovers">📦 刷新实体盒绘</button>
                 <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 命运扭蛋</button>
               </div>
             </div>
