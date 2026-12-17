@@ -366,9 +366,19 @@ def _discover_lcu_from_process_cmdline() -> list[dict[str, Any]]:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         cmd = [
             "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "$OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+            "[Console]::OutputEncoding=$OutputEncoding;"
             "Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" | Select-Object -ExpandProperty CommandLine",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=4.5, creationflags=flags)
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4.5,
+            creationflags=flags,
+        )
         text = res.stdout or ""
         for line in text.splitlines():
             m_port = re.search(r"--app-port=(\d+)", line)

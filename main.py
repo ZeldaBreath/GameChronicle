@@ -13,7 +13,8 @@ import webbrowser
 from pathlib import Path
 
 # Fix pythonw.exe (windowless mode) where sys.stdout / sys.stderr are None,
-# which otherwise crashes uvicorn's logging formatter (`sys.stdout.isatty()`).
+# which otherwise crashes uvicorn's logging formatter (`sys.stdout.isatty()`),
+# and enforce UTF-8 stdio on Windows GBK consoles so CJK/kana/symbols never crash.
 _LOG_DIR = Path(__file__).resolve().parent / "data"
 _LOG_DIR.mkdir(parents=True, exist_ok=True)
 if sys.stdout is None or sys.stderr is None:
@@ -22,6 +23,12 @@ if sys.stdout is None or sys.stderr is None:
         sys.stdout = _log_fp
     if sys.stderr is None:
         sys.stderr = _log_fp
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 import uvicorn
 
@@ -67,6 +74,9 @@ def _spawn_restarted_self(port: int, headless: bool) -> None:
         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     log_path = _LOG_DIR / "gamechronicle.log"
     with open(log_path, "ab") as log_fp:
         subprocess.Popen(
@@ -75,6 +85,7 @@ def _spawn_restarted_self(port: int, headless: bool) -> None:
             stdin=subprocess.DEVNULL,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
+            env=env,
             creationflags=flags,
             close_fds=True,
         )

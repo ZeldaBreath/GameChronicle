@@ -26,6 +26,21 @@ import wave
 from pathlib import Path
 from typing import Any
 
+# Ensure UTF-8 stdio so CJK/kana logs never raise UnicodeEncodeError on GBK Windows consoles,
+# and guard pythonw.exe where stdout/stderr can be None.
+if sys.stdout is None or sys.stderr is None:
+    _null_fp = open(os.devnull, "w", encoding="utf-8", errors="replace")
+    if sys.stdout is None:
+        sys.stdout = _null_fp
+    if sys.stderr is None:
+        sys.stderr = _null_fp
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 # Route HuggingFace model weights cleanly into GameChronicle/data/local_tts/hf_cache (never C:\)
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_HF_CACHE = _REPO_ROOT / "data" / "local_tts" / "hf_cache"
@@ -73,7 +88,8 @@ def _load_wav_mono_float32(path: Path) -> tuple[np.ndarray, int]:
     """Read PCM WAV purely in Python/soundfile without invoking external sox binary."""
     try:
         import soundfile as sf
-        arr, sr = sf.read(str(path), dtype="float32", always_2d=False)
+        with open(path, "rb") as f:
+            arr, sr = sf.read(f, dtype="float32", always_2d=False)
         if arr.ndim > 1:
             arr = arr.mean(axis=1)
         return np.ascontiguousarray(arr, dtype=np.float32), int(sr)
@@ -312,9 +328,11 @@ class _VoiceEngine:
                     torch.cuda.manual_seed_all(int(seed))
 
                 # Living-human ("活人感") anime tuning (ear-verified 98.7% JA / 97.9% ZH similarity):
-                # - Low repetition_penalty (1.01) stops clipping soft vowel sustain & natural breath tails
-                # - Talker temp 0.90 unlocks organic chuckles, sighs & melodic warmth
-                # - Subtalker temp 0.76 preserves silky close-mic timbre with zero metallic artifacts
+                # - Low repetition_penalty (1.02) preserves soft vowel sustain & natural breath tails while preventing EOS loops
+                # - Tight length-proportional max_new_tokens keeps peak VRAM under ~7 GB (zero PCIe paging!)
+                # - Talker temp 0.90 + subtalker temp 0.76 preserve organic warmth & silky close-mic timbre
+                max_chars = max((len(t) for t in texts), default=20)
+                dyn_max_tokens = max(132, min(300, int(max_chars * 4.6) + 68))
                 with torch.inference_mode():
                     wavs, sr = model.generate_voice_clone(
                         text=texts if len(texts) > 1 else texts[0],
@@ -325,17 +343,21 @@ class _VoiceEngine:
                         top_k=60,
                         top_p=0.96,
                         temperature=0.90,
-                        repetition_penalty=1.01,
+                        repetition_penalty=1.02,
                         subtalker_dosample=True,
                         subtalker_top_k=45,
                         subtalker_top_p=0.92,
                         subtalker_temperature=0.76,
-                        max_new_tokens=720,
+                        max_new_tokens=dyn_max_tokens,
                     )
                 self._last_used = time.monotonic()
                 if not wavs or len(wavs) != len(texts):
                     raise RuntimeError("模型返回音频数量不匹配")
-                return [_postprocess_to_wav_bytes(w, int(sr)) for w in wavs]
+                out_bytes = [_postprocess_to_wav_bytes(w, int(sr)) for w in wavs]
+                del wavs
+                if len(texts) > 1 and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                return out_bytes
             finally:
                 self._busy = False
 
@@ -527,7 +549,7 @@ def main() -> None:
 
     threading.Thread(target=_watchdog, name="LocalVoiceWatchdog", daemon=True).start()
 
-    cfg = uvicorn.Config(app=wapp, host=args.host, port=args.port, log_level="warning", access_log=False)
+    cfg = uvicorn.Config(app=wapp, host=args.host, port=args.port, log_level="warning", access_log=False, use_colors=False)
     srv = uvicorn.Server(cfg)
     server_ref.append(srv)
     srv.run()

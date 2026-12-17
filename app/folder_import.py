@@ -611,8 +611,9 @@ def discover_platform_screenshot_dirs() -> list[dict[str, Any]]:
         home / "OneDrive" / "文档" / "GOG Galaxy" / "Screenshots",
         shell["pictures"] / "GOG Galaxy" / "Screenshots",
     ]
-    gog_cfg = Path(os.environ.get("LOCALAPPDATA", "")) / "GOG.com" / "Galaxy" / "Configuration" / "config.json"
-    if gog_cfg.exists():
+    local_appdata = os.environ.get("LOCALAPPDATA", "").strip()
+    gog_cfg = (Path(local_appdata) / "GOG.com" / "Galaxy" / "Configuration" / "config.json") if local_appdata else None
+    if gog_cfg and gog_cfg.exists():
         try:
             cfg = json.loads(gog_cfg.read_text(encoding="utf-8", errors="ignore"))
             for k, v in cfg.items():

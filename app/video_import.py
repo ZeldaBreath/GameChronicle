@@ -79,7 +79,7 @@ def probe_video(video_path: Path, time_mode: str = "auto") -> dict[str, Any]:
         capture_output=True,
         text=True,
         encoding="utf-8",
-        errors="ignore",
+        errors="replace",
         creationflags=CREATE_NO_WINDOW,
         timeout=20,
     )

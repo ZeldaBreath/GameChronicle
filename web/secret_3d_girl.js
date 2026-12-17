@@ -45,6 +45,23 @@ const OPEN_EYE_WEIGHT = {
 
 const CLOSED_EYE_FACES = new Set(["gentle_smile", "laugh_bright", "blink_closed"]);
 
+/* Per-face base mouth openness mode for real-time formant lip-sync:
+   0.0 = closed mouth (full procedural cel-shaded anime open mouth)
+   0.45 = tiny parted mouth (seamless erase + full procedural anime open mouth)
+   1.0 = already wide-open laugh/grin (dynamic vertical aperture sync with syllables) */
+const FACE_MOUTH_MODE = {
+  calm_smirk:   0.0,
+  gentle_smile: 0.0,
+  wink_tease:   1.0,
+  shy_avert:    0.0,
+  curious_wide: 0.45,
+  sleepy_daze:  0.45,
+  pout_hmph:    0.0,
+  laugh_bright: 1.0,
+  serious_cool: 0.0,
+  blink_closed: 0.0,
+};
+
 /* ── 100 Distinct Random Expressions (10 base faces × 10 nuanced Live2D states) ── */
 const _BASE_MOOD_SPEC = [
   { face: "calm_smirk",   moods: ["smirk", "tease", "cool"],     vrm: "relaxed",   blushBase: 0.06 },
@@ -120,13 +137,35 @@ class Spring {
   }
 }
 
+/* 10 Full-Body Tactile Zones (measured in top-down portrait UV 0..1) */
 const HIT_ZONES = {
-  headpat: { x0: 0.27, x1: 0.69, y0: 0.06, y1: 0.34 },
-  cheek_l: { x0: 0.33, x1: 0.45, y0: 0.42, y1: 0.53 },
-  cheek_r: { x0: 0.52, x1: 0.63, y0: 0.40, y1: 0.51 },
-  braid:   { x0: 0.60, x1: 0.78, y0: 0.42, y1: 0.77 },
-  hand:    { x0: 0.25, x1: 0.44, y0: 0.54, y1: 0.85 },
-  clasp:   { x0: 0.43, x1: 0.56, y0: 0.68, y1: 0.86 },
+  clasp:    { x0: 0.43, x1: 0.52, y0: 0.73, y1: 0.81 },
+  ear:      { x0: 0.64, x1: 0.70, y0: 0.35, y1: 0.45 },
+  mouth:    { x0: 0.44, x1: 0.53, y0: 0.49, y1: 0.55 },
+  eyes:     { x0: 0.33, x1: 0.61, y0: 0.34, y1: 0.43 },
+  cheek_l:  { x0: 0.34, x1: 0.44, y0: 0.43, y1: 0.53 },
+  cheek_r:  { x0: 0.53, x1: 0.62, y0: 0.42, y1: 0.52 },
+  braid:    { x0: 0.60, x1: 0.73, y0: 0.45, y1: 0.75 },
+  hand:     { x0: 0.27, x1: 0.44, y0: 0.54, y1: 0.82 },
+  bangs_t:  { x0: 0.30, x1: 0.63, y0: 0.23, y1: 0.34 },
+  bangs_l:  { x0: 0.23, x1: 0.34, y0: 0.24, y1: 0.58 },
+  bangs_r:  { x0: 0.70, x1: 0.79, y0: 0.25, y1: 0.59 },
+  headpat:  { x0: 0.29, x1: 0.68, y0: 0.06, y1: 0.24 },
+  cloak_l:  { x0: 0.12, x1: 0.28, y0: 0.66, y1: 0.98 },
+  cloak_r:  { x0: 0.52, x1: 0.92, y0: 0.63, y1: 0.98 },
+  collar:   { x0: 0.41, x1: 0.58, y0: 0.57, y1: 0.73 },
+};
+
+/* Curated pre-baked static line IDs matching each fine tactile body zone (0ms locked voice!) */
+const ZONE_LINE_IDS = {
+  bangs: new Set([1, 5, 9, 12, 16, 23, 63, 66, 67, 69]),
+  ear:   new Set([23, 41, 44, 51, 846, 890]),
+  braid: new Set([61, 62, 64, 65, 68, 70]),
+  eyes:  new Set([12, 33, 51, 838, 842, 844]),
+  mouth: new Set([9, 49, 76, 840, 854]),
+  hand:  new Set([74, 75, 76, 77, 80, 83]),
+  clasp: new Set([71, 72, 78, 79, 85]),
+  cloak: new Set([73, 81, 82, 84]),
 };
 
 /* ── Runtime State ── */
@@ -164,6 +203,12 @@ const spHeadY = new Spring(0, 64, 12);
 const spLeanZ = new Spring(0, 55, 11);
 const spHairX = new Spring(0, 38, 6.2);
 const spHairY = new Spring(0, 42, 7.0);
+const spBrushX = new Spring(0, 56, 6.8);
+const spBrushY = new Spring(0, 56, 6.8);
+const spBraidSwingX = new Spring(0, 34, 4.4);
+const spBraidLiftY = new Spring(0, 52, 6.8);
+const spCloakRipple = new Spring(0, 44, 5.8);
+const spClaspGlow = new Spring(0, 36, 7.5);
 const spSquish = new Spring(0, 110, 13);
 const spPokeX = new Spring(0, 130, 12);
 const spBlush = new Spring(0.06, 26, 8.5);
@@ -183,11 +228,20 @@ let hoverZone = "";
 let isPetting = false;
 let petStrokeAccum = 0;
 let lastPetX = 0;
+let lastPetY = 0;
 let lastPetAt = 0;
 let lastPetSpeakAt = 0;
 let lastSparkAt = 0;
 let petHighlightTimer = 0;
 let pokeUv = { x: 0.5, y: 0.5 };
+let brushUv = { x: 0.46, y: 0.72 };
+let cloakUv = { x: 0.50, y: 0.24 };
+let earBlushTimer = 0;
+let bangsStrokeAccum = 0;
+let lastBangsSpeakAt = 0;
+let braidSwingAccum = 0;
+let lastBraidSpeakAt = 0;
+let testPoseOverride = null;
 
 // Persisted Rinne settings & voice audition state
 let rinneUnlocked = false;
@@ -215,8 +269,12 @@ let currentAudio = null;
 let audioCtx = null;
 let audioAnalyser = null;
 let audioDataArr = null;
+let audioFreqArr = null;
 let audioFetchCtrl = null;
 let voiceEnergy = 0;
+let mouthOpen = 0;
+let mouthWide = 0;
+let mouthRound = 0;
 let isSpeaking = false;
 const ttsBlobCache = new Map();
 
@@ -234,11 +292,16 @@ function _inZone(ux, uy, z) {
 }
 
 function detectHitZone(ux, uy) {
-  if (_inZone(ux, uy, HIT_ZONES.headpat)) return "headpat";
+  if (_inZone(ux, uy, HIT_ZONES.clasp)) return "clasp";
+  if (_inZone(ux, uy, HIT_ZONES.ear)) return "ear";
+  if (_inZone(ux, uy, HIT_ZONES.mouth)) return "mouth";
+  if (_inZone(ux, uy, HIT_ZONES.eyes)) return "eyes";
   if (_inZone(ux, uy, HIT_ZONES.cheek_l) || _inZone(ux, uy, HIT_ZONES.cheek_r)) return "cheek";
   if (_inZone(ux, uy, HIT_ZONES.braid)) return "braid";
   if (_inZone(ux, uy, HIT_ZONES.hand)) return "hand";
-  if (_inZone(ux, uy, HIT_ZONES.clasp)) return "clasp";
+  if (_inZone(ux, uy, HIT_ZONES.bangs_t) || _inZone(ux, uy, HIT_ZONES.bangs_l) || _inZone(ux, uy, HIT_ZONES.bangs_r)) return "bangs";
+  if (_inZone(ux, uy, HIT_ZONES.headpat)) return "headpat";
+  if (_inZone(ux, uy, HIT_ZONES.cloak_l) || _inZone(ux, uy, HIT_ZONES.cloak_r) || _inZone(ux, uy, HIT_ZONES.collar)) return "cloak";
   return "";
 }
 
@@ -323,13 +386,25 @@ function buildTwoLayerLive2DCharacter() {
     uTexCurr:      { value: textures.calm_smirk },
     uTexBlink:     { value: textures.blink_closed },
     uMask:         { value: maskTex },
+    uTime:         { value: 0.0 },
     uExprMix:      { value: 1.0 },
     uBlink:        { value: 0.0 },
     uEyeOffset:    { value: new THREE.Vector2(0, 0) },
     uEyeTrackW:    { value: 1.0 },
     uHairSway:     { value: new THREE.Vector2(0, 0) },
+    uBrushUv:      { value: new THREE.Vector2(0.46, 0.72) },
+    uBrushVec:     { value: new THREE.Vector2(0, 0) },
+    uBraidSwing:   { value: new THREE.Vector2(0, 0) },
+    uCloakUv:      { value: new THREE.Vector2(0.50, 0.24) },
+    uCloakRipple:  { value: 0.0 },
+    uClaspGlow:    { value: 0.0 },
     uBlush:        { value: 0.06 },
     uTalk:         { value: 0.0 },
+    uMouthOpen:    { value: 0.0 },
+    uMouthWide:    { value: 0.0 },
+    uMouthRound:   { value: 0.0 },
+    uMouthMode:    { value: 0.0 },
+    uSpeaking:     { value: 0.0 },
     uBreath:       { value: 0.0 },
     uSquish:       { value: 0.0 },
     uPokeUv:       { value: new THREE.Vector2(0.5, 0.5) },
@@ -348,6 +423,11 @@ function buildTwoLayerLive2DCharacter() {
       uniform float uSquish;
       uniform vec2  uPokeUv;
       uniform float uPokeForce;
+      uniform vec2  uBrushUv;
+      uniform vec2  uBrushVec;
+      uniform vec2  uBraidSwing;
+      uniform vec2  uCloakUv;
+      uniform float uCloakRipple;
       uniform vec3  uHeadPivotRot;
       varying vec2 vUv;
       varying float vDepth;
@@ -380,6 +460,22 @@ function buildTwoLayerLive2DCharacter() {
           p.x += uPokeForce * 0.055 * pokeW;
           p.z -= abs(uPokeForce) * 0.03 * pokeW;
         }
+        // Subtle 3D mesh lift strictly on hair crown & outer side locks (never warps eyebrows/face!)
+        float bLen = length(uBrushVec);
+        if (bLen > 0.0005) {
+          float outerHair = max(smoothstep(0.67, 0.73, uv.y), max(1.0 - smoothstep(0.28, 0.34, uv.x), smoothstep(0.63, 0.70, uv.x)));
+          float dB = length(uv - uBrushUv);
+          float bW = exp(-dB * dB * 24.0) * outerHair;
+          p.xy += uBrushVec * 0.34 * bW;
+          p.z += bLen * 0.55 * bW;
+        }
+        // Gentle cloak fabric push on shoulder/cloak touch
+        if (abs(uCloakRipple) > 0.001) {
+          float dC = length(uv - uCloakUv);
+          float cW = exp(-dC * dC * 26.0) * (1.0 - smoothstep(0.36, 0.48, uv.y));
+          p.y -= uCloakRipple * 0.022 * cW;
+          p.z -= abs(uCloakRipple) * 0.028 * cW;
+        }
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
@@ -389,13 +485,25 @@ function buildTwoLayerLive2DCharacter() {
       uniform sampler2D uTexCurr;
       uniform sampler2D uTexBlink;
       uniform sampler2D uMask;
+      uniform float uTime;
       uniform float uExprMix;
       uniform float uBlink;
       uniform vec2  uEyeOffset;
       uniform float uEyeTrackW;
       uniform vec2  uHairSway;
+      uniform vec2  uBrushUv;
+      uniform vec2  uBrushVec;
+      uniform vec2  uBraidSwing;
+      uniform vec2  uCloakUv;
+      uniform float uCloakRipple;
+      uniform float uClaspGlow;
       uniform float uBlush;
       uniform float uTalk;
+      uniform float uMouthOpen;
+      uniform float uMouthWide;
+      uniform float uMouthRound;
+      uniform float uMouthMode;
+      uniform float uSpeaking;
       uniform vec2  uLight;
       uniform vec3  uTint;
       varying vec2 vUv;
@@ -407,24 +515,166 @@ function buildTwoLayerLive2DCharacter() {
         vec4 m = texture2D(uMask, vUv);
         float irisM = m.r, hairM = m.g, blushM = m.b, mouthM = m.a;
         vec2 uv = vUv;
-        uv.x -= uHairSway.x * 0.011 * hairM;
-        uv.y -= uHairSway.y * 0.007 * hairM;
+
+        // 1. Directional hair-strand lift / parting + fine strand fanning (strictly protects eyes & eyebrows!)
+        vec2 hairDisp = vec2(uHairSway.x * 0.011, uHairSway.y * 0.007) * hairM;
+        float brushMag = length(uBrushVec);
+        if (brushMag > 0.0004) {
+          // Strict brow + eye + cheek face keepout so hair lifting NEVER bends eyebrows or eyes!
+          float faceKeepoutBox = smoothstep(0.32, 0.36, vUv.x) * (1.0 - smoothstep(0.59, 0.63, vUv.x))
+                               * smoothstep(0.46, 0.50, vUv.y) * (1.0 - smoothstep(0.67, 0.70, vUv.y));
+          float faceKeepout = (1.0 - smoothstep(0.01, 0.10, irisM + mouthM)) * (1.0 - faceKeepoutBox);
+          vec2 probeUv = clamp(vUv - uBrushVec * 0.72, vec2(0.001), vec2(0.999));
+          float probeHairM = texture2D(uMask, probeUv).g;
+          float hairZone = max(hairM, probeHairM) * faceKeepout;
+          float dB = length((vUv - uBrushUv) * vec2(1.0, 0.92));
+          float falloff = exp(-dB * dB * 22.0);
+          float strandWave = 0.58 + 0.42 * sin(vUv.x * 74.0 + vUv.y * 14.0 + uBrushUv.x * 16.0);
+          float strandPart = sin((vUv.x - uBrushUv.x) * 44.0) * 0.0055 * clamp(brushMag * 18.0, 0.0, 1.4);
+          vec2 liftVec = uBrushVec * strandWave + vec2(strandPart, abs(uBrushVec.x) * 0.30);
+          hairDisp += liftVec * falloff * hairZone;
+        }
+
+        // 2. Side-braid pendulum swing & upward lift pivoted behind right ear (0.665, 0.56)
+        float braidAct = length(uBraidSwing);
+        if (braidAct > 0.0004) {
+          float bBox = smoothstep(0.58, 0.62, vUv.x) * (1.0 - smoothstep(0.71, 0.75, vUv.x))
+                     * smoothstep(0.24, 0.29, vUv.y) * (1.0 - smoothstep(0.54, 0.59, vUv.y));
+          if (bBox > 0.001) {
+            float bLen = clamp((0.57 - vUv.y) / 0.30, 0.0, 1.0);
+            float ang = uBraidSwing.x * 0.36 * pow(bLen, 0.90);
+            vec2 bp = vUv - vec2(0.665, 0.56);
+            float cb = cos(ang), sb = sin(ang);
+            vec2 rotP = vec2(bp.x * cb - bp.y * sb, bp.x * sb + bp.y * cb);
+            vec2 candDisp = (rotP - bp) + vec2(0.0, uBraidSwing.y * 0.036 * pow(bLen, 0.85));
+            vec2 srcUv = clamp(vUv - candDisp, vec2(0.001), vec2(0.999));
+            float srcHair = texture2D(uMask, srcUv).g;
+            float braidW = bBox * max(hairM, srcHair * 0.85);
+            hairDisp += candDisp * braidW;
+          }
+        }
+
+        // 3. Soft cloak fabric ripple when patting shoulders/cloak
+        if (abs(uCloakRipple) > 0.001) {
+          float cloakZone = 1.0 - smoothstep(0.36, 0.45, vUv.y);
+          float dC = length(vUv - uCloakUv);
+          float ring = sin(dC * 42.0 - uTime * 9.0) * exp(-dC * dC * 28.0);
+          uv += vec2(ring * 0.0045, ring * 0.0055) * uCloakRipple * cloakZone;
+        }
+
+        uv -= hairDisp;
+
+        // 4. Iris pointer tracking
         if (irisM > 0.02 && uEyeTrackW > 0.01) {
           vec2 eyeUv = uv - uEyeOffset * irisM * uEyeTrackW;
           uv = mix(uv, eyeUv, smoothstep(0.05, 0.55, irisM));
         }
-        if (mouthM > 0.03 && uTalk > 0.01) {
-          uv.y -= (vUv.y - 0.488) * uTalk * 0.22 * mouthM;
+
+        // 5. Dynamic aperture sync for already wide-open faces (laugh_bright / wink_tease)
+        if (uMouthMode > 0.85 && uSpeaking > 0.5 && mouthM > 0.03) {
+          float pinch = (0.48 - clamp(uMouthOpen, 0.0, 1.0)) * 0.42;
+          uv.y += (vUv.y - 0.487) * pinch * mouthM;
         }
-        vec4 col = mix(sampleFace(uTexPrev, uv), sampleFace(uTexCurr, uv), smoothstep(0.0, 1.0, clamp(uExprMix, 0.0, 1.0)));
+
+        float eMix = smoothstep(0.0, 1.0, clamp(uExprMix, 0.0, 1.0));
+        vec4 colPrev = sampleFace(uTexPrev, uv);
+        vec4 colCurr = sampleFace(uTexCurr, uv);
+        vec4 col = mix(colPrev, colCurr, eMix);
+
         if (uBlink > 0.005) {
           col.rgb = mix(col.rgb, sampleFace(uTexBlink, vUv).rgb, clamp(uBlink, 0.0, 1.0));
         }
-        float alpha = texture2D(uTexCurr, clamp(vUv - vec2(uHairSway.x * 0.008 * hairM, 0.0), vec2(0.001), vec2(0.999))).a;
+
+        // Sample silhouette alpha with the SAME hair-lift & braid-swing displacement so strands lift cleanly!
+        float alpha = mix(colPrev.a, colCurr.a, eMix);
         if (alpha < 0.02) discard;
-        if (uBlush > 0.02 && blushM > 0.01) {
-          col.rgb = mix(col.rgb, vec3(0.99, 0.62, 0.69), clamp(blushM * uBlush * 0.42, 0.0, 0.44));
+
+        // 6. Real-Time Formant Viseme Cel-Shaded Anime Open Mouth (pixel-locked to tilted mouth center)
+        if (uMouthOpen > 0.025 && uMouthMode < 0.85) {
+          vec2 mouthC = vec2(0.484, 0.487);
+          vec2 md = vUv - mouthC;
+          // Rotate by -6.3 deg (-0.11 rad) to match Rinne's gentle head tilt
+          vec2 mp = vec2(md.x * 0.99395 + md.y * 0.10978, -md.x * 0.10978 + md.y * 0.99395);
+
+          // Erase closed mouth line completely (including outer smile corners) with live surrounding skin!
+          float eraseR = length(vec2(mp.x / 0.058, mp.y / 0.025));
+          float eraseMask = (1.0 - smoothstep(0.68, 1.0, eraseR)) * smoothstep(0.025, 0.14, uMouthOpen);
+          if (eraseMask > 0.001) {
+            vec3 skinTop = mix(sampleFace(uTexPrev, mouthC + vec2(0.0, 0.021)).rgb, sampleFace(uTexCurr, mouthC + vec2(0.0, 0.021)).rgb, eMix);
+            vec3 skinBot = mix(sampleFace(uTexPrev, mouthC + vec2(0.0, -0.026)).rgb, sampleFace(uTexCurr, mouthC + vec2(0.0, -0.026)).rgb, eMix);
+            vec3 liveSkin = mix(skinBot, skinTop, clamp((mp.y + 0.022) / 0.044, 0.0, 1.0));
+            col.rgb = mix(col.rgb, liveSkin, eraseMask);
+
+            // Viseme-driven anime aperture dimensions (A=tall D, I/E=wide almond, O/U=compact round)
+            float openK  = clamp(uMouthOpen, 0.0, 1.0);
+            float wideK  = clamp(uMouthWide, 0.0, 1.0);
+            float roundK = clamp(uMouthRound, 0.0, 1.0);
+            float hw = mix(0.0155, 0.0325, clamp(openK * 0.65 + wideK * 0.58 - roundK * 0.44, 0.0, 1.0));
+            float hh = mix(0.0022, 0.0220, clamp(openK * (0.86 + roundK * 0.20 - wideK * 0.24), 0.0, 1.0));
+
+            float nx = mp.x / max(0.006, hw);
+            if (abs(nx) < 1.35) {
+              float x2 = min(1.0, nx * nx);
+              float arch = sqrt(max(0.0, 1.0 - x2));
+              // Gentle anime smile arch on upper lip + soft rounded D-curve on lower lip
+              float smileCurve = 0.0028 * x2 * (1.0 - roundK * 0.7);
+              float yTop = hh * (0.46 + 0.18 * roundK) * pow(arch, 0.62) + smileCurve;
+              float yBot = -hh * (0.94 - 0.16 * wideK) * pow(arch, 0.78) + smileCurve * 0.45;
+              float yMid = 0.5 * (yTop + yBot);
+              float halfSpan = max(0.0012, 0.5 * (yTop - yBot));
+              float dyNorm = (mp.y - yMid) / halfSpan;
+              // Combined smooth signed radius (<= 1.0 inside open mouth!)
+              float mShape = max(abs(nx) - 1.0, 0.0) * 6.0 + length(vec2(nx * 0.55, dyNorm * 0.85));
+              float inMouth = 1.0 - smoothstep(0.84, 0.98, abs(dyNorm)) * step(0.0, 1.0 - x2);
+              float horizFade = 1.0 - smoothstep(0.86, 1.02, abs(nx));
+              float cavityMask = (1.0 - smoothstep(0.82, 1.0, abs(dyNorm))) * horizFade;
+              // Crisp cel-shaded anime outline (slightly stronger along upper lip)
+              float outThick = (mp.y >= yMid) ? 0.26 : 0.20;
+              float outlineMask = (1.0 - smoothstep(0.95, 1.0 + outThick, abs(dyNorm)))
+                                * (1.0 - smoothstep(0.96, 1.12, abs(nx)))
+                                * (1.0 - cavityMask);
+              // Soft lower-lip shadow right under open mouth
+              float lipShadow = exp(-pow((mp.y - (yBot - 0.0045)) / 0.0042, 2.0)) * horizFade * 0.26 * openK;
+              col.rgb = mix(col.rgb, liveSkin * vec3(0.90, 0.80, 0.79), lipShadow);
+
+              if (cavityMask > 0.005 || outlineMask > 0.005) {
+                // Warm anime cavity gradient (darker upper palate -> burgundy mid)
+                float vPos = clamp((mp.y - yBot) / max(0.002, yTop - yBot), 0.0, 1.0);
+                vec3 cavCol = mix(vec3(0.49, 0.20, 0.26), vec3(0.30, 0.11, 0.17), smoothstep(0.25, 0.92, vPos));
+                // Soft rose-coral tongue mound at lower center
+                float tongueR = length(vec2(nx * 0.95, (vPos - 0.16) * 1.9));
+                float tongueM = (1.0 - smoothstep(0.42, 0.66, tongueR)) * smoothstep(0.18, 0.45, openK);
+                cavCol = mix(cavCol, vec3(0.87, 0.48, 0.53), tongueM * 0.92);
+                // Crisp subtle white upper teeth band on A / E / I vowels
+                float teethBand = smoothstep(0.70, 0.84, vPos) * (1.0 - smoothstep(0.68, 0.90, abs(nx)))
+                                * smoothstep(0.16, 0.40, openK) * (1.0 - roundK * 0.65);
+                cavCol = mix(cavCol, vec3(0.99, 0.98, 0.99), teethBand * 0.92);
+
+                vec3 inkCol = vec3(0.25, 0.16, 0.22);
+                col.rgb = mix(col.rgb, inkCol, outlineMask * 0.88 * eraseMask);
+                col.rgb = mix(col.rgb, cavCol, cavityMask * eraseMask);
+              }
+            }
+          }
         }
+
+        // 7. Cheek & ear blush overlay
+        if (uBlush > 0.02 && blushM > 0.01) {
+          col.rgb = mix(col.rgb, vec3(0.99, 0.62, 0.69), clamp(blushM * uBlush * 0.42, 0.0, 0.46));
+        }
+
+        // 8. Luminous silver-blue moonlight shimmer on crescent brooch (0.474, 0.230)
+        if (uClaspGlow > 0.01) {
+          vec2 cd = vUv - vec2(0.474, 0.230);
+          float cDist = length(cd);
+          float aura = exp(-cDist * cDist * 480.0);
+          float starCross = (exp(-abs(cd.x) * 210.0) * exp(-abs(cd.y) * 34.0)
+                          +  exp(-abs(cd.y) * 210.0) * exp(-abs(cd.x) * 34.0)) * 0.58;
+          float twinkle = 0.80 + 0.20 * sin(uTime * 11.0);
+          float gCap = min(1.15, uClaspGlow);
+          col.rgb += vec3(0.72, 0.88, 1.0) * (aura * 0.48 + starCross * 0.44) * gCap * twinkle;
+        }
+
         float rim = smoothstep(0.02, 0.22, vDepth);
         float glint = clamp((vUv.x - 0.48) * uLight.x * 0.07 + (vUv.y - 0.5) * uLight.y * 0.05, -0.025, 0.045);
         col.rgb = col.rgb * mix(vec3(1.0), uTint, 0.45) + vec3(0.94, 0.97, 1.0) * glint * rim;
@@ -604,7 +854,10 @@ function stepSnowField(pts, dt, t, speed) {
 
 function updateAudioAmplitude() {
   if (!isSpeaking || !audioAnalyser || !audioDataArr) {
-    voiceEnergy += (0 - voiceEnergy) * 0.22;
+    voiceEnergy += (0 - voiceEnergy) * 0.28;
+    mouthOpen   += (0 - mouthOpen)   * 0.34;
+    mouthWide   += (0 - mouthWide)   * 0.26;
+    mouthRound  += (0 - mouthRound)  * 0.26;
     return;
   }
   audioAnalyser.getByteTimeDomainData(audioDataArr);
@@ -614,7 +867,43 @@ function updateAudioAmplitude() {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / audioDataArr.length);
-  voiceEnergy += (Math.min(1.0, rms * 5.2) - voiceEnergy) * 0.38;
+  // Crisp noise gate so pauses between words snap the mouth cleanly shut
+  const gatedRms = rms < 0.016 ? 0 : Math.min(1.0, (rms - 0.016) * 6.4);
+
+  let eF1 = 0, eMid = 0, eF2 = 0, eSib = 0;
+  if (audioFreqArr && audioCtx) {
+    audioAnalyser.getByteFrequencyData(audioFreqArr);
+    const binHz = (audioCtx.sampleRate || 48000) / audioAnalyser.fftSize;
+    let c1 = 0, cM = 0, c2 = 0, cS = 0;
+    for (let i = 1; i < audioFreqArr.length; i++) {
+      const hz = i * binHz;
+      const val = audioFreqArr[i] / 255.0;
+      if (hz >= 210 && hz < 820)       { eF1  += val; c1++; }
+      else if (hz >= 820 && hz < 1800) { eMid += val; cM++; }
+      else if (hz >= 1800 && hz < 3900){ eF2  += val; c2++; }
+      else if (hz >= 3900 && hz < 7500){ eSib += val; cS++; }
+    }
+    if (c1) eF1  /= c1;
+    if (cM) eMid /= cM;
+    if (c2) eF2  /= c2;
+    if (cS) eSib /= cS;
+  }
+
+  // Formant viseme decomposition:
+  //   F1+Mid loud -> open vowel (A/O), F2 bright -> wide vowel (I/E), Mid-dominant -> rounded (O/U),
+  //   High sibilant ratio -> consonant closure (s/sh/ch/t)
+  const vowelSum = eF1 + eMid + eF2 + 1e-4;
+  const sibPenalty = Math.min(0.65, (eSib / (eF1 + eMid + 0.06)) * 0.45);
+  const targetOpen = Math.max(0, Math.min(1.0, (gatedRms * 0.72 + eF1 * 0.58 + eMid * 0.28) * (1.0 - sibPenalty)));
+  const targetWide = gatedRms > 0.05 ? Math.max(0, Math.min(1.0, (eF2 / vowelSum) * 2.15)) : 0;
+  const targetRound = gatedRms > 0.05 ? Math.max(0, Math.min(1.0, ((eMid * 0.85 + eF1 * 0.35) / vowelSum - targetWide * 0.35) * 1.45)) : 0;
+
+  // Fast attack (0.62) for crisp syllable start, responsive release (0.38) for clean pauses
+  const kOpen = targetOpen > mouthOpen ? 0.62 : 0.38;
+  mouthOpen  += (targetOpen  - mouthOpen)  * kOpen;
+  mouthWide  += (targetWide  - mouthWide)  * 0.34;
+  mouthRound += (targetRound - mouthRound) * 0.34;
+  voiceEnergy += (Math.max(gatedRms, targetOpen) - voiceEnergy) * 0.46;
 }
 
 function startLoop() {
@@ -682,12 +971,54 @@ function startLoop() {
     const hairX = spHairX.step(dt);
     const hairY = spHairY.step(dt);
 
+    spBrushX.target = 0.0;
+    spBrushY.target = 0.0;
+    let brushX = spBrushX.step(dt);
+    let brushY = spBrushY.step(dt);
+
+    spBraidSwingX.target = -spHeadZ.vel * 0.65 + Math.sin(t * 1.45) * 0.04;
+    spBraidLiftY.target = 0.0;
+    let braidSwingX = spBraidSwingX.step(dt);
+    let braidLiftY = spBraidLiftY.step(dt);
+
+    spCloakRipple.target = 0.0;
+    const cloakRipple = spCloakRipple.step(dt);
+
+    spClaspGlow.target = hoverZone === "clasp" ? 0.58 : 0.0;
+    let claspGlow = Math.max(0, spClaspGlow.step(dt));
+
+    if (earBlushTimer > 0) earBlushTimer = Math.max(0, earBlushTimer - dt);
+
     spSquish.target = isPetting ? 0.58 + Math.sin(t * 8.5) * 0.14 : 0.0;
     const squish = spSquish.step(dt);
     spPokeX.target = 0.0;
     const pokeX = spPokeX.step(dt);
-    spBlush.target = Math.min(1.0, activeExpr.blush + (isPetting ? 0.45 : 0) + (hoverZone === "cheek" ? 0.16 : 0));
+    spBlush.target = Math.min(
+      1.0,
+      activeExpr.blush
+        + (isPetting ? 0.45 : 0)
+        + (hoverZone === "cheek" ? 0.16 : 0)
+        + (hoverZone === "ear" ? 0.38 : 0)
+        + (earBlushTimer > 0 ? 0.55 : 0)
+    );
     const blush = spBlush.step(dt);
+
+    let effMouthOpen = mouthOpen;
+    let effMouthWide = mouthWide;
+    let effMouthRound = mouthRound;
+    let effSpeaking = isSpeaking ? 1.0 : 0.0;
+    if (testPoseOverride) {
+      if (typeof testPoseOverride.mouthOpen === "number") effMouthOpen = testPoseOverride.mouthOpen;
+      if (typeof testPoseOverride.mouthWide === "number") effMouthWide = testPoseOverride.mouthWide;
+      if (typeof testPoseOverride.mouthRound === "number") effMouthRound = testPoseOverride.mouthRound;
+      if (typeof testPoseOverride.speaking === "number") effSpeaking = testPoseOverride.speaking;
+      if (typeof testPoseOverride.brushX === "number") brushX = testPoseOverride.brushX;
+      if (typeof testPoseOverride.brushY === "number") brushY = testPoseOverride.brushY;
+      if (testPoseOverride.brushUv) brushUv = testPoseOverride.brushUv;
+      if (typeof testPoseOverride.braidSwingX === "number") braidSwingX = testPoseOverride.braidSwingX;
+      if (typeof testPoseOverride.braidLiftY === "number") braidLiftY = testPoseOverride.braidLiftY;
+      if (typeof testPoseOverride.claspGlow === "number") claspGlow = testPoseOverride.claspGlow;
+    }
 
     stepSnowField(snowBackPoints, dt, t, 0.12);
     stepSnowField(snowFrontPoints, dt, t, 0.17);
@@ -711,6 +1042,7 @@ function startLoop() {
       builtinRig.charMesh.rotation.z = hz * 0.22;
 
       const u = builtinRig.uniforms;
+      u.uTime.value = t;
       u.uTexPrev.value = builtinRig.textures[prevFaceKey] || builtinRig.textures.calm_smirk;
       u.uTexCurr.value = builtinRig.textures[currFaceKey] || builtinRig.textures.calm_smirk;
       u.uExprMix.value = exprCrossfade;
@@ -721,8 +1053,19 @@ function startLoop() {
       u.uEyeTrackW.value = builtinRig.curEyeTrackW;
       u.uEyeOffset.value.set(ex * 0.0135, ey * 0.0082);
       u.uHairSway.value.set(hairX, hairY);
+      u.uBrushUv.value.set(brushUv.x, brushUv.y);
+      u.uBrushVec.value.set(brushX, brushY);
+      u.uBraidSwing.value.set(braidSwingX, braidLiftY);
+      u.uCloakUv.value.set(cloakUv.x, cloakUv.y);
+      u.uCloakRipple.value = cloakRipple;
+      u.uClaspGlow.value = claspGlow;
       u.uBlush.value = blush;
       u.uTalk.value = voiceEnergy;
+      u.uMouthOpen.value = effMouthOpen;
+      u.uMouthWide.value = effMouthWide;
+      u.uMouthRound.value = effMouthRound;
+      u.uMouthMode.value = FACE_MOUTH_MODE[currFaceKey] ?? 0.0;
+      u.uSpeaking.value = effSpeaking;
       u.uBreath.value = breath;
       u.uSquish.value = squish;
       u.uPokeUv.value.set(pokeUv.x, 1.0 - pokeUv.y);
@@ -747,7 +1090,17 @@ function startLoop() {
       const em = currentVrm.expressionManager;
       if (em) {
         em.setValue("blink", isPetting ? 0.95 : blinkVal);
-        try { em.setValue("aa", Math.min(0.85, voiceEnergy * 0.95)); } catch { }
+        // Full 5-viseme formant lip-sync for custom VRM models
+        const vAa = Math.min(0.92, effMouthOpen * (1.0 - effMouthRound * 0.45) * (1.0 - effMouthWide * 0.35));
+        const vIh = Math.min(0.85, effMouthOpen * effMouthWide * 0.92);
+        const vEe = Math.min(0.75, effMouthOpen * effMouthWide * 0.58);
+        const vOh = Math.min(0.85, effMouthOpen * effMouthRound * 0.88);
+        const vOu = Math.min(0.75, effMouthOpen * effMouthRound * 0.52);
+        try { em.setValue("aa", vAa); } catch { }
+        try { em.setValue("ih", vIh); } catch { }
+        try { em.setValue("ee", vEe); } catch { }
+        try { em.setValue("oh", vOh); } catch { }
+        try { em.setValue("ou", vOu); } catch { }
         for (const k of ["happy", "relaxed", "surprised", "angry"]) {
           try { em.setValue(k, k === activeExpr.vrm ? (exprIdleTimer > 0 ? 0.72 : 0.25) : 0); } catch { }
         }
@@ -841,8 +1194,24 @@ function pickNextLine(preferredCat = "") {
 
   let pool = allLines;
   if (preferredCat) {
-    const catPool = allLines.filter((x) => x.cat === preferredCat);
-    if (catPool.length) pool = catPool;
+    if (preferredCat.startsWith("zone:")) {
+      const zKey = preferredCat.slice(5);
+      const idSet = ZONE_LINE_IDS[zKey];
+      const zPool = idSet ? allLines.filter((x) => idSet.has(x.id)) : [];
+      if (zPool.length) {
+        pool = zPool;
+      } else {
+        const fbCat = (zKey === "bangs" || zKey === "braid") ? "touch_braid"
+          : (zKey === "ear" || zKey === "mouth") ? "touch_cheek"
+          : (zKey === "clasp" || zKey === "cloak" || zKey === "hand") ? "touch_hand"
+          : "banter";
+        const fbPool = allLines.filter((x) => x.cat === fbCat);
+        if (fbPool.length) pool = fbPool;
+      }
+    } else {
+      const catPool = allLines.filter((x) => x.cat === preferredCat);
+      if (catPool.length) pool = catPool;
+    }
   } else {
     // 2. Smart natural weighting (~32%) toward dynamic personalized game recommendations & library observations!
     // Prefer ALREADY-BAKED dynamic lines (0ms instant locked voice!) when available!
@@ -911,8 +1280,10 @@ function ensureAudioElementAndAnalyser() {
         audioCtx = new AC();
         const src = audioCtx.createMediaElementSource(currentAudio);
         audioAnalyser = audioCtx.createAnalyser();
-        audioAnalyser.fftSize = 256;
-        audioDataArr = new Uint8Array(audioAnalyser.frequencyBinCount);
+        audioAnalyser.fftSize = 512;
+        audioAnalyser.smoothingTimeConstant = 0.25;
+        audioDataArr = new Uint8Array(audioAnalyser.fftSize);
+        audioFreqArr = new Uint8Array(audioAnalyser.frequencyBinCount);
         src.connect(audioAnalyser);
         audioAnalyser.connect(audioCtx.destination);
       }
@@ -1176,12 +1547,11 @@ function renderVoicePackPanel() {
 
   const badge = ready
     ? `🟢 本地专属语音就绪 · ${_esc(hw.gpu_name || hw.tier)}`
-    : "🔒 使用内置固定语音包（仅 4 GB 以上 N 卡支持本地生成游戏库专属语音）";
+    : "✨ 凛音专属声线已就绪";
 
   const statTxt = ready
-    ? `内置固定语音：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}`
-      + `<br>已为你的游戏库生成专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句`
-    : `内置固定语音：中 ${pk.static_zh_baked || 0}/${pk.static_total || 1000} · 日 ${pk.static_ja_baked || 0}/${pk.static_total || 1000}（游戏库动态台词保持静音）`;
+    ? `已为你的游戏库生成专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句`
+    : "配备 4 GB 以上 N 卡时，还可额外为你的游戏库作品生成专属语音";
 
   const vramTxt = (ready && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${wk.vram_mb} MB` : "";
 
@@ -1278,42 +1648,87 @@ function handleStagePointerMove(e) {
   const uy = (e.clientY - r.top) / Math.max(1, r.height);
   const zone = detectHitZone(ux, uy);
   hoverZone = zone;
-  stageEl.classList.toggle("zone-headpat", zone === "headpat");
+  stageEl.classList.toggle("zone-headpat", zone === "headpat" || zone === "bangs" || zone === "braid");
+  stageEl.classList.toggle("zone-delicate", zone === "ear" || zone === "cheek" || zone === "clasp");
 
   const now = performance.now();
+  const dtMove = lastPetAt ? (now - lastPetAt) : 999;
+  const dx = dtMove < 380 ? (e.clientX - lastPetX) : (e.movementX || 0);
+  const dy = dtMove < 380 ? (e.clientY - lastPetY) : (e.movementY || 0);
+  const dist = Math.hypot(dx, dy);
+
   if (zone === "headpat") {
-    if (lastPetAt && now - lastPetAt < 380) {
-      const dx = e.clientX - lastPetX;
-      const dist = Math.abs(dx);
-      if (dist > 1.8 && dist < 70) {
-        petStrokeAccum += dist;
-        isPetting = true;
-        petHighlightTimer = 0.65;
-        stageEl.classList.add("petting");
-        spHeadZ.impulse(dx * 0.0045);
-        spHairX.impulse(-dx * 0.025);
-        if (currFaceKey !== "gentle_smile" && currFaceKey !== "shy_avert" && currFaceKey !== "laugh_bright") {
-          prevFaceKey = currFaceKey;
-          currFaceKey = "gentle_smile";
-          exprCrossfade = 0.0;
-        }
-        if (now - lastSparkAt > 210) {
-          lastSparkAt = now;
-          const isH = Math.random() < 0.65;
-          spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, isH ? "♡" : "✦", isH);
-        }
-        if (petStrokeAccum > 145 && now - lastPetSpeakAt > 4600) {
-          petStrokeAccum = 0;
-          lastPetSpeakAt = now;
-          triggerDialogue(pickNextLine("touch_headpat"));
-        }
+    if (dtMove < 380 && dist > 1.8 && dist < 72) {
+      petStrokeAccum += dist;
+      isPetting = true;
+      petHighlightTimer = 0.65;
+      stageEl.classList.add("petting");
+      brushUv = { x: ux, y: 1.0 - uy };
+      spBrushX.impulse(Math.max(-0.26, Math.min(0.26, dx * 0.0085)));
+      spBrushY.impulse(Math.max(-0.22, Math.min(0.24, -dy * 0.0075 + 0.045)));
+      spHeadZ.impulse(dx * 0.0045);
+      spHairX.impulse(-dx * 0.028);
+      if (currFaceKey !== "gentle_smile" && currFaceKey !== "shy_avert" && currFaceKey !== "laugh_bright") {
+        prevFaceKey = currFaceKey;
+        currFaceKey = "gentle_smile";
+        exprCrossfade = 0.0;
+      }
+      if (now - lastSparkAt > 210) {
+        lastSparkAt = now;
+        const isH = Math.random() < 0.65;
+        spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, isH ? "♡" : "✦", isH);
+      }
+      if (petStrokeAccum > 145 && now - lastPetSpeakAt > 4600) {
+        petStrokeAccum = 0;
+        lastPetSpeakAt = now;
+        triggerDialogue(pickNextLine("touch_headpat"));
       }
     }
-    lastPetX = e.clientX;
-    lastPetAt = now;
-  } else if (zone === "braid" && e.movementX && Math.abs(e.movementX) > 2) {
-    spHairX.impulse(Math.max(-1.2, Math.min(1.2, -e.movementX * 0.04)));
+  } else if (zone === "bangs") {
+    // Directional hair-strand lifting & parting on hover/brush!
+    if (dist > 1.6 && dist < 80) {
+      brushUv = { x: ux, y: 1.0 - uy };
+      const pushX = Math.max(-0.34, Math.min(0.34, dx * 0.014));
+      // Moving upward or sweeping sideways visibly lifts silver strands up and away!
+      const pushY = Math.max(-0.24, Math.min(0.36, -dy * 0.016 + Math.abs(dx) * 0.006));
+      spBrushX.impulse(pushX);
+      spBrushY.impulse(pushY);
+      spHairX.impulse(-dx * 0.032);
+      spHairY.impulse(-dy * 0.022);
+      bangsStrokeAccum += dist;
+      if (now - lastSparkAt > 280) {
+        lastSparkAt = now;
+        spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "✨", false);
+      }
+      if (bangsStrokeAccum > 155 && now - lastBangsSpeakAt > 5200) {
+        bangsStrokeAccum = 0;
+        lastBangsSpeakAt = now;
+        triggerDialogue(pickNextLine("zone:bangs"));
+      }
+    }
+  } else if (zone === "braid") {
+    // Real side-braid pendulum flick & lift when brushing across the braid
+    if (dist > 1.8 && dist < 80) {
+      brushUv = { x: ux, y: 1.0 - uy };
+      spBraidSwingX.impulse(Math.max(-2.2, Math.min(2.2, dx * 0.075)));
+      spBraidLiftY.impulse(Math.max(-0.5, Math.min(1.6, -dy * 0.045 + Math.abs(dx) * 0.025)));
+      spHairX.impulse(Math.max(-1.2, Math.min(1.2, -dx * 0.04)));
+      braidSwingAccum += dist;
+      if (braidSwingAccum > 160 && now - lastBraidSpeakAt > 5200) {
+        braidSwingAccum = 0;
+        lastBraidSpeakAt = now;
+        spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "♪", false);
+        triggerDialogue(pickNextLine("zone:braid"));
+      }
+    }
+  } else if (zone === "cloak" && dist > 3.5 && dist < 60) {
+    cloakUv = { x: ux, y: 1.0 - uy };
+    spCloakRipple.impulse(Math.min(1.4, dist * 0.04));
   }
+
+  lastPetX = e.clientX;
+  lastPetY = e.clientY;
+  lastPetAt = now;
 }
 
 function handleStageClick(e) {
@@ -1328,11 +1743,60 @@ function handleStageClick(e) {
   if (zone === "headpat") {
     isPetting = true;
     petHighlightTimer = 0.85;
+    brushUv = { x: ux, y: 1.0 - uy };
+    spBrushY.impulse(0.22);
+    spBrushX.impulse((Math.random() - 0.5) * 0.24);
     spSquish.impulse(1.8);
     spHairX.impulse((Math.random() - 0.5) * 1.1);
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 12, py - 8, "✦", false);
     triggerDialogue(pickNextLine("touch_headpat"));
+    return;
+  }
+  if (zone === "bangs") {
+    // Distinct upward + outward hair-strand lift impulse on click!
+    brushUv = { x: ux, y: 1.0 - uy };
+    const outDir = ux < 0.48 ? -1 : 1;
+    spBrushX.impulse(outDir * 0.36);
+    spBrushY.impulse(0.42);
+    spHairX.impulse(-outDir * 1.4);
+    spHeadZ.impulse(-outDir * 0.16);
+    spawnTouchSpark(px, py, "✨", false);
+    triggerDialogue(pickNextLine("zone:bangs"));
+    return;
+  }
+  if (zone === "ear") {
+    // Sensitive ear touch: instant shy blush spike + tiny startled head-tilt away
+    earBlushTimer = 4.2;
+    spHeadZ.impulse(-0.46);
+    spHeadY.impulse(-0.24);
+    spSquish.impulse(0.95);
+    spBraidSwingX.impulse(1.3);
+    spawnTouchSpark(px, py, "♡", true);
+    spawnTouchSpark(px + 10, py - 10, "///", true);
+    const shyExpr = pickExpressionForMood("shy");
+    triggerDialogue(pickNextLine("zone:ear"), shyExpr);
+    return;
+  }
+  if (zone === "eyes") {
+    // Forced playful double-blink + subtle lean back
+    blinkPhase = 0.001;
+    doubleBlinkPending = true;
+    spLeanZ.impulse(-0.18);
+    spHeadX.impulse(-0.14);
+    spawnTouchSpark(px, py, "✦", false);
+    const eyeExpr = pickExpressionForMood(Math.random() < 0.5 ? "tease" : "curious");
+    triggerDialogue(pickNextLine("zone:eyes"), eyeExpr);
+    return;
+  }
+  if (zone === "mouth") {
+    pokeUv = { x: ux, y: uy };
+    earBlushTimer = 2.6;
+    spPokeX.impulse(2.8);
+    spHeadZ.impulse(0.22);
+    spawnTouchSpark(px, py, "✿", true);
+    const shyExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "smirk");
+    triggerDialogue(pickNextLine("zone:mouth"), shyExpr);
     return;
   }
   if (zone === "cheek") {
@@ -1346,21 +1810,42 @@ function handleStageClick(e) {
     return;
   }
   if (zone === "braid") {
+    brushUv = { x: ux, y: 1.0 - uy };
+    spBraidSwingX.impulse(3.2);
+    spBraidLiftY.impulse(1.9);
     spHairX.impulse(2.4);
     spHairY.impulse(1.1);
     spHeadZ.impulse(0.26);
     spawnTouchSpark(px, py, "♪", false);
-    triggerDialogue(pickNextLine("touch_braid"));
+    triggerDialogue(pickNextLine("zone:braid"));
     return;
   }
-  if (zone === "hand" || zone === "clasp") {
-    spSquish.impulse(0.6);
-    spawnTouchSpark(px, py, zone === "clasp" ? "☾" : "✦", false);
-    triggerDialogue(pickNextLine("touch_hand"));
+  if (zone === "clasp") {
+    // Silver crescent brooch moonlight shimmer burst!
+    spClaspGlow.impulse(4.2);
+    spSquish.impulse(0.55);
+    spawnTouchSpark(px, py, "☾", false);
+    spawnTouchSpark(px + 10, py - 8, "✦", false);
+    triggerDialogue(pickNextLine("zone:clasp"));
+    return;
+  }
+  if (zone === "cloak") {
+    cloakUv = { x: ux, y: 1.0 - uy };
+    spCloakRipple.impulse(3.2);
+    spSquish.impulse(0.45);
+    spawnTouchSpark(px, py, "❄", false);
+    triggerDialogue(pickNextLine("zone:cloak"));
+    return;
+  }
+  if (zone === "hand") {
+    spSquish.impulse(0.65);
+    spHeadZ.impulse(0.16);
+    spawnTouchSpark(px, py, "♡", true);
+    triggerDialogue(pickNextLine("zone:hand"));
     return;
   }
 
-  spawnTouchSpark(px, py, "✦", false);
+  spawnTouchSpark(px, py, "❄", false);
   triggerDialogue(pickNextLine(""));
 }
 
@@ -1884,7 +2369,9 @@ function ensureDockDom() {
   stageEl.addEventListener("pointerleave", () => {
     hoverZone = "";
     petStrokeAccum = 0;
-    stageEl.classList.remove("zone-headpat", "petting");
+    bangsStrokeAccum = 0;
+    braidSwingAccum = 0;
+    stageEl.classList.remove("zone-headpat", "zone-delicate", "petting");
   });
   stageEl.addEventListener("click", handleStageClick);
 
@@ -2024,8 +2511,21 @@ window.__rinneDebug = () => ({
   voiceEnabled,
   voiceLang,
   aiMode,
+  hoverZone,
+  mouthOpen,
+  mouthWide,
+  mouthRound,
   bgRotZ: builtinRig ? builtinRig.bgMesh.rotation.z : null,
 });
+
+window.__rinneTestPose = (opts = null) => {
+  testPoseOverride = opts;
+  if (opts && opts.face && FACE_KEYS.includes(opts.face)) {
+    prevFaceKey = opts.face;
+    currFaceKey = opts.face;
+    exprCrossfade = 1.0;
+  }
+};
 
 document.addEventListener("DOMContentLoaded", () => {
   // Bind Settings page toggle for Rinne immediately when available

@@ -25,7 +25,7 @@ def _git_output(args: list[str], timeout: float = 3.0) -> str:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=timeout,
         )

@@ -13,6 +13,7 @@ from __future__ import annotations
 import html as _html_lib
 import json
 import re
+import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -676,30 +677,110 @@ def ai_arrange_vocaloid_score(
         from app.task_manager import TaskCancelledError
         raise TaskCancelledError("AI 扒谱任务已撤销")
 
-    _rep(35, f"AI 正在联网核对并逐小节还原《{song_title}》主旋律、和弦与原版唱词...")
+    _rep(28, f"AI 正在联网核对并逐小节还原《{song_title}》主旋律、和弦与原版唱词...")
     fast_cfg = dict(cfg)
-    fast_cfg["timeout"] = min(65.0, float(fast_cfg.get("timeout") or 65.0))
+    # 16~24 小节完整乐谱 + 联网检索 + 思考通常需 40~120s，给足超时（至少 240s）避免临界点白跑两轮
+    fast_cfg["timeout"] = max(240.0, float(fast_cfg.get("timeout") or 180.0))
     if fast_cfg.get("provider") == "gemini":
         fast_cfg["thinking_level"] = "LOW"
     use_search = fast_cfg.get("provider") == "gemini"
-    try:
-        res = ai_service._call_llm(
-            fast_cfg,
-            [{"type": "text", "text": prompt}],
-            expect_json=True,
-            temperature=0.22,
-            use_google_search=use_search,
+
+    def _is_non_retryable_err(exc: Exception) -> bool:
+        msg = str(exc or "").lower()
+        return any(
+            k in msg
+            for k in (
+                "触发限流",
+                "(429)",
+                "resource_exhausted",
+                "rate limit",
+                "too many requests",
+                "鉴权失败",
+                "(401)",
+                "(403)",
+                "api key",
+            )
         )
-    except Exception:
-        if not use_search:
+
+    def _call_with_live_progress(
+        enable_search: bool,
+        phase_prefix: str,
+        start_pct: int,
+        end_pct: int,
+    ) -> dict[str, Any]:
+        started_ts = time.monotonic()
+        stop_hb = threading.Event()
+        st: dict[str, Any] = {"streaming": False, "chars": 0, "notes": 0}
+
+        def _on_stream(info: dict[str, Any]) -> None:
+            chars = int(info.get("chars") or 0)
+            if chars <= 0:
+                return
+            st["streaming"] = True
+            st["chars"] = chars
+            txt_so_far = str(info.get("text") or "")
+            # Each melody item is a compact 6-tuple `[step, "G4", len, ...]`
+            est_notes = len(re.findall(r'\[\s*\d+(?:\.\d+)?\s*,\s*"[A-Ga-g]', txt_so_far))
+            st["notes"] = est_notes
+            # Typical 16~24 bar JSON score is ~5500~9500 chars
+            ratio = min(1.0, chars / 7800.0)
+            pct = min(end_pct, max(start_pct + 6, int(start_pct + 6 + ratio * (end_pct - start_pct - 6))))
+            elapsed = int(time.monotonic() - started_ts)
+            if est_notes > 0:
+                _rep(pct, f"AI 正在逐小节写入《{song_title}》乐谱（已生成约 {est_notes} 个音符 · {elapsed}s）...")
+            else:
+                _rep(pct, f"AI 正在写入《{song_title}》调性与和弦结构（已输出 {chars} 字符 · {elapsed}s）...")
+
+        def _heartbeat_loop() -> None:
+            while not stop_hb.wait(3.0):
+                if cancel_event and cancel_event.is_set():
+                    return
+                if st["streaming"]:
+                    continue
+                elapsed = int(time.monotonic() - started_ts)
+                # Slowly creep within [start_pct, start_pct + 10] while model is searching / thinking
+                soft_pct = min(start_pct + 10, start_pct + elapsed // 8)
+                _rep(soft_pct, f"{phase_prefix}（已用时 {elapsed}s，长乐谱通常需 40~120s）...")
+
+        hb_thread = threading.Thread(target=_heartbeat_loop, name="gc-ai-arrange-hb", daemon=True)
+        hb_thread.start()
+        try:
+            return ai_service._call_llm(
+                fast_cfg,
+                [{"type": "text", "text": prompt}],
+                expect_json=True,
+                temperature=0.22,
+                use_google_search=enable_search,
+                stream_cb=_on_stream,
+                cancel_event=cancel_event,
+            )
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=0.5)
+
+    try:
+        res = _call_with_live_progress(
+            enable_search=use_search,
+            phase_prefix=(
+                f"AI 正在联网检索并思考《{song_title}》原曲乐谱"
+                if use_search
+                else f"AI 正在推理并编写《{song_title}》原曲乐谱"
+            ),
+            start_pct=30,
+            end_pct=76,
+        )
+    except Exception as exc:
+        if not use_search or _is_non_retryable_err(exc):
             raise
-        _rep(55, f"联网检索超时，切换旗舰乐理直出模式还原《{song_title}》...")
-        res = ai_service._call_llm(
-            fast_cfg,
-            [{"type": "text", "text": prompt}],
-            expect_json=True,
-            temperature=0.22,
-            use_google_search=False,
+        if cancel_event and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("AI 扒谱任务已撤销")
+        _rep(48, f"联网检索未能完成（{str(exc)[:60]}），切换乐理直出模式还原《{song_title}》...")
+        res = _call_with_live_progress(
+            enable_search=False,
+            phase_prefix=f"AI 正在直出编写《{song_title}》原曲乐谱",
+            start_pct=50,
+            end_pct=76,
         )
 
     if cancel_event and cancel_event.is_set():

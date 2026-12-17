@@ -616,12 +616,25 @@ def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[st
     }
 
 
+def _raise_http_error(label: str, status_code: int, body_text: str) -> None:
+    """Raise a user-friendly RuntimeError that distinguishes real 429 rate limits from other failures."""
+    snippet = (body_text or "").strip()[:400]
+    low = snippet.lower()
+    if status_code == 429 or "resource_exhausted" in low or "rate limit" in low or "too many requests" in low:
+        raise RuntimeError(f"{label} 触发限流 (429)：请稍候重试或检查账单/配额限制。详情：{snippet}")
+    if status_code in (401, 403):
+        raise RuntimeError(f"{label} 鉴权失败 ({status_code})：请检查 API Key 或模型访问权限。详情：{snippet}")
+    raise RuntimeError(f"{label} 错误 ({status_code}): {snippet}")
+
+
 def _call_llm(
     cfg: dict[str, Any],
     prompt_parts: list[dict[str, Any]],
     expect_json: bool = False,
     temperature: float = 0.65,
     use_google_search: bool = False,
+    stream_cb: Callable[[dict[str, Any]], None] | None = None,
+    cancel_event: Any = None,
 ) -> dict[str, Any]:
     """Unified multimodal caller for Gemini Native, Anthropic Claude Native, and OpenAI-Compatible APIs
     (OpenAI GPT, DeepSeek, Qwen, Kimi, Zhipu GLM, Doubao, SiliconFlow, OpenRouter, xAI Grok, Ollama).
@@ -629,20 +642,30 @@ def _call_llm(
     if cfg.get("requires_key", True) and not cfg["api_key"]:
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面填写 API Key。")
 
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("AI 任务已撤销")
+
+    _check_cancel()
+
     provider = cfg["provider"]
     protocol = cfg.get("protocol") or ("gemini" if provider == "gemini" else ("anthropic" if provider == "anthropic" else "openai"))
     model = cfg["model"]
-    timeout = cfg["timeout"]
+    timeout = float(cfg["timeout"])
     proxy = cfg["proxy"]
+    http_timeout = httpx.Timeout(connect=25.0, read=timeout, write=30.0, pool=25.0)
 
-    with httpx.Client(timeout=timeout, proxy=proxy, follow_redirects=True) as client:
+    with httpx.Client(timeout=http_timeout, proxy=proxy, follow_redirects=True) as client:
         if protocol == "gemini":
             model_path = model if model.startswith("models/") else f"models/{model}"
             base = cfg["base_url"]
+            use_stream = bool(stream_cb is not None or cancel_event is not None)
+            action = "streamGenerateContent" if use_stream else "generateContent"
             if base.endswith("/v1beta") or base.endswith("/v1"):
-                endpoint = f"{base}/{model_path}:generateContent"
+                endpoint = f"{base}/{model_path}:{action}"
             else:
-                endpoint = f"{base}/v1beta/{model_path}:generateContent"
+                endpoint = f"{base}/v1beta/{model_path}:{action}"
 
             parts: list[dict[str, Any]] = []
             for p in prompt_parts:
@@ -681,6 +704,119 @@ def _call_llm(
                 else:
                     payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": t_lvl}
 
+            if use_stream:
+                # Stream SSE chunks so long generations emit real-time progress and honor cancellation immediately.
+                text_chunks: list[str] = []
+                grounding_sources: list[str] = []
+                search_used = False
+                usage: dict[str, Any] = {}
+                last_finish = "UNKNOWN"
+                prompt_feedback: dict[str, Any] = {}
+                thought_chunks = 0
+                total_chars = 0
+                last_emit_ts = 0.0
+                last_emit_chars = 0
+
+                for attempt in range(3):
+                    _check_cancel()
+                    with client.stream(
+                        "POST",
+                        endpoint,
+                        params={"key": cfg["api_key"], "alt": "sse"},
+                        headers={"Content-Type": "application/json"},
+                        json=payload,
+                    ) as resp:
+                        if resp.status_code == 400 and attempt < 2:
+                            err_body = resp.read().decode("utf-8", errors="replace")
+                            err_l = err_body.lower()
+                            retried = False
+                            if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
+                                payload["generationConfig"].pop("thinkingConfig", None)
+                                retried = True
+                            if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
+                                payload.pop("tools", None)
+                                if expect_json:
+                                    payload["generationConfig"]["responseMimeType"] = "application/json"
+                                retried = True
+                            if retried:
+                                continue
+                            _raise_http_error("Gemini API", resp.status_code, err_body)
+                        if resp.status_code >= 400:
+                            err_body = resp.read().decode("utf-8", errors="replace")
+                            _raise_http_error("Gemini API", resp.status_code, err_body)
+
+                        for line in resp.iter_lines():
+                            _check_cancel()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            raw = line[5:].strip()
+                            if not raw or raw == "[DONE]":
+                                continue
+                            try:
+                                chunk = json.loads(raw)
+                            except Exception:
+                                continue
+                            if isinstance(chunk.get("usageMetadata"), dict):
+                                usage = chunk["usageMetadata"]
+                            if isinstance(chunk.get("promptFeedback"), dict):
+                                prompt_feedback = chunk["promptFeedback"]
+                            cands = chunk.get("candidates") or []
+                            if cands:
+                                c0 = cands[0]
+                                if c0.get("finishReason"):
+                                    last_finish = str(c0["finishReason"])
+                                gm = c0.get("groundingMetadata") or {}
+                                if gm.get("webSearchQueries"):
+                                    search_used = True
+                                for ch in (gm.get("groundingChunks") or [])[:8]:
+                                    web_c = ch.get("web") if isinstance(ch, dict) else None
+                                    if isinstance(web_c, dict) and web_c.get("title"):
+                                        t_str = str(web_c["title"]).strip()
+                                        if t_str and t_str not in grounding_sources:
+                                            grounding_sources.append(t_str)
+                                for part in ((c0.get("content") or {}).get("parts") or []):
+                                    if "text" not in part:
+                                        continue
+                                    ptxt = str(part.get("text") or "")
+                                    if part.get("thought"):
+                                        thought_chunks += 1
+                                    elif ptxt:
+                                        text_chunks.append(ptxt)
+                                        total_chars += len(ptxt)
+                            if stream_cb is not None:
+                                now_m = time.monotonic()
+                                if (now_m - last_emit_ts >= 0.45) or (total_chars - last_emit_chars >= 180):
+                                    last_emit_ts = now_m
+                                    last_emit_chars = total_chars
+                                    try:
+                                        stream_cb(
+                                            {
+                                                "chars": total_chars,
+                                                "thought_chunks": thought_chunks,
+                                                "search_used": search_used,
+                                                "text": "".join(text_chunks),
+                                                "grounding_sources": list(grounding_sources),
+                                            }
+                                        )
+                                    except Exception:
+                                        pass
+                        break
+
+                _check_cancel()
+                out_text = "".join(text_chunks).strip()
+                if not out_text:
+                    br = prompt_feedback.get("blockReason", "")
+                    if br:
+                        raise RuntimeError(f"Gemini 未返回候选结果（可能触发风控 {br}）")
+                    raise RuntimeError(f"Gemini 返回内容为空（finishReason={last_finish}）")
+                return {
+                    "text": out_text,
+                    "tokens_in": int(usage.get("promptTokenCount") or 0),
+                    "tokens_out": int(usage.get("candidatesTokenCount") or 0),
+                    "model": model,
+                    "grounding_sources": grounding_sources,
+                }
+
             resp = client.post(
                 endpoint,
                 params={"key": cfg["api_key"]},
@@ -709,7 +845,7 @@ def _call_llm(
                     json=payload,
                 )
             if resp.status_code >= 400:
-                raise RuntimeError(f"Gemini API 错误 ({resp.status_code}): {resp.text[:400]}")
+                _raise_http_error("Gemini API", resp.status_code, resp.text)
             data = resp.json()
             cands = data.get("candidates") or []
             if not cands:
@@ -785,7 +921,7 @@ def _call_llm(
                 payload["temperature"] = min(1.0, max(0.0, float(temperature)))
                 resp = client.post(endpoint, headers=headers, json=payload)
             if resp.status_code >= 400:
-                raise RuntimeError(f"Claude API 错误 ({resp.status_code}): {resp.text[:400]}")
+                _raise_http_error("Claude API", resp.status_code, resp.text)
             data = resp.json()
             blocks = data.get("content") or []
             out_text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
@@ -868,7 +1004,7 @@ def _call_llm(
                 resp = client.post(endpoint, headers=headers, json=payload)
 
             if resp.status_code >= 400:
-                raise RuntimeError(f"AI 接口错误 ({resp.status_code}): {resp.text[:400]}")
+                _raise_http_error("AI 接口", resp.status_code, resp.text)
             data = resp.json()
             choices = data.get("choices") or []
             if not choices:

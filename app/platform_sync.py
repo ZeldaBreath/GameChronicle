@@ -43,7 +43,7 @@ from app.config import DATA_DIR, is_demo_or_trial_game, is_non_game_or_launcher
 STEAM_META_CACHE_FILE = DATA_DIR / "steam_meta_cache.json"
 CATALOG_CACHE_FILE = DATA_DIR / "platform_catalog_cache.json"
 EPIC_META_CACHE_FILE = DATA_DIR / "epic_meta_cache.json"
-GOG_GALAXY_DB_PATH = Path(r"C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db")
+GOG_GALAXY_DB_PATH = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "GOG.com" / "Galaxy" / "storage" / "galaxy-2.0.db"
 _STEAMID64_BASE = 76561197960265728
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
 
@@ -272,7 +272,7 @@ def get_sync_sources_status() -> dict[str, Any]:
     gog_info: dict[str, Any] = {"available": False, "total_games": 0, "updated_at": "", "path": ""}
     if GOG_GALAXY_DB_PATH.exists():
         try:
-            conn = sqlite3.connect(f"file:{GOG_GALAXY_DB_PATH}?mode=ro", uri=True, timeout=3)
+            conn = sqlite3.connect(f"{GOG_GALAXY_DB_PATH.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
             cnt = conn.execute("SELECT COUNT(*) FROM LibraryReleases").fetchone()[0]
             conn.close()
             gog_info = {
@@ -513,7 +513,7 @@ def _collect_steam_local() -> tuple[list[dict[str, Any]], dict[str, Any]]:
 def _open_gog_db_readonly() -> tuple[sqlite3.Connection, Path | None]:
     """Open GOG Galaxy DB read-only; if locked by running client, copy to temp file cleanly."""
     try:
-        conn = sqlite3.connect(f"file:{GOG_GALAXY_DB_PATH}?mode=ro", uri=True, timeout=3)
+        conn = sqlite3.connect(f"{GOG_GALAXY_DB_PATH.resolve().as_uri()}?mode=ro", uri=True, timeout=3)
         conn.execute("SELECT 1 FROM LibraryReleases LIMIT 1").fetchone()
         return conn, None
     except Exception:

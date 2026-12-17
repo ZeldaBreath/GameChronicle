@@ -577,14 +577,12 @@ def save_screenshot_image(
 
 
 def _load_badge_font(size: int = 16) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for candidate in (
-        r"C:\Windows\Fonts\consolab.ttf",
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\arialbd.ttf",
-    ):
-        if Path(candidate).exists():
+    fonts_dir = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows") / "Fonts"
+    for fname in ("consolab.ttf", "msyhbd.ttc", "arialbd.ttf"):
+        candidate = fonts_dir / fname
+        if candidate.exists():
             try:
-                return ImageFont.truetype(candidate, size=size)
+                return ImageFont.truetype(str(candidate), size=size)
             except Exception:
                 pass
     return ImageFont.load_default()

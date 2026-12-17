@@ -220,7 +220,7 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
         "Program Files (x86)\\Riot Games\\Riot Client\\RiotClientServices.exe",
     ])
     if not riot_exe:
-        rc_json = Path(r"C:\ProgramData\Riot Games\RiotClientInstalls.json")
+        rc_json = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Riot Games" / "RiotClientInstalls.json"
         if rc_json.is_file():
             try:
                 rc_data = json.loads(rc_json.read_text(encoding="utf-8", errors="ignore"))
@@ -1249,10 +1249,12 @@ def _collect_local_shortcuts_and_folders(exclude_dirs: set[str]) -> list[dict[st
     # 1. Desktop & Start Menu shortcuts
     shortcut_dirs = [
         Path.home() / "Desktop",
-        Path(r"C:\Users\Public\Desktop"),
-        Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
-        Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"),
+        Path(os.environ.get("PUBLIC") or r"C:\Users\Public") / "Desktop",
+        Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / r"Microsoft\Windows\Start Menu\Programs",
     ]
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        shortcut_dirs.insert(2, Path(appdata) / r"Microsoft\Windows\Start Menu\Programs")
     bad_lnk_kw = ("uninstall", "卸载", "readme", "help", "manual", "website", "官网", "driver", "update", "setup", "install")
     for sdir in shortcut_dirs:
         if not sdir.is_dir():
@@ -1690,6 +1692,6 @@ def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str =
         if not _select_file_in_explorer(target):
             subprocess.Popen(f'explorer.exe /select,"{target}"')
     else:
-        subprocess.Popen(f'explorer.exe "{target}"')
+        subprocess.Popen(["explorer.exe", target])
     _pop_explorer_to_front_async(before_hwnds, folder_hint)
     return {"ok": True, "opened": target, "is_file": is_file}

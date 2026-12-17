@@ -333,7 +333,7 @@ def _resolve_lnk_targets(folder: Path) -> list[dict[str, str]]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=12,
         )
@@ -503,7 +503,7 @@ def _load_pegasus_activity(peg_root: Path) -> dict[str, Any]:
     stats_db = peg_root / "config" / "stats.db"
     if stats_db.exists():
         try:
-            conn = sqlite3.connect(f"file:{stats_db.as_posix()}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"{stats_db.resolve().as_uri()}?mode=ro", uri=True)
             rows = conn.execute(
                 """
                 SELECT p.path, COUNT(pl.id) AS cnt, COALESCE(SUM(pl.duration), 0) AS dur, MAX(pl.start_time) AS lp
@@ -888,10 +888,21 @@ def _scan_rom_directory_entries(
     return items
 
 
+def _roaming_appdata_dirs(sub: str) -> list[Path]:
+    dirs: list[Path] = []
+    ad = os.environ.get("APPDATA", "").strip()
+    if ad:
+        dirs.append(Path(ad) / sub)
+    fallback = Path.home() / "AppData" / "Roaming" / sub
+    if fallback not in dirs:
+        dirs.append(fallback)
+    return dirs
+
+
 def _read_duckstation_playtimes() -> dict[str, tuple[int, str]]:
     """Read DuckStation `playtime.dat` -> {serial_upper: (seconds, last_played_iso)}."""
     out: dict[str, tuple[int, str]] = {}
-    for base in (Path.home() / "Documents" / "DuckStation", Path.home() / "AppData" / "Roaming" / "DuckStation"):
+    for base in (Path.home() / "Documents" / "DuckStation", *_roaming_appdata_dirs("DuckStation")):
         pt = base / "playtime.dat"
         if not pt.exists():
             continue
@@ -913,7 +924,7 @@ def _read_duckstation_playtimes() -> dict[str, tuple[int, str]]:
 def _read_cemu_games() -> list[dict[str, Any]]:
     """Read Cemu Wii U games & playtime from `AppData/Roaming/Cemu/settings.xml`."""
     items: list[dict[str, Any]] = []
-    for base in (Path.home() / "AppData" / "Roaming" / "Cemu",):
+    for base in _roaming_appdata_dirs("Cemu"):
         sxml = base / "settings.xml"
         if not sxml.exists():
             continue
@@ -1172,7 +1183,7 @@ def scan_standalone_emulators_root(
         # 1. DuckStation (PS1)
         if "duckstation" in exe_l:
             rom_dirs: list[Path] = []
-            for ds_cfg_dir in (Path.home() / "Documents" / "DuckStation", Path.home() / "AppData" / "Roaming" / "DuckStation", tdir):
+            for ds_cfg_dir in (Path.home() / "Documents" / "DuckStation", *_roaming_appdata_dirs("DuckStation"), tdir):
                 ini = ds_cfg_dir / "settings.ini"
                 if ini.exists():
                     for line in ini.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -1228,7 +1239,11 @@ def scan_standalone_emulators_root(
         # 4. Dolphin (NGC / Wii)
         elif "dolphin" in exe_l:
             rom_dirs = []
-            for d_cfg in (tdir / "User" / "Config" / "Dolphin.ini", Path.home() / "Documents" / "Dolphin Emulator" / "Config" / "Dolphin.ini", Path.home() / "AppData" / "Roaming" / "Dolphin Emulator" / "Config" / "Dolphin.ini"):
+            for d_cfg in (
+                tdir / "User" / "Config" / "Dolphin.ini",
+                Path.home() / "Documents" / "Dolphin Emulator" / "Config" / "Dolphin.ini",
+                *(p / "Config" / "Dolphin.ini" for p in _roaming_appdata_dirs("Dolphin Emulator")),
+            ):
                 if d_cfg.exists():
                     for line in d_cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
                         if re.match(r"^\s*ISOPath\d+\s*=", line):

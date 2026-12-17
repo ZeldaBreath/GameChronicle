@@ -51,9 +51,11 @@ def find_steam_path() -> Path | None:
         except Exception:
             continue
 
+    pf86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+    pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
     for candidate in (
-        Path(r"C:\Program Files (x86)\Steam"),
-        Path(r"C:\Program Files\Steam"),
+        Path(pf86) / "Steam",
+        Path(pf) / "Steam",
         Path(r"D:\Steam"),
         Path(r"E:\Steam"),
         Path(r"F:\Steam"),

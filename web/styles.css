@@ -27,10 +27,12 @@
 html[data-theme-mode="light"] { --bg-inset: rgba(var(--accent-rgb), 0.06); }
 
 * { box-sizing: border-box; }
+html {
+  background-color: var(--bg);
+}
 html, body {
   margin: 0;
   padding: 0;
-  background-color: var(--bg);
   color: var(--text);
   font-family: "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 14px;
@@ -39,6 +41,9 @@ html, body {
   overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+body {
+  background-color: transparent;
 }
 /* GPU-composited fixed radial background (avoids Chrome's slow background-attachment: fixed scroll repaints!) */
 body::before {
@@ -2728,6 +2733,168 @@ html[data-theme-mode="light"] .task-cancel-btn:hover:not(:disabled) {
 }
 
 /* =====================================================================
+   REFINED HAND-PAINTED ILLUSTRATED THEMES (MUSEUM / EDITORIAL EDITION)
+   ===================================================================== */
+
+/* I-1. 京都夜樱 · 绘卷 (Kyoto Twilight Sakura Washi Scroll) */
+html[data-theme="kyoto-sakura"] {
+  --bg: #16101c;
+  --bg-elev: #1e1528;
+  --bg-card: rgba(25, 18, 33, 0.79);
+  --bg-card-2: rgba(35, 25, 45, 0.84);
+  --sidebar-bg: rgba(19, 13, 26, 0.80);
+  --bg-grad: radial-gradient(ellipse 68% 64% at 52% 48%, rgba(22, 16, 28, 0.34) 0%, rgba(22, 16, 28, 0.14) 58%, rgba(22, 16, 28, 0.0) 100%);
+  --bg-fallback-grad: radial-gradient(circle at 18% 12%, #3a2034 0%, #1d1425 48%, #120c18 100%);
+  --accent: #f0a3b9;
+  --accent-dim: #cc7994;
+  --accent-rgb: 240, 163, 185;
+  --accent-ink: #1f0d16;
+  --cyan: #f6d0b1;
+  --cyan-rgb: 246, 208, 177;
+  --gold: #ecc984;
+  --rose: #e87a98;
+  --text: #fdf4f6;
+  --text-muted: #d4bdc9;
+  --text-dim: #a38a99;
+  --border: rgba(240, 163, 185, 0.22);
+  --border-strong: rgba(246, 208, 177, 0.48);
+  --shadow: 0 12px 34px rgba(8, 4, 14, 0.44);
+  --bg-inset: rgba(12, 8, 18, 0.42);
+}
+
+/* I-2. 冬窗星盘 · 水彩 (Winter Astrolabe & Snow Cedar Watercolor) */
+html[data-theme="winter-atelier"] {
+  --bg: #0e1526;
+  --bg-elev: #152038;
+  --bg-card: rgba(15, 23, 41, 0.79);
+  --bg-card-2: rgba(22, 33, 56, 0.84);
+  --sidebar-bg: rgba(11, 18, 33, 0.81);
+  --bg-grad: radial-gradient(ellipse 68% 64% at 50% 48%, rgba(14, 21, 38, 0.34) 0%, rgba(14, 21, 38, 0.14) 58%, rgba(14, 21, 38, 0.0) 100%);
+  --bg-fallback-grad: radial-gradient(circle at 18% 12%, #203457 0%, #121d33 48%, #0a101e 100%);
+  --accent: #9cc4f4;
+  --accent-dim: #6f9cd6;
+  --accent-rgb: 156, 196, 244;
+  --accent-ink: #0b1526;
+  --cyan: #e6cf98;
+  --cyan-rgb: 230, 207, 152;
+  --gold: #ecd49a;
+  --text: #f1f6fc;
+  --text-muted: #b3c4de;
+  --text-dim: #859ab9;
+  --border: rgba(156, 196, 244, 0.22);
+  --border-strong: rgba(230, 207, 152, 0.48);
+  --shadow: 0 12px 34px rgba(4, 9, 20, 0.46);
+  --bg-inset: rgba(8, 13, 25, 0.44);
+}
+
+/* I-3. 森境图鉴 · 手账 (Botanical Field Journal Cotton Paper Light) */
+html[data-theme="botanical-journal"] {
+  --bg: #f4f1e6;
+  --bg-elev: #faf7ee;
+  --bg-card: rgba(252, 250, 243, 0.84);
+  --bg-card-2: rgba(246, 242, 231, 0.88);
+  --sidebar-bg: rgba(248, 245, 236, 0.82);
+  --bg-grad: radial-gradient(ellipse 68% 64% at 50% 48%, rgba(244, 241, 230, 0.30) 0%, rgba(244, 241, 230, 0.12) 58%, rgba(244, 241, 230, 0.0) 100%);
+  --bg-fallback-grad: radial-gradient(circle at 16% 10%, #e7eedf 0%, #f4f1e6 48%, #ebe6d7 100%);
+  --accent: #3b7a57;
+  --accent-dim: #2a5d41;
+  --accent-rgb: 59, 122, 87;
+  --accent-ink: #fcfaf3;
+  --cyan: #b8863b;
+  --cyan-rgb: 184, 134, 59;
+  --gold: #9a6b1f;
+  --danger: #c23b3b;
+  --text: #1e2c22;
+  --text-muted: #4a6050;
+  --text-dim: #687d6e;
+  --border: rgba(59, 122, 87, 0.21);
+  --border-strong: rgba(59, 122, 87, 0.46);
+  --shadow: 0 10px 28px rgba(34, 54, 40, 0.09);
+  --bg-inset: rgba(59, 122, 87, 0.07);
+}
+
+/* I-4. 蓝染金箔 · 浮世绘 (Edo Aizome Indigo & Gold Leaf Screen) */
+html[data-theme="aizome-ukiyoe"] {
+  --bg: #0a1224;
+  --bg-elev: #111c36;
+  --bg-card: rgba(12, 21, 41, 0.80);
+  --bg-card-2: rgba(18, 30, 56, 0.84);
+  --sidebar-bg: rgba(9, 16, 33, 0.82);
+  --bg-grad: radial-gradient(ellipse 68% 64% at 50% 48%, rgba(10, 18, 36, 0.34) 0%, rgba(10, 18, 36, 0.14) 58%, rgba(10, 18, 36, 0.0) 100%);
+  --bg-fallback-grad: radial-gradient(circle at 18% 12%, #1a305b 0%, #0e1933 48%, #070d1b 100%);
+  --accent: #dfb867;
+  --accent-dim: #b68e40;
+  --accent-rgb: 223, 184, 103;
+  --accent-ink: #120d04;
+  --cyan: #7cb3e8;
+  --cyan-rgb: 124, 179, 232;
+  --gold: #ecc97b;
+  --text: #f6f1e6;
+  --text-muted: #b8c5dc;
+  --text-dim: #8495b4;
+  --border: rgba(223, 184, 103, 0.23);
+  --border-strong: rgba(223, 184, 103, 0.50);
+  --shadow: 0 12px 36px rgba(3, 7, 18, 0.48);
+  --bg-inset: rgba(6, 11, 24, 0.45);
+}
+
+/* Razor-sharp built-in hand-painted backgrounds on body::before (zero blur, protective center vignette) */
+html[data-theme="kyoto-sakura"]:not(.has-custom-bg) body::before {
+  background: var(--bg-grad), url("/static/themes/kyoto_sakura.webp") center / cover no-repeat;
+}
+html[data-theme="winter-atelier"]:not(.has-custom-bg) body::before {
+  background: var(--bg-grad), url("/static/themes/winter_atelier.webp") center / cover no-repeat;
+}
+html[data-theme="botanical-journal"]:not(.has-custom-bg) body::before {
+  background: var(--bg-grad), url("/static/themes/botanical_journal.webp") center / cover no-repeat;
+}
+html[data-theme="aizome-ukiyoe"]:not(.has-custom-bg) body::before {
+  background: var(--bg-grad), url("/static/themes/aizome_ukiyoe.webp") center / cover no-repeat;
+}
+html.has-custom-bg[data-theme-illustrated="1"] body::before {
+  background: var(--bg-fallback-grad, var(--bg));
+}
+
+/* Frosted-glass translucency & refined editorial touches for illustrated themes */
+html[data-theme-illustrated="1"] .sidebar,
+html[data-theme-illustrated="1"] .panel,
+html[data-theme-illustrated="1"] .live-bar,
+html[data-theme-illustrated="1"] .kpi-card,
+html[data-theme-illustrated="1"] .game-card,
+html[data-theme-illustrated="1"] .game-group-card,
+html[data-theme-illustrated="1"] .session-card,
+html[data-theme-illustrated="1"] .review-card,
+html[data-theme-illustrated="1"] .game-hero,
+html[data-theme-illustrated="1"] .task-dock,
+html[data-theme-illustrated="1"] .lib-pager,
+html[data-theme-illustrated="1"] .sidebar-tracker {
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+}
+html[data-theme-illustrated="1"] .modal {
+  background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+  backdrop-filter: blur(14px) saturate(1.1);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+}
+html[data-theme-illustrated="1"] .brand-logo {
+  box-shadow: 0 4px 14px rgba(var(--accent-rgb), 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+html[data-theme-illustrated="1"] .brand-title,
+html[data-theme-illustrated="1"] .panel h3,
+html[data-theme-illustrated="1"] .modal-head h3,
+html[data-theme-illustrated="1"] .strip-title,
+html[data-theme-illustrated="1"] .review-body h1,
+html[data-theme-illustrated="1"] .review-body h2,
+html[data-theme-illustrated="1"] .review-body h3 {
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STZhongsong", Georgia, "Microsoft YaHei UI", serif;
+  letter-spacing: 0.025em;
+}
+html[data-theme-illustrated="1"] .kpi-val {
+  font-family: Georgia, "Noto Serif SC", "Microsoft YaHei UI", serif;
+  letter-spacing: -0.01em;
+}
+
+/* =====================================================================
    ANIME & CUSTOM THEME PRESETS
    ===================================================================== */
 
@@ -3138,6 +3305,100 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
   border-color: rgba(var(--accent-rgb), 0.25);
 }
 
+/* Botanical Journal warm ivory & sage light-mode polish (harmonizes all controls with cotton rag paper) */
+html[data-theme="botanical-journal"] .panel,
+html[data-theme="botanical-journal"] .live-bar,
+html[data-theme="botanical-journal"] .kpi-card,
+html[data-theme="botanical-journal"] .game-card,
+html[data-theme="botanical-journal"] .game-group-card,
+html[data-theme="botanical-journal"] .session-card,
+html[data-theme="botanical-journal"] .review-card,
+html[data-theme="botanical-journal"] .game-hero,
+html[data-theme="botanical-journal"] .task-dock {
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+html[data-theme="botanical-journal"] .modal {
+  background: rgba(252, 250, 243, 0.94);
+  border-color: rgba(59, 122, 87, 0.30);
+}
+html[data-theme="botanical-journal"] .modal-backdrop {
+  background: rgba(24, 38, 28, 0.36);
+}
+html[data-theme="botanical-journal"] .input,
+html[data-theme="botanical-journal"] select.input,
+html[data-theme="botanical-journal"] textarea.input {
+  background: rgba(254, 252, 247, 0.92);
+  color: var(--text);
+  border-color: rgba(59, 122, 87, 0.24);
+}
+html[data-theme="botanical-journal"] select.input option {
+  background: #faf7ee;
+  color: #1e2c22;
+}
+html[data-theme="botanical-journal"] .btn-ghost,
+html[data-theme="botanical-journal"] .btn-outline,
+html[data-theme="botanical-journal"] .chip-btn,
+html[data-theme="botanical-journal"] .pill,
+html[data-theme="botanical-journal"] .seg-btn,
+html[data-theme="botanical-journal"] .emu-sub-pill {
+  background: rgba(252, 250, 243, 0.80);
+  border-color: rgba(59, 122, 87, 0.22);
+  color: var(--text);
+}
+html[data-theme="botanical-journal"] .badge {
+  background: rgba(59, 122, 87, 0.08);
+  color: #3c5242;
+  border-color: rgba(59, 122, 87, 0.18);
+}
+html[data-theme="botanical-journal"] .badge-cyan {
+  background: rgba(184, 134, 59, 0.15);
+  color: #7c5416;
+  border-color: rgba(184, 134, 59, 0.38);
+}
+html[data-theme="botanical-journal"] .gg-stat-cyan {
+  color: #2c6e63;
+}
+html[data-theme="botanical-journal"] .style-card,
+html[data-theme="botanical-journal"] .interval-box,
+html[data-theme="botanical-journal"] .source-chip,
+html[data-theme="botanical-journal"] .edition-row,
+html[data-theme="botanical-journal"] .emu-root-item,
+html[data-theme="botanical-journal"] .emu-cat-card,
+html[data-theme="botanical-journal"] .export-item,
+html[data-theme="botanical-journal"] .steam-row,
+html[data-theme="botanical-journal"] .task-item,
+html[data-theme="botanical-journal"] .emu-subbar,
+html[data-theme="botanical-journal"] .sidebar-status {
+  background: rgba(252, 250, 243, 0.82);
+  border-color: rgba(59, 122, 87, 0.19);
+  color: var(--text);
+}
+html[data-theme="botanical-journal"] .review-body,
+html[data-theme="botanical-journal"] .prose,
+html[data-theme="botanical-journal"] .session-summary {
+  color: #243528;
+}
+html[data-theme="botanical-journal"] .sselect-menu,
+html[data-theme="botanical-journal"] .sselect-dropdown,
+html[data-theme="botanical-journal"] .ps-menu {
+  background: rgba(252, 250, 243, 0.97);
+  border-color: rgba(59, 122, 87, 0.24);
+}
+html[data-theme="botanical-journal"] .toast {
+  background: rgba(252, 250, 243, 0.96);
+  color: var(--text);
+  border-color: rgba(59, 122, 87, 0.42);
+}
+html[data-theme="botanical-journal"] .strip {
+  background: linear-gradient(180deg, rgba(59, 122, 87, 0.10) 0%, rgba(252, 250, 243, 0.93) 38%, rgba(250, 247, 238, 0.97) 100%);
+}
+html[data-theme="botanical-journal"] .strip-quote,
+html[data-theme="botanical-journal"] .strip-card,
+html[data-theme="botanical-journal"] .fav-cell {
+  background: rgba(252, 250, 243, 0.88);
+  border-color: rgba(59, 122, 87, 0.16);
+}
+
 /* Sidebar Quick Theme Button & Theme Studio Modal */
 .sidebar-theme-btn {
   display: flex;
@@ -3160,13 +3421,41 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
   border-color: var(--border-strong);
 }
 .theme-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   margin-bottom: 14px;
 }
+.theme-preset-group-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.theme-preset-group-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.theme-illustrated-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 11px;
+  margin-bottom: 4px;
+}
+.theme-classic-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
 @media (max-width: 720px) {
-  .theme-preset-grid { grid-template-columns: repeat(2, 1fr); }
+  .theme-illustrated-grid { grid-template-columns: 1fr; }
+  .theme-classic-grid { grid-template-columns: repeat(2, 1fr); }
 }
 .theme-swatch-card {
   position: relative;
@@ -3196,6 +3485,33 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
+.theme-swatch-preview.has-art {
+  height: 92px;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 -22px 24px -18px rgba(0, 0, 0, 0.45);
+}
+.theme-swatch-art-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fffaf2;
+  background: rgba(14, 12, 22, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.theme-swatch-art-badge.is-light {
+  color: #1e2c22;
+  background: rgba(252, 250, 243, 0.86);
+  border-color: rgba(59, 122, 87, 0.34);
+  box-shadow: 0 2px 8px rgba(34, 54, 40, 0.12);
+}
 .theme-swatch-dots {
   position: absolute;
   bottom: 7px;
@@ -3207,7 +3523,8 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 .theme-swatch-name {
   font-size: 13px;
@@ -3217,6 +3534,7 @@ html[data-theme-mode="light"] .sidebar-theme-btn {
 .theme-swatch-desc {
   font-size: 11px;
   color: var(--text-muted);
+  line-height: 1.4;
 }
 .theme-color-row {
   display: flex;

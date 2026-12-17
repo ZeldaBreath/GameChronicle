@@ -95,7 +95,7 @@ def detect_hardware_tier(force: bool = False) -> dict[str, Any]:
             stderr=subprocess.DEVNULL,
             timeout=3.5,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).decode("utf-8", errors="ignore").strip()
+        ).decode("utf-8", errors="replace").strip()
         if out:
             first_line = out.splitlines()[0]
             parts = [p.strip() for p in first_line.split(",")]
@@ -282,16 +282,33 @@ def _find_ffmpeg_exe() -> str:
     p = shutil.which("ffmpeg")
     if p:
         return p
+    # Check current interpreter directly first (works under pythonw.exe & preserves CJK paths cleanly)
+    try:
+        import imageio_ffmpeg
+
+        ff_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if ff_exe and Path(ff_exe).is_file():
+            return ff_exe
+    except Exception:
+        pass
+    py_env = os.environ.copy()
+    py_env["PYTHONUTF8"] = "1"
+    py_env["PYTHONIOENCODING"] = "utf-8"
     for py_exe in (Path(sys.executable), LOCAL_TTS_VENV_PY):
+        if py_exe.name.lower() == "pythonw.exe":
+            cand = py_exe.with_name("python.exe")
+            if cand.is_file():
+                py_exe = cand
         if not py_exe.is_file():
             continue
         try:
             out = subprocess.check_output(
                 [str(py_exe), "-c", "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
                 stderr=subprocess.DEVNULL,
+                env=py_env,
                 timeout=3.0,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            ).decode("utf-8", errors="ignore").strip()
+            ).decode("utf-8", errors="replace").strip()
             if out and Path(out).is_file():
                 return out
         except Exception:
@@ -476,7 +493,10 @@ def ensure_worker_started() -> bool:
             "--idle-unload", "360",
             "--parent-pid", str(os.getpid()),
         ]
+        LOCAL_TTS_HF_CACHE.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         env["HF_HOME"] = str(LOCAL_TTS_HF_CACHE)
         env["HUGGINGFACE_HUB_CACHE"] = str(LOCAL_TTS_HF_CACHE / "hub")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -852,8 +872,8 @@ class RinneIdleBaker:
                             except Exception:
                                 pass
 
-            # Choose optimal GPU batch size automatically by VRAM tier (RTX 5080 16G -> batch 6; 8G/0.6B -> batch 3)
-            batch_sz = 6 if hw["vram_mb"] >= 11500 else 3
+            # Choose optimal GPU batch size automatically by VRAM tier (16G -> batch 4 stays ~6.5 GB zero PCIe spill; 8G -> batch 2)
+            batch_sz = 4 if hw["vram_mb"] >= 11500 else 2
             t_bake_start = time.perf_counter()
 
             for lang_k in target_langs:

@@ -223,7 +223,7 @@ def _invoke_subprocess(mode: str, title: str = "", initial_dir: str = "") -> lis
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="strict",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=180,
         )

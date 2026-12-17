@@ -27,6 +27,7 @@ from typing import Any, Callable
 import httpx
 
 from app import ai_service, db, emulator_scanner, game_launcher
+from app.config import BASE_DIR
 
 CREATE_NO_WINDOW = 0x08000000
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
@@ -469,10 +470,12 @@ def _default_install_dir() -> str:
         rp = Path(r)
         if rp.exists() and rp.is_dir() and not (rp / "metadata.pegasus.txt").exists() and not (rp / "roms").exists():
             return os.path.normpath(str(rp))
-    # Otherwise pick clean F:\Emulators or C:\Emulators
-    for cand in (r"F:\Emulators", r"D:\Emulators", str(Path.home() / "Emulators")):
-        if Path(cand).anchor and Path(Path(cand).anchor).exists():
-            return cand
+    # Otherwise prefer a clean Emulators folder on the same non-system drive as GameChronicle,
+    # falling back to the user's home directory (always writable on single-drive C: PCs).
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/").upper()
+    base_drive = BASE_DIR.drive.upper()
+    if base_drive and base_drive != sys_drive and Path(f"{base_drive}\\").exists():
+        return f"{base_drive}\\Emulators"
     return str(Path.home() / "Emulators")
 
 
@@ -866,15 +869,18 @@ def resolve_latest_release(emu_id: str, client: httpx.Client | None = None) -> d
 
 def _find_7z_extractor() -> tuple[str, str]:
     """Locate 7z.exe / 7za.exe or Windows built-in tar.exe (libarchive supports .7z!)."""
+    pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    pf86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     for cand in (
-        r"C:\Program Files\7-Zip\7z.exe",
-        r"C:\Program Files (x86)\7-Zip\7z.exe",
+        str(Path(pf) / "7-Zip" / "7z.exe"),
+        str(Path(pf86) / "7-Zip" / "7z.exe"),
         shutil.which("7z") or "",
         shutil.which("7za") or "",
     ):
         if cand and Path(cand).is_file():
             return "7z", cand
-    tar = shutil.which("tar") or r"C:\Windows\System32\tar.exe"
+    tar = shutil.which("tar") or str(Path(sys_root) / "System32" / "tar.exe")
     if tar and Path(tar).is_file():
         return "tar", tar
     return "", ""
@@ -904,7 +910,14 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
                 cmd = [exe, "x", "-y", f"-o{stage_dir}", str(archive_path)]
             else:
                 cmd = [exe, "-xf", str(archive_path), "-C", str(stage_dir)]
-            proc = subprocess.run(cmd, capture_output=True, text=True, creationflags=CREATE_NO_WINDOW)
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CREATE_NO_WINDOW,
+            )
             if proc.returncode != 0:
                 err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
                 raise RuntimeError(f"解压 .7z 失败：{err_tail}")
@@ -1014,7 +1027,7 @@ def install_emulator(
     root_str = str(install_root or "").strip() or _default_install_dir()
     root_path = Path(root_str)
     if not root_path.is_absolute():
-        raise ValueError("安装目录必须是完整的绝对路径（例如 F:\\Emulators）")
+        raise ValueError("安装目录必须是完整的绝对路径（例如 D:\\Emulators）")
     root_path.mkdir(parents=True, exist_ok=True)
     target_dir = root_path / emu["folder"]
     target_dir.mkdir(parents=True, exist_ok=True)

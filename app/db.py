@@ -1632,7 +1632,7 @@ def _load_gog_authoritative_dlc_map() -> tuple[set[str], dict[str, str], dict[st
 
     Returns (dlc_release_keys, child_rk_to_parent_rk, rk_to_title).
     """
-    gog_db = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "GOG.com" / "Galaxy" / "storage" / "galaxy-2.0.db"
+    gog_db = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "GOG.com" / "Galaxy" / "storage" / "galaxy-2.0.db"
     if not gog_db.exists():
         return set(), {}, {}
     dlc_rks: set[str] = set()
@@ -1640,7 +1640,7 @@ def _load_gog_authoritative_dlc_map() -> tuple[set[str], dict[str, str], dict[st
     rk_titles: dict[str, str] = {}
     conn = None
     try:
-        conn = sqlite3.connect(f"file:{gog_db}?mode=ro", uri=True, timeout=2)
+        conn = sqlite3.connect(f"{gog_db.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
         conn.row_factory = sqlite3.Row
         tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "ReleaseProperties" in tables:

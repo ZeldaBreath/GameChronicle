@@ -52,6 +52,23 @@ _SAFE_UPDATE_PREFIXES = (
 )
 
 
+def _python_utf8_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def _console_python_exe() -> str:
+    """Resolve sibling python.exe when running under pythonw.exe so pip stdout/stderr capture works cleanly."""
+    py = Path(sys.executable)
+    if py.name.lower() == "pythonw.exe":
+        cand = py.with_name("python.exe")
+        if cand.is_file():
+            return str(cand)
+    return str(py)
+
+
 def register_restart_handler(fn: Callable[[], None]) -> None:
     """Register main.py's graceful restart callback so both tray & web UI share one clean path."""
     global _RESTART_HANDLER
@@ -76,9 +93,13 @@ def request_app_restart(delay_seconds: float = 0.55) -> bool:
             "--wait-port",
             "15",
         ]
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
         try:
-            subprocess.Popen(cmd, cwd=str(BASE_DIR), creationflags=flags, close_fds=True)
+            subprocess.Popen(cmd, cwd=str(BASE_DIR), env=_python_utf8_env(), creationflags=flags, close_fds=True)
         finally:
             os._exit(0)
 
@@ -355,7 +376,7 @@ def _run_git(args: list[str], proxy: str = "", timeout: float = 90.0) -> subproc
         capture_output=True,
         text=True,
         encoding="utf-8",
-        errors="ignore",
+        errors="replace",
         creationflags=CREATE_NO_WINDOW,
         timeout=timeout,
     )
@@ -472,16 +493,17 @@ def apply_update(
     deps_updated = False
     if req_after and req_after != req_before:
         _rep(82, "检测到依赖变更，正在自动同步 Python 依赖...")
-        pip_cmd = [sys.executable, "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
+        pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
         if proxy:
             pip_cmd.extend(["--proxy", proxy])
         r_pip = subprocess.run(
             pip_cmd,
             cwd=str(BASE_DIR),
+            env=_python_utf8_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=240,
         )
@@ -704,16 +726,17 @@ def rollback_to_version(
     deps_updated = False
     if req_after and req_after != req_before:
         _rep(84, "正在同步目标版本 Python 依赖...")
-        pip_cmd = [sys.executable, "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
+        pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
         if proxy:
             pip_cmd.extend(["--proxy", proxy])
         r_pip = subprocess.run(
             pip_cmd,
             cwd=str(BASE_DIR),
+            env=_python_utf8_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=240,
         )

@@ -62,9 +62,11 @@ class _NvmlReader:
             return self._handle is not None
         self._init_attempted = True
         dll_path = None
+        sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+        pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
         for cand in (
-            r"C:\Windows\System32\nvml.dll",
-            r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll",
+            str(Path(sys_root) / "System32" / "nvml.dll"),
+            str(Path(pf) / "NVIDIA Corporation" / "NVSMI" / "nvml.dll"),
         ):
             if Path(cand).exists():
                 dll_path = cand
@@ -132,11 +134,12 @@ _NVML = _NvmlReader()
 
 def find_presentmon_exe() -> Path | None:
     """Locate an officially signed Intel/NVIDIA PresentMon console binary if installed."""
+    pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
     candidates = [
         BASE_DIR / "tools" / "PresentMon.exe",
         BASE_DIR / "tools" / "PresentMon_x64.exe",
-        Path(r"C:\Program Files\NVIDIA Corporation\FrameViewSDK\bin\PresentMon_x64.exe"),
-        Path(r"C:\Program Files\Intel\PresentMon\PresentMon.exe"),
+        Path(pf) / "NVIDIA Corporation" / "FrameViewSDK" / "bin" / "PresentMon_x64.exe",
+        Path(pf) / "Intel" / "PresentMon" / "PresentMon.exe",
     ]
     for p in candidates:
         if p.exists() and p.is_file():
@@ -163,7 +166,7 @@ def has_etw_permission() -> bool:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=4,
         ).stdout
@@ -215,7 +218,7 @@ def sample_presentmon_burst(pid: int, seconds: int = 5) -> list[float]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="ignore",
+            errors="replace",
             creationflags=CREATE_NO_WINDOW,
             timeout=max(10, int(seconds) + 8),
         )

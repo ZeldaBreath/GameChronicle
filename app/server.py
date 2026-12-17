@@ -1628,12 +1628,12 @@ def api_retry_failed_task_items(task_id: str) -> dict[str, Any]:
 
     def _job(rep: TaskReporter) -> dict[str, Any]:
         rep.set_retry_kind(rkind or "descriptions")
-        if rkind in ("covers", "covers_batch"):
-            res = cover_fetcher.fetch_missing_covers(
-                only_missing=False,
+        if rkind in ("covers", "covers_batch", "cover_fetch"):
+            res = cover_fetcher.batch_fetch_missing_covers(
+                overwrite_online=True,
                 game_ids=fids,
                 progress_cb=lambda p, d: rep.update(progress=p, detail=d),
-                cancel_event=rep.cancel_event,
+                cancel_check=rep.is_cancelled,
             )
             return res
         res = ai_service.batch_generate_game_descriptions(
@@ -3122,7 +3122,7 @@ def api_refresh_game_ratings(game_id: int, use_ai: bool = True) -> dict[str, Any
         raise HTTPException(status_code=404, detail="游戏不存在")
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
-        rep.update(progress=10, detail="正在拉取 Steam / Metacritic / 商店 / 社区评分...")
+        rep.update(progress=10, detail="正在拉取 Metacritic / OpenCritic / IGN / GameSpot / Fami通 / Edge / 商店与社区评分...")
         r = ratings.refresh_game_ratings(game_id, use_ai=use_ai)
         comp = r.get("composite") or {}
         got = "、".join(ratings.SOURCE_META[k]["label"] for k in r.get("fetched") or [] if k in ratings.SOURCE_META)
@@ -3152,13 +3152,23 @@ def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> d
             raise HTTPException(status_code=400, detail="Steam 好评率范围 0-100")
         s100 = ratings.steamdb_rating(int(round(v * cnt / 100)), cnt) if cnt > 0 else v
         raw, label = f"{v:g}%", ratings.steam_review_label(v, cnt) if cnt else "手动录入"
-    elif source in ("ps_store", "xbox_store"):
-        if not 0 < v <= 5:
-            raise HTTPException(status_code=400, detail="商店星级范围 0-5")
-        s100, raw, label = round(v * 20, 1), f"★{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
-    elif source == "bangumi":
+    elif source == "famitsu":
+        if not 0 < v <= 40:
+            raise HTTPException(status_code=400, detail="Fami通评分范围 0-40")
+        s100 = round(v / 40.0 * 100.0, 1)
+        raw = f"{v:g}/40"
+        label = ratings.famitsu_tier_label(v) or "手动录入"
+    elif source in ("ign", "gamespot", "edge"):
         if not 0 < v <= 10:
-            raise HTTPException(status_code=400, detail="Bangumi 评分范围 0-10")
+            raise HTTPException(status_code=400, detail="权威媒体评分范围 0-10")
+        s100, raw, label = round(v * 10.0, 1), f"{v:g}/10", "手动录入"
+    elif source in ("ps_store", "xbox_store", "nintendo", "backloggd", "launchbox"):
+        if not 0 < v <= 5:
+            raise HTTPException(status_code=400, detail="星级范围 0-5")
+        s100, raw, label = round(v * 20, 1), f"★{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
+    elif source in ("bangumi", "mc_user", "douban", "gamersky", "gcores"):
+        if not 0 < v <= 10:
+            raise HTTPException(status_code=400, detail="评分范围 0-10")
         s100, raw, label = round(v * 10, 1), f"{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
     else:
         if not 0 < v <= 100:
@@ -3477,6 +3487,7 @@ def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
             indeterminate=False,
             refresh_hint="arcade_library",
             dedup_key=dedup,
+            stall_threshold=120,
         )
         return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:

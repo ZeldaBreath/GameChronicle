@@ -16,17 +16,30 @@
   };
   const CONF_TXT = { high: "可信度高", medium: "可信度中", low: "可信度低" };
   const METHOD_TXT = { scrape: "抓取", ai: "AI 检索", manual: "手动" };
-  const SRC_ORDER = ["steam", "mc_critic", "opencritic", "backloggd", "igdb_critic", "bangumi", "launchbox", "xbox_store", "ps_store", "igdb_user", "ai_web"];
+  const SRC_ORDER = [
+    "mc_critic", "opencritic", "steam", "ign", "gamespot", "famitsu", "edge", "igdb_critic",
+    "mc_user", "backloggd", "bangumi", "douban", "gamersky", "gcores",
+    "nintendo", "ps_store", "xbox_store", "launchbox", "igdb_user", "ai_web",
+  ];
   const SCALE = {
     steam: { hint: "好评率 %（0-100）", min: 0, max: 100, step: 0.1, cnt: "评测总数" },
-    ps_store: { hint: "星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
-    xbox_store: { hint: "星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
-    backloggd: { hint: "玩家星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "玩家评分数" },
-    launchbox: { hint: "复古社区星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
-    bangumi: { hint: "评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
     mc_critic: { hint: "Metascore（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },
     opencritic: { hint: "Top Critic（0-100）", min: 0, max: 100, step: 1, cnt: "媒体评测数" },
     igdb_critic: { hint: "媒体分（0-100）", min: 0, max: 100, step: 1, cnt: "媒体数" },
+    ign: { hint: "IGN 评分（0-10）", min: 0, max: 10, step: 0.5, cnt: "评测数" },
+    gamespot: { hint: "GameSpot 评分（0-10）", min: 0, max: 10, step: 0.5, cnt: "评测数" },
+    famitsu: { hint: "Fami通总分（0-40）", min: 0, max: 40, step: 1, cnt: "评测数" },
+    edge: { hint: "Edge 评分（0-10）", min: 0, max: 10, step: 1, cnt: "评测数" },
+    mc_user: { hint: "Metacritic 玩家分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
+    bangumi: { hint: "Bangumi 评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
+    douban: { hint: "豆瓣评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
+    gamersky: { hint: "游民星空评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
+    gcores: { hint: "机核评分（0-10）", min: 0, max: 10, step: 0.1, cnt: "评分人数" },
+    ps_store: { hint: "PS 商店星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
+    xbox_store: { hint: "Xbox 商店星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
+    nintendo: { hint: "Nintendo 玩家星级（0-5）", min: 0, max: 5, step: 0.1, cnt: "评分人数" },
+    backloggd: { hint: "Backloggd 星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "玩家评分数" },
+    launchbox: { hint: "复古社区星级（0-5）", min: 0, max: 5, step: 0.01, cnt: "评分人数" },
     igdb_user: { hint: "玩家分（0-100）", min: 0, max: 100, step: 1, cnt: "评分人数" },
   };
   const STALE_DAYS = 180;
@@ -60,7 +73,7 @@
   }
 
   function _valueHtml(r) {
-    if (r.source === "mc_critic" || r.source === "opencritic" || r.source === "igdb_critic") {
+    if (["mc_critic", "opencritic", "igdb_critic", "ign", "gamespot", "famitsu", "edge"].includes(r.source)) {
       return `<span class="rt-mc ${_mcCls(r.score100)}">${_e(r.raw || Math.round(r.score100))}</span>`;
     }
     if (r.source === "steam") {
@@ -74,8 +87,17 @@
   function _subText(r) {
     const cnt = Number(r.count || 0);
     if (r.source === "steam") return `${_e(r.label || "")}${cnt ? ` · ${cnt.toLocaleString()} 篇` : ""}`;
-    if (["mc_critic", "opencritic", "igdb_critic"].includes(r.source)) {
+    if (r.source === "opencritic") {
+      const parts = [];
+      if (cnt) parts.push(`${cnt} 家媒体`);
+      if (r.label) parts.push(_e(r.label));
+      return parts.join(" · ");
+    }
+    if (["mc_critic", "igdb_critic"].includes(r.source)) {
       return cnt ? `${cnt} 家媒体` : _e(r.label || "");
+    }
+    if (["ign", "gamespot", "famitsu", "edge"].includes(r.source)) {
+      return _e(r.label || "");
     }
     return _e(r.label || "");
   }
@@ -102,11 +124,12 @@
 
   function _relevantMissing(g, have) {
     const plats = new Set([g.platform, ...(g.all_platforms || [])]);
-    const out = ["mc_critic"];
+    const out = ["mc_critic", "opencritic", "ign", "gamespot", "famitsu", "edge"];
     if (g.steam_appid || plats.has("Steam")) out.push("steam");
     if (plats.has("PlayStation")) out.push("ps_store");
     if (plats.has("Xbox / XGP")) out.push("xbox_store");
-    out.push("opencritic", "bangumi");
+    if (plats.has("Switch / NS2")) out.push("nintendo");
+    out.push("mc_user", "bangumi", "douban");
     return SRC_ORDER.filter((s) => out.includes(s) && !have.has(s));
   }
 
@@ -241,7 +264,7 @@
     v.min = sc.min; v.max = sc.max; v.step = sc.step;
     let curVal = "";
     if (cur) {
-      const raw = String(cur.raw || "").replace(/[★%]/g, "");
+      const raw = String(cur.raw || "").replace(/[★%]/g, "").split("/")[0];
       curVal = Number.isFinite(parseFloat(raw)) ? parseFloat(raw) : "";
     }
     v.value = curVal;

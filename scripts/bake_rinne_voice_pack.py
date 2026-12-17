@@ -1,7 +1,7 @@
 """Developer CLI to pre-bake Rinne's fixed 1,000-line bilingual static voice pack (Opus/OGG).
 
 Usage:
-    F:\\GameChronicle\\.venv\\Scripts\\python.exe scripts/bake_rinne_voice_pack.py --langs zh ja
+    .venv\\Scripts\\python.exe scripts/bake_rinne_voice_pack.py --langs zh ja
 """
 from __future__ import annotations
 
@@ -13,6 +13,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 from app import rinne_voice_baker
 

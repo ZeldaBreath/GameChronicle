@@ -16,6 +16,7 @@ Reproduces the sleek dark-emerald Steam Replay Strip long-poster aesthetic with:
 from __future__ import annotations
 
 import math
+import os
 import secrets
 from datetime import datetime
 from pathlib import Path
@@ -47,15 +48,13 @@ TEXT_DIM = (112, 134, 120)
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        [r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\Dengb.ttf", r"C:\Windows\Fonts\simhei.ttf"]
-        if bold
-        else [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\Deng.ttf", r"C:\Windows\Fonts\simhei.ttf"]
-    )
-    for path in candidates:
-        if Path(path).exists():
+    fonts_dir = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows") / "Fonts"
+    names = ("msyhbd.ttc", "Dengb.ttf", "simhei.ttf") if bold else ("msyh.ttc", "Deng.ttf", "simhei.ttf")
+    for fname in names:
+        path = fonts_dir / fname
+        if path.exists():
             try:
-                return ImageFont.truetype(path, size=size)
+                return ImageFont.truetype(str(path), size=size)
             except Exception:
                 pass
     return ImageFont.load_default()

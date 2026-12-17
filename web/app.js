@@ -103,6 +103,54 @@ window.state = state;
 
 const THEME_PRESETS = [
   {
+    id: "kyoto-sakura",
+    name: "京都夜樱 · 绘卷",
+    mode: "dark",
+    accent: "#f0a3b9",
+    cyan: "#f6d0b1",
+    bg: "#16101c",
+    desc: "和纸水彩夜樱、金箔微光与京都古塔画卷",
+    bgImage: "/static/themes/kyoto_sakura.webp",
+    grad: "linear-gradient(135deg, #3c2235, #16101c)",
+    dots: ["#f0a3b9", "#f6d0b1", "#d9a66c"],
+  },
+  {
+    id: "winter-atelier",
+    name: "冬窗星盘 · 水彩",
+    mode: "dark",
+    accent: "#9cc4f4",
+    cyan: "#e6cf98",
+    bg: "#0e1526",
+    desc: "雪松格子窗、月牙银星盘与冬夜书斋水彩",
+    bgImage: "/static/themes/winter_atelier.webp",
+    grad: "linear-gradient(135deg, #1b2c4a, #0e1526)",
+    dots: ["#9cc4f4", "#e6cf98", "#7da3c9"],
+  },
+  {
+    id: "botanical-journal",
+    name: "森境图鉴 · 手账",
+    mode: "light",
+    accent: "#3b7a57",
+    cyan: "#b8863b",
+    bg: "#f4f1e6",
+    desc: "棉纸手绘蕨叶、金银杏与博物图鉴水彩",
+    bgImage: "/static/themes/botanical_journal.webp",
+    grad: "linear-gradient(135deg, #e7eee0, #f4f1e6)",
+    dots: ["#3b7a57", "#b8863b", "#1e2c22"],
+  },
+  {
+    id: "aizome-ukiyoe",
+    name: "蓝染金箔 · 浮世绘",
+    mode: "dark",
+    accent: "#dfb867",
+    cyan: "#7cb3e8",
+    bg: "#0a1224",
+    desc: "江户蓝染海浪、流云与古金箔屏风画卷",
+    bgImage: "/static/themes/aizome_ukiyoe.webp",
+    grad: "linear-gradient(135deg, #162b52, #0a1224)",
+    dots: ["#dfb867", "#7cb3e8", "#f6f1e6"],
+  },
+  {
     id: "emerald-dark",
     name: "翡翠暗夜",
     mode: "dark",
@@ -244,6 +292,7 @@ function applyThemeConfig(cfg) {
     const bgRgb = hexToRgbTriplet(bg);
     root.dataset.theme = "custom";
     root.dataset.themeMode = isLight ? "light" : "dark";
+    delete root.dataset.themeIllustrated;
     root.style.setProperty("--bg", bg);
     root.style.setProperty("--bg-elev", isLight ? "#ffffff" : darkenHex(bg, 1.35));
     root.style.setProperty("--bg-card", isLight ? "rgba(255, 255, 255, 0.88)" : `rgba(${bgRgb}, 0.86)`);
@@ -269,7 +318,9 @@ function applyThemeConfig(cfg) {
       root.style.setProperty("--text-dim", "#718090");
     }
   } else {
-    const preset = THEME_PRESETS.find((p) => p.id === themeId) || THEME_PRESETS[0];
+    const preset = THEME_PRESETS.find((p) => p.id === themeId)
+      || THEME_PRESETS.find((p) => p.id === "emerald-dark")
+      || THEME_PRESETS[0];
     if (preset.id === "emerald-dark") {
       delete root.dataset.theme;
       root.dataset.themeMode = "dark";
@@ -277,12 +328,18 @@ function applyThemeConfig(cfg) {
       root.dataset.theme = preset.id;
       root.dataset.themeMode = preset.mode;
     }
+    if (preset.bgImage) {
+      root.dataset.themeIllustrated = "1";
+    } else {
+      delete root.dataset.themeIllustrated;
+    }
   }
 
-  // Apply optional uploaded anime wallpaper background
-  const bgEl = $("#themeBgLayer");
+  // Apply optional uploaded wallpaper (when empty, illustrated presets render razor-sharp on body::before)
+  const bgEl = document.getElementById("themeBgLayer");
+  const bgFile = (cfg.ui_theme_bg_image || "").trim();
+  root.classList.toggle("has-custom-bg", Boolean(bgFile));
   if (bgEl) {
-    const bgFile = (cfg.ui_theme_bg_image || "").trim();
     const opa = Math.max(0.05, Math.min(0.85, Number(cfg.ui_theme_bg_opacity ?? 0.28)));
     const blur = Math.max(0, Math.min(24, Number(cfg.ui_theme_bg_blur ?? 4)));
     bgEl.style.setProperty("--theme-bg-opacity", String(opa));
@@ -296,7 +353,7 @@ function applyThemeConfig(cfg) {
     }
   }
 
-  const lbl = $("#sbThemeName");
+  const lbl = document.getElementById("sbThemeName");
   if (lbl) {
     const found = THEME_PRESETS.find((p) => p.id === themeId);
     lbl.textContent = themeId === "custom" ? "自定义" : (found ? found.name : "翡翠暗夜");
@@ -479,7 +536,8 @@ function _patchTaskItemEl(card, t) {
   const isCancelled = t.status === "cancelled";
   const stalledSec = isRun ? Number(t.stalled_seconds || 0) : 0;
   const elapsedSec = isRun ? Number(t.elapsed_seconds || 0) : 0;
-  const isStalled = isRun && !isCancelling && stalledSec >= 25;
+  const stallThreshold = Math.max(15, Number(t.stall_threshold || 25));
+  const isStalled = isRun && !isCancelling && stalledSec >= stallThreshold;
   const warnCnt = Number(t.warning_count || 0);
   const warnings = Array.isArray(t.warnings) ? t.warnings : [];
   const failedIds = Array.isArray(t.failed_ids)
@@ -552,7 +610,7 @@ function _patchTaskItemEl(card, t) {
   const stallEl = card.querySelector(".task-stall-alert");
   if (isStalled) {
     stallEl.style.display = "";
-    const sTxt = `⚠ 已停滞 ${stalledSec}s（可能遇网络限流 / 接口响应慢，可稍候或点「撤销」中止）`;
+    const sTxt = `⚠ 已等待 ${stalledSec}s 暂无新进度（接口响应较慢或仍在深度思考，可继续等待或点「撤销」中止）`;
     if (stallEl.textContent !== sTxt) stallEl.textContent = sTxt;
   } else {
     stallEl.style.display = "none";
@@ -8556,22 +8614,44 @@ function bindEvents() {
     });
   }
 
-  // Theme Studio Modal (Anime Presets + Custom Colors + Wallpaper)
+  // Theme Studio Modal (Illustrated Art Presets + Classic Presets + Custom Colors + Wallpaper)
   function renderThemePresetCards() {
     const grid = $("#themePresetGrid");
     if (!grid) return;
     const curId = state.themeDraft.ui_theme || "emerald-dark";
-    grid.innerHTML = THEME_PRESETS.map((p) => `
-      <button type="button" class="theme-swatch-card ${curId === p.id ? "active" : ""}" onclick="pickThemePreset('${p.id}')">
-        <div class="theme-swatch-preview" style="background:${p.grad}">
-          <div class="theme-swatch-dots">
-            ${p.dots.map((c) => `<span class="theme-swatch-dot" style="background:${c}"></span>`).join("")}
+    const renderCard = (p) => {
+      const hasArt = Boolean(p.bgImage);
+      const previewStyle = hasArt
+        ? `background-color:${p.bg};background-image:url('${esc(p.bgImage)}');background-size:cover;background-position:center;`
+        : `background:${p.grad};`;
+      const artBadge = hasArt
+        ? `<span class="theme-swatch-art-badge ${p.mode === "light" ? "is-light" : ""}">🎨 精修手绘</span>`
+        : "";
+      return `
+        <button type="button" class="theme-swatch-card ${hasArt ? "is-illustrated" : ""} ${curId === p.id ? "active" : ""}" onclick="pickThemePreset('${p.id}')">
+          <div class="theme-swatch-preview ${hasArt ? "has-art" : ""}" style="${previewStyle}">
+            ${artBadge}
+            <div class="theme-swatch-dots">
+              ${p.dots.map((c) => `<span class="theme-swatch-dot" style="background:${c}"></span>`).join("")}
+            </div>
           </div>
-        </div>
-        <div class="theme-swatch-name">${esc(p.name)}</div>
-        <div class="theme-swatch-desc">${esc(p.desc)}</div>
-      </button>
-    `).join("");
+          <div class="theme-swatch-name">${esc(p.name)}</div>
+          <div class="theme-swatch-desc">${esc(p.desc)}</div>
+        </button>
+      `;
+    };
+    const illustrated = THEME_PRESETS.filter((p) => p.bgImage);
+    const classic = THEME_PRESETS.filter((p) => !p.bgImage);
+    grid.innerHTML = `
+      ${illustrated.length ? `
+        <div class="theme-preset-group-label">精修手绘主题 · 原创水彩 / 绘卷画集</div>
+        <div class="theme-illustrated-grid">${illustrated.map(renderCard).join("")}</div>
+      ` : ""}
+      ${classic.length ? `
+        <div class="theme-preset-group-label">经典光影预设</div>
+        <div class="theme-classic-grid">${classic.map(renderCard).join("")}</div>
+      ` : ""}
+    `;
   }
 
   function updateThemePreviewBadge() {
@@ -8582,13 +8662,17 @@ function bindEvents() {
       const mLbl = (state.themeDraft.ui_theme_custom || {}).mode === "light" ? "浅色自定义" : "深色自定义";
       b.textContent = `当前预览：${mLbl}`;
     } else {
-      const p = THEME_PRESETS.find((x) => x.id === tid) || THEME_PRESETS[0];
+      const p = THEME_PRESETS.find((x) => x.id === tid)
+        || THEME_PRESETS.find((x) => x.id === "emerald-dark")
+        || THEME_PRESETS[0];
       b.textContent = `当前预览：${p.name}`;
     }
   }
 
   window.pickThemePreset = (presetId) => {
-    const preset = THEME_PRESETS.find((p) => p.id === presetId) || THEME_PRESETS[0];
+    const preset = THEME_PRESETS.find((p) => p.id === presetId)
+      || THEME_PRESETS.find((p) => p.id === "emerald-dark")
+      || THEME_PRESETS[0];
     state.themeDraft.ui_theme = preset.id;
     // Sync section 2 color controls to this preset's exact palette so step 1 -> step 2 is seamless!
     state.themeDraft.ui_theme_custom = {
@@ -8624,7 +8708,9 @@ function bindEvents() {
     $("#thBgOpacityVal").textContent = `${opaPct}%`;
     $("#thBgBlur").value = String(blurPx);
     $("#thBgBlurVal").textContent = `${blurPx}px`;
-    $("#thBgStatus").textContent = d.ui_theme_bg_image ? `已加载壁纸：${d.ui_theme_bg_image}` : "当前未使用背景图";
+    $("#thBgStatus").textContent = d.ui_theme_bg_image
+      ? `已加载壁纸：${d.ui_theme_bg_image}`
+      : (preset && preset.bgImage ? "已启用主题内置精修手绘背景（上传本地壁纸可替换）" : "当前未使用背景图");
     renderThemePresetCards();
     updateThemePreviewBadge();
   }
@@ -8731,7 +8817,7 @@ function bindEvents() {
       await api("/api/settings/theme-bg", { method: "DELETE" });
       state.themeDraft.ui_theme_bg_image = "";
       state.settings.ui_theme_bg_image = "";
-      $("#thBgStatus").textContent = "当前未使用背景图";
+      syncThemeModalControls();
       applyThemeConfig(state.themeDraft);
       toast("已清除背景壁纸");
     } catch (err) { toast(err.message, true); }

@@ -1,17 +1,29 @@
 """Game reputation aggregation: multi-source ratings -> GC composite score (0-100) -> rarity tier.
 
 Sources (each stored with its own fetched_at timestamp in `game_ratings`):
-- steam        Steam user reviews (official appreviews endpoint, SteamSpy fallback), SteamDB-style formula
-- mc_critic    Metacritic Metascore (Steam appdetails / Steam store search / metacritic.com JSON-LD)
-- opencritic   OpenCritic Top Critic Average (optional RapidAPI key)
+- mc_critic    Metacritic Metascore (Steam appdetails / Steam store search / metacritic.com JSON-LD + Nuxt / AI search)
+- opencritic   OpenCritic Top Critic Average + Critics Recommend % (RapidAPI or AI grounded search)
+- steam        Steam user reviews (SteamSpy / official appreviews), SteamDB-style formula
+- ign          IGN review score (0-10 -> 0-100)
+- gamespot     GameSpot review score (0-10 -> 0-100)
+- famitsu      Famitsu / Fami通 review score (0-40 -> 0-100, e.g. 40/40 Platinum)
+- edge         Edge Magazine review score (0-10 -> 0-100)
 - igdb_critic  IGDB aggregated critic rating (optional Twitch app credentials)
-- igdb_user    IGDB user rating
-- bangumi      Bangumi community score
+- mc_user      Metacritic User Score (0-10 -> 0-100, scraped from Metacritic page or AI)
+- backloggd    Backloggd gamer community 5-star rating
+- bangumi      Bangumi community score (0-10)
+- douban       Douban / 豆瓣游戏 community score (0-10)
+- gamersky     游民星空 score (0-10)
+- gcores       机核 score (0-10)
+- launchbox    LaunchBox retro/arcade community score (0-5)
 - xbox_store   Microsoft Store / Xbox star rating (public displaycatalog API)
-- ps_store     PlayStation Store star rating (AI grounded web search or manual only - no stable public API)
-- ai_web       AI grounded web-search supplement (only when primary sources are missing)
+- ps_store     PlayStation Store star rating (AI grounded web search or manual)
+- nintendo     Nintendo eShop / player star rating (AI grounded web search or manual)
+- igdb_user    IGDB user rating
+- ai_web       AI grounded web-search supplement (fallback only when primary sources are missing)
 
-Formula is primary; AI only fills gaps, writes a one-line interpretation and may adjust the final score by at most ±3.
+Formula is primary; AI enriches missing authoritative critic/media/community sources, writes a one-line
+interpretation and may adjust the final score by at most ±3.
 Manual entries (is_manual=1) always win and are never overwritten by automatic refresh.
 """
 from __future__ import annotations
@@ -31,29 +43,49 @@ from app import db, platform_sync
 
 UA_BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
-# source -> (label, base_weight, n_full (sample size for full weight), bayes_m (prior strength, 0 = none), reliability)
+# source -> (label, base_weight, n_full (sample size for full weight), bayes_m (prior strength, 0 = none), reliability, cat)
 SOURCE_META: dict[str, dict[str, Any]] = {
-    "steam":       {"label": "Steam 用户评测", "w": 30, "n_full": 1000, "m": 0,   "rel": 1.0},
-    "mc_critic":   {"label": "Metacritic 媒体", "w": 30, "n_full": 20,   "m": 0,   "rel": 1.0},
-    "opencritic":  {"label": "OpenCritic",      "w": 8,  "n_full": 20,   "m": 0,   "rel": 1.0},
-    "backloggd":   {"label": "Backloggd 玩家",  "w": 8,  "n_full": 500,  "m": 40,  "rel": 1.0},
-    "igdb_critic": {"label": "IGDB 媒体",        "w": 7,  "n_full": 8,    "m": 0,   "rel": 1.0},
-    "bangumi":     {"label": "Bangumi",         "w": 7,  "n_full": 200,  "m": 35,  "rel": 1.0},
-    "launchbox":   {"label": "LaunchBox 复古库", "w": 6,  "n_full": 40,   "m": 15,  "rel": 1.0},
-    "xbox_store":  {"label": "Xbox 商店",        "w": 5,  "n_full": 500,  "m": 150, "rel": 1.0},
-    "ps_store":    {"label": "PS 商店",          "w": 5,  "n_full": 2000, "m": 300, "rel": 1.0},
-    "igdb_user":   {"label": "IGDB 玩家",        "w": 4,  "n_full": 50,   "m": 20,  "rel": 1.0},
-    "ai_web":      {"label": "AI 检索补充",      "w": 3,  "n_full": 1,    "m": 0,   "rel": 1.0},
+    "mc_critic":   {"label": "Metacritic 媒体", "w": 30, "n_full": 20,   "m": 0,   "rel": 1.0, "cat": "critic_agg"},
+    "opencritic":  {"label": "OpenCritic",      "w": 16, "n_full": 20,   "m": 0,   "rel": 1.0, "cat": "critic_agg"},
+    "steam":       {"label": "Steam 用户评测",  "w": 30, "n_full": 1000, "m": 0,   "rel": 1.0, "cat": "user_major"},
+    "igdb_critic": {"label": "IGDB 媒体",       "w": 8,  "n_full": 8,    "m": 0,   "rel": 1.0, "cat": "critic_agg"},
+    "famitsu":     {"label": "Fami通",          "w": 7,  "n_full": 1,    "m": 0,   "rel": 1.0, "cat": "critic_media"},
+    "ign":         {"label": "IGN",             "w": 7,  "n_full": 1,    "m": 0,   "rel": 1.0, "cat": "critic_media"},
+    "edge":        {"label": "Edge",            "w": 7,  "n_full": 1,    "m": 0,   "rel": 1.0, "cat": "critic_media"},
+    "gamespot":    {"label": "GameSpot",        "w": 6,  "n_full": 1,    "m": 0,   "rel": 1.0, "cat": "critic_media"},
+    "backloggd":   {"label": "Backloggd 玩家",  "w": 7,  "n_full": 500,  "m": 40,  "rel": 1.0, "cat": "user_comm"},
+    "bangumi":     {"label": "Bangumi",         "w": 6,  "n_full": 200,  "m": 35,  "rel": 1.0, "cat": "user_comm"},
+    "mc_user":     {"label": "Metacritic 玩家", "w": 5,  "n_full": 500,  "m": 80,  "rel": 1.0, "cat": "user_comm"},
+    "douban":      {"label": "豆瓣游戏",        "w": 5,  "n_full": 500,  "m": 60,  "rel": 1.0, "cat": "user_comm"},
+    "launchbox":   {"label": "LaunchBox 复古库", "w": 6, "n_full": 40,   "m": 15,  "rel": 1.0, "cat": "user_comm"},
+    "xbox_store":  {"label": "Xbox 商店",       "w": 5,  "n_full": 500,  "m": 150, "rel": 1.0, "cat": "store"},
+    "ps_store":    {"label": "PS 商店",         "w": 5,  "n_full": 2000, "m": 300, "rel": 1.0, "cat": "store"},
+    "nintendo":    {"label": "Nintendo 玩家",   "w": 4,  "n_full": 500,  "m": 100, "rel": 1.0, "cat": "store"},
+    "gamersky":    {"label": "游民星空",        "w": 4,  "n_full": 500,  "m": 80,  "rel": 1.0, "cat": "user_comm"},
+    "gcores":      {"label": "机核",            "w": 4,  "n_full": 100,  "m": 30,  "rel": 1.0, "cat": "user_comm"},
+    "igdb_user":   {"label": "IGDB 玩家",       "w": 4,  "n_full": 50,   "m": 20,  "rel": 1.0, "cat": "user_comm"},
+    "ai_web":      {"label": "AI 检索补充",     "w": 3,  "n_full": 1,    "m": 0,   "rel": 1.0, "cat": "fallback"},
 }
+CRITIC_AGG_SOURCES = frozenset({"mc_critic", "opencritic", "igdb_critic"})
+CRITIC_MEDIA_SOURCES = frozenset({"ign", "gamespot", "famitsu", "edge"})
+CRITIC_SOURCES = CRITIC_AGG_SOURCES | CRITIC_MEDIA_SOURCES
+AUTHORITATIVE_ENRICH_SOURCES = ("opencritic", "ign", "gamespot", "famitsu", "edge")
+SECONDARY_USER_SOURCES = frozenset({
+    "bangumi", "xbox_store", "ps_store", "nintendo", "mc_user",
+    "douban", "gamersky", "gcores", "backloggd", "launchbox", "igdb_user",
+})
+
 # Reliability multiplier by how the value was obtained
-METHOD_REL = {"api": 1.0, "scrape": 0.85, "ai": 0.6, "manual": 1.0}
+METHOD_REL = {"api": 1.0, "scrape": 0.90, "ai": 0.78, "manual": 1.0}
 PRIOR = 68.0
 RARITY_ORDER = ["UR", "SSR", "SR", "R", "N", "C", "D"]
 
 # Piecewise anchor curves aligning inflated/strict third-party scales onto Metacritic's 0-100 scale:
-# - Xbox / PS Store 5-star ratings inflate mediocre titles (★3.7*20=74 -> ~61.6; ★4.5 -> 83; ★4.8 -> 91)
+# - Xbox / PS / Nintendo 5-star ratings inflate mediocre titles (★3.7*20=74 -> ~61.6; ★4.5 -> 83; ★4.8 -> 91)
 # - Steam binary positive% runs ~+6 pts higher than critics (96% -> 93.5, 85% -> 80, 75% -> 69, 65% -> 58)
 # - Bangumi 10-pt community scale runs ~-8 pts stricter than critics (8.5 -> 91.5, 8.0 -> 86, 7.0 -> 73)
+# - Famitsu /40 tends to cluster 34-37 generously while 39-40/40 marks all-time Platinum legends
+# - Edge /10 is notoriously strict (only ~25 games in history have received 10/10 -> 99)
 _STORE_STAR_CURVE: tuple[tuple[float, float], ...] = (
     (0.0, 0.0), (1.0, 10.0), (2.5, 35.0), (3.5, 56.0),
     (4.0, 70.0), (4.5, 83.0), (4.8, 91.0), (5.0, 96.0),
@@ -68,12 +100,40 @@ _BANGUMI_CURVE: tuple[tuple[float, float], ...] = (
     (70.0, 73.0), (75.0, 80.0), (80.0, 86.0), (85.0, 91.5),
     (90.0, 96.0), (100.0, 99.0),
 )
-
-
 _COMMUNITY_5STAR_CURVE: tuple[tuple[float, float], ...] = (
     (0.0, 0.0), (1.5, 22.0), (2.5, 48.0), (3.0, 62.0),
     (3.5, 73.0), (4.0, 84.0), (4.35, 90.5), (4.6, 95.0), (5.0, 98.5),
 )
+_FAMITSU_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (50.0, 48.0), (70.0, 66.0), (75.0, 71.0),
+    (80.0, 76.0), (85.0, 81.5), (90.0, 87.0), (92.5, 90.0),
+    (95.0, 93.0), (97.5, 95.5), (100.0, 98.0),
+)
+_MEDIA_10_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (50.0, 50.0), (60.0, 60.0), (70.0, 71.0),
+    (80.0, 81.5), (85.0, 86.5), (90.0, 91.5), (95.0, 95.5), (100.0, 98.0),
+)
+_EDGE_10_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (50.0, 56.0), (60.0, 68.0), (70.0, 78.0),
+    (80.0, 86.0), (90.0, 93.0), (100.0, 99.0),
+)
+_USER_10_CURVE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0), (40.0, 40.0), (60.0, 61.0), (70.0, 72.0),
+    (80.0, 82.0), (85.0, 87.5), (90.0, 93.0), (95.0, 97.0), (100.0, 99.0),
+)
+
+
+def famitsu_tier_label(score40: float) -> str:
+    """Official Famitsu Hall of Fame tier (白金/黄金/白银殿堂)."""
+    if score40 >= 40:
+        return "满分白金殿堂"
+    if score40 >= 35:
+        return "白金殿堂"
+    if score40 >= 32:
+        return "黄金殿堂"
+    if score40 >= 30:
+        return "白银殿堂"
+    return "Fami通评分"
 
 
 def _piecewise_map(val: float, curve: tuple[tuple[float, float], ...]) -> float:
@@ -98,7 +158,7 @@ def steamdb_rating(positive: int, total: int) -> float:
 
 def _adjusted_score(source: str, score100: float, count: int) -> float:
     s = float(score100)
-    if source in ("xbox_store", "ps_store"):
+    if source in ("xbox_store", "ps_store", "nintendo"):
         s = _piecewise_map(s / 20.0, _STORE_STAR_CURVE)
     elif source in ("backloggd", "launchbox"):
         s = _piecewise_map(s / 20.0, _COMMUNITY_5STAR_CURVE)
@@ -106,6 +166,14 @@ def _adjusted_score(source: str, score100: float, count: int) -> float:
         s = _piecewise_map(s, _STEAM_PCT_CURVE)
     elif source == "bangumi":
         s = _piecewise_map(s, _BANGUMI_CURVE)
+    elif source == "famitsu":
+        s = _piecewise_map(s, _FAMITSU_CURVE)
+    elif source in ("ign", "gamespot"):
+        s = _piecewise_map(s, _MEDIA_10_CURVE)
+    elif source == "edge":
+        s = _piecewise_map(s, _EDGE_10_CURVE)
+    elif source in ("mc_user", "douban", "gamersky", "gcores"):
+        s = _piecewise_map(s, _USER_10_CURVE)
     meta = SOURCE_META.get(source, {})
     m = float(meta.get("m") or 0)
     if m > 0 and count > 0:
@@ -114,10 +182,20 @@ def _adjusted_score(source: str, score100: float, count: int) -> float:
 
 
 def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> dict[str, Any]:
-    """Weighted composite of all available sources (calibrated onto Metacritic 0-100 scale)."""
-    parts: list[dict[str, Any]] = []
-    has_primary = any(r["source"] in ("steam", "mc_critic", "opencritic", "igdb_critic") and r.get("score100") is not None for r in ratings)
-    has_critic = any(r["source"] in ("mc_critic", "opencritic", "igdb_critic") and r.get("score100") is not None for r in ratings)
+    """Weighted composite of all available sources (calibrated onto Metacritic 0-100 scale).
+
+    Includes critic-consensus outlier damping so a single noisy store/community outlier
+    cannot drag an acclaimed 92+ critic-consensus masterpiece below UR (传世神作).
+    """
+    raw_parts: list[dict[str, Any]] = []
+    has_primary = any(
+        r["source"] in ({"steam"} | CRITIC_SOURCES) and r.get("score100") is not None
+        for r in ratings
+    )
+    has_critic = any(
+        r["source"] in CRITIC_SOURCES and r.get("score100") is not None
+        for r in ratings
+    )
     for r in ratings:
         src = r["source"]
         meta = SOURCE_META.get(src)
@@ -126,21 +204,80 @@ def compute_composite(ratings: list[dict[str, Any]], ai_adjust: float = 0.0) -> 
         if src == "ai_web" and has_primary:
             continue  # AI supplement only kicks in when real primary data is absent
         cnt = int(r.get("count") or 0)
-        frac = min(1.0, cnt / meta["n_full"]) if cnt > 0 else 0.5
         method = "manual" if r.get("is_manual") else (r.get("method") or "api")
+        if meta["n_full"] <= 1:
+            frac = 1.0
+        elif cnt > 0:
+            frac = min(1.0, cnt / meta["n_full"])
+        else:
+            # Official API / manual Metacritic or OpenCritic scores already require multiple critic reviews
+            frac = 0.65 if (src in CRITIC_AGG_SOURCES and method in ("api", "manual")) else 0.5
         w_eff = meta["w"] * METHOD_REL.get(method, 1.0) * math.sqrt(max(0.05, frac))
         s = _adjusted_score(src, float(r["score100"]), cnt)
-        parts.append({"source": src, "score": round(s, 1), "weight": round(w_eff, 2), "frac": frac if cnt > 0 else 0.0})
-    if not parts:
+        raw_parts.append({
+            "source": src,
+            "score": round(s, 1),
+            "weight": w_eff,
+            "cnt": cnt,
+            "frac": frac,
+            "method": method,
+            "cat": meta.get("cat", ""),
+        })
+    if not raw_parts:
         return {"score": None, "confidence": "", "rarity": "", "parts": []}
-    tot_w = sum(p["weight"] for p in parts)
-    base = sum(p["score"] * p["weight"] for p in parts) / tot_w
+
+    # Critic-consensus outlier damping: protect elite critic consensus (MC/OC/IGN/GS/Famitsu/Edge >= 88)
+    # from being unfairly dragged down by a single noisy secondary store/community outlier or review bomb.
+    critic_parts = [p for p in raw_parts if p["source"] in CRITIC_SOURCES]
+    critic_w = sum(p["weight"] for p in critic_parts)
+    if critic_parts and critic_w >= 16.0:
+        critic_avg = sum(p["score"] * p["weight"] for p in critic_parts) / critic_w
+        if critic_avg >= 88.0:
+            for p in raw_parts:
+                if p["source"] in SECONDARY_USER_SOURCES:
+                    gap = critic_avg - p["score"]
+                    if gap > 8.0:
+                        p["weight"] *= max(0.25, 1.0 - (gap - 8.0) / 18.0)
+
+    tot_w = sum(p["weight"] for p in raw_parts)
+    base = sum(p["score"] * p["weight"] for p in raw_parts) / tot_w
     adj = max(-3.0, min(3.0, float(ai_adjust or 0)))
     score = round(max(0.0, min(100.0, base + adj)), 1)
-    core_solid = any(p["source"] in ("steam", "mc_critic") and p["frac"] >= 0.5 for p in parts)
-    confidence = "high" if (core_solid and tot_w >= 25 and len(parts) >= 2) else ("medium" if tot_w >= 15 else "low")
-    for p in parts:
-        p.pop("frac", None)
+
+    # High confidence when:
+    # 1) A major critic aggregator (MC/OC) alone has >= 20 real reviews (or >= 25 AI-grounded reviews), OR
+    # 2) Solid core source (Steam >= 500, MC/OC >= 10 or official API/manual, or >= 3 flagship media outlets)
+    #    combined with >= 2 sources and total effective weight >= 24.
+    media_cnt = sum(1 for p in raw_parts if p["cat"] == "critic_media")
+    has_agg = any(p["source"] in ("mc_critic", "opencritic") for p in raw_parts)
+    solid_agg = any(
+        p["source"] in ("mc_critic", "opencritic")
+        and (
+            (p["cnt"] >= 20 and p["method"] in ("api", "scrape", "manual"))
+            or (p["cnt"] >= 25 and p["method"] == "ai")
+        )
+        for p in raw_parts
+    ) or (has_agg and media_cnt >= 2 and tot_w >= 24.0)
+    core_solid = any(
+        (p["source"] == "steam" and p["cnt"] >= 500)
+        or (
+            p["source"] in ("mc_critic", "opencritic")
+            and (p["cnt"] >= 10 or (p["cnt"] == 0 and p["method"] in ("api", "manual")))
+        )
+        for p in raw_parts
+    ) or media_cnt >= 3
+
+    if solid_agg or (core_solid and tot_w >= 24.0 and len(raw_parts) >= 2):
+        confidence = "high"
+    elif tot_w >= 15.0:
+        confidence = "medium"
+    else:
+        confidence = "low"
+
+    parts = [
+        {"source": p["source"], "score": p["score"], "weight": round(p["weight"], 2)}
+        for p in raw_parts
+    ]
     return {
         "score": score,
         "confidence": confidence,
@@ -269,8 +406,58 @@ def _get_json(client: httpx.Client, url: str, retries: int = 1, **kw: Any) -> An
     return None
 
 
+_EDITION_SUFFIX_RE = re.compile(
+    r"""(?:\s*[-–—:|/]\s*|\s+)(?:
+        nintendo\s+switch\s*2\s+edition
+        | switch\s*2\s+edition
+        | nintendo\s+switch\s+edition
+        | switch\s+edition
+        | ps5\s+edition
+        | xbox\s+series\s+x(?:\|s)?\s+edition
+        | game\s+of\s+the\s+year\s+edition
+        | goty\s+edition
+        | definitive\s+edition
+        | enhanced\s+edition
+        | complete\s+edition
+        | ultimate\s+edition
+        | deluxe\s+edition
+        | special\s+edition
+        | standard\s+edition
+        | tarnished\s+edition
+        | the\s+old\s+hunters\s+edition
+        | director'?s\s+cut
+        | remastered
+        | hd
+        | 完全版 | 决定版 | 高清版 | 终极版 | 年度版
+    )\s*$""",
+    re.I | re.X,
+)
+
+
+def _clean_title_chars(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").replace("\u3000", " ").replace("™", "").replace("®", "").replace("©", "")).strip()
+
+
+def _strip_edition_suffix(s: str) -> str:
+    cur = _clean_title_chars(s)
+    for _ in range(2):
+        nxt = _EDITION_SUFFIX_RE.sub("", cur).strip(" -–—:|/")
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 def _canon(s: str) -> str:
-    return platform_sync._canon_key(re.sub(r"\(\d{4}\)", "", s or ""))
+    return platform_sync._canon_key(re.sub(r"\(\d{4}\)", "", _clean_title_chars(s)))
+
+
+_TOLERATED_CANON_SUFFIXES: tuple[str, ...] = (
+    "nintendoswitch2edition", "switch2edition", "nintendoswitchedition", "switchedition",
+    "gotyedition", "gameoftheyearedition", "definitiveedition", "enhancededition",
+    "deluxeedition", "standardedition", "completeedition", "specialedition", "ultimateedition",
+    "tarnishededition", "remastered", "directorscut", "hd",
+)
 
 
 def _names_match(a: str, b: str) -> bool:
@@ -279,16 +466,17 @@ def _names_match(a: str, b: str) -> bool:
         return False
     if ca == cb:
         return True
-    # tolerate edition suffixes like "GOTY Edition" / "Definitive Edition" on the store side
-    for suf in ("gotyedition", "gameoftheyearedition", "definitiveedition", "deluxeedition", "standardedition", "completeedition", "remastered", "directorscut"):
+    for suf in _TOLERATED_CANON_SUFFIXES:
         if cb.endswith(suf) and cb[: -len(suf)] == ca:
+            return True
+        if ca.endswith(suf) and ca[: -len(suf)] == cb:
             return True
     return False
 
 
 def _slugify(name: str) -> str:
-    s = (name or "").lower().replace("&", "and")
-    s = re.sub(r"[™®©':’.,!?]", "", s)
+    s = _clean_title_chars(name).lower().replace("&", "and")
+    s = re.sub(r"[':’.,!?]", "", s)
     s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
     return s
 
@@ -380,30 +568,128 @@ def fetch_mc_via_steam(client: httpx.Client, appid: str, name: str) -> dict[str,
     return None
 
 
-def fetch_mc_page(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
-    """metacritic.com JSON-LD aggregateRating (critic Metascore + review count). Fragile: page may change."""
-    slug = _slugify(en_name)
-    if not slug:
-        return None
-    try:
-        r = client.get(f"https://www.metacritic.com/game/{slug}/", headers={"Accept-Language": "en-US,en;q=0.9"})
-        if r.status_code != 200:
-            return None
-        for blob in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S):
-            try:
-                j = json.loads(blob)
-            except Exception:
+def fetch_mc_bundle(client: httpx.Client, en_name: str) -> list[dict[str, Any]]:
+    """Fetch Metacritic critic Metascore AND user score from metacritic.com in a single request.
+
+    Tries exact slug first, then falls back to edition-stripped base title (e.g. Nintendo Switch 2 Edition -> base game)
+    when Metacritic hosts the title under its canonical slug.
+    """
+    cands: list[tuple[str, str]] = []
+    exact_slug = _slugify(en_name)
+    if exact_slug:
+        cands.append((en_name, exact_slug))
+    base_name = _strip_edition_suffix(en_name)
+    base_slug = _slugify(base_name) if base_name and base_name != en_name else ""
+    if base_slug and len(base_slug) >= 4 and base_slug != exact_slug:
+        cands.append((base_name, base_slug))
+
+    for cand_name, slug in cands:
+        url = f"https://www.metacritic.com/game/{slug}/"
+        try:
+            r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+            if r.status_code != 200:
                 continue
-            ag = j.get("aggregateRating") if isinstance(j, dict) else None
-            if ag and ag.get("ratingValue") is not None:
+            out: list[dict[str, Any]] = []
+            title_ok = False
+            for blob in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S):
+                try:
+                    j = json.loads(blob)
+                except Exception:
+                    continue
+                if not isinstance(j, dict):
+                    continue
                 page_name = str(j.get("name") or "")
-                if page_name and not _names_match(en_name, page_name) and _canon(en_name) not in _canon(page_name):
-                    return None
-                return {"source": "mc_critic", "score100": float(ag["ratingValue"]), "count": int(ag.get("reviewCount") or 0),
-                        "method": "scrape", "raw": str(ag["ratingValue"]), "label": "Metascore",
-                        "url": f"https://www.metacritic.com/game/{slug}/"}
-    except Exception:
-        return None
+                if page_name and (_names_match(cand_name, page_name) or _names_match(en_name, page_name)):
+                    title_ok = True
+                ag = j.get("aggregateRating")
+                if ag and ag.get("ratingValue") is not None:
+                    if page_name and not (_names_match(cand_name, page_name) or _names_match(en_name, page_name)):
+                        return []
+                    title_ok = True
+                    sc = float(ag["ratingValue"])
+                    if 1 <= sc <= 100:
+                        out.append({
+                            "source": "mc_critic",
+                            "score100": sc,
+                            "count": int(ag.get("reviewCount") or 0),
+                            "method": "scrape",
+                            "raw": str(int(round(sc))),
+                            "label": "Metascore",
+                            "url": url,
+                        })
+                        break
+
+            # Parse __NUXT_DATA__ for Metacritic User Score (and critic fallback if JSON-LD omitted it)
+            m_nuxt = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+            if m_nuxt:
+                try:
+                    arr = json.loads(m_nuxt.group(1))
+                    user_prefix = f"/game/{slug}/user-reviews/"
+                    critic_prefix = f"/game/{slug}/critic-reviews/"
+
+                    def _res_val(val: Any) -> Any:
+                        return arr[val] if isinstance(val, int) and 0 <= val < len(arr) else val
+
+                    # Verify slug title if JSON-LD didn't already confirm it
+                    if not title_ok:
+                        for item in arr[:120]:
+                            if isinstance(item, dict) and item.get("slug") is not None and item.get("title") is not None:
+                                if str(_res_val(item["slug"]) or "") == slug:
+                                    t_str = str(_res_val(item["title"]) or "")
+                                    if _names_match(cand_name, t_str) or _names_match(en_name, t_str):
+                                        title_ok = True
+                                        break
+
+                    if title_ok:
+                        has_critic = any(x["source"] == "mc_critic" for x in out)
+                        has_user = False
+                        for item in arr:
+                            if not isinstance(item, dict) or "reviewCount" not in item or "max" not in item:
+                                continue
+                            u_str = str(_res_val(item.get("url")) or "")
+                            mx = _res_val(item.get("max"))
+                            sc_v = _res_val(item.get("score"))
+                            rc_v = _res_val(item.get("reviewCount"))
+                            if not isinstance(sc_v, (int, float)) or not isinstance(rc_v, (int, float)):
+                                continue
+                            if not has_critic and mx == 100 and u_str.startswith(critic_prefix) and 1 <= float(sc_v) <= 100:
+                                out.append({
+                                    "source": "mc_critic",
+                                    "score100": float(sc_v),
+                                    "count": int(rc_v),
+                                    "method": "scrape",
+                                    "raw": str(int(round(float(sc_v)))),
+                                    "label": "Metascore",
+                                    "url": url,
+                                })
+                                has_critic = True
+                            elif not has_user and mx == 10 and u_str.startswith(user_prefix) and 0.5 <= float(sc_v) <= 10.0 and int(rc_v) >= 10:
+                                out.append({
+                                    "source": "mc_user",
+                                    "score100": round(float(sc_v) * 10.0, 1),
+                                    "count": int(rc_v),
+                                    "method": "scrape",
+                                    "raw": f"{float(sc_v):.1f}",
+                                    "label": f"{int(rc_v):,} 人评分",
+                                    "url": f"https://www.metacritic.com{user_prefix}",
+                                })
+                                has_user = True
+                            if has_critic and has_user:
+                                break
+                except Exception:
+                    pass
+            if out:
+                return out
+        except Exception:
+            continue
+    return []
+
+
+def fetch_mc_page(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
+    """metacritic.com critic Metascore + review count (backward-compatible single-dict wrapper)."""
+    for rec in fetch_mc_bundle(client, en_name):
+        if rec.get("source") == "mc_critic":
+            return rec
     return None
 
 
@@ -438,7 +724,17 @@ def fetch_xbox(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
 
 
 def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) -> dict[str, Any] | None:
-    dedup_kw = list(dict.fromkeys(str(n or "").strip() for n in names if str(n or "").strip()))[:4]
+    expanded: list[str] = []
+    for raw_n in names:
+        clean = _clean_title_chars(str(raw_n or ""))
+        if not clean:
+            continue
+        if clean not in expanded:
+            expanded.append(clean)
+        stripped = _strip_edition_suffix(clean)
+        if stripped and stripped != clean and len(stripped) >= 2 and stripped not in expanded:
+            expanded.append(stripped)
+    dedup_kw = expanded[:6]
     for kw in dedup_kw:
         try:
             r = client.post("https://api.bgm.tv/v0/search/subjects?limit=6", json={"keyword": kw, "filter": {"type": [4]}},
@@ -465,41 +761,49 @@ def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) ->
 
 def fetch_backloggd(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
     """Backloggd (IGDB-backed gamer community) 5-star rating — great coverage for retro, arcade & modern titles."""
-    slug = _slugify(en_name)
-    if not slug or len(slug) < 2:
-        return None
-    url = f"https://www.backloggd.com/games/{slug}/"
-    try:
-        r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
-        if r.status_code != 200:
-            return None
-        m_title = re.search(r"<h1[^>]*class=\"[^\"]*game-title[^\"]*\"[^>]*>(.*?)</h1>", r.text, re.I | re.S)
-        if not m_title:
-            m_title = re.search(r"<title>\s*(.*?)\s*(?:\||-|\u2014)\s*Backloggd", r.text, re.I | re.S)
-        page_title = re.sub(r"<[^>]+>", "", m_title.group(1)).strip() if m_title else ""
-        if page_title and not _names_match(en_name, page_title) and _canon(en_name) not in _canon(page_title):
-            return None
-        m_sc = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)"?', r.text) or re.search(r'id="score"[^>]*>\s*([\d.]+)', r.text)
-        if not m_sc:
-            return None
-        stars = float(m_sc.group(1))
-        if not (0.5 <= stars <= 5.0):
-            return None
-        m_cnt = re.search(r'"ratingCount"\s*:\s*"?(\d+)"?', r.text) or re.search(r'([\d,]+)\s*ratings', r.text, re.I)
-        cnt = int(m_cnt.group(1).replace(",", "")) if m_cnt else 0
-        if cnt < 5:
-            return None
-        return {
-            "source": "backloggd",
-            "score100": round(stars * 20.0, 1),
-            "count": cnt,
-            "method": "scrape",
-            "raw": f"★{stars:.2f}",
-            "label": f"{cnt:,} 位玩家",
-            "url": url,
-        }
-    except Exception:
-        return None
+    cands: list[tuple[str, str]] = []
+    exact_slug = _slugify(en_name)
+    if exact_slug and len(exact_slug) >= 2:
+        cands.append((en_name, exact_slug))
+    base_name = _strip_edition_suffix(en_name)
+    base_slug = _slugify(base_name) if base_name and base_name != en_name else ""
+    if base_slug and len(base_slug) >= 4 and base_slug != exact_slug:
+        cands.append((base_name, base_slug))
+
+    for cand_name, slug in cands:
+        url = f"https://www.backloggd.com/games/{slug}/"
+        try:
+            r = client.get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+            if r.status_code != 200:
+                continue
+            m_title = re.search(r"<h1[^>]*class=\"[^\"]*game-title[^\"]*\"[^>]*>(.*?)</h1>", r.text, re.I | re.S)
+            if not m_title:
+                m_title = re.search(r"<title>\s*(.*?)\s*(?:\||-|\u2014)\s*Backloggd", r.text, re.I | re.S)
+            page_title = re.sub(r"<[^>]+>", "", m_title.group(1)).strip() if m_title else ""
+            if page_title and not (_names_match(cand_name, page_title) or _names_match(en_name, page_title)) and _canon(cand_name) not in _canon(page_title):
+                continue
+            m_sc = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)"?', r.text) or re.search(r'id="score"[^>]*>\s*([\d.]+)', r.text)
+            if not m_sc:
+                continue
+            stars = float(m_sc.group(1))
+            if not (0.5 <= stars <= 5.0):
+                continue
+            m_cnt = re.search(r'"ratingCount"\s*:\s*"?(\d+)"?', r.text) or re.search(r'([\d,]+)\s*ratings', r.text, re.I)
+            cnt = int(m_cnt.group(1).replace(",", "")) if m_cnt else 0
+            if cnt < 5:
+                continue
+            return {
+                "source": "backloggd",
+                "score100": round(stars * 20.0, 1),
+                "count": cnt,
+                "method": "scrape",
+                "raw": f"★{stars:.2f}",
+                "label": f"{cnt:,} 位玩家",
+                "url": url,
+            }
+        except Exception:
+            continue
+    return None
 
 
 _LB_PLAT_HINTS: dict[str, tuple[str, ...]] = {
@@ -666,8 +970,295 @@ def fetch_opencritic(client: httpx.Client, settings: dict[str, Any], en_name: st
 
 
 # =============================================================================
-# AI: identity resolution + gap filling + interpretation (formula stays primary)
+# AI: identity resolution + authoritative media enrichment + interpretation
 # =============================================================================
+
+def _parse_frac_score(val: Any, max_scale: float) -> float | None:
+    """Parse numeric score or fraction string like '40/40', '10/10', '9.5/10', '96' into [0, max_scale]."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if (0 < f <= max_scale) else None
+    s = str(val).strip()
+    if not s:
+        return None
+    m = re.match(r"^[★☆]?\s*([\d.]+)\s*(?:/\s*([\d.]+))?", s)
+    if not m:
+        return None
+    num = float(m.group(1))
+    den = float(m.group(2)) if m.group(2) else None
+    if den and den > 0:
+        if abs(den - max_scale) < 0.01:
+            return num if 0 < num <= max_scale else None
+        scaled = num / den * max_scale
+        return scaled if 0 < scaled <= max_scale else None
+    return num if 0 < num <= max_scale else None
+
+
+def _parse_ai_rating_records(
+    ai: dict[str, Any],
+    protected: set[str],
+    allow_ps: bool = True,
+    allow_nintendo: bool = True,
+) -> list[dict[str, Any]]:
+    """Normalize AI-returned authoritative review scores into `game_ratings` rows.
+
+    Accepts both rich dict payloads (from `_ai_enrich`) and compact scalar payloads (from `_ai_enrich_batch`),
+    and promotes recognized outlets inside `other_media` (IGN, GameSpot, Famitsu, Edge, Douban, 游民星空, 机核).
+    """
+    out: dict[str, dict[str, Any]] = {}
+
+    def _can_add(src: str) -> bool:
+        return src in SOURCE_META and src not in protected and src not in out
+
+    def _as_dict(v: Any, key: str = "score") -> dict[str, Any]:
+        if isinstance(v, dict):
+            return v
+        if isinstance(v, (int, float, str)):
+            return {key: v}
+        return {}
+
+    # 1. Metacritic Critic (0-100)
+    mc = _as_dict(ai.get("mc_critic"))
+    if _can_add("mc_critic"):
+        sc = _parse_frac_score(mc.get("score"), 100.0)
+        if sc is not None and sc >= 1:
+            cnt = int(mc.get("count") or 0) if str(mc.get("count") or "").isdigit() else 0
+            out["mc_critic"] = {
+                "source": "mc_critic",
+                "score100": round(sc, 1),
+                "count": cnt,
+                "method": "ai",
+                "raw": str(int(round(sc))),
+                "label": f"{cnt} 家媒体（AI）" if cnt else "Metascore（AI 检索）",
+                "url": str(mc.get("url") or ""),
+            }
+
+    # 2. Metacritic User (0-10)
+    mcu = _as_dict(ai.get("mc_user"))
+    if _can_add("mc_user"):
+        sc = _parse_frac_score(mcu.get("score"), 10.0)
+        if sc is not None and sc >= 0.5:
+            cnt = int(mcu.get("count") or 0) if str(mcu.get("count") or "").isdigit() else 0
+            out["mc_user"] = {
+                "source": "mc_user",
+                "score100": round(sc * 10.0, 1),
+                "count": cnt,
+                "method": "ai",
+                "raw": f"{sc:.1f}",
+                "label": f"{cnt:,} 人评分（AI）" if cnt else "玩家评分（AI）",
+                "url": str(mcu.get("url") or ""),
+            }
+
+    # 3. OpenCritic (0-100 + optional recommend_pct + tier)
+    oc = _as_dict(ai.get("opencritic"))
+    if _can_add("opencritic"):
+        sc = _parse_frac_score(oc.get("score"), 100.0)
+        if sc is not None and sc >= 1:
+            cnt = int(oc.get("count") or 0) if str(oc.get("count") or "").isdigit() else 0
+            rec_pct = _parse_frac_score(oc.get("recommend_pct"), 100.0)
+            tier = str(oc.get("tier") or "").strip()
+            lbl_parts: list[str] = []
+            if rec_pct is not None:
+                lbl_parts.append(f"{int(round(rec_pct))}% 推荐")
+            if tier:
+                lbl_parts.append(tier)
+            elif not lbl_parts:
+                lbl_parts.append("Top Critic（AI）")
+            extra: dict[str, Any] = {}
+            if rec_pct is not None:
+                extra["recommend_pct"] = round(rec_pct, 1)
+            if tier:
+                extra["tier"] = tier
+            out["opencritic"] = {
+                "source": "opencritic",
+                "score100": round(sc, 1),
+                "count": cnt,
+                "method": "ai",
+                "raw": str(int(round(sc))),
+                "label": " · ".join(lbl_parts),
+                "url": str(oc.get("url") or ""),
+                "extra": extra,
+            }
+
+    # 4. Flagship 10-point media: IGN, GameSpot, Edge
+    for src_key, default_lbl in (
+        ("ign", "IGN 媒体评测"),
+        ("gamespot", "GameSpot 媒体评测"),
+        ("edge", "Edge 杂志评测"),
+    ):
+        md = _as_dict(ai.get(src_key))
+        if _can_add(src_key):
+            sc = _parse_frac_score(md.get("score"), 10.0)
+            if sc is not None and sc >= 0.5:
+                raw_str = f"{sc:g}/10"
+                out[src_key] = {
+                    "source": src_key,
+                    "score100": round(sc * 10.0, 1),
+                    "count": 1,
+                    "method": "ai",
+                    "raw": raw_str,
+                    "label": str(md.get("label") or default_lbl)[:60],
+                    "url": str(md.get("url") or ""),
+                }
+
+    # 5. Famitsu / Fami通 (0-40)
+    fam = _as_dict(ai.get("famitsu"))
+    if _can_add("famitsu"):
+        sc40 = _parse_frac_score(fam.get("score") if fam.get("score") is not None else fam.get("raw"), 40.0)
+        if sc40 is not None and sc40 >= 10:
+            out["famitsu"] = {
+                "source": "famitsu",
+                "score100": round(sc40 / 40.0 * 100.0, 1),
+                "count": 1,
+                "method": "ai",
+                "raw": f"{int(round(sc40))}/40",
+                "label": famitsu_tier_label(sc40),
+                "url": str(fam.get("url") or ""),
+                "extra": {"score40": int(round(sc40))},
+            }
+
+    # 6. Store star ratings: PS Store & Nintendo
+    if allow_ps and _can_add("ps_store"):
+        ps = _as_dict(ai.get("ps_store"), key="stars")
+        st = _parse_frac_score(ps.get("stars") if ps.get("stars") is not None else ps.get("score"), 5.0)
+        if st is not None and st >= 0.5:
+            cnt = int(ps.get("count") or 0) if str(ps.get("count") or "").isdigit() else 0
+            out["ps_store"] = {
+                "source": "ps_store",
+                "score100": round(st * 20.0, 1),
+                "count": cnt,
+                "method": "ai",
+                "raw": f"★{st:.1f}",
+                "label": f"{cnt:,} 人评分（AI）" if cnt else "PS 商店（AI）",
+                "url": str(ps.get("url") or ""),
+            }
+    if allow_nintendo and _can_add("nintendo"):
+        ni = _as_dict(ai.get("nintendo"), key="stars")
+        st = _parse_frac_score(ni.get("stars") if ni.get("stars") is not None else ni.get("score"), 5.0)
+        if st is not None and st >= 0.5:
+            cnt = int(ni.get("count") or 0) if str(ni.get("count") or "").isdigit() else 0
+            out["nintendo"] = {
+                "source": "nintendo",
+                "score100": round(st * 20.0, 1),
+                "count": cnt,
+                "method": "ai",
+                "raw": f"★{st:.1f}",
+                "label": f"{cnt:,} 人评分（AI）" if cnt else "Nintendo 玩家（AI）",
+                "url": str(ni.get("url") or ""),
+            }
+
+    # 7. Chinese / community 10-point ratings: Douban, Gamersky, Gcores
+    for src_key, default_lbl in (
+        ("douban", "豆瓣游戏（AI）"),
+        ("gamersky", "游民星空（AI）"),
+        ("gcores", "机核（AI）"),
+    ):
+        cd = _as_dict(ai.get(src_key))
+        if _can_add(src_key):
+            sc = _parse_frac_score(cd.get("score"), 10.0)
+            if sc is not None and sc >= 1.0:
+                cnt = int(cd.get("count") or 0) if str(cd.get("count") or "").isdigit() else 0
+                out[src_key] = {
+                    "source": src_key,
+                    "score100": round(sc * 10.0, 1),
+                    "count": cnt,
+                    "method": "ai",
+                    "raw": f"{sc:.1f}",
+                    "label": f"{cnt:,} 人评分（AI）" if cnt else default_lbl,
+                    "url": str(cd.get("url") or ""),
+                }
+
+    # 8. Promote recognized outlets if the model tucked them inside `other_media`
+    other_leftovers: list[str] = []
+    for item in ai.get("other_media") or []:
+        if not isinstance(item, dict):
+            continue
+        mname = str(item.get("name") or "").strip()
+        mraw = item.get("score")
+        ml = mname.lower()
+        if not mname or mraw is None:
+            continue
+        if ("famitsu" in ml or "fami" in ml or "法米通" in mname or "fami通" in ml) and _can_add("famitsu"):
+            sc40 = _parse_frac_score(mraw, 40.0)
+            if sc40 is not None and sc40 >= 10:
+                out["famitsu"] = {
+                    "source": "famitsu", "score100": round(sc40 / 40.0 * 100.0, 1), "count": 1,
+                    "method": "ai", "raw": f"{int(round(sc40))}/40", "label": famitsu_tier_label(sc40),
+                    "url": str(item.get("url") or ""), "extra": {"score40": int(round(sc40))},
+                }
+                continue
+        elif ml == "ign" or ml.startswith("ign "):
+            if _can_add("ign"):
+                sc10 = _parse_frac_score(mraw, 10.0)
+                if sc10 is not None:
+                    out["ign"] = {
+                        "source": "ign", "score100": round(sc10 * 10.0, 1), "count": 1,
+                        "method": "ai", "raw": f"{sc10:g}/10", "label": "IGN 媒体评测",
+                        "url": str(item.get("url") or ""),
+                    }
+                    continue
+        elif "gamespot" in ml and _can_add("gamespot"):
+            sc10 = _parse_frac_score(mraw, 10.0)
+            if sc10 is not None:
+                out["gamespot"] = {
+                    "source": "gamespot", "score100": round(sc10 * 10.0, 1), "count": 1,
+                    "method": "ai", "raw": f"{sc10:g}/10", "label": "GameSpot 媒体评测",
+                    "url": str(item.get("url") or ""),
+                }
+                continue
+        elif (ml == "edge" or ml.startswith("edge ")) and _can_add("edge"):
+            sc10 = _parse_frac_score(mraw, 10.0)
+            if sc10 is not None:
+                out["edge"] = {
+                    "source": "edge", "score100": round(sc10 * 10.0, 1), "count": 1,
+                    "method": "ai", "raw": f"{sc10:g}/10", "label": "Edge 杂志评测",
+                    "url": str(item.get("url") or ""),
+                }
+                continue
+        elif ("豆瓣" in mname or "douban" in ml) and _can_add("douban"):
+            sc10 = _parse_frac_score(mraw, 10.0)
+            if sc10 is not None:
+                out["douban"] = {
+                    "source": "douban", "score100": round(sc10 * 10.0, 1), "count": 0,
+                    "method": "ai", "raw": f"{sc10:.1f}", "label": "豆瓣游戏（AI）",
+                    "url": str(item.get("url") or ""),
+                }
+                continue
+        elif ("游民" in mname or "gamersky" in ml) and _can_add("gamersky"):
+            sc10 = _parse_frac_score(mraw, 10.0)
+            if sc10 is not None:
+                out["gamersky"] = {
+                    "source": "gamersky", "score100": round(sc10 * 10.0, 1), "count": 0,
+                    "method": "ai", "raw": f"{sc10:.1f}", "label": "游民星空（AI）",
+                    "url": str(item.get("url") or ""),
+                }
+                continue
+        elif ("机核" in mname or "gcores" in ml) and _can_add("gcores"):
+            sc10 = _parse_frac_score(mraw, 10.0)
+            if sc10 is not None:
+                out["gcores"] = {
+                    "source": "gcores", "score100": round(sc10 * 10.0, 1), "count": 0,
+                    "method": "ai", "raw": f"{sc10:.1f}", "label": "机核（AI）",
+                    "url": str(item.get("url") or ""),
+                }
+                continue
+        other_leftovers.append(f"{mname} {mraw}")
+
+    # 9. Fallback web_score
+    ws = _parse_frac_score(ai.get("web_score"), 100.0)
+    if ws is not None and ws >= 1 and _can_add("ai_web"):
+        out["ai_web"] = {
+            "source": "ai_web",
+            "score100": round(ws, 1),
+            "count": 0,
+            "method": "ai",
+            "raw": str(int(round(ws))),
+            "label": "、".join(other_leftovers)[:120] or "权威媒体综合",
+        }
+    return list(out.values())
+
 
 def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill: bool, settings: dict[str, Any] | None = None) -> dict[str, Any]:
     from app import ai_service
@@ -686,18 +1277,33 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
     plat = f"{game.get('platform')}{('/' + game['sub_platform']) if game.get('sub_platform') else ''}"
     prompt = (
         f"你是严谨的游戏资料编辑。目标游戏：《{game['name']}》（平台：{plat}，发售年：{game.get('release_year') or '未知'}）。\n"
-        f"已从官方接口获取的评分：{have}\n"
+        f"已从公开接口获取的评分：{have}\n"
         + (
-            "请联网检索并补充**缺失**的权威评分：Metacritic 媒体分（Metascore 及评测数）、OpenCritic、PlayStation 商店星级与评分人数，"
-            "以及 Fami通等其它权威媒体分。只填写你在网页上明确看到的数字，找不到就填 null，严禁估算或编造。\n"
+            "请联网检索并补充**缺失**的权威媒体与玩家评分：\n"
+            "- Metacritic 媒体分（mc_critic：Metascore 及媒体评测数）与玩家分（mc_user：0-10 及人数）\n"
+            "- OpenCritic（opencritic：Top Critic Average、评测数、媒体推荐率 recommend_pct 0-100、评级 tier）\n"
+            "- 国际权威单项媒体：IGN（ign：0-10）、GameSpot（gamespot：0-10）、Fami通（famitsu：0-40，对任天堂/日式/主机大作尤为重要）、Edge（edge：0-10）\n"
+            "- 商店与中文社区（如适用且查得到）：PlayStation 商店（ps_store：0-5星，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星，仅NS/NS2）、豆瓣游戏（douban：0-10）、游民星空（gamersky：0-10）、机核（gcores：0-10）。\n"
+            "原则：只填写你在网页检索中明确确认的真实数字，查不到就填 null，严禁估算或编造！\n"
             if want_fill else "已有数据足够，不需要补充评分，只需完成下面的解读。\n"
         )
-        + "注意：重制版 / 复刻版与原版是不同作品，必须对应当前这个版本。\n"
+        + "版本说明：完全重制版（Remake）与原版必须区分；对于 Switch 2 Edition / 高清强化版等，若该版有独立 Metascore/OpenCritic 优先填该版，若 IGN/GameSpot/Fami通/Edge 仅评测过原版则可填原版对应权威分。\n"
         "最后基于全部数据给出一句 40 字内的口碑解读，并给出对综合分的修正值 adjust（-3 到 3 之间的整数，仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0）。\n"
         "返回严格 JSON：\n"
-        '{"en_name": "官方英文名", "aliases": ["官方中文名", "日文原名", "常见简称"], "mc_critic": {"score": 0-100 或 null, "count": 整数或 null, "url": ""}, '
-        '"opencritic": {"score": null, "url": ""}, "ps_store": {"stars": 0-5 或 null, "count": 整数或 null, "url": ""}, '
-        '"other_media": [{"name": "Famitsu", "score": "36/40"}], "web_score": 0-100 或 null（仅当以上都没有时，依据权威媒体给出的综合口碑分）, '
+        '{"en_name": "官方英文名", "aliases": ["官方中文名", "日文原名", "常见简称"], '
+        '"mc_critic": {"score": 0-100或null, "count": 整数或null, "url": ""}, '
+        '"mc_user": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
+        '"opencritic": {"score": 0-100或null, "count": 整数或null, "recommend_pct": 0-100或null, "tier": "Mighty/Strong/Fair/Weak或空", "url": ""}, '
+        '"ign": {"score": 0-10或null, "url": ""}, '
+        '"gamespot": {"score": 0-10或null, "url": ""}, '
+        '"famitsu": {"score": 0-40或null, "url": ""}, '
+        '"edge": {"score": 0-10或null, "url": ""}, '
+        '"ps_store": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
+        '"nintendo": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
+        '"douban": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
+        '"gamersky": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
+        '"gcores": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
+        '"other_media": [], "web_score": 0-100或null（仅当以上主流分全缺失时填写）, '
         '"note": "口碑解读", "adjust": 0}'
     )
     try:
@@ -706,6 +1312,9 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
         return ai_service._extract_json(res.get("text") or "") or {}
     except Exception:
         return {}
+
+
+fetch_ai_ratings = _ai_enrich
 
 
 # =============================================================================
@@ -742,6 +1351,10 @@ def refresh_game_ratings(
             if rec.get("_aliases"):
                 alias_bag.extend(rec["_aliases"])
             if rec.get("score100") is not None and rec["source"] not in manual:
+                # Prefer official api/scrape over AI if both arrive in the same refresh
+                cur = found.get(rec["source"])
+                if cur and cur.get("method") in ("api", "scrape") and rec.get("method") == "ai":
+                    return
                 found[rec["source"]] = rec
 
         appid = str(g.get("steam_appid") or "")
@@ -755,26 +1368,33 @@ def refresh_game_ratings(
 
         plat_str = str(g.get("platform") or "")
         sub_plat = str(g.get("sub_platform") or "")
+        all_plats = set(g.get("all_platforms") or [plat_str])
         is_retro = plat_str in ("模拟器", "掌机实机") or bool(sub_plat) or (int(g.get("release_year") or 2025) <= 2012)
         allow_xbox = plat_str not in ("模拟器", "掌机实机")
+        allow_ps = ("PlayStation" in all_plats) or (plat_str == "PlayStation")
+        allow_nintendo = ("Switch / NS2" in all_plats) or (plat_str == "Switch / NS2")
 
         def _fetch_en_sources(en: str) -> None:
             jobs: list[Callable[[], Any]] = []
             if "mc_critic" not in found:
-                jobs.append(lambda: fetch_mc_page(client, en) or fetch_mc_via_steam(client, "", en))
+                jobs.append(lambda: fetch_mc_bundle(client, en) or ([r] if (r := fetch_mc_via_steam(client, "", en)) else []))
             if "backloggd" not in found:
                 jobs.append(lambda: fetch_backloggd(client, en))
             if is_retro and "launchbox" not in found:
                 jobs.append(lambda: fetch_launchbox(client, en, sub_plat))
-            if allow_xbox:
+            if allow_xbox and "xbox_store" not in found:
                 jobs.append(lambda: fetch_xbox(client, en))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):
                 jobs.append(lambda: fetch_igdb(client, settings, en, g.get("release_year")))
-            if settings.get("opencritic_rapidapi_key"):
+            if settings.get("opencritic_rapidapi_key") and "opencritic" not in found:
                 jobs.append(lambda: fetch_opencritic(client, settings, en))
             if parallel_sources and len(jobs) > 1:
                 with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="gc-rt-src") as sex:
-                    for res in [f.result() for f in [sex.submit(fn) for fn in jobs]]:
+                    for f in [sex.submit(fn) for fn in jobs]:
+                        try:
+                            res = f.result()
+                        except Exception:
+                            continue
                         if isinstance(res, list):
                             for r in res:
                                 put(r)
@@ -782,21 +1402,24 @@ def refresh_game_ratings(
                             put(res)
             else:
                 for fn in jobs:
-                    res = fn()
+                    try:
+                        res = fn()
+                    except Exception:
+                        continue
                     if isinstance(res, list):
                         for r in res:
                             put(r)
                     else:
                         put(res)
 
-        # Phase 1: ALL fast public sources FIRST (including Bangumi with aliases + Backloggd + LaunchBox for retro!)
+        # Phase 1: ALL fast public sources FIRST (Steam + Metacritic Critic & User + Bangumi + Backloggd + LaunchBox + Xbox/IGDB/OC)
         phase1_jobs: list[Callable[[], Any]] = []
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
             phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
         phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name, *aliases_existing]))
         if en_name:
-            phase1_jobs.append(lambda: fetch_mc_page(client, en_name))
+            phase1_jobs.append(lambda: fetch_mc_bundle(client, en_name))
             phase1_jobs.append(lambda: fetch_backloggd(client, en_name))
             if is_retro:
                 phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat))
@@ -843,38 +1466,37 @@ def refresh_game_ratings(
             db.update_game_rating_meta(game_id, {"en_name": en_name})
             _fetch_en_sources(en_name)
 
-        # Phase 2: AI ONLY when still missing en_name OR still missing BOTH Steam and Metacritic
-        need_fill = "steam" not in found and "mc_critic" not in found and "mc_critic" not in manual
+        # Phase 2: AI grounded enrichment for missing primary scores, missing authoritative media (OC/IGN/GS/Famitsu/Edge), or missing en_name
+        known_sources = set(found.keys()) | set(existing.keys()) | manual
+        missing_primary = ("steam" not in found) and ("mc_critic" not in found) and ("mc_critic" not in manual)
+        have_auth_media = sum(1 for k in AUTHORITATIVE_ENRICH_SOURCES if k in known_sources)
+        missing_media = have_auth_media < 2
+        want_fill = missing_primary or missing_media
         ai: dict[str, Any] = {}
-        if use_ai and (not en_name or need_fill):
-            ai = _ai_enrich(g, found, want_fill=need_fill, settings=settings)
+        if use_ai and (not en_name or want_fill or not g.get("gc_score_note")):
+            ai = _ai_enrich(g, found, want_fill=want_fill, settings=settings)
             cand = str(ai.get("en_name") or "").strip()
+            ai_aliases = [str(x).strip() for x in (ai.get("aliases") or []) if str(x).strip()]
             if cand and re.search(r"[A-Za-z]", cand) and not en_name:
                 en_name = cand[:120]
                 db.update_game_rating_meta(game_id, {"en_name": en_name})
                 _fetch_en_sources(en_name)
-                if "bangumi" not in found:
-                    put(fetch_bangumi(client, [en_name]))
+            elif cand and re.search(r"[A-Za-z]", cand) and "mc_critic" not in found:
+                # Try public MC / Backloggd with AI-resolved canonical English title before accepting AI score
+                for r in fetch_mc_bundle(client, cand):
+                    put(r)
+                if "backloggd" not in found:
+                    put(fetch_backloggd(client, cand))
+            if "bangumi" not in found and (ai_aliases or cand):
+                put(fetch_bangumi(client, [cand, *ai_aliases, _strip_edition_suffix(name)]))
 
-        # AI-sourced numbers (lower reliability), only for sources still missing
+        # AI-sourced authoritative numbers (only for sources not already obtained via api/scrape/manual)
         if ai:
-            mc = ai.get("mc_critic") or {}
-            if "mc_critic" not in found and isinstance(mc, dict) and isinstance(mc.get("score"), (int, float)) and 1 <= mc["score"] <= 100:
-                put({"source": "mc_critic", "score100": float(mc["score"]), "count": int(mc.get("count") or 0), "method": "ai",
-                     "raw": str(int(mc["score"])), "label": "Metascore（AI 检索）", "url": str(mc.get("url") or "")})
-            oc = ai.get("opencritic") or {}
-            if "opencritic" not in found and isinstance(oc, dict) and isinstance(oc.get("score"), (int, float)) and 1 <= oc["score"] <= 100:
-                put({"source": "opencritic", "score100": float(oc["score"]), "count": 0, "method": "ai",
-                     "raw": str(int(oc["score"])), "label": "AI 检索", "url": str(oc.get("url") or "")})
-            ps = ai.get("ps_store") or {}
-            if "ps_store" not in found and isinstance(ps, dict) and isinstance(ps.get("stars"), (int, float)) and 0 < ps["stars"] <= 5:
-                cnt = int(ps.get("count") or 0)
-                put({"source": "ps_store", "score100": round(float(ps["stars"]) * 20, 1), "count": cnt, "method": "ai",
-                     "raw": f"★{float(ps['stars']):.1f}", "label": f"{cnt:,} 人评分（AI 检索）" if cnt else "AI 检索", "url": str(ps.get("url") or "")})
-            ws = ai.get("web_score")
-            if isinstance(ws, (int, float)) and 1 <= ws <= 100:
-                media = "、".join(f"{m.get('name')} {m.get('score')}" for m in (ai.get("other_media") or []) if isinstance(m, dict))[:120]
-                put({"source": "ai_web", "score100": float(ws), "count": 0, "method": "ai", "raw": str(int(ws)), "label": media or "权威媒体综合"})
+            protected_ai = set(found.keys()) | manual | {
+                k for k, v in existing.items() if v.get("method") in ("api", "scrape")
+            }
+            for rec in _parse_ai_rating_records(ai, protected=protected_ai, allow_ps=allow_ps, allow_nintendo=allow_nintendo):
+                put(rec)
 
         for rec in found.values():
             db.upsert_game_rating(game_id, {k: v for k, v in rec.items() if not k.startswith("_")})
@@ -891,7 +1513,7 @@ def refresh_game_ratings(
         patch: dict[str, Any] = {}
         if ai.get("note"):
             patch["gc_score_note"] = str(ai["note"]).strip()[:120]
-        if "adjust" in ai:
+        if "adjust" in ai and ai["adjust"] is not None:
             try:
                 patch["gc_ai_adjust"] = max(-3, min(3, int(round(float(ai["adjust"])))))
             except Exception:
@@ -933,16 +1555,24 @@ def _ai_enrich_batch(batch: list[dict[str, Any]], settings: dict[str, Any]) -> d
         for g in batch
     ]
     prompt = (
-        "你是严谨的游戏资料编辑。请为以下每款缺失主流评分或英文名的游戏补充信息：\n"
+        "你是严谨的游戏资料编辑。请为以下每款游戏补充缺失的英文名与权威评分：\n"
         "1. en_name：官方英文名（如已是英文可复述）；aliases：1~3 个其它语言译名或简称（中/英/日）。\n"
-        "2. 仅填写你确信的权威评分，不确定务必填 null，严禁瞎编：\n"
+        "2. 仅填写你确信的真实权威评分，不确定务必填 null，严禁瞎编：\n"
         "   - mc_critic (0-100 整数，Metacritic 媒体分)\n"
-        "   - ps_store (0-5 小数，PS 商店星级，仅 PlayStation 游戏)\n"
-        "   - web_score (0-100 整数，仅当无 Steam/MC 时基于 Fami通/IGN/玩家社区公认口碑给出，不认识的游戏填 null)\n"
+        "   - opencritic (0-100 整数，OpenCritic Top Critic 分)\n"
+        "   - ign (0-10 数字，IGN 媒体评分)\n"
+        "   - gamespot (0-10 数字，GameSpot 媒体评分)\n"
+        "   - famitsu (0-40 整数，Fami通总分，日式/任天堂/主机作品重要)\n"
+        "   - edge (0-10 整数，Edge 杂志评分)\n"
+        "   - ps_store (0-5 小数，仅 PlayStation 游戏)\n"
+        "   - douban (0-10 小数，豆瓣游戏评分)\n"
+        "   - web_score (0-100 整数，仅当无 Steam/MC/OC 时综合权威口碑给出，不认识填 null)\n"
         "3. note：25 字内口碑一句话解读（不认识填 \"\"）；adjust：-3 到 3 整数（通常为 0）。\n\n"
         "【待补充游戏】\n" + "\n".join(lines) + "\n\n"
         "返回严格 JSON：\n"
-        '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], "mc_critic": 96, "ps_store": null, "web_score": null, "note": "开放世界魂系巅峰", "adjust": 0}]}'
+        '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], '
+        '"mc_critic": 96, "opencritic": 95, "ign": 10, "gamespot": 10, "famitsu": 39, "edge": 10, '
+        '"ps_store": null, "douban": 9.4, "web_score": null, "note": "开放世界魂系巅峰", "adjust": 0}]}'
     )
     for attempt in range(2):
         try:
@@ -971,7 +1601,7 @@ def batch_refresh(
 ) -> dict[str, Any]:
     """Two-stage high-throughput batch refresh:
     Stage 1: Pure public APIs at full concurrency (12-way, ~4-6 games/sec, zero AI stalls).
-    Stage 2: Batched AI enrichment (15 games/call, up to 8-way concurrent) ONLY for games still missing Steam/MC or en_name.
+    Stage 2: Batched AI enrichment (15 games/call, up to 8-way concurrent) for games missing Steam/MC, en_name, or multi-source critic corroboration.
     """
     from app.config import is_demo_or_trial_game
 
@@ -1038,13 +1668,14 @@ def batch_refresh(
             use_ai = True
             for g in pool:
                 gid = int(g["id"])
-                rs_list = db.get_game_ratings(gid)
+                rs_list = db.list_game_ratings(gid)
                 srcs = {r["source"] for r in rs_list}
                 has_en = bool(g.get("en_name")) or (
                     bool(re.search(r"[A-Za-z]", str(g.get("name") or "")))
                     and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(g.get("name") or ""))
                 )
-                if stale_days == 0 or (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
+                have_auth = sum(1 for k in AUTHORITATIVE_ENRICH_SOURCES if k in srcs)
+                if stale_days == 0 or (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs) or (len(rs_list) <= 1 and have_auth == 0):
                     have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
                     need_ai_list.append({**g, "_have": have_txt})
             total = len(need_ai_list)
@@ -1069,7 +1700,11 @@ def batch_refresh(
                                 bool(re.search(r"[A-Za-z]", str(fresh.get("name") or "")))
                                 and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(fresh.get("name") or ""))
                             )
-                            if (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs):
+                            single_high_mc = (
+                                len(rs_list) <= 1
+                                and any(r["source"] == "mc_critic" and float(r.get("score100") or 0) >= 85 for r in rs_list)
+                            )
+                            if (not has_en) or ("steam" not in srcs and "mc_critic" not in srcs) or single_high_mc:
                                 have_txt = "、".join(f"{r['source']}:{r['raw']}" for r in rs_list)
                                 need_ai_list.append({**fresh, "_have": have_txt})
                     except Exception:
@@ -1124,12 +1759,13 @@ def batch_refresh(
 
                     got_new = False
                     # If AI gave us an English title or JP/CN aliases, try REAL public sources (MC / Backloggd / LaunchBox / Bangumi) first!
-                    if en and "mc_critic" not in existing and "mc_critic" not in manual:
-                        mc_real = fetch_mc_page(cli, en)
-                        if mc_real and mc_real.get("score100") is not None:
-                            db.upsert_game_rating(gid, mc_real)
-                            existing["mc_critic"] = mc_real
-                            got_new = True
+                    if en and ("mc_critic" not in existing or existing["mc_critic"].get("method") == "ai") and "mc_critic" not in manual:
+                        for mc_real in fetch_mc_bundle(cli, en):
+                            src_k = mc_real.get("source")
+                            if src_k and src_k not in manual and mc_real.get("score100") is not None:
+                                db.upsert_game_rating(gid, mc_real)
+                                existing[src_k] = mc_real
+                                got_new = True
                     if en and "backloggd" not in existing and "backloggd" not in manual:
                         bl_real = fetch_backloggd(cli, en)
                         if bl_real and bl_real.get("score100") is not None:
@@ -1143,23 +1779,24 @@ def batch_refresh(
                             db.upsert_game_rating(gid, {k: v for k, v in lb_real.items() if not k.startswith("_")})
                             existing["launchbox"] = lb_real
                             got_new = True
-                    if aliases and "bangumi" not in existing and "bangumi" not in manual:
-                        bgm_real = fetch_bangumi(cli, aliases)
+                    if (aliases or en) and "bangumi" not in existing and "bangumi" not in manual:
+                        bgm_real = fetch_bangumi(cli, [*aliases, en, _strip_edition_suffix(str(g_item.get("name") or ""))])
                         if bgm_real and bgm_real.get("score100") is not None:
                             db.upsert_game_rating(gid, {k: v for k, v in bgm_real.items() if not k.startswith("_")})
                             existing["bangumi"] = bgm_real
                             got_new = True
-                    mc_v = ai.get("mc_critic")
-                    if "mc_critic" not in existing and "mc_critic" not in manual and isinstance(mc_v, (int, float)) and 1 <= mc_v <= 100:
-                        db.upsert_game_rating(gid, {"source": "mc_critic", "score100": float(mc_v), "count": 0, "method": "ai", "raw": str(int(mc_v)), "label": "Metascore（AI）"})
-                        got_new = True
-                    ps_v = ai.get("ps_store")
-                    if "ps_store" not in existing and "ps_store" not in manual and isinstance(ps_v, (int, float)) and 0 < ps_v <= 5:
-                        db.upsert_game_rating(gid, {"source": "ps_store", "score100": round(float(ps_v) * 20, 1), "count": 0, "method": "ai", "raw": f"★{float(ps_v):.1f}", "label": "AI 补充"})
-                        got_new = True
-                    ws_v = ai.get("web_score")
-                    if "ai_web" not in existing and isinstance(ws_v, (int, float)) and 1 <= ws_v <= 100:
-                        db.upsert_game_rating(gid, {"source": "ai_web", "score100": float(ws_v), "count": 0, "method": "ai", "raw": str(int(ws_v)), "label": "权威口碑综合"})
+
+                    plat_i = str(g_item.get("platform") or "")
+                    all_p_i = set(g_item.get("all_platforms") or [plat_i])
+                    protected_i = set(existing.keys()) | manual
+                    for rec in _parse_ai_rating_records(
+                        ai,
+                        protected=protected_i,
+                        allow_ps=("PlayStation" in all_p_i or plat_i == "PlayStation"),
+                        allow_nintendo=("Switch / NS2" in all_p_i or plat_i == "Switch / NS2"),
+                    ):
+                        db.upsert_game_rating(gid, rec)
+                        existing[rec["source"]] = rec
                         got_new = True
 
                     patch: dict[str, Any] = {}

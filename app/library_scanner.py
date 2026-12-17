@@ -93,7 +93,7 @@ def _find_local_art(game_dir: Path) -> str:
 
 
 def _scan_epic() -> list[dict[str, Any]]:
-    manifests_dir = Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests")
+    manifests_dir = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
     if not manifests_dir.exists():
         return []
     out: list[dict[str, Any]] = []

@@ -84,6 +84,7 @@ class TaskManager:
         indeterminate: bool = False,
         refresh_hint: str = "all",
         dedup_key: str | None = None,
+        stall_threshold: int = 25,
     ) -> dict[str, Any]:
         dkey = (dedup_key if dedup_key is not None else f"{kind}:{title}").strip()
         with self._lock:
@@ -113,6 +114,7 @@ class TaskManager:
                 "status": "queued",  # queued | running | done | error | cancelled
                 "progress": 0,
                 "indeterminate": bool(indeterminate),
+                "stall_threshold": max(15, int(stall_threshold or 25)),
                 "detail": detail,
                 "refresh_hint": refresh_hint,
                 "cancel_requested": False,
