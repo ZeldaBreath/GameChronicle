@@ -44,6 +44,42 @@ def _wait_and_open_browser(url: str, port: int) -> None:
         time.sleep(0.25)
 
 
+def _spawn_restarted_self(port: int, headless: bool) -> None:
+    """Spawn a completely detached replacement GameChronicle process with valid log handles."""
+    exe = Path(sys.executable)
+    if not headless and exe.name.lower() == "python.exe":
+        pyw = exe.with_name("pythonw.exe")
+        if pyw.is_file():
+            exe = pyw
+    cmd = [
+        str(exe),
+        str(Path(__file__).resolve()),
+        "--port",
+        str(port),
+        "--no-browser",
+        "--wait-port",
+        "18",
+    ]
+    if headless:
+        cmd.append("--headless")
+    flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+    log_path = _LOG_DIR / "gamechronicle.log"
+    with open(log_path, "ab") as log_fp:
+        subprocess.Popen(
+            cmd,
+            cwd=str(Path(__file__).resolve().parent),
+            stdin=subprocess.DEVNULL,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+            close_fds=True,
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="GameChronicle — Windows Game Chronicle & AI Reviewer")
     parser.add_argument("--port", type=int, default=PORT, help=f"Local HTTP port (default {PORT})")
@@ -83,20 +119,10 @@ def main() -> None:
         def _restart_headless() -> None:
             tracker.stop()
             server.should_exit = True
-            cmd = [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--port",
-                str(args.port),
-                "--headless",
-                "--no-browser",
-                "--wait-port",
-                "15",
-            ]
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             try:
-                subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent), creationflags=flags, close_fds=True)
+                _spawn_restarted_self(args.port, headless=True)
             finally:
+                time.sleep(0.15)
                 os._exit(0)
 
         from app import updater
@@ -117,7 +143,9 @@ def main() -> None:
             tracker.stop()
             server.should_exit = True
 
-        def _restart() -> None:
+        def _request_restart() -> None:
+            # Set restart flag FIRST, then stop tray so the MAIN thread spawns the replacement
+            # cleanly AFTER port shutdown — zero race condition with os._exit!
             if restarting.is_set():
                 return
             restarting.set()
@@ -126,44 +154,25 @@ def main() -> None:
                     tray_stop_ref[0]()  # type: ignore[operator]
                 except Exception:
                     pass
-            _shutdown()
-            try:
-                srv_thread.join(timeout=2.5)
-            except Exception:
-                pass
-            cmd = [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--port",
-                str(args.port),
-                "--no-browser",
-                "--wait-port",
-                "15",
-            ]
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            try:
-                subprocess.Popen(
-                    cmd,
-                    cwd=str(Path(__file__).resolve().parent),
-                    creationflags=flags,
-                    close_fds=True,
-                )
-            except Exception as exc:
-                print(f"Restart failed: {exc}")
 
         from app import updater
         from app.tray import run_tray
 
-        updater.register_restart_handler(_restart)
+        updater.register_restart_handler(_request_restart)
         try:
-            run_tray(port=args.port, on_exit=_shutdown, on_restart=_restart, stop_ref=tray_stop_ref)
+            run_tray(port=args.port, on_exit=_shutdown, on_restart=_request_restart, stop_ref=tray_stop_ref)
         finally:
             _shutdown()
             if restarting.is_set():
                 try:
-                    srv_thread.join(timeout=2.0)
+                    srv_thread.join(timeout=3.5)
                 except Exception:
                     pass
+                try:
+                    _spawn_restarted_self(args.port, headless=False)
+                except Exception as exc:
+                    print(f"Restart failed: {exc}")
+                time.sleep(0.15)
                 os._exit(0)
 
 

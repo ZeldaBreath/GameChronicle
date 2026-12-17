@@ -4204,7 +4204,22 @@ window.openGameDetail = async (gameId, opts = {}) => {
           ${(g.custom_tags || []).map((t) => `<span class="pf-tag-pill">#${esc(t)}</span>`).join("")}
           <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px;font-size:11px" onclick="openGameTagsEditor()">${(g.custom_tags || []).length ? "✎ 管理标签" : "+ 添加/AI识别标签"}</button>
         </div>
-        ${g.notes ? `<div style="margin-top:8px;font-size:13px;color:var(--text)">📌 ${esc(g.notes)}</div>` : ""}
+        ${g.description
+          ? `<div class="gc-game-desc-box" style="margin-top:8px;padding:9px 12px;border-radius:10px;background:var(--bg-soft,rgba(127,127,127,0.06));border:1px solid var(--border);font-size:13px;line-height:1.6;color:var(--text)">
+               <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
+                 <span>📖 ${esc(g.description)}</span>
+                 <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px;flex-shrink:0" onclick="gcGenSingleDescription(${g.id})" title="让 AI 重新生成此游戏简介">↻</button>
+               </div>
+             </div>`
+          : `<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-ghost" style="padding:3px 9px;font-size:11.5px" onclick="gcGenSingleDescription(${g.id})">📖 ✨ AI 生成游戏简介</button></div>`}
+        ${(() => {
+          const rawN = (g.notes || "").trim();
+          if (!rawN) return "";
+          // Hide dry auto-import boilerplate notes once a real synopsis exists (always keep personal notes!)
+          const isAutoImportOnly = /^(?:(?:由(?:模拟器目录扫描|平台同步|历史媒体目录)[^。！？\n]*|云端\s*\/\s*非本机平台同步[^。！？\n]*)\s*)+$/.test(rawN);
+          if (g.description && isAutoImportOnly) return "";
+          return `<div style="margin-top:6px;font-size:12.5px;color:var(--text-muted)">📌 ${esc(rawN)}</div>`;
+        })()}
       </div>
     `;
 
@@ -4432,6 +4447,7 @@ function populateGameModal(game = null) {
     ? `当前校准来源：${game.playtime_source}${game.playtime_synced_at ? `（${game.playtime_synced_at.slice(0, 16)}）` : ""} · 关闭校准可恢复仅按本机记录计算`
     : "关闭校准将仅按本机记录会话统计；手动填写将锁定为「手动校准」不被自动覆盖";
   $("#gmNotes").value = game ? (game.notes || "") : "";
+  if ($("#gmDescription")) $("#gmDescription").value = game ? (game.description || "") : "";
   if ($("#gmInstallDir")) $("#gmInstallDir").value = game ? (game.install_dir || "") : "";
   if ($("#gmLaunchCmd")) $("#gmLaunchCmd").value = game ? (game.launch_cmd || "") : "";
   $("#gmCoverFile").value = "";
@@ -6482,30 +6498,83 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
   });
-  $("#btnBatchFetchCovers").addEventListener("click", async () => {
+  window.gcGenSingleDescription = async (gameId) => {
+    toast("✨ 正在让 AI 补全游戏简介...");
     try {
-      const res = await api("/api/covers/batch-fetch?async_mode=true", { method: "POST" });
-      if (res.async && res.task) {
-        if (attachSubmittedTask(res.task, true)) toast("已开始后台联网补全缺失封面，可在右下角查看进度");
+      const res = await api(`/api/games/${gameId}/description/ai`, { method: "POST" });
+      if (res && res.game) syncCachedGame(res.game);
+      if (res && res.description) {
+        toast("已生成游戏简介！");
+        if (state.activeView === "game-detail" && state.activeGameId === gameId) openGameDetail(gameId, { skipHistory: true });
+      } else {
+        toast("未能识别该冷门作品简介，可点击编辑手动填写", true);
       }
-    } catch (e) { toast(e.message, true); }
-  });
-  const btnRefreshBoxart = $("#btnRefreshBoxartCovers");
-  if (btnRefreshBoxart) {
-    btnRefreshBoxart.addEventListener("click", async () => {
-      const ok = await showConfirm(
-        "将使用「实体卡带/盒绘优先 + 严格片名校验」重新联网刷新所有自动拉取的封面（已手动选择或上传的封面完全保留不受影响），是否立即开始？",
-        { title: "刷新全库实体盒绘", okText: "开始并发刷新" }
-      );
-      if (!ok) return;
-      try {
-        const res = await api("/api/covers/batch-fetch?overwrite_online=true&async_mode=true", { method: "POST" });
-        if (res.async && res.task) {
-          if (attachSubmittedTask(res.task, true)) toast("已开始后台刷新实体盒绘与校验封面，可在右下角查看进度");
-        }
-      } catch (e) { toast(e.message, true); }
-    });
+    } catch (e) { toast("生成简介失败：" + e.message, true); }
+  };
+
+  function _openMergedCoverBatchModal() {
+    let m = document.getElementById("coverBatchModal");
+    if (!m) {
+      m = document.createElement("div");
+      m.className = "modal-backdrop";
+      m.id = "coverBatchModal";
+      m.innerHTML = `
+        <div class="modal" style="max-width:500px">
+          <div class="modal-head">
+            <h3>🖼 封面补全与实体盒绘刷新</h3>
+            <button type="button" class="icon-btn" onclick="closeModal('coverBatchModal')">✕</button>
+          </div>
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+            <label style="display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border-radius:11px;border:1px solid var(--border);background:var(--bg-soft,rgba(127,127,127,0.06));cursor:pointer">
+              <input type="radio" name="cbMode" value="missing" checked style="margin-top:3px" />
+              <div>
+                <strong style="font-size:13.5px">✨ 仅补全缺失封面（日常推荐）</strong>
+                <div class="muted" style="font-size:12px;margin-top:2px">仅处理当前没有封面的游戏，优先拉取各平台实体卡带/光盘盒绘，不触碰已有封面。</div>
+              </div>
+            </label>
+            <label style="display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border-radius:11px;border:1px solid var(--border);background:var(--bg-soft,rgba(127,127,127,0.06));cursor:pointer">
+              <input type="radio" name="cbMode" value="refresh" style="margin-top:3px" />
+              <div>
+                <strong style="font-size:13.5px">📦 全量刷新实体盒绘 &amp; 校验错图</strong>
+                <div class="muted" style="font-size:12px;margin-top:2px">用最新实体盒绘引擎 + 严格片名校验重刷所有自动拉取的封面（完全保留手动挑选封面，自动跳过已有官方 AppID 的 Steam 竖版封面）。</div>
+              </div>
+            </label>
+            <div class="row-inline" style="justify-content:space-between;padding-top:4px">
+              <span class="muted" style="font-size:12.5px">并发线程数</span>
+              <select id="cbWorkers" class="input input-sm" style="width:130px">
+                <option value="4">4 路并发</option>
+                <option value="8" selected>8 路（推荐）</option>
+                <option value="12">12 路（高速）</option>
+              </select>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-ghost" onclick="closeModal('coverBatchModal')">取消</button>
+            <button type="button" class="btn btn-accent" id="btnConfirmCoverBatch">🚀 开始后台执行</button>
+          </div>
+        </div>
+      `;
+      m.addEventListener("click", (ev) => { if (ev.target === m) closeModal("coverBatchModal"); });
+      document.body.appendChild(m);
+      m.querySelector("#btnConfirmCoverBatch").addEventListener("click", async () => {
+        const mode = (m.querySelector('input[name="cbMode"]:checked') || {}).value || "missing";
+        const overwrite = mode === "refresh";
+        const workers = Number(m.querySelector("#cbWorkers")?.value || 8);
+        closeModal("coverBatchModal");
+        try {
+          const res = await api(`/api/covers/batch-fetch?overwrite_online=${overwrite}&workers=${workers}&async_mode=true`, { method: "POST" });
+          if (res.async && res.task) {
+            if (attachSubmittedTask(res.task, true)) {
+              toast(overwrite ? `已开始后台刷新实体盒绘（${workers}路并发），可在右下角查看进度` : `已开始后台补全缺失封面（${workers}路并发），可在右下角查看进度`);
+            }
+          }
+        } catch (e) { toast(e.message, true); }
+      });
+    }
+    openModal("coverBatchModal");
   }
+
+  $("#btnBatchFetchCovers").addEventListener("click", () => _openMergedCoverBatchModal());
 
   // Online Cover Picker (single game)
   async function runCoverSearch() {
@@ -6700,6 +6769,7 @@ function bindEvents() {
       install_dir: $("#gmInstallDir") ? $("#gmInstallDir").value.trim() : "",
       launch_cmd: $("#gmLaunchCmd") ? $("#gmLaunchCmd").value.trim() : "",
       notes: $("#gmNotes").value.trim(),
+      description: $("#gmDescription") ? $("#gmDescription").value.trim() : "",
     };
     const newPlatH = ($("#gmPlatHours").value || "").trim();
     const origPlatH = $("#gmPlatHours").dataset.origVal || "";

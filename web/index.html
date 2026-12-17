@@ -315,8 +315,7 @@
                 <div class="gc-menu-sep"></div>
                 <div class="gc-menu-group-lbl">其它</div>
                 <button type="button" class="gc-menu-item" id="btnOpenMergeGames">🔀 手动合并</button>
-                <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 补全封面</button>
-                <button type="button" class="gc-menu-item" id="btnRefreshBoxartCovers">📦 刷新实体盒绘</button>
+                <button type="button" class="gc-menu-item" id="btnBatchFetchCovers">🖼 补全 / 刷新封面</button>
                 <button type="button" class="gc-menu-item" id="btnOpenGachaLib" onclick="openGachaModal()">🎰 命运扭蛋</button>
               </div>
             </div>
@@ -1266,6 +1265,10 @@
           <div class="span-2">
             <label class="field-label">自定义启动命令 / EXE / 协议（可选，留空自动调用 Steam/Epic/EXE/模拟器）</label>
             <input type="text" id="gmLaunchCmd" class="input input-sm" placeholder="例如：steam://rungameid/1245620 或 D:\Games\Game.exe" />
+          </div>
+          <div class="span-2">
+            <label class="field-label">游戏简介（可由「✨ 智能整理」AI 批量补全，或在此手动编辑）</label>
+            <textarea id="gmDescription" class="input" rows="2" placeholder="简明介绍本作的世界观、核心玩法与亮点..."></textarea>
           </div>
           <div class="span-2">
             <label class="field-label">玩家备忘（写小作文时 AI 会参考）</label>

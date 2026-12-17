@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     EMULATOR_SUBPLATFORMS,
@@ -122,6 +122,7 @@ class GameCreate(BaseModel):
     achievements_total: int = 0
     rare_achievements: int = 0
     notes: str = ""
+    description: str = ""
 
 
 class GameUpdate(BaseModel):
@@ -152,6 +153,7 @@ class GameUpdate(BaseModel):
     custom_tags: list[str] | None = None
     tag_source: str | None = None
     notes: str | None = None
+    description: str | None = None
 
 
 class SmartOrganizeReq(BaseModel):
@@ -159,9 +161,10 @@ class SmartOrganizeReq(BaseModel):
     ai_tags: bool = True         # AI refines tags on top of platform tags
     ai_ratings: bool = True      # AI grounded search fills missing ratings
     ai_aliases: bool = True      # AI builds CN/EN/JP cross-language search aliases
+    ai_descriptions: bool = True # AI writes concise Chinese game synopses
     auto_launch: bool = True     # Heuristics + AI auto-configure local PC/Emulator launch paths
     scope: str = "pending"       # pending | all
-    workers: int = 8             # concurrent workers for ratings, tagging, aliases & launch matching
+    workers: int = 8             # concurrent workers for ratings, tagging, aliases, descriptions & launch matching
 
 
 class LaunchStatusBatchReq(BaseModel):
@@ -1300,26 +1303,28 @@ def api_set_cover_from_shot(game_id: int, shot_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/covers/batch-fetch")
-def api_batch_fetch_covers(overwrite_online: bool = False, async_mode: bool = True) -> dict[str, Any]:
+def api_batch_fetch_covers(overwrite_online: bool = False, workers: int = 8, async_mode: bool = True) -> dict[str, Any]:
+    eff_workers = max(1, min(12, int(workers or 8)))
     if async_mode:
         def _job(rep: TaskReporter) -> dict[str, Any]:
             return cover_fetcher.batch_fetch_missing_covers(
                 overwrite_online=overwrite_online,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 cancel_check=rep.is_cancelled,
+                max_workers=eff_workers,
             )
 
         task = task_manager.submit(
             kind="cover_fetch",
             title="刷新全库实体盒绘与封面校验" if overwrite_online else "一键联网补全缺失游戏封面",
             fn=_job,
-            detail="正在以实体盒绘优先策略并发检索官方封面...",
+            detail=f"正在以实体盒绘优先策略启动 {eff_workers} 路并发检索...",
             indeterminate=False,
             refresh_hint="games",
             dedup_key="cover_fetch",
         )
         return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
-    return cover_fetcher.batch_fetch_missing_covers(overwrite_online=overwrite_online)
+    return cover_fetcher.batch_fetch_missing_covers(overwrite_online=overwrite_online, max_workers=eff_workers)
 
 
 @app.post("/api/games/{game_id}/sessions")
@@ -3074,20 +3079,34 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
 # --- Static Media & Frontend ---
 
 
+@app.post("/api/games/{game_id}/description/ai")
+def api_gen_single_description(game_id: int) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="未找到该游戏")
+    try:
+        res = ai_service.batch_generate_game_descriptions(game_ids=[game_id], only_missing=False, workers=1)
+        fresh = db.get_game(game_id)
+        return {"ok": True, "described": res.get("described", 0), "description": (fresh or {}).get("description", ""), "game": fresh}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/smart-organize")
 def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
-    """One-click library organizer: platform data -> AI tags -> AI cross-language search index -> Auto launch paths."""
-    if not (body.platform_data or body.ai_tags or body.ai_aliases or body.auto_launch):
+    """One-click library organizer: platform data -> AI tags -> AI search index -> AI descriptions -> Auto launch paths."""
+    if not (body.platform_data or body.ai_tags or body.ai_aliases or body.ai_descriptions or body.auto_launch):
         raise HTTPException(status_code=400, detail="请至少勾选一项")
     pending = body.scope != "all"
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         parts: list[str] = []
         weights = [
-            ("platform", 40 if body.platform_data else 0),
-            ("tags", 25 if body.ai_tags else 0),
-            ("aliases", 20 if body.ai_aliases else 0),
-            ("launch", 15 if body.auto_launch else 0),
+            ("platform", 35 if body.platform_data else 0),
+            ("tags", 20 if body.ai_tags else 0),
+            ("aliases", 15 if body.ai_aliases else 0),
+            ("descriptions", 18 if body.ai_descriptions else 0),
+            ("launch", 12 if body.auto_launch else 0),
         ]
         total_w = max(1, sum(w for _, w in weights))
         cursor = 0.0
@@ -3102,7 +3121,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             return _cb
 
         if body.platform_data:
-            span = (40.0 / total_w) * 100.0
+            span = (35.0 / total_w) * 100.0
             r = ratings.batch_refresh(
                 stale_days=30 if pending else 0,
                 use_ai=body.ai_ratings,
@@ -3114,7 +3133,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             cursor += span
             parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
         if body.ai_tags:
-            span = (25.0 / total_w) * 100.0
+            span = (20.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(
                 only_untagged=pending,
                 max_games=0,
@@ -3125,7 +3144,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             cursor += span
             parts.append(f"AI 分类 {r2.get('tagged', 0)} 款")
         if body.ai_aliases:
-            span = (20.0 / total_w) * 100.0
+            span = (15.0 / total_w) * 100.0
             r3 = ai_service.batch_build_search_aliases(
                 only_missing=pending,
                 progress_cb=_slice_cb(span),
@@ -3134,8 +3153,18 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             )
             cursor += span
             parts.append(f"搜索索引 {r3.get('indexed', 0)} 款")
+        if body.ai_descriptions:
+            span = (18.0 / total_w) * 100.0
+            r_desc = ai_service.batch_generate_game_descriptions(
+                only_missing=pending,
+                progress_cb=_slice_cb(span),
+                cancel_event=rep.cancel_event,
+                workers=w_ai,
+            )
+            cursor += span
+            parts.append(f"游戏简介 {r_desc.get('described', 0)} 款")
         if body.auto_launch:
-            span = (15.0 / total_w) * 100.0
+            span = (12.0 / total_w) * 100.0
             r4 = game_launcher.batch_auto_configure_launch_paths(
                 only_missing=pending,
                 use_ai=True,
@@ -3160,6 +3189,25 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
     return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
 
 
+@app.get("/api/arcade/music/search")
+def api_arcade_music_search(q: str = Query(..., min_length=1, max_length=100), limit: int = 12) -> dict[str, Any]:
+    items = music_rhythm.search_songs(q, limit=max(1, min(20, int(limit or 12))))
+    return {"ok": True, "query": q, "count": len(items), "items": items}
+
+
+@app.get("/api/arcade/music/audio")
+def api_arcade_music_audio(url: str = Query(..., min_length=10)) -> Response:
+    try:
+        data, content_type = music_rhythm.fetch_audio_preview_bytes(url)
+        return Response(
+            content=data,
+            media_type=content_type,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.get("/api/smart-organize/stats")
 def api_smart_organize_stats() -> dict[str, Any]:
     games = db.list_games()
@@ -3171,6 +3219,7 @@ def api_smart_organize_stats() -> dict[str, Any]:
         by_src[src or "none"] = by_src.get(src or "none", 0) + 1
     rated = sum(1 for g in games if g.get("gc_rarity"))
     aliased = sum(1 for g in games if g.get("aliases"))
+    described = sum(1 for g in games if str(g.get("description") or "").strip())
     s = db.get_all_settings()
     prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
     wprov = str(s.get("ai_writer_provider_type") or "").strip().lower()
@@ -3179,7 +3228,7 @@ def api_smart_organize_stats() -> dict[str, Any]:
         or wprov == "ollama"
         or bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
     )
-    return {"total": len(games), "tags": by_src, "rated": rated, "aliased": aliased, "has_ai": has_ai}
+    return {"total": len(games), "tags": by_src, "rated": rated, "aliased": aliased, "described": described, "has_ai": has_ai}
 
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")

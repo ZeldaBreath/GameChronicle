@@ -19,6 +19,7 @@ import os
 import shlex
 import string
 import subprocess
+import threading
 import time
 import winreg
 from pathlib import Path
@@ -1355,6 +1356,108 @@ def _allow_foreground() -> None:
         pass
 
 
+def _list_explorer_windows() -> list[tuple[int, str]]:
+    """Return list of (hwnd, title) for all visible Windows Explorer (CabinetWClass) windows."""
+    user32 = ctypes.windll.user32
+    found: list[tuple[int, str]] = []
+    EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(hwnd: int, _lp: int) -> bool:
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            cls_buf = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls_buf, 64)
+            if cls_buf.value == "CabinetWClass":
+                t_len = user32.GetWindowTextLengthW(hwnd)
+                t_buf = ctypes.create_unicode_buffer(max(1, t_len + 1))
+                if t_len > 0:
+                    user32.GetWindowTextW(hwnd, t_buf, t_len + 1)
+                found.append((int(hwnd), t_buf.value))
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(EnumWindowsProc(_cb), 0)
+    except Exception:
+        pass
+    return found
+
+
+def _force_foreground_hwnd(hwnd: int) -> None:
+    """Reliably pop a newly opened Explorer window to the foreground ahead of Chrome/Edge on Windows 10/11."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        SW_RESTORE = 9
+        SW_SHOW = 5
+        HWND_TOPMOST = ctypes.c_void_p(-1)
+        HWND_NOTOPMOST = ctypes.c_void_p(-2)
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_SHOWWINDOW = 0x0040
+        VK_MENU = 0x12
+        KEYEVENTF_KEYUP = 0x0002
+
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+
+        attached_fg = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True))
+        attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        try:
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, SW_RESTORE)
+            else:
+                user32.ShowWindow(hwnd, SW_SHOW)
+            user32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            user32.SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            # If Windows foreground lock still resists, tap Alt to grant focus permission cleanly
+            if user32.GetForegroundWindow() != hwnd:
+                user32.keybd_event(VK_MENU, 0, 0, 0)
+                user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+                user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached_tgt:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+    except Exception:
+        pass
+
+
+def _pop_explorer_to_front_async(before_hwnds: set[int], folder_name: str) -> None:
+    """Wait briefly for the newly opened or reused Explorer window and bring it straight to foreground."""
+    def _worker() -> None:
+        hint = (folder_name or "").strip().lower()
+        deadline = time.monotonic() + 2.2
+        matched_existing = 0
+        while time.monotonic() < deadline:
+            cur = _list_explorer_windows()
+            # Priority 1: brand-new Explorer window that did not exist before
+            new_wins = [(h, t) for h, t in cur if h not in before_hwnds]
+            if new_wins:
+                # Prefer one matching folder_name if multiple appeared
+                pick = next((h for h, t in new_wins if hint and hint in t.lower()), new_wins[0][0])
+                _force_foreground_hwnd(pick)
+                return
+            # Priority 2: existing Explorer tab/window whose title now matches target folder
+            if hint:
+                for h, t in cur:
+                    if hint in t.lower():
+                        matched_existing = h
+                        break
+            time.sleep(0.06)
+        if matched_existing:
+            _force_foreground_hwnd(matched_existing)
+
+    threading.Thread(target=_worker, name="ExplorerPopFront", daemon=True).start()
+
+
 def _select_file_in_explorer(file_path: str) -> bool:
     """Use Win32 SHOpenFolderAndSelectItems so spaces/CJK/commas never break Explorer selection."""
     try:
@@ -1386,7 +1489,7 @@ def _select_file_in_explorer(file_path: str) -> bool:
 
 
 def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str = "") -> dict[str, Any]:
-    """Open the game's install folder directly in Windows Explorer, or highlight its ROM / file."""
+    """Open the game's install folder directly in Windows Explorer, or highlight its ROM / file, and pop it to front."""
     target = (explicit_path or "").strip().strip('"')
     is_file = False
     if target:
@@ -1417,10 +1520,13 @@ def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str =
             target = os.path.normpath(str(p.resolve()))
             is_file = p.is_file()
 
+    before_hwnds = {h for h, _ in _list_explorer_windows()}
+    folder_hint = Path(target).parent.name if is_file else Path(target).name
     _allow_foreground()
     if is_file:
         if not _select_file_in_explorer(target):
             subprocess.Popen(f'explorer.exe /select,"{target}"')
     else:
         subprocess.Popen(f'explorer.exe "{target}"')
+    _pop_explorer_to_front_async(before_hwnds, folder_hint)
     return {"ok": True, "opened": target, "is_file": is_file}

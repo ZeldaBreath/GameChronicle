@@ -634,13 +634,15 @@
     const W = 560, H = 410;
     let best = loadBestScores().breakout || 0;
     let score = 0, lives = 3, level = 1, running = false, cleared = false, gameOver = false;
-    let paddle = { x: W / 2 - 52, w: 104, h: 12 };
+    let speedPreset = localStorage.getItem("gc_sa_br_spd") || "normal"; // slow | normal | fast
+    const SPEED_MUL = { slow: 0.72, normal: 1.0, fast: 1.32 };
+    let paddle = { x: W / 2 - 56, w: 112, h: 12 };
     let balls = [];
     let bricks = [];
     let drops = [];
     let mysteryGame = null, mysteryImg = null, stageToken = 0;
     let keys = { left: false, right: false };
-    let rafId = 0;
+    let rafId = 0, lastFrameTs = 0;
 
     stage.innerHTML = `
       <div class="sa-hud">
@@ -651,6 +653,11 @@
           <div class="sa-stat"><span>BEST</span><strong id="saBrBest" style="color:#fbbf24">${best}</strong></div>
         </div>
         <div class="row-inline" style="gap:8px">
+          <select id="saBrSpeed" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="调整球速（已锁定 60fps 物理时间步，高刷屏不再加速）">
+            <option value="slow" ${speedPreset === "slow" ? "selected" : ""}>🐢 休闲慢速</option>
+            <option value="normal" ${speedPreset === "normal" ? "selected" : ""}>🎯 标准球速</option>
+            <option value="fast" ${speedPreset === "fast" ? "selected" : ""}>🔥 疾风挑战</option>
+          </select>
           <button type="button" class="sa-btn primary" id="saBrRestart">↻ 换新封面重开</button>
         </div>
       </div>
@@ -674,12 +681,18 @@
       if (b) b.textContent = String(best);
     }
 
+    function _baseBallSpeed() {
+      const mul = SPEED_MUL[speedPreset] || 1.0;
+      return Math.min(5.2, 3.25 + (level - 1) * 0.35) * mul;
+    }
+
     function initStage(newGame = false) {
       if (newGame) { score = 0; lives = 3; level = 1; }
       cleared = false; gameOver = false; running = true;
-      paddle = { x: W / 2 - 52, w: 104, h: 12 };
-      const spd = Math.min(6.2, 4.1 + (level - 1) * 0.45);
-      balls = [{ x: W / 2, y: H - 56, vx: spd * (Math.random() < 0.5 ? -0.7 : 0.7), vy: -spd, r: 7 }];
+      lastFrameTs = performance.now();
+      paddle = { x: W / 2 - 56, w: 112, h: 12 };
+      const spd = _baseBallSpeed();
+      balls = [{ x: W / 2, y: H - 56, vx: spd * (Math.random() < 0.5 ? -0.62 : 0.62), vy: -spd, r: 7 }];
       drops = [];
       bricks = [];
       const rows = 5, cols = 8, bw = 60, bh = 24, gap = 6, ox = (W - (cols * bw + (cols - 1) * gap)) / 2, oy = 42;
@@ -702,17 +715,22 @@
       updateHud();
     }
 
-    function step() {
+    function step(now) {
       if (!isArcadeOpen() || rt.activeTab !== "breakout") return;
       rafId = requestAnimationFrame(step);
+      const ts = typeof now === "number" ? now : performance.now();
+      if (!lastFrameTs) lastFrameTs = ts;
+      // Delta-time normalization anchored to 60Hz so 120Hz/144Hz/165Hz/240Hz monitors play at identical smooth speed!
+      const dtScale = Math.max(0.2, Math.min(2.2, (ts - lastFrameTs) / (1000 / 60)));
+      lastFrameTs = ts;
 
       if (running && !cleared && !gameOver) {
-        if (keys.left) paddle.x = Math.max(8, paddle.x - 7.5);
-        if (keys.right) paddle.x = Math.min(W - paddle.w - 8, paddle.x + 7.5);
+        if (keys.left) paddle.x = Math.max(8, paddle.x - 7.0 * dtScale);
+        if (keys.right) paddle.x = Math.min(W - paddle.w - 8, paddle.x + 7.0 * dtScale);
 
         for (let i = balls.length - 1; i >= 0; i--) {
           const b = balls[i];
-          b.x += b.vx; b.y += b.vy;
+          b.x += b.vx * dtScale; b.y += b.vy * dtScale;
           if (b.x - b.r < 0) { b.x = b.r; b.vx = Math.abs(b.vx); }
           if (b.x + b.r > W) { b.x = W - b.r; b.vx = -Math.abs(b.vx); }
           if (b.y - b.r < 0) { b.y = b.r; b.vy = Math.abs(b.vy); }
@@ -749,7 +767,7 @@
         // Power-up drops
         for (let i = drops.length - 1; i >= 0; i--) {
           const d = drops[i];
-          d.y += d.vy;
+          d.y += d.vy * dtScale;
           const py = H - 30;
           if (d.y + 10 >= py && d.y - 10 <= py + paddle.h && d.x >= paddle.x && d.x <= paddle.x + paddle.w) {
             if (d.kind === "wide") paddle.w = Math.min(168, paddle.w + 26);
@@ -776,7 +794,8 @@
             gameOver = true; running = false;
             playTone(165, 0.28, "sawtooth", 0.14);
           } else {
-            balls = [{ x: paddle.x + paddle.w / 2, y: H - 56, vx: 3.4, vy: -4.2, r: 7 }];
+            const spd = _baseBallSpeed();
+            balls = [{ x: paddle.x + paddle.w / 2, y: H - 56, vx: spd * 0.62, vy: -spd, r: 7 }];
           }
         }
         if (bricks.every((br) => !br.alive)) {
@@ -875,6 +894,20 @@
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     document.getElementById("saBrRestart").addEventListener("click", () => initStage(true));
+    const spdSel = document.getElementById("saBrSpeed");
+    if (spdSel) {
+      spdSel.addEventListener("change", () => {
+        speedPreset = spdSel.value || "normal";
+        try { localStorage.setItem("gc_sa_br_spd", speedPreset); } catch { }
+        const targetSpd = _baseBallSpeed();
+        for (const b of balls) {
+          const cur = Math.hypot(b.vx, b.vy) || 1;
+          b.vx = (b.vx / cur) * targetSpd;
+          b.vy = (b.vy / cur) * targetSpd;
+        }
+        spdSel.blur();
+      });
+    }
     addCleanup(() => {
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("click", onClick);
@@ -972,16 +1005,31 @@
     ];
 
     let trackIdx = 0;
+    let sourceMode = "synth"; // "synth" | "search" | "local"
+    let difficulty = localStorage.getItem("gc_sa_rhythm_diff") || "normal"; // "easy" | "normal" | "hard"
+    let customSong = null; // { title, artist, cover, coverImg, buffer, duration, bpm, noteCount }
+    let searchResults = [];
+    let searching = false;
+    let decodingMsg = "";
     let best = loadBestScores().rhythm || 0;
     let notes = [], score = 0, combo = 0, maxCombo = 0, fever = 0;
     let hits = { perfect: 0, great: 0, miss: 0 };
     let popups = [], laneFlash = [0, 0, 0, 0];
     let started = false, finished = false, rafId = 0;
     let songStartAudioTime = 0, countInSec = 0, beatPulse = 0;
+    let activeDuration = 40, activeBpm = 116, activeSpeed = 270;
     let schedTimer = 0, nextStepIdx = 0, nextCountInBeat = 0;
-    let masterGain = null, bgmGain = null, sfxGain = null, noiseBuf = null;
+    let masterGain = null, bgmGain = null, sfxGain = null, analyser = null, freqData = null, noiseBuf = null;
+    let activeAudioSrc = null;
     let muted = false;
     let volume = Math.max(0, Math.min(1, Number(localStorage.getItem("gc_sa_rhythm_vol") || "0.75") || 0.75));
+
+    const QUICK_SONG_QUERIES = ["YOASOBI", "周杰伦", "Persona 5", "米津玄师", "红莲华", "Bad Apple", "原神"];
+    const DIFF_PRESETS = {
+      easy:   { label: "🌱 简单", threshMul: 1.48, minGap: 0.28, laneGap: 0.34, speed: 270, chordMul: 99, maxNotesPerSec: 2.3 },
+      normal: { label: "⚡ 标准", threshMul: 0.94, minGap: 0.155, laneGap: 0.22, speed: 340, chordMul: 2.35, maxNotesPerSec: 4.2 },
+      hard:   { label: "🔥 困难", threshMul: 0.56, minGap: 0.095, laneGap: 0.15, speed: 410, chordMul: 1.75, maxNotesPerSec: 6.5 },
+    };
 
     stage.innerHTML = `
       <div class="sa-hud">
@@ -992,10 +1040,12 @@
           <div class="sa-stat"><span>BEST</span><strong id="saRhBest" style="color:#4ade80">${best}</strong></div>
         </div>
         <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-          <select id="saRhTrack" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)">
-            ${TRACKS.map((t, i) => `<option value="${i}">${t.name}</option>`).join("")}
+          <select id="saRhDiff" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" title="谱面难度（搜歌/本地音频切换立即重新生谱）">
+            <option value="easy" ${difficulty === "easy" ? "selected" : ""}>🌱 简单</option>
+            <option value="normal" ${difficulty === "normal" ? "selected" : ""}>⚡ 标准</option>
+            <option value="hard" ${difficulty === "hard" ? "selected" : ""}>🔥 困难</option>
           </select>
-          <div class="sa-rh-audio-box" title="合成器背景音乐音量">
+          <div class="sa-rh-audio-box" title="背景音乐音量">
             <span class="sa-rh-eq" id="saRhEq"><span></span><span></span><span></span></span>
             <button type="button" class="sa-rh-mute" id="saRhMute" title="静音 / 取消静音">🔊</button>
             <input type="range" class="sa-rh-vol" id="saRhVol" min="0" max="100" value="${Math.round(volume * 100)}" />
@@ -1004,7 +1054,38 @@
           <button type="button" class="sa-btn" id="saRhStop" style="display:none">⏹ 停止</button>
         </div>
       </div>
+
+      <div class="sa-rh-mode-row">
+        <div class="sa-mode-switch" id="saRhModeSwitch">
+          <button type="button" class="active" data-mode="synth">🎹 内置原声</button>
+          <button type="button" data-mode="search">🔍 搜歌自动生谱</button>
+          <button type="button" data-mode="local">📂 本地完整音频</button>
+        </div>
+        <div id="saRhSynthPicker" class="row-inline" style="gap:6px">
+          <select id="saRhTrack" class="input input-sm" style="background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)">
+            ${TRACKS.map((t, i) => `<option value="${i}">${t.name}</option>`).join("")}
+          </select>
+        </div>
+        <input type="file" id="saRhLocalFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac" style="display:none" />
+      </div>
+
+      <div class="sa-rh-search-box" id="saRhSearchPanel" style="display:none">
+        <div class="sa-rh-search-row">
+          <input type="text" id="saRhSongQuery" class="input input-sm" style="flex:1;min-width:200px;background:#0f172a;color:#f8fafc;border-color:rgba(148,163,184,0.35)" placeholder="搜歌名、歌手、动漫 OP 或游戏 OST（如：YOASOBI、周杰伦、Persona 5、红莲华）..." />
+          <button type="button" class="sa-btn primary" id="saRhSearchBtn">🔍 搜索</button>
+        </div>
+        <div class="sa-rh-chips">
+          ${QUICK_SONG_QUERIES.map((q) => `<button type="button" class="sa-rh-chip" data-sq="${_esc(q)}">${_esc(q)}</button>`).join("")}
+        </div>
+        <div id="saRhSearchStatus" style="font-size:12px;color:#94a3b8">输入任意中/日/英歌名搜索，点击歌曲即可实时分析节拍并生成四轨谱面！</div>
+        <div class="sa-rh-results" id="saRhResults"></div>
+      </div>
+
       <div class="sa-canvas-wrap">
+        <div class="sa-rh-nowbar" id="saRhNowBar">
+          <span>🎵 当前曲目：<strong>${_esc(TRACKS[0].name)}</strong></span>
+          <span style="color:#94a3b8">内置合成器原声</span>
+        </div>
         <canvas class="sa-canvas" id="saRhythmCanvas" width="${W}" height="${H}"></canvas>
         <div class="sa-rhythm-keys">
           ${LANE_KEYS.map((k, i) => `<button type="button" class="sa-rhythm-key" data-lane="${i}" style="border-color:${LANE_COLS[i]}">${k.toUpperCase()}</button>`).join("")}
@@ -1030,9 +1111,14 @@
         masterGain = _saAudioCtx.createGain();
         bgmGain = _saAudioCtx.createGain();
         sfxGain = _saAudioCtx.createGain();
+        analyser = _saAudioCtx.createAnalyser();
+        analyser.fftSize = 64;
+        analyser.smoothingTimeConstant = 0.78;
+        freqData = new Uint8Array(analyser.frequencyBinCount);
         bgmGain.gain.value = 0.85;
         sfxGain.gain.value = 0.95;
-        bgmGain.connect(comp);
+        bgmGain.connect(analyser);
+        analyser.connect(comp);
         sfxGain.connect(comp);
         comp.connect(masterGain);
         masterGain.connect(_saAudioCtx.destination);
@@ -1045,6 +1131,342 @@
       }
       applyVolume();
       return _saAudioCtx;
+    }
+
+    /* ---------- Real-Time Audio DSP Onset, BPM & 4-Lane Beatmap Generator ---------- */
+    function analyzeAudioAndBuildChart(audioBuffer, diffKey) {
+      const preset = DIFF_PRESETS[diffKey] || DIFF_PRESETS.normal;
+      const sr = audioBuffer.sampleRate;
+      const len = audioBuffer.length;
+      const dur = audioBuffer.duration;
+      // Mix down to mono Float32Array
+      const mono = new Float32Array(len);
+      const nCh = audioBuffer.numberOfChannels;
+      for (let c = 0; c < nCh; c++) {
+        const ch = audioBuffer.getChannelData(c);
+        const inv = 1 / nCh;
+        for (let i = 0; i < len; i++) mono[i] += ch[i] * inv;
+      }
+
+      // 3-band 1st-order crossover energy per hop (Low <220Hz Kick/Bass, Mid 220-2600Hz Melody/Vocal, High >2600Hz Snare/Hat)
+      const hop = Math.max(256, Math.round(sr / 86)); // ~11.6ms per frame
+      const numFrames = Math.floor(len / hop);
+      if (numFrames < 16) return { notes: [], bpm: 120, speed: preset.speed };
+
+      const aLow = Math.exp(-2 * Math.PI * 220 / sr);
+      const aHigh = Math.exp(-2 * Math.PI * 2600 / sr);
+      let lp1 = 0, lp2 = 0;
+      const eLow = new Float32Array(numFrames);
+      const eMid = new Float32Array(numFrames);
+      const eHigh = new Float32Array(numFrames);
+
+      for (let f = 0; f < numFrames; f++) {
+        const base = f * hop;
+        let sL = 0, sM = 0, sH = 0;
+        for (let j = 0; j < hop; j++) {
+          const x = mono[base + j];
+          lp1 = aLow * lp1 + (1 - aLow) * x;
+          lp2 = aHigh * lp2 + (1 - aHigh) * x;
+          const lo = lp1;
+          const mi = lp2 - lp1;
+          const hi = x - lp2;
+          sL += lo * lo;
+          sM += mi * mi;
+          sH += hi * hi;
+        }
+        eLow[f] = Math.sqrt(sL / hop);
+        eMid[f] = Math.sqrt(sM / hop);
+        eHigh[f] = Math.sqrt(sH / hop);
+      }
+
+      // Half-wave rectified spectral flux onset envelope
+      const flux = new Float32Array(numFrames);
+      const fluxL = new Float32Array(numFrames);
+      const fluxM = new Float32Array(numFrames);
+      const fluxH = new Float32Array(numFrames);
+      for (let f = 1; f < numFrames; f++) {
+        const dL = Math.max(0, eLow[f] - eLow[f - 1]);
+        const dM = Math.max(0, eMid[f] - eMid[f - 1]);
+        const dH = Math.max(0, eHigh[f] - eHigh[f - 1]);
+        fluxL[f] = dL; fluxM[f] = dM; fluxH[f] = dH;
+        flux[f] = dL * 1.35 + dM * 1.0 + dH * 0.9;
+      }
+
+      // Estimate BPM via onset autocorrelation over [78, 178] BPM
+      const fps = sr / hop;
+      const minLag = Math.max(8, Math.round(fps * 60 / 178));
+      const maxLag = Math.min(Math.floor(numFrames / 3), Math.round(fps * 60 / 78));
+      let bestLag = Math.round(fps * 60 / 128);
+      let bestCorr = -1;
+      const scanEnd = Math.min(numFrames, Math.round(fps * 45)); // analyze up to 45s for fast BPM estimate
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        let sum = 0;
+        for (let f = 0; f < scanEnd - lag; f++) sum += flux[f] * flux[f + lag];
+        // Slight musical prior favoring 105-155 BPM to avoid octave-halving
+        const candBpm = (60 * fps) / lag;
+        const prior = (candBpm >= 102 && candBpm <= 162) ? 1.12 : 1.0;
+        const val = sum * prior;
+        if (val > bestCorr) { bestCorr = val; bestLag = lag; }
+      }
+      const bpm = Math.round(Math.max(78, Math.min(180, (60 * fps) / bestLag)));
+      const sixteenthSec = (60 / bpm) / 4;
+
+      // Adaptive local mean + std peak picking
+      const win = Math.max(12, Math.round(fps * 0.34));
+      const rawPeaks = [];
+      let globalMean = 0;
+      for (let f = 0; f < numFrames; f++) globalMean += flux[f];
+      globalMean /= numFrames;
+      const minAbs = globalMean * 0.45;
+
+      for (let f = 2; f < numFrames - 2; f++) {
+        const cur = flux[f];
+        if (cur < minAbs) continue;
+        if (cur < flux[f - 1] || cur <= flux[f + 1]) continue;
+        const s0 = Math.max(0, f - win);
+        const s1 = Math.min(numFrames, f + win + 1);
+        const cnt = s1 - s0;
+        let sum = 0, sum2 = 0;
+        for (let k = s0; k < s1; k++) { const v = flux[k]; sum += v; sum2 += v * v; }
+        const mean = sum / cnt;
+        const std = Math.sqrt(Math.max(0, sum2 / cnt - mean * mean));
+        const thresh = mean + std * preset.threshMul;
+        if (cur >= thresh) {
+          const t = f / fps;
+          if (t < 0.35 || t > dur - 0.55) continue;
+          const strength = (cur - mean) / Math.max(1e-5, std);
+          rawPeaks.push({ t, strength, lo: fluxL[f], mi: fluxM[f], hi: fluxH[f] });
+        }
+      }
+
+      // Softly snap closely aligned peaks to 16th-note grid & enforce human-playable density
+      const out = [];
+      let lastT = -9;
+      let prevLane = 1;
+      let laneLastT = [-9, -9, -9, -9];
+      let dir = 1;
+
+      for (const pk of rawPeaks) {
+        let t = pk.t;
+        const nearestGrid = Math.round(t / sixteenthSec) * sixteenthSec;
+        if (Math.abs(nearestGrid - t) <= 0.024) t = nearestGrid;
+        if (t - lastT < preset.minGap) continue;
+
+        // Band-aware musical lane selection
+        const totalB = pk.lo + pk.mi + pk.hi + 1e-6;
+        const rLo = pk.lo / totalB;
+        const rHi = pk.hi / totalB;
+        let lane = prevLane;
+        if (rLo > 0.48) {
+          lane = prevLane === 0 ? 1 : 0;
+        } else if (rHi > 0.45) {
+          lane = prevLane === 3 ? 2 : 3;
+        } else {
+          // Flowing stair/wave motion across 4 lanes
+          let nextL = prevLane + dir;
+          if (nextL > 3) { dir = -1; nextL = 2; }
+          else if (nextL < 0) { dir = 1; nextL = 1; }
+          lane = nextL;
+        }
+        // Prevent single-lane rapid jackhammering
+        if (t - laneLastT[lane] < preset.laneGap) {
+          let alt = (lane + 1) % LANES;
+          for (let tries = 0; tries < 4; tries++) {
+            const cand = (lane + tries + 1) % LANES;
+            if (t - laneLastT[cand] >= preset.laneGap) { alt = cand; break; }
+          }
+          lane = alt;
+        }
+
+        out.push({ lane, time: t, judged: false });
+        laneLastT[lane] = t;
+        prevLane = lane;
+        lastT = t;
+
+        // Add satisfying 2-note chord hit on strong chorus/drop peaks
+        if (pk.strength >= preset.chordMul && dur > 8) {
+          const pairLane = (lane + 2) % LANES;
+          if (t - laneLastT[pairLane] >= preset.laneGap) {
+            out.push({ lane: pairLane, time: t, judged: false });
+            laneLastT[pairLane] = t;
+          }
+        }
+      }
+
+      // Safety fallback if a super-ambient track yielded too few notes: fill steady beat pulse
+      if (out.length < Math.max(8, Math.floor(dur * 0.6))) {
+        const beatSec = 60 / bpm;
+        let t = 0.8, l = 0;
+        while (t < dur - 0.8) {
+          out.push({ lane: l % LANES, time: t, judged: false });
+          l = (l + 1) % LANES;
+          t += beatSec;
+        }
+        out.sort((a, b) => a.time - b.time);
+      }
+
+      return { notes: out, bpm, speed: preset.speed };
+    }
+
+    function updateNowBar() {
+      const bar = document.getElementById("saRhNowBar");
+      if (!bar) return;
+      if (decodingMsg) {
+        bar.innerHTML = `<span>⏳ <strong>${_esc(decodingMsg)}</strong></span><span style="color:#38bdf8">AI 节拍分析中</span>`;
+        return;
+      }
+      if (sourceMode === "synth" || !customSong) {
+        const tr = TRACKS[trackIdx];
+        bar.innerHTML = `<span>🎵 当前曲目：<strong>${_esc(tr.name)}</strong></span><span style="color:#94a3b8">内置合成器原声 · ${DIFF_PRESETS[difficulty]?.label || "标准"}</span>`;
+      } else {
+        const durTxt = `${Math.round(customSong.duration)}s`;
+        const swapBtn = sourceMode === "search"
+          ? `<button type="button" class="sa-rh-chip" id="saRhToggleSearch" style="padding:2px 8px;font-size:11px">🔍 换歌</button>`
+          : "";
+        bar.innerHTML = `
+          <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            🎵 <strong>${_esc(customSong.title)}</strong>${customSong.artist ? ` · ${_esc(customSong.artist)}` : ""}
+          </span>
+          <span class="row-inline" style="gap:8px;white-space:nowrap">
+            <span style="color:#38bdf8">${customSong.bpm} BPM · ${customSong.noteCount} 音符 · ${durTxt}</span>
+            ${swapBtn}
+          </span>
+        `;
+        const tog = document.getElementById("saRhToggleSearch");
+        if (tog) {
+          tog.addEventListener("click", () => {
+            const sp = document.getElementById("saRhSearchPanel");
+            if (sp) sp.style.display = sp.style.display === "none" ? "flex" : "none";
+          });
+        }
+      }
+    }
+
+    function renderSearchResults() {
+      const box = document.getElementById("saRhResults");
+      if (!box) return;
+      if (!searchResults.length) { box.innerHTML = ""; return; }
+      box.innerHTML = searchResults.map((s, idx) => {
+        const isAct = customSong && customSong.previewUrl && customSong.previewUrl === s.preview_url;
+        return `
+          <button type="button" class="sa-rh-song-card ${isAct ? "active" : ""}" data-sidx="${idx}">
+            ${s.cover ? `<img class="sa-rh-song-cov" src="${_esc(s.cover)}" referrerpolicy="no-referrer" alt="" />` : `<div class="sa-rh-song-cov" style="display:grid;place-items:center">🎵</div>`}
+            <div class="sa-rh-song-meta">
+              <div class="sa-rh-song-title">${_esc(s.title)}</div>
+              <div class="sa-rh-song-sub">${_esc(s.artist || "未知歌手")} · ${_esc(s.source || "试听 30s")}</div>
+            </div>
+          </button>
+        `;
+      }).join("");
+      box.querySelectorAll(".sa-rh-song-card").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = searchResults[Number(btn.dataset.sidx)];
+          if (item) loadAndPlayOnlineSong(item);
+        });
+      });
+    }
+
+    async function runSongSearch(qOverride) {
+      const inp = document.getElementById("saRhSongQuery");
+      const st = document.getElementById("saRhSearchStatus");
+      const q = (qOverride != null ? qOverride : (inp ? inp.value : "")).trim();
+      if (!q) return;
+      if (inp && qOverride != null) inp.value = q;
+      if (searching) return;
+      searching = true;
+      if (st) st.textContent = `🔍 正在全网搜索「${q}」...`;
+      try {
+        const res = await api(`/api/arcade/music/search?q=${encodeURIComponent(q)}&limit=12`);
+        searchResults = (res && res.items) || [];
+        if (st) {
+          st.textContent = searchResults.length
+            ? `找到 ${searchResults.length} 首可玩曲目（30s 高潮片段），点击任意一首自动分析节拍生谱！完整版可点上方「本地完整音频」。`
+            : `未找到「${q}」的可播放曲目，试试换原名或歌手名（如 YOASOBI / 周杰伦 / Persona 5）。`;
+        }
+        renderSearchResults();
+      } catch (e) {
+        if (st) st.textContent = "搜索失败：" + e.message;
+      } finally {
+        searching = false;
+      }
+    }
+
+    async function loadAndPlayOnlineSong(item) {
+      stopTrack();
+      decodingMsg = `正在下载并分析《${item.title}》节拍生成谱面...`;
+      updateNowBar();
+      try {
+        const ac = await ensureRhythmAudio();
+        const resp = await fetch(`/api/arcade/music/audio?url=${encodeURIComponent(item.preview_url)}`);
+        if (!resp.ok) throw new Error(`音频拉取失败 (${resp.status})`);
+        const arrBuf = await resp.arrayBuffer();
+        const audioBuf = await ac.decodeAudioData(arrBuf.slice(0));
+        const chart = analyzeAudioAndBuildChart(audioBuf, difficulty);
+        let coverImg = null;
+        if (item.cover) {
+          const im = new Image();
+          im.crossOrigin = "anonymous";
+          im.onload = () => { if (customSong && customSong.previewUrl === item.preview_url) customSong.coverImg = im; };
+          im.src = item.cover;
+          coverImg = im;
+        }
+        customSong = {
+          title: item.title,
+          artist: item.artist || "",
+          cover: item.cover || "",
+          coverImg,
+          previewUrl: item.preview_url,
+          buffer: audioBuf,
+          duration: audioBuf.duration,
+          bpm: chart.bpm,
+          noteCount: chart.notes.length,
+        };
+        sourceMode = "search";
+        decodingMsg = "";
+        // Auto-collapse search results panel when playback begins so the full 4-lane highway stays 100% visible!
+        const sp = document.getElementById("saRhSearchPanel");
+        if (sp) sp.style.display = "none";
+        renderSearchResults();
+        updateNowBar();
+        startTrack();
+      } catch (e) {
+        decodingMsg = "";
+        updateNowBar();
+        if (typeof toast === "function") toast("加载歌曲失败：" + e.message, true);
+      }
+    }
+
+    async function loadLocalAudioFile(file) {
+      if (!file) return;
+      stopTrack();
+      const baseTitle = file.name.replace(/\.[^.]+$/, "");
+      decodingMsg = `正在解码本地音频《${baseTitle}》并自动生成完整谱面...`;
+      updateNowBar();
+      try {
+        const ac = await ensureRhythmAudio();
+        const arrBuf = await file.arrayBuffer();
+        const audioBuf = await ac.decodeAudioData(arrBuf.slice(0));
+        const chart = analyzeAudioAndBuildChart(audioBuf, difficulty);
+        customSong = {
+          title: baseTitle,
+          artist: "本地完整曲目",
+          cover: "",
+          coverImg: null,
+          previewUrl: "",
+          buffer: audioBuf,
+          duration: audioBuf.duration,
+          bpm: chart.bpm,
+          noteCount: chart.notes.length,
+        };
+        sourceMode = "local";
+        decodingMsg = "";
+        updateNowBar();
+        startTrack();
+      } catch (e) {
+        decodingMsg = "";
+        updateNowBar();
+        if (typeof toast === "function") toast("解析本地音频失败：" + e.message, true);
+      }
     }
 
     function applyVolume() {
@@ -1256,6 +1678,10 @@
 
     function stopScheduler() {
       if (schedTimer) { clearInterval(schedTimer); schedTimer = 0; }
+      if (activeAudioSrc) {
+        try { activeAudioSrc.stop(); activeAudioSrc.disconnect(); } catch { }
+        activeAudioSrc = null;
+      }
       setEqPlaying(false);
     }
 
@@ -1352,25 +1778,54 @@
     async function startTrack() {
       stopScheduler();
       const ac = await ensureRhythmAudio();
-      const tr = TRACKS[trackIdx];
-      notes = generateChart(tr);
       score = 0; combo = 0; maxCombo = 0; fever = 0;
       hits = { perfect: 0, great: 0, miss: 0 };
       popups = [];
       started = true; finished = false;
-      const beatSec = 60 / tr.bpm;
-      countInSec = beatSec * 4;
-      songStartAudioTime = (ac ? ac.currentTime : 0) + countInSec + 0.06;
-      nextStepIdx = 0;
-      nextCountInBeat = 0;
+
+      const useCustom = (sourceMode === "search" || sourceMode === "local") && customSong && customSong.buffer;
+      if (useCustom && ac) {
+        const chart = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
+        customSong.bpm = chart.bpm;
+        customSong.noteCount = chart.notes.length;
+        notes = chart.notes;
+        activeBpm = chart.bpm;
+        activeSpeed = chart.speed;
+        activeDuration = customSong.duration;
+        const leadIn = 1.5;
+        countInSec = leadIn;
+        songStartAudioTime = ac.currentTime + leadIn;
+        const src = ac.createBufferSource();
+        src.buffer = customSong.buffer;
+        src.connect(bgmGain);
+        src.start(songStartAudioTime);
+        activeAudioSrc = src;
+        updateNowBar();
+      } else {
+        sourceMode = "synth";
+        const tr = TRACKS[trackIdx];
+        const diffMul = difficulty === "easy" ? 0.85 : (difficulty === "hard" ? 1.18 : 1.0);
+        notes = generateChart(tr);
+        if (difficulty === "easy") notes = notes.filter((_, i) => i % 2 === 0 || i % 3 === 0);
+        activeBpm = tr.bpm;
+        activeSpeed = Math.round(tr.speed * diffMul);
+        activeDuration = tr.duration;
+        const beatSec = 60 / tr.bpm;
+        countInSec = beatSec * 4;
+        songStartAudioTime = (ac ? ac.currentTime : 0) + countInSec + 0.06;
+        nextStepIdx = 0;
+        nextCountInBeat = 0;
+        updateNowBar();
+        runAudioScheduler();
+        schedTimer = setInterval(runAudioScheduler, 25);
+      }
+
       updateHud();
       setEqPlaying(true);
       const startBtn = document.getElementById("saRhStart");
       const stopBtn = document.getElementById("saRhStop");
       if (startBtn) startBtn.textContent = "↻ 重新演奏";
       if (stopBtn) stopBtn.style.display = "inline-flex";
-      runAudioScheduler();
-      schedTimer = setInterval(runAudioScheduler, 25);
     }
 
     function stopTrack() {
@@ -1423,12 +1878,38 @@
     function frame() {
       if (!isArcadeOpen() || rt.activeTab !== "rhythm") return;
       rafId = requestAnimationFrame(frame);
-      const tr = TRACKS[trackIdx];
-      const beatSec = 60 / tr.bpm;
+      const beatSec = 60 / Math.max(60, activeBpm || 120);
       const laneW = W / LANES;
 
       ctx.fillStyle = "#060916";
       ctx.fillRect(0, 0, W, H);
+
+      // Subtle dimmed album cover backdrop when playing a searched song
+      if ((sourceMode === "search" || sourceMode === "local") && customSong && customSong.coverImg && customSong.coverImg.complete && customSong.coverImg.naturalWidth > 0) {
+        ctx.save();
+        ctx.globalAlpha = 0.18;
+        const iw = customSong.coverImg.naturalWidth, ih = customSong.coverImg.naturalHeight;
+        const scale = Math.max(W / iw, H / ih);
+        const dw = iw * scale, dh = ih * scale;
+        ctx.drawImage(customSong.coverImg, (W - dw) / 2, (H - dh) / 2, dw, dh);
+        ctx.restore();
+      }
+
+      // Live real-time 16-bar frequency spectrum visualizer behind the 4 lanes!
+      if (started && !finished && analyser && freqData) {
+        analyser.getByteFrequencyData(freqData);
+        const bars = 16;
+        const bw = W / bars;
+        ctx.save();
+        for (let b = 0; b < bars; b++) {
+          const val = (freqData[b] || 0) / 255;
+          const bh = val * 105;
+          ctx.fillStyle = LANE_COLS[b % LANES];
+          ctx.globalAlpha = 0.14 + val * 0.22;
+          ctx.fillRect(b * bw + 3, JUDGE_Y - bh, bw - 6, bh);
+        }
+        ctx.restore();
+      }
 
       const elapsed = started ? getSongElapsed() : 0;
       if (started && !finished) {
@@ -1465,12 +1946,12 @@
       if (started && !finished) {
         // Time progress bar
         ctx.fillStyle = "#f472b6";
-        ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / tr.duration)), 4);
+        ctx.fillRect(0, 0, W * Math.max(0, Math.min(1, elapsed / Math.max(1, activeDuration))), 4);
 
-        // Count-in indicator ("3 · 2 · 1 · GO!")
+        // Count-in indicator ("READY · 3 · 2 · 1")
         if (elapsed < 0) {
           const beatsLeft = Math.ceil(-elapsed / beatSec);
-          const lbl = beatsLeft >= 4 ? "READY" : String(beatsLeft);
+          const lbl = beatsLeft >= 4 ? "READY" : String(Math.max(1, beatsLeft));
           ctx.save();
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
@@ -1493,7 +1974,7 @@
             updateHud();
             continue;
           }
-          const ny = JUDGE_Y - dt * tr.speed;
+          const ny = JUDGE_Y - dt * activeSpeed;
           if (ny < -24 || ny > H + 20) continue;
           ctx.fillStyle = LANE_COLS[n.lane];
           ctx.beginPath();
@@ -1503,7 +1984,7 @@
           ctx.fillRect(n.lane * laneW + 16, ny - 5, laneW - 32, 4);
         }
 
-        if (elapsed >= tr.duration) {
+        if (elapsed >= activeDuration) {
           finished = true;
           stopScheduler();
           const stopBtn = document.getElementById("saRhStop");
@@ -1533,7 +2014,12 @@
         ctx.fillRect(0, 0, W, H);
         ctx.fillStyle = "#ffffff";
         ctx.font = "900 24px 'Microsoft YaHei', sans-serif";
-        if (finished) {
+        if (decodingMsg) {
+          ctx.fillText("🎵 正在分析歌曲节拍...", W / 2, H / 2 - 14);
+          ctx.fillStyle = "#38bdf8";
+          ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
+          ctx.fillText(decodingMsg, W / 2, H / 2 + 20);
+        } else if (finished) {
           const total = Math.max(1, hits.perfect + hits.great + hits.miss);
           const acc = Math.round(((hits.perfect + hits.great * 0.7) / total) * 100);
           const rank = acc >= 92 ? "S ★" : (acc >= 80 ? "A" : (acc >= 65 ? "B" : "C"));
@@ -1545,10 +2031,10 @@
           ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
           ctx.fillText(`PERFECT ${hits.perfect} · GREAT ${hits.great} · MISS ${hits.miss} · 准确度 ${acc}%`, W / 2, H / 2 + 42);
         } else {
-          ctx.fillText("⚡ 音游节拍抓拍手", W / 2, H / 2 - 26);
+          ctx.fillText("⚡ 音游节拍抓拍手", W / 2, H / 2 - 28);
           ctx.fillStyle = "#cbd5e1";
           ctx.font = "600 13.5px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("内置 3 首实时合成器原声 BGM · 音符严格踩点旋律与鼓点", W / 2, H / 2 + 8);
+          ctx.fillText("支持内置原声 / 搜全网歌曲 / 导入本地完整音频自动生成谱面！", W / 2, H / 2 + 8);
           ctx.fillStyle = "#94a3b8";
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
           ctx.fillText("音符落到发光判定线时按下 D / F / J / K（或点击下方按键）", W / 2, H / 2 + 34);
@@ -1572,9 +2058,65 @@
     const trSel = document.getElementById("saRhTrack");
     if (trSel) trSel.addEventListener("change", (e) => {
       trackIdx = Number(e.target.value || 0);
+      sourceMode = "synth";
       trSel.blur();
+      updateNowBar();
       if (started && !finished) startTrack();
     });
+    const diffSel = document.getElementById("saRhDiff");
+    if (diffSel) diffSel.addEventListener("change", (e) => {
+      difficulty = e.target.value || "normal";
+      try { localStorage.setItem("gc_sa_rhythm_diff", difficulty); } catch { }
+      diffSel.blur();
+      if (customSong && customSong.buffer && sourceMode !== "synth") {
+        const ch = analyzeAudioAndBuildChart(customSong.buffer, difficulty);
+        customSong.noteCount = ch.notes.length;
+        updateNowBar();
+      }
+      if (started && !finished) startTrack();
+    });
+    const modeSwitch = document.getElementById("saRhModeSwitch");
+    const searchPanel = document.getElementById("saRhSearchPanel");
+    const synthPicker = document.getElementById("saRhSynthPicker");
+    const localFileInp = document.getElementById("saRhLocalFile");
+    if (modeSwitch) {
+      modeSwitch.querySelectorAll("button[data-mode]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = btn.dataset.mode;
+          if (m === "local") {
+            if (localFileInp) { localFileInp.value = ""; localFileInp.click(); }
+            return;
+          }
+          sourceMode = m;
+          modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+          if (searchPanel) searchPanel.style.display = m === "search" ? "flex" : "none";
+          if (synthPicker) synthPicker.style.display = m === "synth" ? "inline-flex" : "none";
+          updateNowBar();
+          if (m === "search") {
+            const qi = document.getElementById("saRhSongQuery");
+            if (qi) qi.focus();
+          }
+        });
+      });
+    }
+    if (localFileInp) {
+      localFileInp.addEventListener("change", () => {
+        const f = localFileInp.files && localFileInp.files[0];
+        if (!f) return;
+        if (modeSwitch) modeSwitch.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mode === "local"));
+        if (searchPanel) searchPanel.style.display = "none";
+        if (synthPicker) synthPicker.style.display = "none";
+        loadLocalAudioFile(f);
+      });
+    }
+    const qInp = document.getElementById("saRhSongQuery");
+    const qBtn = document.getElementById("saRhSearchBtn");
+    if (qBtn) qBtn.addEventListener("click", () => runSongSearch());
+    if (qInp) qInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runSongSearch(); } });
+    stage.querySelectorAll(".sa-rh-chip").forEach((c) => {
+      c.addEventListener("click", () => runSongSearch(c.dataset.sq || ""));
+    });
+
     const volInp = document.getElementById("saRhVol");
     if (volInp) volInp.addEventListener("input", (e) => {
       volume = Math.max(0, Math.min(1, Number(e.target.value || 0) / 100));

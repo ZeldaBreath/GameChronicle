@@ -341,6 +341,7 @@ def init_db() -> None:
             ("games", "aliases", "TEXT NOT NULL DEFAULT '[]'"),
             ("games", "launch_profiles", "TEXT NOT NULL DEFAULT '[]'"),
             ("games", "default_launch_id", "TEXT NOT NULL DEFAULT ''"),
+            ("games", "description", "TEXT NOT NULL DEFAULT ''"),
         ]
         for tbl, col, ddl in _migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
@@ -422,6 +423,15 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None) -> dict[str, Any]
     d["install_dir"] = str(d.get("install_dir") or "")
     d["launch_cmd"] = str(d.get("launch_cmd") or "")
     d["default_launch_id"] = str(d.get("default_launch_id") or "")
+    d["description"] = str(d.get("description") or "")
+    # Deduplicate accidentally repeated import notes (e.g. "由模拟器目录扫描导入（...） 由模拟器目录扫描导入（...）")
+    raw_notes = str(d.get("notes") or "").strip()
+    if raw_notes:
+        parts_n: list[str] = []
+        for seg in raw_notes.split():
+            if seg and seg not in parts_n:
+                parts_n.append(seg)
+        d["notes"] = " ".join(parts_n)
     d["auto_capture"] = bool(d["auto_capture"])
     d["capture_in_background"] = bool(d.get("capture_in_background", 0))
     d["use_platform_playtime"] = bool(d.get("use_platform_playtime", 1))
@@ -874,6 +884,7 @@ def update_game(game_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
         "steam_appid",
         "external_id",
         "notes",
+        "description",
         "achievements_unlocked",
         "achievements_total",
         "rare_achievements",
@@ -3452,6 +3463,17 @@ def add_game_aliases(game_id: int, new_aliases: list[str]) -> None:
                 changed = True
         if changed:
             conn.execute("UPDATE games SET aliases = ? WHERE id = ?", (json.dumps(existing[:16], ensure_ascii=False), game_id))
+
+
+def update_game_description(game_id: int, description: str) -> None:
+    desc = str(description or "").strip()[:500]
+    if not desc:
+        return
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE games SET description = ?, updated_at = ? WHERE id = ?",
+            (desc, now_iso(), game_id),
+        )
 
 
 def update_game_launch_prefs(

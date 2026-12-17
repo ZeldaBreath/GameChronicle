@@ -55,9 +55,10 @@ def run_tray(
             pass
 
     def restart_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        icon.stop()
         if on_restart:
             on_restart()
+        else:
+            icon.stop()
 
     def quit_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         icon.stop()

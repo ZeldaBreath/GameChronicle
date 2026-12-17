@@ -41,6 +41,10 @@
             <input type="checkbox" id="soAiAliases" checked />
             <div><b>AI 跨语言搜索索引 <em>推荐</em></b><span>多路并发为全库游戏建立中/英/日译名与常见简称索引，搜中文秒找英文/日文游戏</span></div>
           </label>
+          <label class="so-opt so-ai">
+            <input type="checkbox" id="soAiDescriptions" checked />
+            <div><b>AI 补全游戏简介 <em>推荐</em></b><span>多路并发生成精炼无剧透的中文游戏简介，展示在游戏详情页顶部</span></div>
+          </label>
           <label class="so-opt">
             <input type="checkbox" id="soAutoLaunch" checked />
             <div><b>自动配置启动路径（启发式 + AI）</b><span>匹配本机 PC 平台库、启动器、模拟器快捷方式与目录，自动跳过非 PC 主机平台</span></div>
@@ -107,10 +111,11 @@
         <div><b>${t.ai || 0}</b><span>AI 分类</span></div>
         <div><b>${t.auto || 0}</b><span>平台标签</span></div>
         <div><b>${s.rated || 0}</b><span>已评分</span></div>
-        <div><b>${s.aliased || 0}</b><span>搜索索引</span></div>`;
+        <div><b>${s.aliased || 0}</b><span>搜索索引</span></div>
+        <div><b>${s.described || 0}</b><span>游戏简介</span></div>`;
       const warn = document.getElementById("soAiWarn");
       warn.style.display = s.has_ai ? "none" : "";
-      ["soAiTags", "soAiRatings", "soAiAliases", "soAiMerge"].forEach((id) => {
+      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge"].forEach((id) => {
         const el = document.getElementById(id);
         el.disabled = !s.has_ai;
         if (!s.has_ai) el.checked = false;
@@ -132,14 +137,15 @@
     const aiTags = document.getElementById("soAiTags").checked;
     const aiRatings = document.getElementById("soAiRatings").checked;
     const aiAliases = document.getElementById("soAiAliases").checked;
+    const aiDescriptions = document.getElementById("soAiDescriptions")?.checked || false;
     const autoLaunch = document.getElementById("soAutoLaunch").checked;
     const aiMerge = document.getElementById("soAiMerge").checked;
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
-    if (!platform && !aiTags && !aiAliases && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
+    if (!platform && !aiTags && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
     closeModal("smartOrganizeModal");
     try {
-      if (platform || aiTags || aiAliases || autoLaunch) {
+      if (platform || aiTags || aiAliases || aiDescriptions || autoLaunch) {
         const res = await api("/api/smart-organize", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -148,6 +154,7 @@
             ai_tags: aiTags,
             ai_ratings: aiRatings && platform,
             ai_aliases: aiAliases,
+            ai_descriptions: aiDescriptions,
             auto_launch: autoLaunch,
             scope,
             workers,
