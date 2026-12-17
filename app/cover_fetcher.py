@@ -47,7 +47,15 @@ _LAUNCHBOX_MEM_CACHE: dict[str, Any] | None = None
 _LAUNCHBOX_PLATFORMS: dict[str, tuple[str, ...]] = {
     "Switch / NS2": ("Nintendo Switch 2", "Nintendo Switch"),
     "Switch 模拟": ("Nintendo Switch 2", "Nintendo Switch"),
-    "PlayStation": ("Sony Playstation 5", "Sony Playstation 4"),
+    "PlayStation": (
+        "Sony Playstation 5",
+        "Sony Playstation 4",
+        "Sony Playstation Vita",
+        "Sony Playstation 3",
+        "Sony PSP",
+        "Sony Playstation 2",
+        "Sony Playstation",
+    ),
     "Xbox / XGP": ("Microsoft Xbox Series X/S", "Microsoft Xbox One"),
     "PS5": ("Sony Playstation 5",),
     "PS4": ("Sony Playstation 4",),
@@ -189,7 +197,7 @@ _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
     "Switch 模拟": ["NS", "Switch", "NS2", "Switch 2"],
     # Modern Consoles & PC platforms (strict platform lock — never mix 3DS/mobile/old-gen covers!)
     "Switch / NS2": ["NS", "Switch", "NS2", "Switch 2"],
-    "PlayStation": ["PS5", "PS4"],
+    "PlayStation": ["PS5", "PS4", "PSV", "PSVita", "PS3", "PSP", "PS2", "PS", "PS1"],
     "Xbox / XGP": ["XSX", "XboxOne", "Xbox", "PC"],
     "Steam": ["PC", "Windows"],
     "GOG": ["PC", "Windows"],
@@ -249,9 +257,28 @@ _DISC_SERIAL_RE = re.compile(r"\b([S][CL][A-Z]{2})[_-](\d{3})\.?(\d{2})\b", re.I
 _DISC_SERIAL_BYTES_RE = re.compile(rb"([S][CL][A-Z]{2})[_-](\d{3})\.?(\d{2})")
 
 
+_T2S_TRANS = str.maketrans(
+    "屍體進劍龍惡戰聖無雙曉傳說國紀錄異軌跡寶夢靈響閃紅蓮櫻華樂鐵拳獵滅決極終裝機動實驗試遊戲臺灣風雲電腦網絡銀關門開間時書畫聲愛與為從這個們對於經過後裡還會讓給將點線數據圖標籤頁邊欄彈鍵盤視頻詞譜調節難簡單複雜級長舊壞醜勝負贏輸擊禦備護藥鑰務劇話選項獎盃隊頭競場聯獨復懷續圍陣軍艦師醫學園團黨幫協議條約黃恆虛謊謎陰謀詭計災毀創絕懼氣榮嚴義甦蘇誌冊鑑辭檔軸廢區峽監獄營館馬橋樑礦廠發衛縫轉迴變喚馭獸馴鍛鍊飪釣種採買賣賭賽煉廟鎮島嶼陸爺姊盜賊導藝興啟當戶歷險遺產編況籃運連盡淵軒轅俠譚歸來貓鳥魚蟲樹鋼鑽綠藍蒼輝爍斬殺飛躍尋現衝鎖換組鑲職賦屬幣積羈絆親誠繁貿資糧術襲堅談統稱絲綢訊補證擴慶預購佔離評討論壇優語韓亞歐漢亂奧擋彈處燒凍痺緩療敵隱潛鉤繩騎駕駛準飢餓溫負萬億貴賤問題號碼螢軟硬顯桿帶碟讀暁剣竜戦悪獣実験対伝鉄桜楽駅沢辺図売続独",
+    "尸体进剑龙恶战圣无双晓传说国纪录异轨迹宝梦灵响闪红莲樱华乐铁拳猎灭决极终装机动实验试游戏台湾风云电脑网络银关门开间时书画声爱与为从这个们对于经过后里还会让给将点线数据图标签页边栏弹键盘视频词谱调节难简单复杂级长旧坏丑胜负赢输击御备护药钥务剧话选项奖杯队头竞场联独复怀续围阵军舰师医学园团党帮协议条约黄恒虚谎谜阴谋诡计灾毁创绝惧气荣严义苏苏志册鉴辞档轴废区峡监狱营馆马桥梁矿厂发卫缝转回变唤驭兽驯锻炼饪钓种采买卖赌赛炼庙镇岛屿陆爷姐盗贼导艺兴启当户历险遗产编况篮运连尽渊轩辕侠谭归来猫鸟鱼虫树钢钻绿蓝苍辉烁斩杀飞跃寻现冲锁换组镶职赋属币积羁绊亲诚繁贸资粮术袭坚谈统称丝绸讯补证扩庆预购占离评讨论坛优语韩亚欧汉乱奥挡弹处烧冻痹缓疗敌隐潜钩绳骑驾驶准饥饿温负万亿贵贱问题号码荧软硬显杆带碟读晓剑龙战恶兽实验对传铁樱乐站泽边图卖续独",
+)
+
+
+def _t2s(s: str) -> str:
+    """Fast zero-dependency Traditional -> Simplified Chinese normalization for game titles."""
+    return (s or "").translate(_T2S_TRANS)
+
+
+def _split_camel_case(s: str) -> str:
+    """Split joined CamelCase Latin tokens (e.g. 'KillingFloor2Beta' -> 'Killing Floor 2 Beta', 'UmiharaKawase' -> 'Umihara Kawase')."""
+    t = re.sub(r"([a-z])([A-Z])", r"\1 \2", s or "")
+    t = re.sub(r"([A-Za-z])(\d)", r"\1 \2", t)
+    t = re.sub(r"(\d)([A-Za-z])", r"\1 \2", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 def _norm(s: str) -> str:
-    s = (s or "").lower().strip()
-    s = re.sub(r"[™®©:：·\-—–_.,!?()\[\]【】（）/'\"`〜～~]+", " ", s)
+    s = _t2s((s or "").lower().strip())
+    s = re.sub(r"[™®©:：·\-—–─_.,!?()\[\]【】（）《》/'\"`〜～~+]+", " ", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -291,29 +318,32 @@ def _normalize_fullwidth(s: str) -> str:
 
 def _clean_search_name(name: str) -> str:
     s = _normalize_fullwidth(name).strip()
+    s = s.replace("《", " ").replace("》", " ").replace("─", " - ")
     s = re.sub(r"\s*[-–—]\s*(?:Windows|Steam|GOG|Epic|PS5|PS4|Switch|NS2?|Xbox|UE)\b.*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:Disc|Disk|CD)\s*[A-D1-9]\b.*$", "", s, flags=re.IGNORECASE)
-    # Strip build / patch / demo / trial noise so "MONSTER HUNTER RISE DEMO Version2" matches "MONSTER HUNTER RISE"
+    # Strip build / patch / demo / trial / beta noise
     s = re.sub(r"\s*[-–—]?\s*\b(?:Ver\.?\s*[\d.]+|v\d+[\d.]*(?:\s*build\s*[\d._]+)?)\b.*$", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\s+\b(?:DEMO(?:\s+Version\s*\d*)?|Trial(?:\s+Version)?|Beta)\b.*$", "", s, flags=re.IGNORECASE)
-    s = re.sub(r"\s*(?:特别体验版|体験版|体验版|試遊版|试玩版)\s*$", "", s)
+    s = re.sub(r"\s*\(\s*(?:Beta|Alpha|Demo|Trial|Test)\s*\)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:\s+|(?<=[a-z0-9]))(?:DEMO(?:\s+Version\s*\d*)?|Trial(?:\s+Version)?|Beta)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*(?:特别体验版|体験版|体验版|試遊版|试玩版|内容|Content)\s*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+Nintendo\s+Switch\s+Ver\.?\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s*\+\s*$", "", s)
     if " _ " in s:
         s = s.split(" _ ", 1)[0].strip()
     if " / " in s and len(s) > 22:
         s = s.split(" / ", 1)[0].strip()
-    s = re.sub(r"\s+", " ", s).strip(" -–—_")
+    s = re.sub(r"\s+", " ", s).strip(" -–—_─")
     return s
 
 
 def _extract_query_variants(raw_name: str) -> list[str]:
-    """Extract clean primary & parenthetical bilingual variants, e.g. 'Splatoon 3（斯普拉遁 3）' -> ['Splatoon 3', '斯普拉遁 3']."""
+    """Extract clean bilingual, Traditional->Simplified, CamelCase-split & subtitle variants."""
     cleaned = _clean_search_name(raw_name)
     out: list[str] = []
     seen: set[str] = set()
 
     def _add(v: str) -> None:
-        v = re.sub(r"\s+", " ", (v or "").strip(" -–—_"))
+        v = re.sub(r"\s+", " ", (v or "").strip(" -–—_─:："))
         if v and len(v) >= 2 and v.lower() not in seen:
             seen.add(v.lower())
             out.append(v)
@@ -325,6 +355,21 @@ def _extract_query_variants(raw_name: str) -> list[str]:
         _add(outer)
         _add(inner)
     _add(cleaned)
+    # Traditional -> Simplified Chinese variant (e.g. '俺屍2 - 跨越俺的屍體前進吧' -> '俺尸2 - 跨越俺的尸体前进吧')
+    simp = _t2s(cleaned)
+    if simp != cleaned:
+        _add(simp)
+    # CamelCase split variant (e.g. 'KillingFloor2' -> 'Killing Floor 2', 'Sayonara UmiharaKawase' -> 'Sayonara Umihara Kawase')
+    spaced = _split_camel_case(cleaned)
+    if spaced != cleaned:
+        _add(spaced)
+    # Subtitle head/tail split for long CJK or dashed titles (e.g. '俺尸2 - 跨越俺的尸体前进吧' -> '俺尸2', '跨越俺的尸体前进吧')
+    for src in (simp, cleaned):
+        parts = [p.strip() for p in re.split(r"\s*[-—–─:：]\s*", src) if len(p.strip()) >= 2]
+        if len(parts) >= 2:
+            _add(parts[0])
+            if len(parts[1]) >= 3:
+                _add(parts[1])
     return out
 
 
@@ -1161,6 +1206,8 @@ def _search_launchbox_boxart(
             pref_plat = "sony playstation 5"
         elif "CUSA" in ext_u or "ps4" in q_joined_l:
             pref_plat = "sony playstation 4"
+        elif "NPWR0" in ext_u or "vita" in q_joined_l or "psv" in q_joined_l:
+            pref_plat = "sony playstation vita"
     elif platform_key in ("Switch / NS2", "Switch 模拟"):
         if "_BEE_" in ext_u or "switch 2" in q_joined_l or "ns2" in q_joined_l:
             pref_plat = "nintendo switch 2"
@@ -1193,7 +1240,7 @@ def _search_launchbox_boxart(
 
     # Try queries in order; stop early once an authentic retail Box-Front hits >= 0.90
     for q in lb_queries[:4]:
-        ck = f"{platform_key}|{pref_plat}|{q.lower()}"
+        ck = f"v2|{platform_key}|{pref_plat}|{q.lower()}" if platform_key == "PlayStation" else f"{platform_key}|{pref_plat}|{q.lower()}"
         cached = cache.get(ck)
         if isinstance(cached, dict):
             age = now_ts - int(cached.get("ts") or 0)
@@ -1689,40 +1736,47 @@ def _search_bangumi(
                 }
             )
 
-    # Pass 1: Platform-filtered Bangumi search (exact platform first!)
+    # Pass 1: Platform-filtered Bangumi search (capped at 4 fast HTTP calls so UI picker responds in ~1-3s!)
+    bgm_calls = 0
     if target_tags:
         filter_tags = target_tags[:2] if eff_plat in ("GB / GBC", "PlayStation") else target_tags[:1]
         for ptag in filter_tags:
-            for qv in variants[:3]:
+            for qv in variants[:2]:
+                if bgm_calls >= 4:
+                    break
+                bgm_calls += 1
                 try:
                     r = client.post(
                         "https://api.bgm.tv/v0/search/subjects?limit=8",
                         json={"keyword": qv, "filter": {"type": [4], "meta_tags": [ptag]}},
-                        timeout=7.5,
+                        timeout=5.0,
                     )
                     if r.status_code == 200:
                         _consume_items((r.json() or {}).get("data") or [], qv, forced_platform_match=True)
                 except Exception:
                     continue
-                if any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.80 for x in out):
+                if any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.72 for x in out):
                     break
-            if any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.80 for x in out):
+            if bgm_calls >= 4 or any(x["platform_matched"] and not x["legacy_boxart"] and x["score"] >= 0.72 for x in out):
                 break
 
     # Pass 2: Unfiltered Bangumi search ONLY if Pass 1 didn't already find a strong platform-exact match
+    # (catches PS Vita / PSP / PS3 / PS1 Classics & Simplified/English aliases in 1-2 fast calls!)
     if not any(x.get("platform_matched") and x["score"] >= 0.72 for x in out):
-        for qv in variants[:2]:
+        # Prioritize simplified / short / English variants that weren't tried yet
+        p2_qs = list(dict.fromkeys([variants[0], *(variants[2:4]), *(variants[1:2])]))[:3]
+        for qv in p2_qs:
             try:
                 r = client.post(
                     "https://api.bgm.tv/v0/search/subjects?limit=8",
                     json={"keyword": qv, "filter": {"type": [4]}},
-                    timeout=7.5,
+                    timeout=5.0,
                 )
                 if r.status_code == 200:
                     _consume_items((r.json() or {}).get("data") or [], qv, forced_platform_match=False)
             except Exception:
                 continue
-            if any(x["score"] >= 0.85 for x in out):
+            if any(x["score"] >= 0.78 for x in out):
                 break
 
     out.sort(key=lambda x: x["score"], reverse=True)
@@ -2018,34 +2072,57 @@ def search_online_covers(
 
         elif is_ps:
             ps_queries = list(dict.fromkeys(variants + cached_aliases))
-            # 1. Authentic PS4 / PS5 physical retail disc Box-Front via LaunchBox GamesDB!
-            lb_ps = _search_launchbox_boxart(
-                client,
-                ps_queries,
-                platform_key="PlayStation",
-                limit=3,
-                batch_mode=batch_mode,
-                external_id=external_id,
-            )
-            results.extend(lb_ps)
-            if batch_mode and any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_ps):
-                return results[:limit]
+            if batch_mode:
+                # 1. Authentic PS5/PS4/PSV/PS3/PSP/PS2/PS1 physical retail Box-Front via LaunchBox GamesDB!
+                lb_ps = _search_launchbox_boxart(
+                    client,
+                    ps_queries,
+                    platform_key="PlayStation",
+                    limit=3,
+                    batch_mode=batch_mode,
+                    external_id=external_id,
+                )
+                results.extend(lb_ps)
+                if any(x.get("is_physical_boxart") and x["score"] >= 0.90 for x in lb_ps):
+                    return results[:limit]
 
-            # 2. Official PlayStation Store Catalog (HK/zh + US/en + JP/ja, locked to PS4/PS5!)
-            ps_hits = _search_playstation_store(client, ps_queries, limit=4)
-            results.extend(ps_hits)
-            if batch_mode and any(x["score"] >= 0.90 for x in ps_hits):
-                return results[:limit]
+                ps_hits = _search_playstation_store(client, ps_queries, limit=4)
+                results.extend(ps_hits)
+                if any(x["score"] >= 0.90 for x in ps_hits):
+                    return results[:limit]
 
-            # 3. PlayStation-locked Bangumi (penalizes pre-2013 legacy PS1/PS2/PS3/3DS boxarts!)
-            bgm_hits = _search_bangumi(
-                client,
-                primary_q,
-                platform_key="PlayStation",
-                batch_mode=batch_mode,
-                extra_queries=variants[1:] + cached_aliases,
-            )
-            results.extend(bgm_hits)
+                bgm_hits = _search_bangumi(
+                    client,
+                    primary_q,
+                    platform_key="PlayStation",
+                    batch_mode=batch_mode,
+                    extra_queries=variants[1:] + cached_aliases,
+                )
+                results.extend(bgm_hits)
+            else:
+                # Manual Cover Picker: run LaunchBox + PlayStation Store + Bangumi CONCURRENTLY for instant UI response!
+                def _run_lb() -> list[dict[str, Any]]:
+                    with _build_client(timeout=7.5) as c1:
+                        return _search_launchbox_boxart(c1, ps_queries, platform_key="PlayStation", limit=3, batch_mode=False, external_id=external_id)
+
+                def _run_ps() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.0) as c2:
+                        return _search_playstation_store(c2, ps_queries[:2], limit=4)
+
+                def _run_bgm() -> list[dict[str, Any]]:
+                    with _build_client(timeout=6.0) as c3:
+                        return _search_bangumi(c3, primary_q, platform_key="PlayStation", batch_mode=False, extra_queries=variants[1:] + cached_aliases)
+
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix="gc-ps-cov") as ex:
+                    f_lb = ex.submit(_run_lb)
+                    f_ps = ex.submit(_run_ps)
+                    f_bgm = ex.submit(_run_bgm)
+                    lb_ps = f_lb.result()
+                    ps_hits = f_ps.result()
+                    bgm_hits = f_bgm.result()
+                results.extend(lb_ps)
+                results.extend(ps_hits)
+                results.extend(bgm_hits)
 
             # 4. Bangumi -> LaunchBox & PlayStation Store Bridge for alternate CN/JP/EN titles
             bridge_ps: list[str] = []
@@ -2352,7 +2429,7 @@ def batch_fetch_missing_covers(
     _load_pegasus_index()
     _load_retro_alias_cache()
 
-    workers = max(1, min(int(max_workers or 8), total, 10))
+    workers = max(1, min(int(max_workers or 12), total, 16))
     tl_state = threading.local()
     clients_lock = threading.Lock()
     all_clients: list[httpx.Client] = []

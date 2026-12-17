@@ -466,58 +466,267 @@ _PRODUCER_PROMPT_HINTS = {
 }
 
 
-def ai_arrange_vocaloid_score(title: str, artist: str = "", producer_style: str = "mitchie_m") -> dict[str, Any]:
-    """Use the user's configured LLM to transcribe/arrange a full multi-section pure Hatsune Miku score JSON."""
+_NOTE_PC = {
+    "c": 0, "c#": 1, "db": 1, "d": 2, "d#": 3, "eb": 3, "e": 4, "fb": 4, "e#": 5,
+    "f": 5, "f#": 6, "gb": 6, "g": 7, "g#": 8, "ab": 8, "a": 9, "a#": 10, "bb": 10, "b": 11, "cb": 11,
+}
+
+
+def _note_name_to_midi(val: Any) -> int:
+    """Convert scientific pitch name ('F#4', 'Bb4', 'G5') or raw integer MIDI to MIDI number."""
+    if isinstance(val, (int, float)):
+        return int(round(val))
+    s = str(val or "").strip()
+    if not s:
+        return 0
+    if re.fullmatch(r"\d+", s):
+        return int(s)
+    m = re.match(r"^([A-Ga-g])([#b♯♭]?)(-?\d)$", s)
+    if not m:
+        return 0
+    ltr = m.group(1).lower()
+    acc = m.group(2).replace("♯", "#").replace("♭", "b")
+    octv = int(m.group(3))
+    pc = _NOTE_PC.get(ltr + acc)
+    if pc is None:
+        return 0
+    return (octv + 1) * 12 + pc
+
+
+def _chord_symbol_to_voicing(sym: Any) -> tuple[list[int], int]:
+    """Convert real chord symbol ('Em7', 'Cadd9', 'D/F#', 'F#m', 'G') or MIDI array to (chord_notes, bass_midi)."""
+    if isinstance(sym, list) and sym:
+        clean = [max(45, min(76, _note_name_to_midi(x) or 60)) for x in sym[:4]]
+        bass = clean[0] - 12
+        while bass > 55:
+            bass -= 12
+        while bass < 36:
+            bass += 12
+        return clean, bass
+    s = str(sym or "").strip()
+    m = re.match(r"^([A-Ga-g])([#b♯♭]?)([^/\s]*)(?:/([A-Ga-g][#b♯♭]?))?", s)
+    if not m:
+        return [60, 64, 67], 48
+    root_s = m.group(1).lower() + m.group(2).replace("♯", "#").replace("♭", "b")
+    qual = (m.group(3) or "").lower()
+    slash = (m.group(4) or "").lower().replace("♯", "#").replace("♭", "b")
+    pc = _NOTE_PC.get(root_s, 0)
+    is_minor = qual.startswith("m") and not qual.startswith("maj")
+    is_dim = "dim" in qual or "°" in qual
+    is_aug = "aug" in qual or "+" in qual
+    is_sus4 = "sus4" in qual or qual == "sus"
+    is_sus2 = "sus2" in qual
+    if is_dim:
+        ivs = [0, 3, 6]
+    elif is_aug:
+        ivs = [0, 4, 8]
+    elif is_sus4:
+        ivs = [0, 5, 7]
+    elif is_sus2:
+        ivs = [0, 2, 7]
+    elif is_minor:
+        ivs = [0, 3, 7]
+    else:
+        ivs = [0, 4, 7]
+    if "maj7" in qual:
+        ivs.append(11)
+    elif "7" in qual:
+        ivs.append(10)
+    elif "add9" in qual or "9" in qual:
+        ivs.append(14)
+    chord = [60 + ((pc + iv) % 12) for iv in ivs[:4]]
+    bass_pc = _NOTE_PC.get(slash, pc) if slash else pc
+    bass = 48 + bass_pc
+    if bass > 54:
+        bass -= 12
+    return chord, bass
+
+
+_DIPHTHONG_MAP: tuple[tuple[str, tuple[str, str]], ...] = (
+    ("iao", ("i", "o")), ("uai", ("u", "i")), ("iang", ("i", "a")), ("uang", ("u", "a")),
+    ("iong", ("i", "o")), ("ian", ("i", "e")), ("uan", ("u", "a")), ("ang", ("a", "a")),
+    ("eng", ("e", "e")), ("ing", ("i", "i")), ("ong", ("o", "o")),
+    ("ai", ("a", "i")), ("ei", ("e", "i")), ("ao", ("a", "o")), ("ou", ("o", "u")),
+    ("ia", ("i", "a")), ("ie", ("i", "e")), ("iu", ("i", "u")), ("ua", ("u", "a")),
+    ("uo", ("u", "o")), ("ui", ("u", "i")), ("ue", ("u", "e")), ("ve", ("u", "e")),
+    ("an", ("a", "a")), ("en", ("e", "e")), ("in", ("i", "i")), ("un", ("u", "e")),
+)
+
+
+def _pinyin_to_phoneme(py: str, fallback_v: str = "a") -> tuple[str, str, int, int]:
+    """Map Mandarin pinyin / JP romaji / EN syllable to (v1, v2_glide, consonant_hz, consonant_ms)."""
+    s = re.sub(r"[^a-z]", "", str(py or "").lower())
+    if not s:
+        v = fallback_v if fallback_v in ("a", "i", "u", "e", "o") else "a"
+        return v, "", 2800, 18
+    # Detect initial consonant acoustic category
+    cons_hz, cons_ms = 0, 0
+    if s.startswith(("sh", "ch", "zh", "x", "q", "s", "c")):
+        cons_hz, cons_ms = 5300, 34
+    elif s.startswith(("f", "h")):
+        cons_hz, cons_ms = 3700, 30
+    elif s.startswith(("t", "k", "p", "ts")):
+        cons_hz, cons_ms = 3200, 22
+    elif s.startswith(("d", "g", "b", "z", "j")):
+        cons_hz, cons_ms = 2400, 16
+    elif s.startswith(("m", "n", "l", "r", "w", "y")):
+        cons_hz, cons_ms = 1750, 16
+    # Detect diphthong or core vowel
+    for suf, (v1, v2) in _DIPHTHONG_MAP:
+        if suf in s:
+            return v1, ("" if v2 == v1 else v2), cons_hz, cons_ms
+    for ch in s:
+        if ch in ("a", "i", "u", "e", "o"):
+            return ch, "", cons_hz, cons_ms
+        if ch == "v":
+            return "u", "i", cons_hz, cons_ms
+    v = fallback_v if fallback_v in ("a", "i", "u", "e", "o") else "a"
+    return v, "", cons_hz, cons_ms
+
+
+_INSTRUMENTAL_HINT_RE = re.compile(
+    r"(?:纯音乐|钢琴曲|钢琴版|八音盒|交响|管弦|协奏曲|奏鸣曲|卡农|canon in d|river flows in you|"
+    r"kiss the rain|summer\s*久石让|天空之城.*纯|菊次郎|克罗地亚狂想曲|梦中的婚礼|致爱丽丝|"
+    r"music\s*box|orgel|piano\s*(?:ver|version|solo|cover)|instrumental|ost\b|bgm\b|overture|prelude|theme\b)",
+    re.I,
+)
+
+
+def ai_arrange_vocaloid_score(
+    title: str,
+    artist: str = "",
+    producer_style: str = "mitchie_m",
+    voice_id: str = "miku_classic",
+    force_mode: str = "auto",
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Use flagship grounded LLM to accurately transcribe the REAL song's key, BPM, chords, melody,
+    lyrics & vocal/instrumental mode, then persist into arcade_tracks DB.
+    """
     from app import ai_service
+
+    def _rep(pct: int, msg: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(pct, msg)
+            except Exception:
+                pass
 
     song_title = (title or "").strip()
     if not song_title:
         raise ValueError("请输入歌曲名")
 
+    _rep(10, f"正在准备《{song_title}》的原曲乐理与调性检索...")
     settings = db.get_all_settings()
     cfg = ai_service._resolve_provider(settings, tier="writer")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再使用 AI 扒谱重编。")
+
     p_hint = _PRODUCER_PROMPT_HINTS.get(producer_style, _PRODUCER_PROMPT_HINTS["mitchie_m"])
-    who = f"《{song_title}》" + (f"（原唱/出处：{artist}）" if artist else "")
+    who = f"《{song_title}》" + (f"（原唱/作者：{artist}）" if artist else "")
+    mode_hint = (
+        "用户强制指定：按纯音乐（无歌姬人声，纯乐器主奏）编排。"
+        if force_mode == "instrumental"
+        else (
+            "用户强制指定：按人声演唱版（初音演唱原版歌词）编排。"
+            if force_mode == "vocal"
+            else "请先准确判断原曲本身是「人声歌曲」还是「纯音乐/BGM/钢琴曲」：纯音乐务必设 `is_instrumental: true`（不要让人声演唱）；人声歌曲设 `is_instrumental: false`（由初音按原版歌词与唱法演唱）。"
+        )
+    )
 
     prompt = (
-        f"你是一位精通乐理、扒谱与 VOCALOID 初音未来编曲的传奇 P 主。请为歌曲 {who} 扒谱并重编一首完整的「纯初音未来演唱版」数字乐谱（无原唱，纯初音歌声 + 重编伴奏）。\n"
-        f"调教与编曲风格：{p_hint}。\n\n"
-        "请尽量还原原曲的调性、BPM、经典和弦走向与标志性主歌/副歌旋律轮廓；如果你对原曲细节不完全确定，也请保持同情绪、同调性、高水准的完整二创旋律，切勿敷衍或重复单调音阶。\n"
-        "严格输出以下 JSON 结构（不要输出任何解释或 Markdown 围栏以外的多余文字）：\n"
+        f"你是绝对音感级别的扒谱大师与专业编曲人。你的首要任务是**最大程度忠实还原原曲 {who} 的真实旋律、真实调性、真实原速 BPM、真实经典和弦进行以及原版歌词唱法**，绝不允许脱离原曲随意乱编！\n"
+        f"编曲伴奏与调教参考：{p_hint}（仅在伴奏织体与微调教上融入风格，**主旋律音高与节奏必须严格忠实于原曲！**）。\n"
+        f"{mode_hint}\n\n"
+        "请先联网核实或精确回忆这首歌的真实乐谱（原调、BPM、主歌/导歌/副歌的简谱/音名与和弦进行，例如周杰伦《晴天》是 G 大调约 74 BPM、经典和弦 Em7-Cadd9-G-D、前奏吉他 3-2-4-3-1-5 / 副歌「刮风这天我试过握着你手」的真实音高与 16 分音符律动），再输出严格紧凑 JSON：\n"
         "{\n"
-        '  "title": "曲名（可附简短副标）",\n'
-        '  "bpm": 132,\n'
-        '  "key": "D Major",\n'
-        '  "drum_style": "pop | rock | cyber | soft | boss 之一",\n'
+        '  "title": "曲名",\n'
+        '  "artist": "原唱或作曲家",\n'
+        '  "is_instrumental": false,\n'
+        '  "lead_instrument": "piano | guitar | violin | musicbox | synth（纯音乐或前奏/间奏主奏乐器）",\n'
+        '  "bpm": 74,\n'
+        '  "key": "G Major",\n'
+        '  "drum_style": "pop | rock | cyber | soft | boss",\n'
         '  "sections": [\n'
         "    {\n"
-        '      "name": "主歌 A / 导歌 B / 副歌 Chorus / 间奏 / 尾声副歌",\n'
+        '      "name": "前奏 / 主歌A / 导歌 / 副歌 / 尾声",\n'
         '      "bars": 4,\n'
-        '      "chords": [[62,66,69], [57,61,64], [59,62,66], [54,57,61]],\n'
-        '      "bass": [50, 45, 47, 42],\n'
+        '      "chords": ["Em7", "Cadd9", "G", "D"],\n'
         '      "melody": [\n'
-        '        {"step": 0, "midi": 74, "len": 2, "v": "a", "txt": "ハ"},\n'
-        '        {"step": 2, "midi": 76, "len": 2, "v": "i", "txt": "イ"}\n'
+        '        [0, "G4", 0.5, "故", "gu", "legato"],\n'
+        '        [0.5, "G4", 0.5, "事", "shi", "legato"],\n'
+        '        [1.0, "D4", 0.5, "的", "de", "legato"],\n'
+        '        [1.5, "E4", 0.5, "小", "xiao", "scoop"],\n'
+        '        [2.0, "F#4", 0.5, "黄", "huang", "legato"],\n'
+        '        [2.5, "G4", 1.5, "花", "hua", "vibrato"]\n'
         "      ]\n"
         "    }\n"
         "  ]\n"
         "}\n\n"
-        "硬性乐理与格式约束：\n"
-        "1. `sections` 必须包含 5~7 个完整段落（如：前奏/主歌A → 主歌A2 → 导歌Pre-Chorus → 副歌Chorus → 间奏/桥段Bridge → 高潮副歌Final Chorus），总计 24~36 小节（约 1~2 分钟完整演奏长度）！\n"
-        "2. 每个段落 `bars` 为 4 或 8；`chords` 长度等于 `bars`（每个和弦为 3 个 MIDI 音高整数，区间 48~72）；`bass` 长度等于 `bars`（每个为 MIDI 根音 36~55）。\n"
-        "3. `melody` 中每小节有 8 个八分音符槽位（`step` 从 `0` 到 `bars*8 - 1`），`midi` 必须在初音舒适高音区 `60~86`（C4~D6），`len` 为持续的八分音符拍数（1~6），`v` 只能是 `a/i/u/e/o` 之一，`txt` 为 1 个对应的假名或汉字（贴合原曲发音或日系韵律）。\n"
-        "4. 主歌与副歌的旋律必须有明显的高低音区与节奏层次对比，副歌情绪饱满动听！"
+        "硬性精准扒谱要求（`melody` 每项为紧凑 6 元数组 `[step, pitch, len, txt, py, art]`）：\n"
+        "1. **`pitch` 必须用标准科学音名**（如 `C4`、`F#4`、`Bb4`、`G5`，中央 C 为 C4），**绝不要估算乱写！**人声歌曲音高落在女声舒适区 `C4~E6`；所有音符严格落在原曲调式音阶内。\n"
+        "2. **`chords` 必须用标准和弦名**（如 `Em7`、`Cadd9`、`G`、`D/F#`、`Am`、`F`），长度等于该段落 `bars`（4 或 8 小节）。\n"
+        "3. **节奏精准到十六分音符**：每小节 4 拍 = **8 个八分音符槽位**（`step` 范围 `0` 到 `bars*8 - 0.5`，允许 `.5` 表示十六分音符；`len` 为八分音符个数，如 `0.5`=十六分、`1`=八分、`1.5`=附点八分、`2`=四分、`4`=二分）。抒情慢歌如实写原速 BPM（如 68~82 BPM），勿强行加速。\n"
+        "4. **原版歌词与唱法**：人声曲 `txt` 填原版对应单字（中/日/英），`py` 填拼音或罗马音，`art` 填原版唱法（`legato` 连唱 / `staccato` 断奏 / `scoop` 起音滑音 / `vibrato` 尾音颤音 / `breath` 气声）；纯音乐或前奏/间奏纯器乐段落填 `txt: \"♪\"`、`py: \"\"`、`art: \"inst\"` 交给主奏乐器演奏！\n"
+        "5. **结构完整**：包含 4~6 个最具辨识度的核心段落（标志性前奏 → 主歌 A → 导歌 → 经典副歌 → 尾声副歌，总计 16~24 小节，约 50~90 秒），第一秒前奏和副歌就能立刻听出这就是原曲！"
     )
 
-    res = ai_service._call_llm(cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.55)
+    if cancel_event and cancel_event.is_set():
+        from app.task_manager import TaskCancelledError
+        raise TaskCancelledError("AI 扒谱任务已撤销")
+
+    _rep(35, f"AI 正在联网核对并逐小节还原《{song_title}》主旋律、和弦与原版唱词...")
+    fast_cfg = dict(cfg)
+    fast_cfg["timeout"] = min(65.0, float(fast_cfg.get("timeout") or 65.0))
+    if fast_cfg.get("provider") == "gemini":
+        fast_cfg["thinking_level"] = "LOW"
+    use_search = fast_cfg.get("provider") == "gemini"
+    try:
+        res = ai_service._call_llm(
+            fast_cfg,
+            [{"type": "text", "text": prompt}],
+            expect_json=True,
+            temperature=0.22,
+            use_google_search=use_search,
+        )
+    except Exception:
+        if not use_search:
+            raise
+        _rep(55, f"联网检索超时，切换旗舰乐理直出模式还原《{song_title}》...")
+        res = ai_service._call_llm(
+            fast_cfg,
+            [{"type": "text", "text": prompt}],
+            expect_json=True,
+            temperature=0.22,
+            use_google_search=False,
+        )
+
+    if cancel_event and cancel_event.is_set():
+        from app.task_manager import TaskCancelledError
+        raise TaskCancelledError("AI 扒谱任务已撤销")
+
+    _rep(78, "正在校验调性音高、转换和弦织体与音素发音...")
     parsed = ai_service._extract_json(res["text"])
     if not isinstance(parsed, dict) or not isinstance(parsed.get("sections"), list) or not parsed["sections"]:
         raise RuntimeError("AI 未返回有效的乐谱结构，请重试")
 
-    bpm = max(76, min(192, int(round(float(parsed.get("bpm") or 132)))))
-    drum_style = str(parsed.get("drum_style") or "rock").strip().lower()
+    bpm = max(58, min(204, int(round(float(parsed.get("bpm") or 100)))))
+    drum_style = str(parsed.get("drum_style") or "pop").strip().lower()
     if drum_style not in ("pop", "rock", "cyber", "soft", "boss"):
-        drum_style = "rock"
+        drum_style = "soft" if bpm <= 88 else "pop"
+
+    is_inst = bool(parsed.get("is_instrumental"))
+    if force_mode == "instrumental":
+        is_inst = True
+    elif force_mode == "vocal":
+        is_inst = False
+    elif not is_inst and _INSTRUMENTAL_HINT_RE.search(f"{song_title} {artist}"):
+        is_inst = True
+
+    lead_inst = str(parsed.get("lead_instrument") or "piano").strip().lower()
+    if lead_inst not in ("piano", "guitar", "violin", "musicbox", "synth"):
+        lead_inst = "piano"
 
     step_sec = 60.0 / bpm / 2.0
     vocal_notes: list[dict[str, Any]] = []
@@ -528,53 +737,81 @@ def ai_arrange_vocaloid_score(title: str, artist: str = "", producer_style: str 
         if not isinstance(sec, dict):
             continue
         chords = sec.get("chords") or []
-        bass = sec.get("bass") or []
+        bass_list = sec.get("bass") or []
         bars = max(2, min(16, int(sec.get("bars") or len(chords) or 4)))
         sec_name = str(sec.get("name") or f"段落 {cur_bar // 4 + 1}").strip()
+        sec_is_inst_only = is_inst or bool(re.search(r"前奏|间奏|尾奏|intro|interlude|outro|solo", sec_name, re.I))
 
         for b in range(bars):
-            raw_ch = chords[b % len(chords)] if chords else [60, 64, 67]
-            clean_ch = [max(45, min(76, int(n))) for n in (raw_ch if isinstance(raw_ch, list) else [60, 64, 67])[:4]]
-            if not clean_ch:
-                clean_ch = [60, 64, 67]
-            raw_bs = bass[b % len(bass)] if bass else (clean_ch[0] - 12)
-            clean_bs = max(33, min(57, int(raw_bs)))
+            raw_ch = chords[b % len(chords)] if chords else "C"
+            clean_ch, auto_bass = _chord_symbol_to_voicing(raw_ch)
+            if isinstance(bass_list, list) and bass_list:
+                b_m = _note_name_to_midi(bass_list[b % len(bass_list)])
+                clean_bs = max(33, min(57, b_m)) if b_m else auto_bass
+            else:
+                clean_bs = auto_bass
             chord_bars.append(
                 {
-                    "time": (cur_bar + b) * 8 * step_sec,
-                    "dur": 8 * step_sec,
+                    "time": round((cur_bar + b) * 8 * step_sec, 4),
+                    "dur": round(8 * step_sec, 4),
                     "chord": clean_ch,
                     "bass": clean_bs,
+                    "chord_name": str(raw_ch) if isinstance(raw_ch, str) else "",
                     "section": sec_name,
                 }
             )
 
         for ev in (sec.get("melody") or []):
-            if not isinstance(ev, dict):
+            if isinstance(ev, (list, tuple)) and len(ev) >= 2:
+                ev_dict = {
+                    "step": ev[0],
+                    "n": ev[1],
+                    "len": ev[2] if len(ev) > 2 else 1,
+                    "txt": ev[3] if len(ev) > 3 else "",
+                    "py": ev[4] if len(ev) > 4 else "",
+                    "art": ev[5] if len(ev) > 5 else "",
+                }
+            elif isinstance(ev, dict):
+                ev_dict = ev
+            else:
                 continue
             try:
-                st = float(ev.get("step") or 0)
-                midi = int(ev.get("midi") or 0)
-                ln = max(0.5, min(8.0, float(ev.get("len") or 1)))
+                st = float(ev_dict.get("step") or 0)
+                raw_pitch = ev_dict.get("n") if ev_dict.get("n") is not None else ev_dict.get("midi")
+                midi = _note_name_to_midi(raw_pitch)
+                ln = max(0.25, min(12.0, float(ev_dict.get("len") or 1)))
             except Exception:
                 continue
             if st < 0 or st >= bars * 8 or midi <= 0:
                 continue
-            while midi < 60:
-                midi += 12
-            while midi > 86:
-                midi -= 12
-            v = str(ev.get("v") or "a").strip().lower()[:1]
-            if v not in ("a", "i", "u", "e", "o"):
-                v = "a"
-            txt = str(ev.get("txt") or "ラ").strip()[:2] or "ラ"
+            if not is_inst:
+                while midi < 57:
+                    midi += 12
+                while midi > 86:
+                    midi -= 12
+            else:
+                while midi < 48:
+                    midi += 12
+                while midi > 92:
+                    midi -= 12
+            txt = str(ev_dict.get("txt") or ("♪" if sec_is_inst_only else "啦")).strip()[:4] or "♪"
+            py = str(ev_dict.get("py") or "").strip()
+            art = str(ev_dict.get("art") or ("inst" if sec_is_inst_only else "legato")).strip().lower()
+            if is_inst or txt in ("♪", "♫", "-") or art == "inst":
+                art = "inst"
+            v1, v2, cons_hz, cons_ms = _pinyin_to_phoneme(py, str(ev_dict.get("v") or "a"))
             vocal_notes.append(
                 {
                     "time": round((cur_bar * 8 + st) * step_sec, 4),
                     "dur": round(ln * step_sec * 0.94, 4),
                     "midi": midi,
-                    "v": v,
+                    "v": v1,
+                    "v2": v2,
+                    "consHz": cons_hz,
+                    "consMs": cons_ms,
+                    "art": art,
                     "txt": txt,
+                    "py": py,
                     "section": sec_name,
                 }
             )
@@ -585,17 +822,51 @@ def ai_arrange_vocaloid_score(title: str, artist: str = "", producer_style: str 
 
     vocal_notes.sort(key=lambda x: x["time"])
     total_dur = round(max(cur_bar * 8 * step_sec, vocal_notes[-1]["time"] + vocal_notes[-1]["dur"] + 1.5), 2)
+    final_title = str(parsed.get("title") or song_title).strip()
+    final_artist = str(parsed.get("artist") or artist or "").strip()
+    final_key = str(parsed.get("key") or "").strip()
 
-    return {
-        "ok": True,
-        "title": str(parsed.get("title") or song_title).strip(),
-        "artist": artist,
+    score_payload = {
+        "title": final_title,
+        "artist": final_artist,
+        "is_instrumental": is_inst,
+        "lead_instrument": lead_inst,
         "bpm": bpm,
-        "key": str(parsed.get("key") or "").strip(),
+        "key": final_key,
         "drum_style": drum_style,
         "duration": total_dur,
         "bar_count": cur_bar,
         "vocal_notes": vocal_notes,
         "chord_bars": chord_bars,
+        "source_kind": "ai_arrange",
         "model": cfg.get("model", ""),
+    }
+
+    _rep(92, f"正在保存《{final_title}》到我的生成曲库...")
+    saved = db.save_arcade_track(
+        {
+            "title": final_title,
+            "artist": final_artist or "AI 精准扒谱",
+            "kind": "ai_arrange",
+            "is_instrumental": is_inst,
+            "lead_instrument": lead_inst,
+            "bpm": bpm,
+            "musical_key": final_key,
+            "duration": total_dur,
+            "producer_style": producer_style,
+            "voice_id": voice_id,
+            "notes_count": len(vocal_notes),
+            "score": score_payload,
+        }
+    )
+
+    mode_lbl = f"纯器乐({lead_inst})" if is_inst else "纯初音原词演唱"
+    summary = f"《{final_title}》扒谱完成（{final_key or '?'} · {bpm} BPM · {cur_bar} 小节 · {mode_lbl}），已存入我的生成曲库！"
+    _rep(100, summary)
+    return {
+        "ok": True,
+        "track_id": saved["id"],
+        "track": saved,
+        **score_payload,
+        "summary_text": summary,
     }

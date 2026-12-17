@@ -2571,8 +2571,8 @@ def _clean_store_html(text: str, max_len: int = 700) -> str:
     return out[:max_len]
 
 
-def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, str]:
-    """Fetch authentic official store / publisher / box-back blurb (Steam / Nintendo / Xbox / Bangumi / LaunchBox)."""
+def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, str, str]:
+    """Fast platform-routed official store / box-back blurb fetcher. Returns (text, source, err_hint)."""
     from app import ratings as _rt
 
     name = str(g.get("name") or "").strip()
@@ -2585,14 +2585,15 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
     plat = str(g.get("platform") or "")
     sub = str(g.get("sub_platform") or "")
     appid = str(g.get("steam_appid") or "").strip()
+    last_err = ""
 
-    # 1. Steam Official Store API (Simplified Chinese)
+    # 1. Steam Official Store API (Simplified Chinese) — fast, single shot for Steam/appid titles
     if appid and appid.isdigit():
         try:
             r = client.get(
                 "https://store.steampowered.com/api/appdetails",
                 params={"appids": appid, "l": "schinese", "filters": "short_description,about_the_game"},
-                timeout=6.5,
+                timeout=4.2,
             )
             if r.status_code == 200:
                 d = ((r.json() or {}).get(appid) or {}).get("data") or {}
@@ -2602,11 +2603,13 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
                 if about_d and len(about_d) > len(short_d) + 30:
                     chosen = (short_d + "\n" + about_d[:420]).strip() if (short_d and short_d[:30] not in about_d[:120]) else about_d[:620]
                 if len(chosen) >= 24:
-                    return chosen[:650], "Steam 商店"
-        except Exception:
-            pass
+                    return chosen[:650], "Steam 商店", ""
+            elif r.status_code == 429:
+                last_err = "Steam 限流(429)"
+        except Exception as exc:
+            last_err = f"Steam超时({type(exc).__name__})"
 
-    # 2. Nintendo Official eShop Search API (Switch / Wii / 3DS / NDS / GBA / N64 / SFC / NGC)
+    # 2. Nintendo Official eShop Search API (strictly Nintendo platforms!)
     is_nintendo = plat in ("Switch / NS2",) or sub.upper() in ("WII", "WII U", "3DS", "NDS", "GBA", "GB / GBC", "N64", "SFC", "FC", "NGC")
     if is_nintendo and (en_name or name):
         try:
@@ -2614,24 +2617,24 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
             r = client.get(
                 "https://searching.nintendo-europe.com/en/select",
                 params={"q": q_ns, "fq": "type:GAME", "rows": 3, "wt": "json"},
-                timeout=6.0,
+                timeout=3.8,
             )
             if r.status_code == 200:
                 for doc in ((r.json() or {}).get("response") or {}).get("docs") or []:
                     if _rt._names_match(q_ns, str(doc.get("title") or "")):
                         ex = _clean_store_html(doc.get("excerpt") or doc.get("game_info") or "", 520)
                         if len(ex) >= 28:
-                            return ex, "Nintendo 商店"
-        except Exception:
-            pass
+                            return ex, "Nintendo 商店", ""
+        except Exception as exc:
+            last_err = f"Nintendo超时({type(exc).__name__})"
 
-    # 3. Xbox / Microsoft Official Store DisplayCatalog (zh-CN / zh-TW / en-US)
-    if en_name and plat not in ("模拟器", "掌机实机"):
+    # 3. Xbox / Microsoft Official Store DisplayCatalog (only Xbox / PC non-Steam titles!)
+    if en_name and plat in ("Xbox / XGP", "Windows", "Epic Games", "GOG", "EA App", "Ubisoft"):
         try:
             r = client.get(
                 "https://displaycatalog.mp.microsoft.com/v7.0/productFamilies/autosuggest",
                 params={"market": "HK", "languages": "zh-CN,zh-TW,en-US", "query": en_name, "productFamilyNames": "Games"},
-                timeout=6.0,
+                timeout=3.8,
             )
             if r.status_code == 200:
                 prods = [p for rs in ((r.json() or {}).get("Results") or []) for p in (rs.get("Products") or []) if p.get("ProductId") and _rt._names_match(en_name, str(p.get("Title") or ""))]
@@ -2640,34 +2643,34 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
                     r2 = client.get(
                         "https://displaycatalog.mp.microsoft.com/v7.0/products",
                         params={"bigIds": pid, "market": "TW", "languages": "zh-CN,zh-TW,en-US"},
-                        timeout=6.0,
+                        timeout=3.8,
                     )
                     if r2.status_code == 200:
                         lp = ((((r2.json() or {}).get("Products") or [{}])[0].get("LocalizedProperties")) or [{}])[0]
                         txt = _clean_store_html(lp.get("ShortDescription") or lp.get("ProductDescription") or "", 620)
                         if len(txt) >= 28:
-                            return txt, "Xbox 商店"
-        except Exception:
-            pass
+                            return txt, "Xbox 商店", ""
+        except Exception as exc:
+            last_err = f"Xbox商店超时({type(exc).__name__})"
 
-    # 4. Bangumi Official Chinese/Japanese Summary (strong for JP/CN/PS/NS/Retro games!)
+    # 4. Bangumi Official Chinese/Japanese Summary (fast, great for PS/NS/JP/Retro; skip if Steam already failed 429 on pure EN indie)
     try:
-        bgm = _rt.fetch_bangumi(client, [name, en_name, *aliases], min_votes=0)
+        bgm = _rt.fetch_bangumi(client, [name, en_name, *aliases[:2]], min_votes=0)
         if bgm and bgm.get("_summary") and len(str(bgm["_summary"])) >= 28:
-            return _clean_store_html(str(bgm["_summary"]), 650), "Bangumi 档案"
-    except Exception:
-        pass
+            return _clean_store_html(str(bgm["_summary"]), 650), "Bangumi 档案", ""
+    except Exception as exc:
+        last_err = f"Bangumi异常({type(exc).__name__})"
 
-    # 5. LaunchBox GamesDB Official Back-of-Box Overview (strongest for Retro Console & Arcade!)
-    if en_name:
+    # 5. LaunchBox GamesDB Official Back-of-Box Overview (ONLY for Retro / Emulator / Console classics with English name!)
+    if en_name and (plat in ("模拟器", "掌机实机", "PlayStation") or sub):
         try:
             lb = _rt.fetch_launchbox(client, en_name, sub)
             if lb and lb.get("_overview") and len(str(lb["_overview"])) >= 28:
-                return _clean_store_html(str(lb["_overview"]), 650), "GamesDB 实体盒背"
-        except Exception:
-            pass
+                return _clean_store_html(str(lb["_overview"]), 650), "GamesDB 实体盒背", ""
+        except Exception as exc:
+            last_err = f"GamesDB超时({type(exc).__name__})"
 
-    return "", ""
+    return "", "", last_err
 
 
 def batch_generate_game_descriptions(
@@ -2676,8 +2679,10 @@ def batch_generate_game_descriptions(
     workers: int = 8,
     progress_cb: Any = None,
     cancel_event: Any = None,
+    warn_cb: Any = None,
 ) -> dict[str, Any]:
-    """Fetch authentic official store/box-back excerpts + generate vivid, spoiler-free Chinese game synopses."""
+    """Fetch authentic official store/box-back excerpts (20-way concurrent with live streaming progress!)
+    + generate vivid, spoiler-free Chinese game synopses."""
     from app.config import is_demo_or_trial_game
     import threading
     import httpx
@@ -2711,19 +2716,21 @@ def batch_generate_game_descriptions(
 
     proxy = str(settings.get("ai_proxy") or "").strip() or None
     cli_kw: dict[str, Any] = {
-        "timeout": 7.5,
+        "timeout": 4.8,
         "follow_redirects": True,
         "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"},
     }
     if proxy:
         cli_kw["proxy"] = proxy
 
-    # Step A: Fetch official store / box-back blurbs concurrently (fast public endpoints!)
+    # Step A: High-concurrency (up to 20-way) official store / box-back blurb fetch with LIVE progress, incremental DB save & instant cancel!
     raw_official: dict[int, tuple[str, str]] = {}
     need_store = [g for g in pool if not str(g.get("official_intro") or "").strip() or not only_missing]
+    store_errs = 0
     if need_store:
+        s_workers = max(1, min(20, max(12, int(workers or 8) * 2), len(need_store)))
         if progress_cb:
-            progress_cb(3, f"正在拉取官方商店 / 实体盒背介绍（{len(need_store)} 款）...")
+            progress_cb(2, f"官方商店 / 盒背介绍（{s_workers}路并发）：0/{len(need_store)} 款...")
         tls = threading.local()
         clients_open: list[Any] = []
         c_lock = threading.Lock()
@@ -2737,30 +2744,66 @@ def batch_generate_game_descriptions(
                     clients_open.append(c)
             return c
 
-        def _fetch_one(g_item: dict[str, Any]) -> tuple[int, str, str]:
+        def _fetch_one(g_item: dict[str, Any]) -> tuple[int, str, str, str, str]:
             if cancel_event and cancel_event.is_set():
-                return int(g_item["id"]), "", ""
-            txt, src = _fetch_official_store_intro(_gcli(), g_item)
-            return int(g_item["id"]), txt, src
+                return int(g_item["id"]), "", "", "", str(g_item.get("name") or "")
+            txt, src, err_hint = _fetch_official_store_intro(_gcli(), g_item)
+            return int(g_item["id"]), txt, src, err_hint, str(g_item.get("name") or "")
 
+        done_store = 0
+        last_rep_ts = 0.0
+        abort_store = False
         try:
-            s_workers = max(1, min(10, int(workers or 8), len(need_store)))
             with ThreadPoolExecutor(max_workers=s_workers, thread_name_prefix="gc-store-desc") as sex:
-                for gid, txt, src in sex.map(_fetch_one, need_store):
-                    if txt:
-                        raw_official[gid] = (txt, src)
+                futs = [sex.submit(_fetch_one, g_item) for g_item in need_store]
+                for fut in as_completed(futs):
+                    if cancel_event and cancel_event.is_set():
+                        abort_store = True
+                        for f in futs:
+                            f.cancel()
+                        break
+                    done_store += 1
+                    try:
+                        gid, txt, src, err_hint, gname = fut.result()
+                        if txt:
+                            raw_official[gid] = (txt, src)
+                            # Save immediately so progress is preserved even if user cancels midway!
+                            try:
+                                db.update_game_description(gid, official_intro=txt, official_intro_source=src)
+                            except Exception:
+                                pass
+                        elif err_hint:
+                            store_errs += 1
+                            if warn_cb and store_errs <= 8:
+                                warn_cb(f"官方介绍《{gname[:18]}》：{err_hint}")
+                    except Exception as exc:
+                        store_errs += 1
+                        if warn_cb and store_errs <= 8:
+                            warn_cb(f"官方介绍拉取异常：{type(exc).__name__}")
+                    now_m = time.monotonic()
+                    if progress_cb and (now_m - last_rep_ts >= 0.45 or done_store == len(need_store)):
+                        last_rep_ts = now_m
+                        pct_s = 2 + int(done_store / max(1, len(need_store)) * 26)
+                        err_seg = f" · 异常 {store_errs}" if store_errs else ""
+                        progress_cb(
+                            pct_s,
+                            f"官方商店介绍（{s_workers}路并发）：{done_store}/{len(need_store)} · 命中 {len(raw_official)}{err_seg}",
+                        )
         finally:
             for c in clients_open:
                 try:
                     c.close()
                 except Exception:
                     pass
+        if abort_store:
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("任务已被用户撤销")
 
     chunk_size = 12 if raw_official else 20
     chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
     eff_workers = max(1, min(12, int(workers or 8), len(chunks)))
     if progress_cb:
-        progress_cb(22, f"AI 精修导读 & 官方介绍整理（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批...")
+        progress_cb(30, f"AI 精修导读 & 官方介绍整理（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批...")
 
     def _run_chunk(batch: list[dict[str, Any]]) -> int:
         if cancel_event and cancel_event.is_set():

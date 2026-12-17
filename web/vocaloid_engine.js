@@ -99,20 +99,22 @@
 
     const isPhraseStart = Boolean(opts.phraseStart);
     const isPhraseEnd = Boolean(opts.phraseEnd);
+    const art = String(opts.art || "legato").toLowerCase();
     const prevValid = glideFromMidi && Math.abs(glideFromMidi - targetMidi) <= 10;
 
-    // P-Producer Pitch Curve (PIT): scoop-in on phrase starts, flick on DECO*27 accents, legato slide, tail fall-off
+    // P-Producer + Original Singing Articulation Pitch Curve (PIT)
     let startFreq = freq;
     let glideSec = 0.032;
-    if (isPhraseStart && pp.scoopSemi) {
-      startFreq = freq * Math.pow(2, pp.scoopSemi / 12);
-      glideSec = Math.min(dur * 0.35, pp.scoopMs || 0.045);
+    if (art === "scoop" || (isPhraseStart && pp.scoopSemi)) {
+      const semi = art === "scoop" ? -1.45 : pp.scoopSemi;
+      startFreq = freq * Math.pow(2, semi / 12);
+      glideSec = Math.min(dur * 0.36, pp.scoopMs || 0.05);
     } else if (pp.flickSemi && !prevValid) {
       startFreq = freq * Math.pow(2, pp.flickSemi / 12);
       glideSec = Math.min(dur * 0.22, 0.028);
     } else if (prevValid) {
       startFreq = midiToHz(glideFromMidi);
-      glideSec = Math.min(dur * 0.32, producerKey === "kz" ? 0.055 : 0.030);
+      glideSec = Math.min(dur * 0.32, (art === "legato" || producerKey === "kz") ? 0.052 : 0.028);
     } else {
       startFreq = freq * 0.988;
     }
@@ -144,7 +146,8 @@
     lfo.type = "sine";
     lfo.frequency.setValueAtTime(vp.vibRate * (producerKey === "ryo" ? 1.05 : (producerKey === "40mp" ? 0.88 : 1.0)), at);
     lfoG.gain.setValueAtTime(0.0001, at);
-    const vibDepth = vp.vibDepth * (pp.vibMul || 1.0) * (dur > 0.34 ? 1.25 : 0.72);
+    const vibBoost = art === "vibrato" ? 1.55 : (art === "staccato" ? 0.55 : 1.0);
+    const vibDepth = vp.vibDepth * (pp.vibMul || 1.0) * vibBoost * (dur > 0.34 ? 1.25 : 0.72);
     lfoG.gain.linearRampToValueAtTime(vibDepth, at + Math.min(0.15, dur * 0.55));
     lfo.connect(lfoG);
     lfoG.connect(osc1.detune);
@@ -159,20 +162,22 @@
     sub.connect(gSub); gSub.connect(srcMix);
 
     // Consonant articulation burst + expressive breathiness (BRE)
-    if (noiseBuf) {
+    if (noiseBuf && opts.consHz !== 0) {
       const br = ac.createBufferSource();
       br.buffer = noiseBuf;
       br.loop = true;
       const brFlt = ac.createBiquadFilter();
       brFlt.type = "bandpass";
-      const consHz = Number(opts.consHz || 3300) * Math.max(0.75, vp.bright + (pp.brightAdd || 0) * 0.4);
+      const consHz = Number(opts.consHz || 3100) * Math.max(0.75, vp.bright + (pp.brightAdd || 0) * 0.4);
       brFlt.frequency.setValueAtTime(Math.min(7200, consHz), at);
       brFlt.Q.value = 1.9;
       const brG = ac.createGain();
-      const bAmt = Math.min(0.24, vp.breath * (pp.breathMul || 1.0));
-      const cAmt = Math.min(0.28, bAmt * 1.9 * (pp.consonant || 1.0));
+      const bBoost = art === "breath" ? 1.65 : 1.0;
+      const bAmt = Math.min(0.28, vp.breath * (pp.breathMul || 1.0) * bBoost);
+      const cAmt = Math.min(0.32, bAmt * 1.95 * (pp.consonant || 1.0));
+      const cDur = Math.max(0.014, Math.min(0.044, Number(opts.consMs || 24) / 1000));
       const tAtkB = at + Math.min(0.010, dur * 0.20);
-      const tDecB = at + Math.min(0.038, dur * 0.50);
+      const tDecB = at + Math.min(cDur, dur * 0.50);
       const tEndB = at + Math.max(0.045, dur);
       brG.gain.setValueAtTime(0.0001, at);
       brG.gain.linearRampToValueAtTime(cAmt, tAtkB);
@@ -182,13 +187,22 @@
       br.start(at); br.stop(tEndB + 0.03);
     }
 
-    // 3-Band Parallel Vowel Formant Resonator Bank
+    // 3-Band Parallel Vowel Formant Resonator Bank with Diphthong Glide (v1 -> v2 for authentic CN/JP singing!)
     const formants = VOWEL_FORMANTS[vowelKey] || VOWEL_FORMANTS.a;
+    const v2Key = String(opts.v2 || "").trim().toLowerCase();
+    const formants2 = (v2Key && v2Key !== vowelKey && VOWEL_FORMANTS[v2Key]) ? VOWEL_FORMANTS[v2Key] : null;
     const formantOut = ac.createGain();
-    for (const [fHz, q, amp] of formants) {
+    for (let fi = 0; fi < formants.length; fi++) {
+      const [fHz, q, amp] = formants[fi];
       const bp = ac.createBiquadFilter();
       bp.type = "bandpass";
-      bp.frequency.setValueAtTime(Math.min(7400, fHz * vp.formant), at);
+      const f1 = Math.min(7400, fHz * vp.formant);
+      bp.frequency.setValueAtTime(f1, at);
+      if (formants2 && dur >= 0.14) {
+        const f2 = Math.min(7400, formants2[fi][0] * vp.formant);
+        bp.frequency.setValueAtTime(f1, at + dur * 0.26);
+        bp.frequency.exponentialRampToValueAtTime(Math.max(120, f2), at + dur * 0.84);
+      }
       bp.Q.value = q;
       const fg = ac.createGain();
       fg.gain.value = amp;
@@ -201,28 +215,137 @@
     shelf.frequency.setValueAtTime(2900, at);
     shelf.gain.setValueAtTime(((vp.bright + (pp.brightAdd || 0)) - 1.0) * 9.5, at);
 
-    // Expressive Dynamics Envelope (DYN)
+    // Expressive Dynamics Envelope (DYN) respecting original articulation (staccato vs legato)
     const env = ac.createGain();
-    const atk = Math.min(pp.swell ? 0.042 : 0.018, dur * 0.25);
-    const rel = Math.min(isPhraseEnd ? 0.11 : 0.065, dur * 0.30);
+    const effDur = art === "staccato" ? Math.max(0.06, dur * 0.68) : dur;
+    const atk = Math.min((pp.swell && art !== "staccato") ? 0.042 : 0.016, effDur * 0.25);
+    const rel = Math.min(isPhraseEnd ? 0.11 : (art === "staccato" ? 0.035 : 0.065), effDur * 0.30);
     env.gain.setValueAtTime(0.0001, at);
-    if (pp.swell && dur >= 0.28) {
+    if (pp.swell && art !== "staccato" && effDur >= 0.28) {
       env.gain.linearRampToValueAtTime(0.38, at + atk);
-      env.gain.linearRampToValueAtTime(0.50, at + dur * 0.45);
-      env.gain.linearRampToValueAtTime(0.38, Math.max(at + atk + 0.01, at + dur - rel));
+      env.gain.linearRampToValueAtTime(0.50, at + effDur * 0.45);
+      env.gain.linearRampToValueAtTime(0.38, Math.max(at + atk + 0.01, at + effDur - rel));
     } else {
       env.gain.linearRampToValueAtTime(0.48, at + atk);
-      env.gain.setValueAtTime(0.42, Math.max(at + atk + 0.01, at + dur - rel));
+      env.gain.setValueAtTime(0.42, Math.max(at + atk + 0.01, at + effDur - rel));
     }
-    env.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.04);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + effDur + 0.04);
 
     formantOut.connect(shelf);
     shelf.connect(env);
     env.connect(vocalBus);
 
     osc1.start(at); osc2.start(at); sub.start(at); lfo.start(at);
-    const stopT = at + dur + 0.06;
+    const stopT = at + Math.max(dur, effDur) + 0.06;
     osc1.stop(stopT); osc2.stop(stopT); sub.stop(stopT); lfo.stop(stopT);
+  }
+
+  /* =========================================================================
+     1B. Expressive Pure Instrumental Lead Synthesizer (Piano / Guitar / Violin / Musicbox / Synth)
+     Used automatically for pure instrumental pieces & instrumental intro/interlude bars (ZERO vocals!)
+     ========================================================================= */
+  function schedLeadInstrumentNote(ac, dest, at, midi, dur, instKind = "piano") {
+    if (!dest || !midi || dur <= 0.02) return;
+    const freq = midiToHz(midi);
+    const kind = String(instKind || "piano").toLowerCase();
+
+    if (kind === "violin") {
+      // Expressive bowed string with delayed vibrato & warm lowpass
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      o1.type = "sawtooth"; o2.type = "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(freq * 1.0035, at);
+      const lfo = ac.createOscillator(), lg = ac.createGain();
+      lfo.frequency.setValueAtTime(5.4, at);
+      lg.gain.setValueAtTime(0.0001, at);
+      lg.gain.linearRampToValueAtTime(10, at + Math.min(0.18, dur * 0.5));
+      lfo.connect(lg); lg.connect(o1.detune); lg.connect(o2.detune);
+      const flt = ac.createBiquadFilter(); flt.type = "lowpass"; flt.frequency.setValueAtTime(2400, at);
+      const g = ac.createGain();
+      const atk = Math.min(0.075, dur * 0.30);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.16, at + atk);
+      g.gain.setValueAtTime(0.14, Math.max(at + atk + 0.01, at + dur * 0.8));
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.08);
+      o1.connect(flt); o2.connect(flt); flt.connect(g); g.connect(dest);
+      o1.start(at); o2.start(at); lfo.start(at);
+      o1.stop(at + dur + 0.1); o2.stop(at + dur + 0.1); lfo.stop(at + dur + 0.1);
+    } else if (kind === "guitar") {
+      // Crisp plucked acoustic/clean guitar (strong transient + rapid brightness decay)
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      o1.type = "triangle"; o2.type = "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(freq * 2, at);
+      const g2 = ac.createGain(); g2.gain.value = 0.22;
+      const flt = ac.createBiquadFilter(); flt.type = "lowpass";
+      flt.frequency.setValueAtTime(4400, at);
+      flt.frequency.exponentialRampToValueAtTime(680, at + Math.max(0.18, dur * 1.1));
+      const g = ac.createGain();
+      const ring = Math.max(0.28, dur * 1.35);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.24, at + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      o1.connect(flt); o2.connect(g2); g2.connect(flt); flt.connect(g); g.connect(dest);
+      o1.start(at); o2.start(at);
+      o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
+    } else if (kind === "musicbox") {
+      // Crystalline anime music box (sine fundamental + bell overtone)
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator();
+      o1.type = "sine"; o2.type = "sine";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(freq * 2.998, at);
+      const g1 = ac.createGain(), g2 = ac.createGain();
+      const ring = Math.max(0.35, dur * 1.5);
+      g1.gain.setValueAtTime(0.0001, at);
+      g1.gain.linearRampToValueAtTime(0.20, at + 0.004);
+      g1.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      g2.gain.setValueAtTime(0.0001, at);
+      g2.gain.linearRampToValueAtTime(0.07, at + 0.003);
+      g2.gain.exponentialRampToValueAtTime(0.0001, at + ring * 0.45);
+      o1.connect(g1); g1.connect(dest);
+      o2.connect(g2); g2.connect(dest);
+      o1.start(at); o2.start(at);
+      o1.stop(at + ring + 0.03); o2.stop(at + ring + 0.03);
+    } else if (kind === "synth") {
+      const o1 = ac.createOscillator();
+      o1.type = "sawtooth";
+      o1.frequency.setValueAtTime(freq, at);
+      const flt = ac.createBiquadFilter(); flt.type = "lowpass";
+      flt.frequency.setValueAtTime(3600, at);
+      flt.frequency.exponentialRampToValueAtTime(1200, at + dur);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.16, at + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 0.04);
+      o1.connect(flt); flt.connect(g); g.connect(dest);
+      o1.start(at); o1.stop(at + dur + 0.06);
+    } else {
+      // Concert Grand Piano (rich layered fundamental + 2nd/3rd harmonics + realistic hammer decay)
+      const o1 = ac.createOscillator(), o2 = ac.createOscillator(), o3 = ac.createOscillator();
+      o1.type = "triangle"; o2.type = "sine"; o3.type = "sine";
+      o1.frequency.setValueAtTime(freq, at);
+      o2.frequency.setValueAtTime(freq * 2, at);
+      o3.frequency.setValueAtTime(freq * 3, at);
+      const g2 = ac.createGain(); g2.gain.value = 0.32;
+      const g3 = ac.createGain(); g3.gain.value = 0.10;
+      const flt = ac.createBiquadFilter(); flt.type = "lowpass";
+      flt.frequency.setValueAtTime(4200, at);
+      flt.frequency.exponentialRampToValueAtTime(920, at + Math.max(0.25, dur * 1.25));
+      const g = ac.createGain();
+      const ring = Math.max(0.32, dur * 1.38);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(0.23, at + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+      o1.connect(flt); o2.connect(g2); g2.connect(flt); o3.connect(g3); g3.connect(flt);
+      flt.connect(g); g.connect(dest);
+      o1.start(at); o2.start(at); o3.start(at);
+      o1.stop(at + ring + 0.04); o2.stop(at + ring + 0.04); o3.stop(at + ring + 0.04);
+    }
+  }
+
+  const _INST_TITLE_RE = /(?:纯音乐|钢琴|八音盒|交响|管弦|卡农|canon|river flows|kiss the rain|music box|orgel|piano|instrumental|\bost\b|\bbgm\b|overture|prelude|hyrule|zelda|castlevania|theme\b|field\b|castle\b|town\b|battle\b)/i;
+  function isLikelyInstrumentalTitle(title = "", artist = "") {
+    return _INST_TITLE_RE.test(`${title} ${artist}`);
   }
 
   /* =========================================================================
@@ -595,9 +718,12 @@
       chordBars.push({ time: t0, dur: barDur, chord, bass });
     }
 
+    const isInst = isLikelyInstrumentalTitle(title, artist);
     return {
       title,
       artist,
+      is_instrumental: isInst,
+      lead_instrument: /piano|钢琴/i.test(title) ? "piano" : (/box|orgel|八音盒/i.test(title) ? "musicbox" : "piano"),
       bpm: mainBpm,
       duration: Math.min(360, maxEnd + 1.5),
       bar_count: totalBars,
@@ -706,10 +832,10 @@
       chordBars.push({ time: b * barDur, dur: barDur, chord, bass });
     }
 
-    // 4. Bandpass-isolated YIN Melody Extraction snapped strictly to the detected Musical Key!
+    // 4. Center-Focused Vocal Band + YIN + In-Key Goertzel Harmonic Fallback (works even under loud guitars/drums!)
     const sig = new Float32Array(dLen);
-    const aHp = Math.exp(-2 * Math.PI * 190 / dsr);
-    const aLp = Math.exp(-2 * Math.PI * 2200 / dsr);
+    const aHp = Math.exp(-2 * Math.PI * 200 / dsr);
+    const aLp = Math.exp(-2 * Math.PI * 1950 / dsr);
     let prevX = 0, hpY = 0, lpY = 0, rmsSum = 0;
     for (let i = 0; i < dLen; i++) {
       const x = rawMono[i];
@@ -726,6 +852,17 @@
     const diff = new Float32Array(maxTau + 1);
     const frames = [];
 
+    // Pre-build in-key candidate vocal MIDI notes (C4..G5) for robust Goertzel fallback on guitar/drum-heavy mixes
+    const inKeyMidis = [];
+    for (let m = 60; m <= 79; m++) {
+      if (scaleSet.has(m % 12)) inKeyMidis.push(m);
+    }
+    const goertzelCoeffs = inKeyMidis.map((m) => ({
+      midi: m,
+      c1: 2 * Math.cos((2 * Math.PI * midiToHz(m)) / dsr),
+      c2: 2 * Math.cos((2 * Math.PI * midiToHz(m) * 2) / dsr),
+    }));
+
     for (let pos = 0; pos + win + maxTau < dLen; pos += hop) {
       let e = 0, zcr = 0;
       for (let j = 0; j < win; j++) {
@@ -733,7 +870,8 @@
         e += v * v;
         if (j > 0 && ((v >= 0) !== (sig[pos + j - 1] >= 0))) zcr += 1;
       }
-      if (Math.sqrt(e / win) < globalRms * 0.42) {
+      const frameRms = Math.sqrt(e / win);
+      if (frameRms < globalRms * 0.26) {
         frames.push({ t: pos / dsr, midi: 0, bright: 0 });
         continue;
       }
@@ -749,7 +887,7 @@
         const cmnd = runSum > 1e-9 ? (sum * tau) / runSum : 1.0;
         diff[tau] = cmnd;
         if (tau >= minTau) {
-          if (cmnd < 0.28 && cmnd < bestVal) {
+          if (cmnd < 0.34 && cmnd < bestVal) {
             bestVal = cmnd; bestTau = tau;
             if (tau > minTau && diff[tau] > diff[tau - 1]) { bestTau = tau - 1; break; }
           } else if (!bestTau && cmnd < bestVal) {
@@ -757,7 +895,7 @@
           }
         }
       }
-      if (bestTau >= minTau && bestVal < 0.42) {
+      if (bestTau >= minTau && bestVal < 0.56) {
         let rTau = bestTau;
         if (bestTau > minTau && bestTau < maxTau) {
           const s0 = diff[bestTau - 1], s1 = diff[bestTau], s2 = diff[bestTau + 1];
@@ -765,11 +903,25 @@
           if (Math.abs(den) > 1e-6) rTau += (s2 - s0) / den;
         }
         let midi = Math.round(69 + 12 * Math.log2((dsr / Math.max(minTau, rTau)) / 440));
-        while (midi < 62) midi += 12;
+        while (midi < 60) midi += 12;
         while (midi > 84) midi -= 12;
         frames.push({ t: pos / dsr, midi: snapToScale(midi), bright: zcr / win });
       } else {
-        frames.push({ t: pos / dsr, midi: 0, bright: 0 });
+        // Harmonic-sum Goertzel fallback on active vocal-band frames (resilient to acoustic guitar & snare!)
+        let bestM = 0, bestPow = 0;
+        for (const gc of goertzelCoeffs) {
+          let s1 = 0, s2 = 0, t1 = 0, t2 = 0;
+          for (let j = 0; j < win; j++) {
+            const x = sig[pos + j];
+            const n1 = x + gc.c1 * s1 - s2; s2 = s1; s1 = n1;
+            const n2 = x + gc.c2 * t1 - t2; t2 = t1; t1 = n2;
+          }
+          const p1 = Math.max(0, s1 * s1 + s2 * s2 - gc.c1 * s1 * s2);
+          const p2 = Math.max(0, t1 * t1 + t2 * t2 - gc.c2 * t1 * t2);
+          const tot = p1 + p2 * 0.65;
+          if (tot > bestPow) { bestPow = tot; bestM = gc.midi; }
+        }
+        frames.push({ t: pos / dsr, midi: bestM, bright: zcr / win });
       }
     }
 
@@ -802,9 +954,12 @@
     }
     if (cur) vocalNotes.push(cur);
 
+    const isInst = isLikelyInstrumentalTitle(title, artist);
     return {
       title,
       artist,
+      is_instrumental: isInst,
+      lead_instrument: /piano|钢琴/i.test(title) ? "piano" : "piano",
       bpm: safeBpm,
       key: `${NOTE_NAMES[bestRoot]} ${bestMode === "major" ? "Major" : "Minor"}`,
       duration: audioBuffer.duration,
@@ -820,7 +975,7 @@
      ========================================================================= */
   function buildChartFromScore(score, diffKey = "normal") {
     const vNotes = (score && score.vocal_notes) || [];
-    const bpm = Math.max(70, Math.min(196, Number(score && score.bpm) || 126));
+    const bpm = Math.max(58, Math.min(204, Number(score && score.bpm) || 126));
     const beatSec = 60 / bpm;
     const sixteenth = beatSec / 4;
     const speed = diffKey === "easy" ? 290 : (diffKey === "hard" ? 425 : 355);
@@ -923,7 +1078,9 @@
     PRODUCERS,
     SING_SYLLABLES,
     schedVocalNote,
+    schedLeadInstrumentNote,
     schedProducerBackingStep,
+    isLikelyInstrumentalTitle,
     parseMidiToScore,
     transcribeAudioToPureScore,
     buildChartFromScore,

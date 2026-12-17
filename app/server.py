@@ -23,6 +23,7 @@ from app.config import (
     EMULATOR_SUBPLATFORMS,
     EXPORTS_DIR,
     GENRE_PRESETS,
+    MODELS_DIR,
     PLATFORM_PRESETS,
     SCREENSHOTS_DIR,
     STATUS_LABELS,
@@ -3290,6 +3291,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
                 progress_cb=_slice_cb(span),
                 cancel_event=rep.cancel_event,
                 workers=w_ai,
+                warn_cb=rep.warn,
             )
             cursor += span
             parts.append(f"游戏简介 {r_desc.get('described', 0)} 款")
@@ -3361,18 +3363,189 @@ class AiVocaloidArrangeRequest(BaseModel):
     title: str
     artist: str = ""
     producer_style: str = "mitchie_m"
+    voice_id: str = "miku_classic"
+    force_mode: str = "auto"  # "auto" | "vocal" | "instrumental"
+    async_mode: bool = True
+
+
+class SaveArcadeTrackRequest(BaseModel):
+    title: str
+    artist: str = ""
+    kind: str = "midi"
+    is_instrumental: bool = False
+    lead_instrument: str = "piano"
+    bpm: int = 120
+    musical_key: str = ""
+    duration: float = 60.0
+    producer_style: str = "mitchie_m"
+    voice_id: str = "miku_classic"
+    notes_count: int = 0
+    score: dict[str, Any] = {}
 
 
 @app.post("/api/arcade/music/ai-arrange")
 def api_arcade_ai_arrange(body: AiVocaloidArrangeRequest) -> dict[str, Any]:
+    title = (body.title or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="请输入歌曲名")
+    if body.async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            return music_rhythm.ai_arrange_vocaloid_score(
+                title=title,
+                artist=body.artist,
+                producer_style=body.producer_style,
+                voice_id=body.voice_id,
+                force_mode=body.force_mode,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_event=rep.cancel_event,
+            )
+
+        dedup = f"ai_arrange:{title.lower()[:40]}:{body.producer_style}"
+        task = task_manager.submit(
+            kind="ai_arrange",
+            title=f"AI 精准扒谱重编《{title[:22]}》",
+            fn=_job,
+            detail="正在联网核对原曲调性、和弦与主旋律...",
+            indeterminate=False,
+            refresh_hint="arcade_library",
+            dedup_key=dedup,
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
     try:
         return music_rhythm.ai_arrange_vocaloid_score(
-            title=body.title,
+            title=title,
             artist=body.artist,
             producer_style=body.producer_style,
+            voice_id=body.voice_id,
+            force_mode=body.force_mode,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/arcade/music/library")
+def api_arcade_music_library() -> dict[str, Any]:
+    items = db.list_arcade_tracks(include_score=False)
+    return {"ok": True, "count": len(items), "items": items}
+
+
+@app.get("/api/arcade/music/library/{track_id}")
+def api_arcade_music_track_get(track_id: int) -> dict[str, Any]:
+    tr = db.get_arcade_track(track_id)
+    if not tr:
+        raise HTTPException(status_code=404, detail="曲目不存在")
+    return {"ok": True, "track": tr}
+
+
+@app.post("/api/arcade/music/library")
+def api_arcade_music_track_save(body: SaveArcadeTrackRequest) -> dict[str, Any]:
+    tr = db.save_arcade_track(body.model_dump())
+    return {"ok": True, "track": tr}
+
+
+@app.patch("/api/arcade/music/library/{track_id}")
+def api_arcade_music_track_patch(track_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+    tr = db.update_arcade_track(track_id, patch)
+    if not tr:
+        raise HTTPException(status_code=404, detail="曲目不存在")
+    return {"ok": True, "track": tr}
+
+
+@app.delete("/api/arcade/music/library/{track_id}")
+def api_arcade_music_track_delete(track_id: int) -> dict[str, Any]:
+    ok = db.delete_arcade_track(track_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="曲目不存在")
+    return {"ok": True}
+
+
+# --- Hidden 3D Companion: Built-In Original Cel-Shaded Model + Local BYO-VRM / GLB Slot ---
+_ALLOWED_3D_EXTS = {".vrm", ".glb"}
+
+
+def _safe_model_filename(raw: str) -> str:
+    base = Path(str(raw or "")).name
+    cleaned = "".join(ch if (ch.isalnum() or ch in "._- ()") else "_" for ch in base).strip(" .")
+    return cleaned[:120]
+
+
+@app.get("/api/mascot/models")
+def api_list_3d_models() -> dict[str, Any]:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    items: list[dict[str, Any]] = []
+    for p in sorted(MODELS_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+        if p.is_file() and p.suffix.lower() in _ALLOWED_3D_EXTS:
+            items.append(
+                {
+                    "filename": p.name,
+                    "ext": p.suffix.lower(),
+                    "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
+                    "url": f"/media/models/{quote(p.name)}",
+                }
+            )
+    s = db.get_all_settings()
+    active = str(s.get("secret_3d_model") or "builtin")
+    if active != "builtin" and not any(it["filename"] == active for it in items):
+        active = "builtin"
+    return {
+        "ok": True,
+        "active_model": active,
+        "builtin_name": "雪窗少女 · 凛音（100% 原创三渲二）",
+        "models": items,
+    }
+
+
+@app.post("/api/mascot/models/upload")
+async def api_upload_3d_model(file: UploadFile = File(...)) -> dict[str, Any]:
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    orig = _safe_model_filename(file.filename or "avatar.vrm")
+    ext = Path(orig).suffix.lower()
+    if ext not in _ALLOWED_3D_EXTS:
+        raise HTTPException(status_code=400, detail="仅支持导入 .vrm 或 .glb 格式的 3D 模型文件")
+    raw = await file.read()
+    if len(raw) < 128:
+        raise HTTPException(status_code=400, detail="模型文件内容无效")
+    if len(raw) > 85 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="单个模型文件请不超过 85 MB")
+    dest = MODELS_DIR / orig
+    dest.write_bytes(raw)
+    db.set_setting("secret_3d_model", orig)
+    return {
+        "ok": True,
+        "filename": orig,
+        "url": f"/media/models/{quote(orig)}",
+        "size_mb": round(len(raw) / (1024 * 1024), 2),
+    }
+
+
+class Select3DModelReq(BaseModel):
+    model: str = "builtin"
+
+
+@app.post("/api/mascot/models/select")
+def api_select_3d_model(body: Select3DModelReq) -> dict[str, Any]:
+    val = str(body.model or "builtin").strip()
+    if val != "builtin":
+        safe = _safe_model_filename(val)
+        p = MODELS_DIR / safe
+        if not p.exists() or p.suffix.lower() not in _ALLOWED_3D_EXTS:
+            raise HTTPException(status_code=404, detail="未找到该本地 3D 模型")
+        val = safe
+    db.set_setting("secret_3d_model", val)
+    return {"ok": True, "active_model": val}
+
+
+@app.delete("/api/mascot/models/{filename}")
+def api_delete_3d_model(filename: str) -> dict[str, Any]:
+    safe = _safe_model_filename(filename)
+    p = MODELS_DIR / safe
+    if not p.exists() or not p.is_file() or p.suffix.lower() not in _ALLOWED_3D_EXTS:
+        raise HTTPException(status_code=404, detail="模型文件不存在")
+    p.unlink()
+    s = db.get_all_settings()
+    if str(s.get("secret_3d_model") or "") == safe:
+        db.set_setting("secret_3d_model", "builtin")
+    return {"ok": True}
 
 
 @app.get("/api/smart-organize/stats")
@@ -3401,6 +3574,8 @@ def api_smart_organize_stats() -> dict[str, Any]:
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
 app.mount("/media/covers", StaticFiles(directory=str(COVERS_DIR)), name="covers")
 app.mount("/media/exports", StaticFiles(directory=str(EXPORTS_DIR)), name="exports")
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/media/models", StaticFiles(directory=str(MODELS_DIR)), name="models")
 
 WEB_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
@@ -3427,6 +3602,7 @@ def serve_index() -> HTMLResponse:
         ("href", "anime_fx.css"),
         ("href", "recap_studio.css"),
         ("href", "secret_arcade.css"),
+        ("href", "secret_3d_girl.css"),
         ("href", "power_features.css"),
         ("href", "ratings_ui.css"),
         ("href", "ux_extras.css"),
@@ -3436,6 +3612,7 @@ def serve_index() -> HTMLResponse:
         ("src", "recap_studio.js"),
         ("src", "vocaloid_engine.js"),
         ("src", "secret_arcade.js"),
+        ("src", "secret_3d_girl.js"),
         ("src", "power_features.js"),
         ("src", "ratings_ui.js"),
         ("src", "smart_organize.js"),

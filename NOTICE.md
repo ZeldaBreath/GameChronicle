@@ -17,13 +17,14 @@ GameChronicle is an independent, non-commercial personal game chronicle tool. Th
 - 界面中提及的声线与编曲风格名称仅作为音色/调音参数的风格参考与致敬描述，不代表与 Yamaha Corporation、Crypton Future Media、Vsinger 或任何音乐制作人存在授权或隶属关系。
 - 免费公开 MIDI 曲谱由用户端直接向公开曲谱站（VGMusic / FreeMidi）或用户本地导入的 `.mid` 文件读取，相关曲谱著作权归原作者及权利人所有。
 
-## 3. 看板娘立绘与本地自定义素材
+## 3. 看板娘立绘、原创 3D 渲染与本地自定义素材
 
-- 仓库内置的 2D/3D 风格看板娘静态头像（`web/mascots/`）均为面向本项目的原创生成素材，**不包含任何第三方 BOOTH / VRChat 商业 3D 模型网格、贴图或骨骼文件**。
-- 用户若自行在本地导入个人购买或创作的立绘/模型，请务必严格遵守原素材的授权协议（如 VN3 License / BOOTH 禁止再配布条款），切勿将受版权保护的第三方商业模型提交至公开仓库或重新分发。
+- 仓库内置的 2D/3D 风格看板娘静态头像（`web/mascots/`）及隐藏 3D 三渲二角色（`web/secret_3d_girl.js` 程序化几何与画布纹理）均为面向本项目的 100% 原创内容，**不包含任何第三方 BOOTH / VRChat 商业 3D 模型网格、贴图或骨骼文件**。
+- 用户若通过「本地模型导入槽位（BYO-VRM / GLB）」自行导入个人购买或创作的 `.vrm` / `.glb` 模型，文件仅存储于 `.gitignore` 忽略目录 `data/models/` 中；请务必严格遵守原模型的授权协议（如 VN3 License / BOOTH 禁止再配布条款），切勿将受版权保护的第三方商业模型提交至公开仓库或重新分发。
 
 ## 4. 开源软件依赖
 
 本项目运行依赖以下开源生态组件（各自遵循其原始 MIT / BSD / Apache-2.0 / PSF 等开源协议）：
 - **Python 生态**：FastAPI、Uvicorn、Pydantic、httpx、Pillow、mss、pystray、imageio-ffmpeg、psutil 等（详见 `requirements.txt`）。
+- **前端 3D 渲染引擎**：[Three.js](https://threejs.org/)（MIT License）与 [@pixiv/three-vrm](https://github.com/pixiv/three-vrm)（MIT License），均打包自官方 MIT 发行版并置于 `web/vendor/`。
 - **本软件自身**：详见根目录 [LICENSE](./LICENSE)（**严禁商用**）。

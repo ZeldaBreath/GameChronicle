@@ -8,10 +8,11 @@ SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 COVERS_DIR = DATA_DIR / "covers"
 THUMBS_DIR = DATA_DIR / "thumbs"
 EXPORTS_DIR = DATA_DIR / "exports"
+MODELS_DIR = DATA_DIR / "models"
 WEB_DIR = BASE_DIR / "web"
 DB_PATH = DATA_DIR / "chronicle.db"
 
-for _d in (DATA_DIR, SCREENSHOTS_DIR, COVERS_DIR, THUMBS_DIR, EXPORTS_DIR):
+for _d in (DATA_DIR, SCREENSHOTS_DIR, COVERS_DIR, THUMBS_DIR, EXPORTS_DIR, MODELS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 HOST = "127.0.0.1"

@@ -451,6 +451,11 @@ function renderTaskDock() {
     const isRun = t.status === "queued" || t.status === "running";
     const isCancelling = isRun && Boolean(t.cancel_requested);
     const isCancelled = t.status === "cancelled";
+    const stalledSec = isRun ? Number(t.stalled_seconds || 0) : 0;
+    const elapsedSec = isRun ? Number(t.elapsed_seconds || 0) : 0;
+    const isStalled = isRun && !isCancelling && stalledSec >= 25;
+    const warnCnt = Number(t.warning_count || 0);
+    const warnings = Array.isArray(t.warnings) ? t.warnings : [];
     const icon = isRun
       ? `<span class="task-spinner"></span>`
       : (t.status === "done"
@@ -459,23 +464,35 @@ function renderTaskDock() {
     const pctTxt = isRun
       ? (isCancelling ? "撤销中" : (t.indeterminate ? "处理中..." : `${t.progress}%`))
       : (t.status === "done" ? "100%" : (isCancelled ? "已撤销" : "失败"));
+    const elapsedBadge = (isRun && elapsedSec >= 3)
+      ? `<span class="task-elapsed-tag">${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, "0")}</span>`
+      : "";
     const barHtml = isRun
-      ? `<div class="task-bar-track"><div class="task-bar-fill ${t.indeterminate ? "indet" : ""}" style="width:${t.indeterminate ? 38 : Math.max(4, t.progress)}%"></div></div>`
+      ? `<div class="task-bar-track"><div class="task-bar-fill ${t.indeterminate ? "indet" : ""}${isStalled ? " stalled" : ""}" style="width:${t.indeterminate ? 38 : Math.max(4, t.progress)}%"></div></div>`
+      : "";
+    const stallBanner = isStalled
+      ? `<div class="task-stall-alert">⚠ 已停滞 ${stalledSec}s（可能遇网络限流 / 接口响应慢，可稍候或点「撤销」中止）</div>`
+      : "";
+    const warnBox = (warnCnt > 0 && warnings.length)
+      ? `<details class="task-warn-details"><summary>⚠ ${warnCnt} 条异常记录（点击查看原因）</summary><div class="task-warn-log">${warnings.map((w) => `<div>${esc(w)}</div>`).join("")}</div></details>`
       : "";
     const actionBtn = isRun
       ? `<button type="button" class="task-cancel-btn" onclick="cancelBgTask('${t.id}')" ${isCancelling ? "disabled" : ""} title="撤销该后台任务">${isCancelling ? "撤销中..." : "撤销"}</button>`
       : `<button type="button" class="task-dismiss" onclick="dismissBgTask('${t.id}')" title="隐藏">×</button>`;
     const flashCls = state.taskFlashId === t.id ? " dedup-flash" : "";
     return `
-      <div class="task-item ${t.status}${isCancelling ? " cancelling" : ""}${flashCls}">
+      <div class="task-item ${t.status}${isCancelling ? " cancelling" : ""}${isStalled ? " stalled" : ""}${flashCls}">
         <div class="task-item-top">
           ${icon}
           <span class="task-item-name" title="${esc(t.title)}">${esc(t.title)}</span>
+          ${elapsedBadge}
           <span class="task-item-pct">${pctTxt}</span>
           ${actionBtn}
         </div>
         <div class="task-item-detail" title="${esc(t.detail || "")}">${esc(t.detail || "")}</div>
         ${barHtml}
+        ${stallBanner}
+        ${warnBox}
       </div>
     `;
   }).join("");
@@ -504,6 +521,9 @@ function handleTaskCompletion(task) {
   } else if (task.kind === "ach_batch_sync" && task.status === "done") {
     const gm = $("#globalAchModal");
     if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
+  } else if ((task.kind === "ai_arrange" || task.refresh_hint === "arcade_library") && task.status === "done") {
+    const tid = task.result && task.result.track_id;
+    if (typeof window.saRefreshMusicLibrary === "function") window.saRefreshMusicLibrary(tid);
   }
   if (state.activeView === "dashboard") loadDashboard();
   else if (state.activeView === "games") loadGames();
