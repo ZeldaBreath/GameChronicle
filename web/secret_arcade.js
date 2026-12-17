@@ -3525,15 +3525,15 @@
           ctx.fillText(`MAX ${hits.max} · 300 ${hits.perfect} · 200 ${hits.great} · 100 ${hits.good} · 50 ${hits.bad} · MISS ${hits.miss}`, W / 2, H / 2 + 32);
           ctx.fillStyle = "#94a3b8";
           ctx.font = "600 12px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(`平均击打偏移：${avgErr >= 0 ? "+" : ""}${avgErr}ms（${Math.abs(avgErr) <= 10 ? "节拍极准！" : (avgErr > 0 ? "略微偏晚，可在上方微调 + 延迟校准" : "略微偏早，可在上方微调 − 延迟校准")}）`, W / 2, H / 2 + 56);
+          ctx.fillText(`手速体检：${avgErr >= 0 ? "+" : ""}${avgErr}ms（${Math.abs(avgErr) <= 10 ? "人形节拍器本器！" : (avgErr > 0 ? "慢了半拍，上方微调 + 延迟校准追上节奏" : "激动抢拍啦，上方微调 − 延迟校准稳一稳")}）`, W / 2, H / 2 + 56);
         } else {
-          ctx.fillText("⚡ 音游节拍抓拍手 · 毫秒级精密判定", W / 2, H / 2 - 30);
+          ctx.fillText("🎵 深夜四轨打歌房 · 准备开演！", W / 2, H / 2 - 30);
           ctx.fillStyle = "#cbd5e1";
           ctx.font = "600 13px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("支持纯初音 P 主重编 / 免费完整 MIDI 库 / AI 扒谱 / 本地音频·MIDI", W / 2, H / 2 + 6);
+          ctx.fillText("挑一首心头好，和虚拟歌姬一起踩着鼓点狂飙连击吧 ✨", W / 2, H / 2 + 6);
           ctx.fillStyle = "#94a3b8";
           ctx.font = "600 12.5px 'Microsoft YaHei', sans-serif";
-          ctx.fillText("按下 D / F / J / K 击打（兼容中文输入法）· 下方实时显示早晚偏移条", W / 2, H / 2 + 32);
+          ctx.fillText("左手 D · F，右手 J · K — 开着中文输入法也能丝滑起飞", W / 2, H / 2 + 32);
         }
       }
     }
