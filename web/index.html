@@ -804,44 +804,57 @@
                 <h3>双层 AI 模型与多图喂送配置</h3>
                 <span class="muted">日常历程总结用高性价比视觉模型 + 2×2 拼图，最终长评小作文用旗舰写作模型</span>
               </div>
-              <div class="row-inline" style="gap:8px"><button type="button" class="btn btn-sm btn-ghost" id="btnReplayOnboarding">新手引导</button>
-                <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试 AI 连接</button></div>
+              <div class="row-inline" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-sm btn-ghost" id="btnReplayOnboarding">新手引导</button>
+                <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试主模型</button>
+                <button class="btn btn-sm btn-outline" id="btnTestWriterAi">✍️ 测试写作模型</button></div>
             </div>
 
             <div class="form-grid-2">
               <div>
-                <label class="field-label">视觉总结接口协议</label>
+                <label class="field-label">主模型 / 视觉接口服务商</label>
                 <select id="setAiProvider" class="input">
-                  <option value="gemini">Google Gemini 原生 API</option>
-                  <option value="openai">OpenAI 兼容 API（中转 / DeepSeek / GPT / Claude）</option>
+                  <option value="gemini">Google Gemini（原生 API）</option>
+                  <option value="openai">OpenAI / GPT（官方 & 兼容）</option>
+                  <option value="anthropic">Anthropic Claude（原生 API）</option>
+                  <option value="deepseek">DeepSeek 深度求索</option>
+                  <option value="qwen">通义千问 Qwen（阿里云）</option>
+                  <option value="moonshot">月之暗面 Kimi (Moonshot)</option>
+                  <option value="zhipu">智谱 GLM（BigModel）</option>
+                  <option value="doubao">火山方舟 / 豆包</option>
+                  <option value="siliconflow">硅基流动 SiliconFlow</option>
+                  <option value="openrouter">OpenRouter（多模型聚合）</option>
+                  <option value="xai">xAI Grok</option>
+                  <option value="ollama">Ollama / LM Studio（本地免 Key）</option>
+                  <option value="openai_compat">自定义 OpenAI 兼容中转站</option>
                 </select>
               </div>
               <div>
-                <label class="field-label">视觉总结模型（看图写冒险日志）</label>
-                <input type="text" id="setVisionModel" class="input" list="visionModelList"
-                  placeholder="gemini-4-hydrogen" />
-                <datalist id="visionModelList">
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（快速全能，推荐）</option>
-                  <option value="gemini-4-neon">Gemini 4 Neon（强跨模态理解）</option>
-                  <option value="gemini-3.8-flash">Gemini 3.8 Flash（极速低成本）</option>
-                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（超省钱）</option>
-                </datalist>
+                <label class="field-label">视觉 / 主力模型（支持在线拉取与搜索筛选）</label>
+                <div class="gc-mp-wrap">
+                  <div class="gc-mp-row">
+                    <input type="text" id="setVisionModel" class="input" placeholder="gemini-4-hydrogen" autocomplete="off" />
+                    <button type="button" class="btn btn-sm btn-outline gc-mp-drop" id="btnOpenVisionPicker" title="展开搜索模型列表">▾</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="btnFetchVisionModels" title="从服务商 API 实时拉取全部可用模型">↻ 拉取列表</button>
+                  </div>
+                  <div class="gc-mp-pop" id="visionModelPop" style="display:none"></div>
+                </div>
               </div>
+              <div class="span-2 field-hint" id="aiProviderHint" style="display:none;font-size:12px;color:var(--text-muted);padding:6px 10px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,0.08));border:1px solid var(--border)"></div>
               <div>
-                <label class="field-label">视觉模型思考深度（gemini-4-hydrogen 官方默认 HIGH）</label>
+                <label class="field-label">视觉模型思考深度（支持 Gemini / Claude / GPT 推理模型）</label>
                 <select id="setVisionThinking" class="input">
-                  <option value="">跟随模型官方默认（Hydrogen 默认 HIGH）</option>
+                  <option value="">跟随模型官方默认</option>
                   <option value="MINIMAL">MINIMAL（极简思考 · 最快）</option>
                   <option value="LOW">LOW（低深度 · 省钱极速）</option>
                   <option value="MEDIUM">MEDIUM（中等深度 · 日常总结推荐）</option>
                   <option value="HIGH">HIGH（高深度 · 复杂细节推理）</option>
-                  <option value="XHIGH">XHIGH（极高深度 · Hydrogen 专属）</option>
+                  <option value="XHIGH">XHIGH（极高深度 · Hydrogen / Claude 深度）</option>
                 </select>
                 <div class="field-hint">日常看 2×2 拼图写历程日志建议 MEDIUM 或 LOW，速度快、省思考 Token</div>
               </div>
               <div>
                 <label class="field-label">API Key</label>
-                <input type="password" id="setApiKey" class="input" placeholder="填入你的 API Key（仅存在本机 SQLite）" />
+                <input type="password" id="setApiKey" class="input" placeholder="填入你的 API Key（Ollama 本地模型可留空）" />
               </div>
               <div>
                 <label class="field-label">Base URL</label>
@@ -854,14 +867,14 @@
               </div>
               <div>
                 <label class="field-label">旗舰写作模型（写评测小作文 & 回顾金句）</label>
-                <input type="text" id="setWriterModel" class="input" list="writerModelList"
-                  placeholder="gemini-4-neon" />
-                <datalist id="writerModelList">
-                  <option value="gemini-4-neon">Gemini 4 Neon（跨模态与长文写作推荐）</option>
-                  <option value="gemini-4-carbon">Gemini 4 Carbon（旗舰深度推理）</option>
-                  <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（均衡快速）</option>
-                  <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
-                </datalist>
+                <div class="gc-mp-wrap">
+                  <div class="gc-mp-row">
+                    <input type="text" id="setWriterModel" class="input" placeholder="gemini-4-neon" autocomplete="off" />
+                    <button type="button" class="btn btn-sm btn-outline gc-mp-drop" id="btnOpenWriterPicker" title="展开搜索模型列表">▾</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="btnFetchWriterModels" title="从写作服务商实时拉取全部可用模型">↻ 拉取列表</button>
+                  </div>
+                  <div class="gc-mp-pop" id="writerModelPop" style="display:none"></div>
+                </div>
               </div>
               <div>
                 <label class="field-label">旗舰写作模型思考深度</label>
@@ -897,11 +910,22 @@
               <summary>高级：为「旗舰写作模型」单独配置不同的服务商 / API Key（留空则复用上方配置）</summary>
               <div class="form-grid-2" style="margin-top:12px">
                 <div>
-                  <label class="field-label">写作接口协议（可选）</label>
+                  <label class="field-label">写作接口服务商（可选，如混搭 DeepSeek / Claude 写长评）</label>
                   <select id="setWriterProvider" class="input">
-                    <option value="">继承视觉配置</option>
-                    <option value="gemini">Google Gemini 原生</option>
-                    <option value="openai">OpenAI 兼容</option>
+                    <option value="">继承主模型配置</option>
+                    <option value="gemini">Google Gemini（原生 API）</option>
+                    <option value="openai">OpenAI / GPT</option>
+                    <option value="anthropic">Anthropic Claude（原生 API）</option>
+                    <option value="deepseek">DeepSeek 深度求索</option>
+                    <option value="qwen">通义千问 Qwen</option>
+                    <option value="moonshot">月之暗面 Kimi</option>
+                    <option value="zhipu">智谱 GLM</option>
+                    <option value="doubao">火山方舟 / 豆包</option>
+                    <option value="siliconflow">硅基流动 SiliconFlow</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="xai">xAI Grok</option>
+                    <option value="ollama">Ollama 本地模型</option>
+                    <option value="openai_compat">自定义 OpenAI 兼容</option>
                   </select>
                 </div>
                 <div>
@@ -2309,6 +2333,7 @@
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>
   <script src="/static/multilang_search.js"></script>
+  <script src="/static/model_picker.js"></script>
   <script src="/static/pretty_select.js"></script>
 </body>
 

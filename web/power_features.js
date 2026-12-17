@@ -44,25 +44,40 @@
 
   function _applyLaunchInfoUI(info) {
     pf.launchInfo = info;
+    const grp = document.getElementById("detailLaunchGroup");
     const btnL = document.getElementById("btnDetailLaunchGame");
     const btnP = document.getElementById("btnDetailLaunchPicker");
     const btnD = document.getElementById("btnDetailOpenDir");
     const opts = (info && info.options) || [];
-    if (btnL) {
-      btnL.textContent = info && info.can_launch ? (info.launch_label || "🚀 启动游戏") : "🚀 配置启动";
-      btnL.title = info && info.can_launch
-        ? `启动方式：${info.launch_target}${opts.length > 1 ? `（共 ${opts.length} 个分服/平台启动项，点右侧 ▾ 切换）` : ""}`
-        : "未自动检测到本机启动路径，点击可配置平台或分服启动项";
+    const launchablePlat = info ? info.platform_launchable !== false : false;
+    const canLaunch = Boolean(info && launchablePlat && info.can_launch);
+
+    if (grp) {
+      // Hide launch controls completely for pure non-PC console platforms (Switch / NS2 / PlayStation / handhelds)
+      grp.style.display = launchablePlat ? "inline-flex" : "none";
     }
-    if (btnP) {
+    if (btnL && launchablePlat) {
+      btnL.classList.toggle("btn-accent", canLaunch);
+      btnL.classList.toggle("btn-outline", !canLaunch);
+      btnL.textContent = canLaunch ? (info.launch_label || "🚀 启动游戏") : "⚙ 配置启动";
+      btnL.title = canLaunch
+        ? `启动方式：${info.launch_target}${opts.length > 1 ? `（共 ${opts.length} 个分服/平台启动项，点右侧 ▾ 切换）` : ""}`
+        : "尚未配置可用的本机启动路径，点击可管理启动项或用「智能整理」自动匹配";
+    }
+    if (btnP && launchablePlat) {
+      btnP.classList.toggle("btn-accent", canLaunch);
+      btnP.classList.toggle("btn-outline", !canLaunch);
       btnP.innerHTML = opts.length > 1 ? `<span class="gc-launch-cnt">${opts.length}</span>▾` : "▾";
       btnP.title = opts.length > 1
         ? `共 ${opts.length} 个分服 / 平台启动项，点击切换或管理`
         : "配置平台 / 分服启动项";
     }
     if (btnD) {
-      btnD.disabled = !(info && info.can_open_dir);
-      btnD.title = info && info.can_open_dir
+      const canDir = Boolean(info && info.can_open_dir);
+      // Hide directory locator button when pure non-PC console has no local install/ROM folder
+      btnD.style.display = (!launchablePlat && !canDir) ? "none" : "";
+      btnD.disabled = !canDir;
+      btnD.title = canDir
         ? `打开位置：${info.open_dir_target}`
         : "暂未定位到此游戏的本机安装目录或 ROM 文件";
     }
@@ -70,16 +85,18 @@
 
   window.refreshDetailLaunchButtons = async (gameId) => {
     _closeLaunchPop();
+    const grp = document.getElementById("detailLaunchGroup");
     const btnL = document.getElementById("btnDetailLaunchGame");
     const btnD = document.getElementById("btnDetailOpenDir");
+    if (grp) grp.style.display = "none";
     if (btnL) { btnL.textContent = "🚀 检测启动..."; btnL.disabled = false; }
-    if (btnD) { btnD.disabled = false; }
+    if (btnD) { btnD.style.display = ""; btnD.disabled = true; }
     try {
       const info = await api(`/api/games/${gameId}/launch-info`);
       _applyLaunchInfoUI(info);
     } catch {
       pf.launchInfo = null;
-      if (btnL) btnL.textContent = "🚀 启动游戏";
+      if (grp) grp.style.display = "none";
     }
   };
 

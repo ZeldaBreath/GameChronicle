@@ -1,11 +1,15 @@
-"""Universal Game Direct Launcher, Multi-Server / Platform Launcher & Explorer Locator (Windows).
+"""Universal Game Direct Launcher, Multi-Server / Platform Launcher, Emulator Resolver & Auto-Configurator (Windows).
 
 Supports:
-- Platform-launched & multi-server games (LoL WeGame CN vs Riot Client INTL/PBE,
-  VALORANT CN vs INTL, HoYoPlay CN/Global, Battle.net, FF14, Steam, Epic, GOG, Ubisoft, EA, Xbox)
-- User-customizable per-game multi-server launch profiles (`games.launch_profiles`)
-- Reliable foreground Windows Explorer folder open & file highlight (`SHOpenFolderAndSelectItems`)
-- Immediate crash detection for direct EXE launches & smart auto-tracking handoff
+- Strict platform gating: pure non-PC consoles (Switch / NS2, PlayStation, PS4/PS5, handhelds)
+  are marked `platform_launchable=False` so UI never shows bogus launch / config-launch buttons.
+- Only truly ready, locally verified launch targets set `can_launch=True` (uninstalled Steam cloud
+  games or unconfigured emulators/launchers are NEVER falsely advertised as launchable).
+- Full `.lnk` shortcut resolution for standalone emulators + automatic RetroArch `-L <core>.dll` args.
+- Multi-server & platform-launched games (LoL WeGame CN vs Riot Client INTL/PBE, VALORANT,
+  HoYoPlay CN/Global, Battle.net, Steam, Epic, GOG, Ubisoft, EA).
+- Hybrid Heuristics + Concurrent AI batch auto-configuration of launch paths (`batch_auto_configure_launch_paths`).
+- Reliable foreground Windows Explorer folder reveal & Win32 `SHOpenFolderAndSelectItems` file highlight.
 """
 from __future__ import annotations
 
@@ -18,15 +22,54 @@ import subprocess
 import time
 import winreg
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from app import db, library_scanner, platform_sync, steam_import
+from app import db, emulator_scanner, library_scanner, platform_sync, steam_import
 
-_SCAN_CACHE: dict[str, Any] = {"items": [], "expires": 0.0}
+_SCAN_CACHE: dict[str, Any] = {"items": [], "steam_installed": set(), "expires": 0.0}
 _LAUNCHER_CACHE: dict[str, Any] = {"data": {}, "expires": 0.0}
+_EMU_CACHE: dict[str, Any] = {"by_sub": {}, "retroarch": "", "ra_cores": {}, "expires": 0.0}
 
-# Executables that CANNOT be run directly to launch the game (in-game match clients,
-# crash handlers, render helpers, anti-cheat stubs).
+# Platforms that CANNOT be launched natively on Windows PC (unless merged with a PC/Emulator edition)
+_NON_PC_CONSOLE_PLATFORMS: set[str] = {
+    "Switch / NS2",
+    "PlayStation",
+    "PS5",
+    "PS4",
+    "PS3",
+    "PS2",
+    "PS1",
+    "PSV",
+    "PSP",
+    "Xbox 360",
+    "Xbox One",
+    "Xbox Series",
+    "掌机实机",
+    "3DS",
+    "NDS",
+    "GBA",
+    "GBC",
+    "GB",
+    "Wii",
+    "Wii U",
+    "Switch",
+}
+
+_PC_LAUNCHABLE_PLATFORMS: set[str] = {
+    "Steam",
+    "Epic Games",
+    "GOG",
+    "Xbox / XGP",
+    "Ubisoft",
+    "EA App",
+    "Battle.net",
+    "WeGame",
+    "Windows",
+    "模拟器",
+    "PC",
+}
+
+# Executables that CANNOT be run directly to launch the game
 _BLOCKED_DIRECT_EXES: set[str] = {
     "league of legends.exe",
     "leagueclientuxrender.exe",
@@ -50,26 +93,29 @@ _BLOCKED_DIRECT_EXES: set[str] = {
     "uninstall.exe",
 }
 
-_EMU_EXE_HINTS: dict[str, tuple[str, ...]] = {
-    "PS2": ("pcsx2-qt.exe", "pcsx2.exe"),
-    "PS1": ("duckstation-qt-x64-releaseltcg.exe", "duckstation-qt.exe", "retroarch.exe"),
-    "PSP": ("ppssppwindows64.exe", "ppssppwindows.exe", "retroarch.exe"),
-    "PS3": ("rpcs3.exe",),
-    "3DS": ("azahar.exe", "lime3ds.exe", "citra-qt.exe", "retroarch.exe"),
-    "NDS": ("melonds.exe", "desmume.exe", "retroarch.exe"),
-    "GBA": ("mgba.exe", "visualboyadvance-m.exe", "retroarch.exe"),
-    "GBC": ("mgba.exe", "sameboy.exe", "retroarch.exe"),
-    "GB": ("mgba.exe", "sameboy.exe", "retroarch.exe"),
-    "NGC": ("dolphin.exe",),
-    "Wii": ("dolphin.exe",),
-    "Wii U": ("cemu.exe",),
-    "N64": ("rmg.exe", "project64.exe", "retroarch.exe"),
-    "DC": ("flycast.exe", "redream.exe", "retroarch.exe"),
-    "SS": ("kronos.exe", "ymir.exe", "mednafen.exe", "retroarch.exe"),
-    "MD": ("retroarch.exe", "blastem.exe", "fusion.exe"),
-    "SFC": ("snes9x-x64.exe", "snes9x.exe", "bsnes.exe", "retroarch.exe"),
-    "FC": ("mesen.exe", "fceux.exe", "retroarch.exe"),
-    "Switch / NS2": ("ryujinx.exe", "eden.exe", "citron.exe", "sudachi.exe", "yuzu.exe"),
+# Sub-platform -> (standalone exe prefixes, shortcut name keywords, preferred RetroArch core dll stems)
+_EMU_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
+    "PS2": (("pcsx2",), ("ps2", "pcsx2"), ("pcsx2_libretro",)),
+    "PS1": (("duckstation", "epsxe", "mednafen"), ("ps1", "psx", "duckstation"), ("swanstation_libretro", "mednafen_psx_hw_libretro", "pcsx_rearmed_libretro")),
+    "PSP": (("ppsspp",), ("psp", "ppsspp"), ("ppsspp_libretro",)),
+    "PS3": (("rpcs3",), ("ps3", "rpcs3"), ()),
+    "3DS": (("azahar", "lime3ds", "citra"), ("3ds", "citra", "azahar"), ("citra_libretro",)),
+    "NDS": (("melonds", "desmume"), ("nds", "desmume", "melonds"), ("melonds_libretro", "desmume_libretro")),
+    "GBA": (("mgba", "visualboyadvance"), ("gba", "mgba"), ("mgba_libretro", "vbam_libretro")),
+    "GBC": (("sameboy", "mgba", "bgb"), ("gbc", "gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "GB": (("sameboy", "bgb", "mgba"), ("gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "NGC": (("dolphin",), ("ngc", "gc", "dolphin"), ("dolphin_libretro",)),
+    "Wii": (("dolphin",), ("wii", "dolphin"), ("dolphin_libretro",)),
+    "Wii U": (("cemu",), ("wiiu", "wii u", "cemu"), ()),
+    "N64": (("rmg", "project64", "ares", "mupen64"), ("n64", "project64", "ares"), ("mupen64plus_next_libretro", "parallel_n64_libretro")),
+    "DC": (("flycast", "redream"), ("dc", "dreamcast", "flycast", "redream"), ("flycast_libretro",)),
+    "SS": (("medsat", "kronos", "ymir", "mednafen", "ssf"), ("ss", "saturn", "medsat", "kronos"), ("mednafen_saturn_libretro", "kronos_libretro", "yabause_libretro")),
+    "MD": (("blastem", "fusion", "ares"), ("md", "megadrive", "genesis"), ("genesis_plus_gx_libretro", "picodrive_libretro")),
+    "SFC": (("snes9x", "bsnes", "ares"), ("sfc", "snes", "snes9x"), ("snes9x_libretro", "bsnes_libretro")),
+    "FC": (("mesen", "fceux", "nestopia", "puNES"), ("fc", "nes", "mesen", "fceux"), ("nestopia_libretro", "fceumm_libretro", "mesen_libretro")),
+    "PCE": (("mednafen", "ares"), ("pce", "pcengine"), ("mednafen_pce_fast_libretro", "mednafen_pce_libretro")),
+    "街机 ARCADE": (("fbneo", "mame", "hbmame", "flycast", "demul", "model2"), ("街机", "arcade", "mame", "hbmame", "fbneo"), ("fbneo_libretro", "mame2003_plus_libretro", "mame_libretro")),
+    "Switch / NS2": (("ryujinx", "eden", "citron", "sudachi", "yuzu"), ("switch", "ryujinx", "yuzu", "eden"), ()),
 }
 
 
@@ -81,7 +127,6 @@ def _clean_reg_exe(raw: str) -> str:
     s = str(raw or "").strip()
     if not s:
         return ""
-    # Strip trailing icon index like ",0"
     if "," in s and not Path(s).exists():
         s = s.rsplit(",", 1)[0].strip()
     s = s.strip('"').strip("'")
@@ -156,7 +201,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
                     return os.path.normpath(str(p))
         return ""
 
-    # 1. WeGame
     wg = _scan_uninstall_for_exe(("wegame",), ("wegame.exe", "tgp_daemon.exe")) or _first_file([
         "WeGame\\wegame.exe",
         "Program Files\\WeGame\\wegame.exe",
@@ -166,7 +210,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if wg:
         found["wegame"] = {"id": "wegame", "label": "WeGame", "exe": wg}
 
-    # 2. Riot Client (prefer standalone international *\Riot Games\Riot Client over WeGame's embedded Riot Client)
     riot_exe = _first_file([
         "Riot Games\\Riot Client\\RiotClientServices.exe",
         "Program Files\\Riot Games\\Riot Client\\RiotClientServices.exe",
@@ -178,7 +221,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
             try:
                 rc_data = json.loads(rc_json.read_text(encoding="utf-8", errors="ignore"))
                 cands = [str(rc_data.get(k) or "").strip() for k in ("rc_live", "rc_default", "rc_beta")]
-                # Prefer non-WeGame Riot Client first
                 cands.sort(key=lambda s: 1 if ("wegame" in s.lower() or "腾讯" in s) else 0)
                 for val in cands:
                     if val and Path(val).is_file():
@@ -189,7 +231,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if riot_exe:
         found["riot"] = {"id": "riot", "label": "Riot Client", "exe": riot_exe}
 
-    # 3. Battle.net
     bnet = _scan_uninstall_for_exe(("battle.net",), ("battle.net launcher.exe", "battle.net.exe")) or _first_file([
         "Program Files (x86)\\Battle.net\\Battle.net Launcher.exe",
         "Program Files (x86)\\Battle.net\\Battle.net.exe",
@@ -199,7 +240,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if bnet:
         found["battlenet"] = {"id": "battlenet", "label": "战网 Battle.net", "exe": bnet}
 
-    # 4. HoYoPlay / 米哈游启动器
     hoyo_cn = _scan_uninstall_for_exe(("米哈游启动器",), ("launcher.exe", "hyp.exe")) or _first_file([
         "Program Files\\miHoYo Launcher\\launcher.exe",
         "miHoYo Launcher\\launcher.exe",
@@ -214,12 +254,10 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if hoyo_gl and hoyo_gl.lower() != (hoyo_cn or "").lower():
         found["hoyoplay_global"] = {"id": "hoyoplay_global", "label": "HoYoPlay (国际服)", "exe": hoyo_gl}
 
-    # 5. Steam
     st_path = steam_import.find_steam_path()
     if st_path and (st_path / "steam.exe").is_file():
         found["steam"] = {"id": "steam", "label": "Steam", "exe": os.path.normpath(str(st_path / "steam.exe"))}
 
-    # 6. Epic Games Launcher
     epic_exe = _first_file([
         "Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe",
         "Program Files\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe",
@@ -228,7 +266,6 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if epic_exe:
         found["epic"] = {"id": "epic", "label": "Epic Games", "exe": epic_exe}
 
-    # 7. GOG Galaxy
     gog_exe = _scan_uninstall_for_exe(("gog galaxy",), ("galaxyclient.exe",)) or _first_file([
         "Program Files (x86)\\GOG Galaxy\\GalaxyClient.exe",
         "GOG Galaxy\\GalaxyClient.exe",
@@ -236,14 +273,12 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if gog_exe:
         found["gog"] = {"id": "gog", "label": "GOG Galaxy", "exe": gog_exe}
 
-    # 8. Ubisoft Connect
     ubi_exe = _scan_uninstall_for_exe(("ubisoft connect",), ("ubisoftconnect.exe", "upc.exe")) or _first_file([
         "Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\UbisoftConnect.exe",
     ])
     if ubi_exe:
         found["ubisoft"] = {"id": "ubisoft", "label": "Ubisoft Connect", "exe": ubi_exe}
 
-    # 9. EA App
     ea_exe = _scan_uninstall_for_exe(("ea app",), ("eadesktop.exe", "ealauncher.exe")) or _first_file([
         "Program Files\\Electronic Arts\\EA Desktop\\EA Desktop\\EALauncher.exe",
     ])
@@ -255,26 +290,33 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     return found
 
 
-def _get_scanned_pc_games() -> list[dict[str, Any]]:
+def _get_scanned_pc_games(force: bool = False) -> tuple[list[dict[str, Any]], set[str]]:
     now = time.time()
-    if _SCAN_CACHE["items"] and now < _SCAN_CACHE["expires"]:
-        return _SCAN_CACHE["items"]
+    if not force and _SCAN_CACHE["items"] and now < _SCAN_CACHE["expires"]:
+        return _SCAN_CACHE["items"], _SCAN_CACHE["steam_installed"]
     try:
         res = library_scanner.scan_all_pc_libraries()
         items = (res.get("games") or []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
     except Exception:
         items = []
+    steam_inst = {
+        str(it.get("steam_appid") or "").strip()
+        for it in items
+        if it.get("steam_appid") and it.get("install_dir") and Path(str(it["install_dir"])).exists()
+    }
     _SCAN_CACHE["items"] = items
+    _SCAN_CACHE["steam_installed"] = steam_inst
     _SCAN_CACHE["expires"] = now + 90.0
-    return items
+    return items, steam_inst
 
 
 def _find_pc_scan_match(game: dict[str, Any]) -> dict[str, Any] | None:
-    items = _get_scanned_pc_games()
+    items, _ = _get_scanned_pc_games()
     appid = str(game.get("steam_appid") or "").strip()
     ext_id = str(game.get("external_id") or "").strip().lower()
     procs = {str(p).strip().lower() for p in (game.get("process_names") or []) if p}
     ck = platform_sync._canon_key(game.get("name") or "")
+    ck_en = platform_sync._canon_key(game.get("en_name") or "")
 
     for it in items:
         if appid and str(it.get("steam_appid") or "") == appid:
@@ -288,9 +330,111 @@ def _find_pc_scan_match(game: dict[str, Any]) -> dict[str, Any] | None:
             if procs & it_procs:
                 return it
     for it in items:
-        if ck and platform_sync._canon_key(it.get("name") or "") == ck:
+        ick = platform_sync._canon_key(it.get("name") or "")
+        if ick and (ick == ck or (ck_en and ick == ck_en)):
             return it
     return None
+
+
+def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
+    """Resolve standalone emulator .exe files (including .lnk shortcuts!) & RetroArch cores across emulator_roots."""
+    now = time.time()
+    if not force and _EMU_CACHE["expires"] > now:
+        return _EMU_CACHE
+
+    roots = emulator_scanner.get_configured_emulator_roots()
+    # Discovered items: list of (exe_path_norm, exe_stem_low, shortcut_name_low)
+    discovered: list[tuple[str, str, str]] = []
+    retroarch_exe = ""
+    ra_cores: dict[str, str] = {}
+
+    for r_str in roots:
+        rp = Path(str(r_str).strip().strip('"'))
+        if not rp.is_dir():
+            continue
+        # 1. Resolve all .lnk shortcuts inside this root (fast single PowerShell call)
+        try:
+            for item in emulator_scanner._resolve_lnk_targets(rp):
+                tgt = str(item.get("Target") or "").strip()
+                lname = str(item.get("Name") or "").lower()
+                if tgt and tgt.lower().endswith(".exe") and Path(tgt).is_file():
+                    norm = os.path.normpath(tgt)
+                    stem = Path(norm).stem.lower()
+                    discovered.append((norm, stem, lname))
+                    if stem == "retroarch" and not retroarch_exe:
+                        retroarch_exe = norm
+        except Exception:
+            pass
+        # 2. Scan direct & nested .exe files (up to depth 3)
+        for pat in ("*.exe", "*/*.exe", "*/*/*.exe"):
+            for fp in rp.glob(pat):
+                if not fp.is_file():
+                    continue
+                norm = os.path.normpath(str(fp))
+                stem = fp.stem.lower()
+                if stem == "retroarch" and not retroarch_exe:
+                    retroarch_exe = norm
+                if any(stem.startswith(pref) for spec in _EMU_SPECS.values() for pref in spec[0]):
+                    discovered.append((norm, stem, ""))
+
+    # Index available RetroArch libretro cores
+    if retroarch_exe:
+        cores_dir = Path(retroarch_exe).parent / "cores"
+        if cores_dir.is_dir():
+            for dll in cores_dir.glob("*_libretro.dll"):
+                ra_cores[dll.stem.lower()] = os.path.normpath(str(dll))
+
+    by_sub: dict[str, list[tuple[str, list[str], str]]] = {}
+    for sub, (exe_prefs, lnk_kws, core_stems) in _EMU_SPECS.items():
+        hits: list[tuple[str, list[str], str]] = []
+        seen_exes: set[str] = set()
+        # Priority 1: standalone emulator exe matching exe_prefs
+        for norm, stem, _lname in discovered:
+            if stem == "retroarch":
+                continue
+            if any(stem.startswith(pref) for pref in exe_prefs):
+                if norm.lower() not in seen_exes:
+                    seen_exes.add(norm.lower())
+                    hits.append((norm, [], Path(norm).stem))
+        # Priority 2: shortcut filename hint (e.g. ps1.lnk -> duckstation)
+        for norm, stem, lname in discovered:
+            if not lname or stem == "retroarch" or norm.lower() in seen_exes:
+                continue
+            if any(kw in lname for kw in lnk_kws):
+                seen_exes.add(norm.lower())
+                hits.append((norm, [], Path(norm).stem))
+        # Priority 3: RetroArch with verified matching libretro core DLL
+        if retroarch_exe and core_stems:
+            for cs in core_stems:
+                if cs.lower() in ra_cores:
+                    hits.append((retroarch_exe, ["-L", ra_cores[cs.lower()]], f"RetroArch ({cs.replace('_libretro', '')})"))
+                    break
+        if hits:
+            by_sub[sub] = hits
+
+    _EMU_CACHE["by_sub"] = by_sub
+    _EMU_CACHE["retroarch"] = retroarch_exe
+    _EMU_CACHE["ra_cores"] = ra_cores
+    _EMU_CACHE["expires"] = now + 120.0
+    return _EMU_CACHE
+
+
+def _find_emulator_launch(sub_platform: str, emulator_name: str = "") -> tuple[str, list[str], str] | None:
+    """Find best verified emulator exe + args for a sub_platform / emulator_name."""
+    cache = _discover_emulator_exes()
+    hits = cache["by_sub"].get(sub_platform) or []
+    if not hits:
+        return None
+    if emulator_name:
+        em_low = emulator_name.strip().lower().removesuffix(".exe")
+        if em_low == "retroarch":
+            for exe, args, lbl in hits:
+                if Path(exe).stem.lower() == "retroarch":
+                    return exe, args, lbl
+        for exe, args, lbl in hits:
+            if em_low and em_low in Path(exe).stem.lower():
+                return exe, args, lbl
+    return hits[0]
 
 
 def _pick_main_exe(install_dir: Path, process_names: list[str]) -> Path | None:
@@ -317,27 +461,6 @@ def _pick_main_exe(install_dir: Path, process_names: list[str]) -> Path | None:
     return None
 
 
-def _find_emulator_exe(sub_platform: str, emulator_name: str = "") -> Path | None:
-    settings = db.get_all_settings()
-    roots = settings.get("emulator_roots") or []
-    hints: list[str] = []
-    if emulator_name:
-        em_low = emulator_name.strip().lower()
-        hints.append(em_low if em_low.endswith(".exe") else f"{em_low}.exe")
-    hints.extend(_EMU_EXE_HINTS.get(sub_platform, ("retroarch.exe",)))
-
-    for root in roots:
-        rp = Path(str(root))
-        if not rp.exists():
-            continue
-        for h in hints:
-            for pat in (h, f"*/{h}", f"*/*/{h}", f"*/*/*/{h}"):
-                for hit in rp.glob(pat):
-                    if hit.is_file():
-                        return hit
-    return None
-
-
 def _find_first_existing_dir(rels: list[str]) -> str:
     for d in _existing_drives():
         for rel in rels:
@@ -347,14 +470,44 @@ def _find_first_existing_dir(rels: list[str]) -> str:
     return ""
 
 
+def is_platform_launchable(game: dict[str, Any]) -> bool:
+    """Return False for pure non-PC consoles (Switch / NS2, PlayStation, PS4/PS5, handhelds) with no PC/Emulator edition."""
+    # Any local PC/ROM artifact or custom profile overrides
+    if str(game.get("launch_cmd") or "").strip():
+        return True
+    if game.get("launch_profiles"):
+        return True
+    inst = str(game.get("install_dir") or "").strip()
+    if inst and Path(inst).exists():
+        return True
+    if any(e.get("rom_path") and Path(str(e["rom_path"])).exists() for e in (game.get("editions") or [])):
+        return True
+
+    plats: set[str] = set()
+    if game.get("platform"):
+        plats.add(str(game["platform"]).strip())
+    for p in (game.get("all_platforms") or []):
+        if p:
+            plats.add(str(p).strip())
+    for e in (game.get("editions") or []):
+        if e.get("platform"):
+            plats.add(str(e["platform"]).strip())
+
+    if any(p in _PC_LAUNCHABLE_PLATFORMS for p in plats):
+        return True
+    if plats and all(p in _NON_PC_CONSOLE_PLATFORMS for p in plats):
+        return False
+    # "其它" platform: launchable only if it has a process name or Windows hint
+    if plats == {"其它"}:
+        return bool(game.get("process_names"))
+    return True
+
+
 def _build_platform_game_options(
     game: dict[str, Any],
     launchers: dict[str, dict[str, str]],
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Build auto-detected platform & multi-server launch options for special games.
-
-    Returns (options, suppress_direct_exe).
-    """
+    """Build auto-detected platform & multi-server launch options for special launcher-based games."""
     name_all = " ".join(
         [
             str(game.get("name") or ""),
@@ -367,7 +520,7 @@ def _build_platform_game_options(
     opts: list[dict[str, Any]] = []
     suppress_direct = False
 
-    # 1. League of Legends (英雄联盟) — 国服 WeGame vs 国际服/外服 Riot Client vs PBE
+    # 1. League of Legends (英雄联盟) — 国服 WeGame vs 国际服 Riot Client vs PBE
     if (
         "league of legends" in name_all
         or "英雄联盟" in name_all
@@ -387,55 +540,43 @@ def _build_platform_game_options(
         ])
         pbe_dir = _find_first_existing_dir(["Riot Games\\League of Legends (PBE)"])
 
-        if cn_dir or "wegame" in launchers:
-            wg_exe = launchers.get("wegame", {}).get("exe", "")
-            # Prefer WeGame launcher; fallback to TCLS Client inside CN dir
-            cn_target = wg_exe
-            if not cn_target and cn_dir:
-                for sub in ("TCLS\\Client.exe", "WeGameLauncher.exe"):
-                    cand = Path(cn_dir) / sub
-                    if cand.is_file():
-                        cn_target = str(cand)
-                        break
-            if cn_target:
-                opts.append({
-                    "id": "auto:lol_cn",
-                    "label": "国服 · WeGame 启动",
-                    "server": "国服",
-                    "platform": "WeGame",
-                    "kind": "launcher",
-                    "target": cn_target,
-                    "args": [],
-                    "install_dir": cn_dir or str(Path(cn_target).parent),
-                    "auto": True,
-                })
+        if cn_dir and "wegame" in launchers:
+            opts.append({
+                "id": "auto:lol_cn",
+                "label": "国服 · WeGame 启动",
+                "server": "国服",
+                "platform": "WeGame",
+                "kind": "launcher",
+                "target": launchers["wegame"]["exe"],
+                "args": [],
+                "install_dir": cn_dir,
+                "auto": True,
+            })
 
-        if intl_dir or "riot" in launchers:
-            rc_exe = launchers.get("riot", {}).get("exe", "")
-            if rc_exe:
-                opts.append({
-                    "id": "auto:lol_intl",
-                    "label": "国际服 · Riot Client",
-                    "server": "国际服",
-                    "platform": "Riot Client",
-                    "kind": "launcher",
-                    "target": rc_exe,
-                    "args": ["--launch-product=league_of_legends", "--launch-patchline=live"],
-                    "install_dir": intl_dir or str(Path(rc_exe).parent),
-                    "auto": True,
-                })
-            elif intl_dir and (Path(intl_dir) / "LeagueClient.exe").is_file():
-                opts.append({
-                    "id": "auto:lol_intl",
-                    "label": "国际服 · LeagueClient",
-                    "server": "国际服",
-                    "platform": "Riot Client",
-                    "kind": "launcher",
-                    "target": str(Path(intl_dir) / "LeagueClient.exe"),
-                    "args": [],
-                    "install_dir": intl_dir,
-                    "auto": True,
-                })
+        if intl_dir and "riot" in launchers:
+            opts.append({
+                "id": "auto:lol_intl",
+                "label": "国际服 · Riot Client",
+                "server": "国际服",
+                "platform": "Riot Client",
+                "kind": "launcher",
+                "target": launchers["riot"]["exe"],
+                "args": ["--launch-product=league_of_legends", "--launch-patchline=live"],
+                "install_dir": intl_dir,
+                "auto": True,
+            })
+        elif intl_dir and (Path(intl_dir) / "LeagueClient.exe").is_file():
+            opts.append({
+                "id": "auto:lol_intl",
+                "label": "国际服 · LeagueClient",
+                "server": "国际服",
+                "platform": "Riot Client",
+                "kind": "launcher",
+                "target": str(Path(intl_dir) / "LeagueClient.exe"),
+                "args": [],
+                "install_dir": intl_dir,
+                "auto": True,
+            })
 
         if pbe_dir and "riot" in launchers:
             opts.append({
@@ -450,12 +591,12 @@ def _build_platform_game_options(
                 "auto": True,
             })
 
-    # 2. VALORANT (无畏契约) — 国服 WeGame vs 国际服 Riot Client
+    # 2. VALORANT (无畏契约)
     elif "valorant" in name_all or "无畏契约" in name_all or "valorant-win64-shipping.exe" in procs:
         suppress_direct = True
         cn_dir = _find_first_existing_dir(["WeGameApps\\无畏契约", "腾讯游戏\\无畏契约"])
         intl_dir = _find_first_existing_dir(["Riot Games\\VALORANT"])
-        if (cn_dir or "wegame" in launchers) and launchers.get("wegame", {}).get("exe"):
+        if cn_dir and "wegame" in launchers:
             opts.append({
                 "id": "auto:val_cn",
                 "label": "国服 · WeGame 启动",
@@ -464,10 +605,10 @@ def _build_platform_game_options(
                 "kind": "launcher",
                 "target": launchers["wegame"]["exe"],
                 "args": [],
-                "install_dir": cn_dir or str(Path(launchers["wegame"]["exe"]).parent),
+                "install_dir": cn_dir,
                 "auto": True,
             })
-        if (intl_dir or "riot" in launchers) and launchers.get("riot", {}).get("exe"):
+        if intl_dir and "riot" in launchers:
             opts.append({
                 "id": "auto:val_intl",
                 "label": "国际服 · Riot Client",
@@ -476,11 +617,11 @@ def _build_platform_game_options(
                 "kind": "launcher",
                 "target": launchers["riot"]["exe"],
                 "args": ["--launch-product=valorant", "--launch-patchline=live"],
-                "install_dir": intl_dir or str(Path(launchers["riot"]["exe"]).parent),
+                "install_dir": intl_dir,
                 "auto": True,
             })
 
-    # 3. HoYoverse (原神 / 星穹铁道 / 绝区零) — 国服 vs 国际服启动器
+    # 3. HoYoverse (原神 / 星穹铁道 / 绝区零) — only when launcher AND PC platform
     elif any(k in name_all for k in ("原神", "genshin", "星穹铁道", "star rail", "绝区零", "zenless")):
         if "hoyoplay_cn" in launchers:
             opts.append({
@@ -509,16 +650,16 @@ def _build_platform_game_options(
 
     # 4. Blizzard Battle.net games
     bnet_codes = (
-        (("魔兽世界", "world of warcraft"), "WoW", "魔兽世界"),
-        (("守望先锋", "overwatch"), "Pro", "守望先锋"),
-        (("暗黑破坏神4", "暗黑破坏神 iv", "diablo iv", "diablo 4"), "Fen", "暗黑破坏神 IV"),
-        (("暗黑破坏神3", "暗黑破坏神 iii", "diablo iii"), "D3", "暗黑破坏神 III"),
-        (("暗黑破坏神2", "diablo ii"), "OSI", "暗黑破坏神 II"),
-        (("炉石传说", "hearthstone"), "WTCG", "炉石传说"),
-        (("星际争霸2", "starcraft ii"), "S2", "星际争霸 II"),
+        (("魔兽世界", "world of warcraft"), "WoW"),
+        (("守望先锋", "overwatch"), "Pro"),
+        (("暗黑破坏神4", "暗黑破坏神 iv", "diablo iv", "diablo 4"), "Fen"),
+        (("暗黑破坏神3", "暗黑破坏神 iii", "diablo iii"), "D3"),
+        (("暗黑破坏神2", "diablo ii"), "OSI"),
+        (("炉石传说", "hearthstone"), "WTCG"),
+        (("星际争霸2", "starcraft ii"), "S2"),
     )
     if "battlenet" in launchers:
-        for kws, code, _lbl in bnet_codes:
+        for kws, code in bnet_codes:
             if any(k in name_all for k in kws):
                 suppress_direct = True
                 opts.append({
@@ -559,7 +700,7 @@ def _normalize_profile(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
         args = [str(a) for a in raw_args if str(a).strip()]
     else:
         args = []
-    return {
+    out = {
         "id": pid,
         "label": label,
         "server": server,
@@ -568,32 +709,80 @@ def _normalize_profile(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
         "target": target,
         "args": args,
         "install_dir": str(raw.get("install_dir") or "").strip(),
-        "auto": False,
+        "auto": bool(raw.get("auto", False)),
     }
+    if raw.get("emulator_exe"):
+        out["emulator_exe"] = str(raw["emulator_exe"]).strip()
+    if raw.get("rom_path"):
+        out["rom_path"] = str(raw["rom_path"]).strip()
+    return out
 
 
-def resolve_launch_info(game_id: int) -> dict[str, Any]:
-    """Resolve ALL available launch options (multi-server, platform launchers, custom, direct EXE, ROM) & Explorer folder."""
-    g = db.get_game(game_id)
-    if not g:
-        raise ValueError("游戏不存在")
+def _profile_target_valid(opt: dict[str, Any]) -> bool:
+    """Verify the target of a launch option actually exists on disk (or is a valid URI)."""
+    kind = opt.get("kind") or ""
+    target = str(opt.get("target") or "").strip()
+    if not target:
+        return False
+    if kind == "uri":
+        return "://" in target
+    if kind == "emulator":
+        emu = str(opt.get("emulator_exe") or "").strip()
+        return bool(emu and Path(emu).is_file() and Path(target).is_file())
+    if kind in ("launcher", "exe"):
+        return Path(target.strip('"')).is_file()
+    if kind == "custom":
+        if "://" in target:
+            return True
+        parts = shlex.split(target, posix=False)
+        return bool(parts and Path(parts[0].strip('"')).exists())
+    return False
+
+
+def _resolve_for_game_obj(g: dict[str, Any], persist_dir: bool = True) -> dict[str, Any]:
+    game_id = int(g["id"])
+    launchable_plat = is_platform_launchable(g)
+    launchers = detect_installed_launchers()
+
+    if not launchable_plat:
+        return {
+            "game_id": game_id,
+            "platform_launchable": False,
+            "can_launch": False,
+            "launch_kind": "",
+            "launch_target": "",
+            "launch_label": "",
+            "active_option": None,
+            "active_option_id": "",
+            "options": [],
+            "custom_profiles": [],
+            "installed_launchers": list(launchers.values()),
+            "is_launcher_based": False,
+            "emulator_exe": "",
+            "install_dir": "",
+            "rom_path": "",
+            "open_dir_target": "",
+            "open_dir_is_file": False,
+            "can_open_dir": False,
+        }
 
     custom_cmd = str(g.get("launch_cmd") or "").strip()
     install_dir = str(g.get("install_dir") or "").strip()
     if install_dir and not Path(install_dir).exists():
         install_dir = ""
 
+    _, steam_installed_ids = _get_scanned_pc_games()
     scan_hit = _find_pc_scan_match(g)
     if not install_dir and scan_hit and scan_hit.get("install_dir"):
         cand_dir = str(scan_hit["install_dir"])
         if Path(cand_dir).exists():
             install_dir = os.path.normpath(cand_dir)
-            try:
-                db.update_game_launch_prefs(game_id, install_dir=install_dir)
-            except Exception:
-                pass
+            if persist_dir:
+                try:
+                    db.update_game_launch_prefs(game_id, install_dir=install_dir)
+                except Exception:
+                    pass
 
-    launchers = detect_installed_launchers()
     options: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
 
@@ -601,17 +790,19 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
         oid = str(opt.get("id") or "")
         if not oid or oid in seen_ids:
             return
+        if not _profile_target_valid(opt):
+            return
         seen_ids.add(oid)
         options.append(opt)
 
-    # 1. User-saved custom server / platform profiles (highest priority!)
+    # 1. Saved user/auto launch profiles
     saved_profiles = g.get("launch_profiles") or []
     for idx, raw in enumerate(saved_profiles):
         norm = _normalize_profile(raw, idx)
         if norm:
             _add_opt(norm)
 
-    # 2. Legacy custom launch_cmd (if not already covered)
+    # 2. Custom launch_cmd
     if custom_cmd:
         is_uri = "://" in custom_cmd or custom_cmd.lower().endswith((".lnk", ".url"))
         _add_opt({
@@ -626,26 +817,27 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
             "auto": False,
         })
 
-    # 3. Auto-detected platform-launched & multi-server games (LoL, VALORANT, HoYoPlay, Battle.net, etc.)
+    # 3. Auto-detected platform-launched & multi-server games
     plat_opts, suppress_direct_exe = _build_platform_game_options(g, launchers)
     for po in plat_opts:
         _add_opt(po)
 
-    # 4. Steam URI
-    if g.get("steam_appid"):
+    # 4. Steam URI — ONLY if locally installed on this PC!
+    appid = str(g.get("steam_appid") or "").strip()
+    if appid and (appid in steam_installed_ids or bool(install_dir)):
         _add_opt({
-            "id": f"auto:steam_{g['steam_appid']}",
+            "id": f"auto:steam_{appid}",
             "label": "Steam 启动",
             "server": "",
             "platform": "Steam",
             "kind": "uri",
-            "target": f"steam://rungameid/{g['steam_appid']}",
+            "target": f"steam://rungameid/{appid}",
             "args": [],
             "install_dir": install_dir,
             "auto": True,
         })
 
-    # 5. Epic Games URI
+    # 5. Epic Games URI — only if installed locally
     ext_id = str(g.get("external_id") or "")
     if ext_id.startswith("epic:") and install_dir:
         app_name = ext_id.split("epic:", 1)[1]
@@ -661,8 +853,8 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
             "auto": True,
         })
 
-    # 6. GOG Galaxy URI
-    if ext_id.startswith("gog:") and "gog" in launchers:
+    # 6. GOG Galaxy — only if installed locally
+    if ext_id.startswith("gog:") and install_dir and "gog" in launchers:
         gid_gog = ext_id.split("gog:", 1)[1]
         _add_opt({
             "id": f"auto:gog_{gid_gog}",
@@ -676,7 +868,7 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
             "auto": True,
         })
 
-    # 7. Direct EXE (when not a launcher-mandatory game like LoL/VALORANT)
+    # 7. Direct EXE (when locally installed & not a launcher-mandatory game)
     if install_dir and not suppress_direct_exe:
         exe = _pick_main_exe(Path(install_dir), g.get("process_names") or [])
         if exe:
@@ -692,39 +884,38 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
                 "auto": True,
             })
 
-    # 8. Emulator ROM editions (support multiple editions / platforms!)
+    # 8. Emulator ROM editions (with .lnk resolution + RetroArch libretro core auto-args!)
     rom_eds = [e for e in (g.get("editions") or []) if e.get("rom_path") and Path(str(e["rom_path"])).exists()]
     rom_path = str(rom_eds[0]["rom_path"]) if rom_eds else ""
     for ed in rom_eds:
         sub_p = str(ed.get("sub_platform") or g.get("sub_platform") or "")
-        emu_exe = _find_emulator_exe(sub_p, str(ed.get("emulator_name") or ""))
-        if emu_exe:
-            lbl_extra = str(ed.get("edition_label") or sub_p or emu_exe.stem)
+        found_emu = _find_emulator_launch(sub_p, str(ed.get("emulator_name") or ""))
+        if found_emu:
+            emu_exe, emu_args, emu_lbl = found_emu
+            lbl_extra = str(ed.get("edition_label") or sub_p or emu_lbl)
             _add_opt({
                 "id": f"auto:emu_{ed['id']}",
-                "label": f"{emu_exe.stem} · {lbl_extra}",
+                "label": f"{emu_lbl} · {lbl_extra}",
                 "server": sub_p,
                 "platform": "模拟器",
                 "kind": "emulator",
                 "target": os.path.normpath(str(ed["rom_path"])),
-                "emulator_exe": os.path.normpath(str(emu_exe)),
-                "args": [],
+                "emulator_exe": emu_exe,
+                "args": emu_args,
                 "install_dir": os.path.normpath(str(Path(str(ed["rom_path"])).parent)),
                 "rom_path": os.path.normpath(str(ed["rom_path"])),
                 "auto": True,
             })
 
-    # Pick active option honoring user's saved default_launch_id
     def_id = str(g.get("default_launch_id") or "").strip()
     active = next((o for o in options if o["id"] == def_id), None) or (options[0] if options else None)
 
     can_launch = active is not None
     launch_kind = active["kind"] if active else ""
     launch_target = active["target"] if active else ""
-    launch_label = f"🚀 {active['label']}" if active else "🚀 启动游戏"
+    launch_label = f"🚀 {active['label']}" if active else ""
     emu_exe_path = active.get("emulator_exe", "") if active else ""
 
-    # Determine best directory / file to open in Windows Explorer
     open_dir_target = ""
     open_dir_is_file = False
     active_dir = str((active or {}).get("install_dir") or "").strip()
@@ -746,6 +937,7 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
 
     return {
         "game_id": game_id,
+        "platform_launchable": True,
         "can_launch": can_launch,
         "launch_kind": launch_kind,
         "launch_target": launch_target,
@@ -753,7 +945,7 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
         "active_option": active,
         "active_option_id": active["id"] if active else "",
         "options": options,
-        "custom_profiles": saved_profiles,
+        "custom_profiles": [p for p in saved_profiles if not p.get("auto")],
         "installed_launchers": list(launchers.values()),
         "is_launcher_based": launch_kind in ("launcher", "uri") or suppress_direct_exe,
         "emulator_exe": emu_exe_path,
@@ -765,16 +957,42 @@ def resolve_launch_info(game_id: int) -> dict[str, Any]:
     }
 
 
+def resolve_launch_info(game_id: int) -> dict[str, Any]:
+    g = db.get_game(game_id)
+    if not g:
+        raise ValueError("游戏不存在")
+    return _resolve_for_game_obj(g, persist_dir=True)
+
+
+def get_batch_launch_status(game_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Fast batch lookup of launch readiness for Gacha / secondary cards (<10ms)."""
+    out: dict[int, dict[str, Any]] = {}
+    for gid in game_ids[:50]:
+        g = db.get_game(int(gid))
+        if not g:
+            continue
+        info = _resolve_for_game_obj(g, persist_dir=False)
+        out[int(gid)] = {
+            "platform_launchable": info["platform_launchable"],
+            "can_launch": info["can_launch"],
+            "launch_label": info["launch_label"],
+            "is_launcher_based": info["is_launcher_based"],
+        }
+    return out
+
+
 def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
-    """Launch the chosen server/platform profile or default game launch target cleanly on Windows."""
+    """Launch the chosen server/platform profile or default game target cleanly on Windows."""
     info = resolve_launch_info(game_id)
+    if not info.get("platform_launchable"):
+        raise RuntimeError("该游戏属于非 PC 实机平台，无法在本机直接启动。")
+
     options = info.get("options") or []
     opt = None
     if profile_id:
         opt = next((o for o in options if o["id"] == profile_id), None)
         if not opt:
             raise RuntimeError("未找到指定的启动配置")
-        # Remember user's chosen server / launcher for next time
         try:
             db.update_game_launch_prefs(game_id, default_launch_id=profile_id)
         except Exception:
@@ -783,7 +1001,7 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
         opt = info.get("active_option")
 
     if not opt:
-        raise RuntimeError("暂未定位到此游戏的本机启动路径，请点启动旁「▾」管理启动项或在编辑设置中填写目录/命令。")
+        raise RuntimeError("尚未配置可用的本机启动路径，请先配置启动项或使用「智能整理 → 自动配置启动路径」。")
 
     g = db.get_game(game_id) or {}
     kind = opt["kind"]
@@ -799,7 +1017,14 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
             emu_p = Path(opt.get("emulator_exe") or info.get("emulator_exe") or "")
             if not emu_p.is_file():
                 raise RuntimeError(f"模拟器可执行文件不存在：{emu_p}")
-            proc = subprocess.Popen([str(emu_p), target, *args], cwd=str(emu_p.parent), creationflags=flags)
+            if not Path(target).is_file():
+                raise RuntimeError(f"ROM 文件不存在：{target}")
+            # RetroArch expects: retroarch.exe -L core.dll rom_path; standalone expects: emu.exe rom_path
+            if args and args[0] == "-L":
+                cmd = [str(emu_p), *args, target]
+            else:
+                cmd = [str(emu_p), target, *args]
+            proc = subprocess.Popen(cmd, cwd=str(emu_p.parent), creationflags=flags)
         elif kind in ("launcher", "exe"):
             exe_p = Path(target.strip('"'))
             if not exe_p.is_file():
@@ -821,27 +1046,19 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
     except OSError as exc:
         raise RuntimeError(f"启动失败：{exc}") from exc
 
-    # Verify direct EXE didn't immediately crash/exit with an error (e.g. DRM / missing launcher)
-    if proc is not None and kind in ("exe", "custom"):
+    # Verify spawned EXE / Emulator didn't immediately crash
+    if proc is not None and kind in ("exe", "custom", "emulator"):
         time.sleep(0.45)
         rc = proc.poll()
         if rc is not None and rc != 0:
             raise RuntimeError(
-                f"直接启动失败（进程立即退出，代码 {rc}）。该游戏可能需要通过对应平台启动器运行，请点启动旁「▾」配置平台/分服启动。"
+                f"启动失败（进程立即退出，代码 {rc}）。该游戏可能需要通过对应平台启动器运行，请点启动旁「▾」检查配置。"
             )
 
-    # Smart auto-tracking handoff:
-    # - Platform launchers (WeGame / Riot Client / Battle.net / Steam / Epic / HoYoPlay) & games that
-    #   already have monitored process_names should rely on the background auto-tracker so we NEVER
-    #   spawn bogus empty sessions while waiting at a launcher / login screen!
-    # - Standalone emulator ROM launches or EXEs without process_names can attach manual tracking cleanly.
-    has_monitored_procs = bool([p for p in (g.get("process_names") or []) if str(p).strip()])
-    should_manual_track = (kind == "emulator") or (kind == "exe" and not has_monitored_procs)
-
+    # Smart auto-tracking handoff: NEVER spawn bogus empty manual sessions on launch!
+    # The background auto-tracker automatically detects the game / emulator window once it actually starts.
     if kind in ("launcher", "uri"):
         msg = f"已唤起「{opt['label']}」，进入游戏后自动追踪将自动接管记录"
-    elif should_manual_track:
-        msg = f"已通过「{opt['label']}」启动并开始记录"
     else:
         msg = f"已通过「{opt['label']}」启动游戏（自动追踪监测中）"
 
@@ -849,14 +1066,284 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
         "ok": True,
         "message": msg,
         "option": opt,
-        "should_manual_track": should_manual_track,
+        "should_manual_track": False,
         "info": resolve_launch_info(game_id),
+    }
+
+
+def _collect_local_shortcuts_and_folders(exclude_dirs: set[str]) -> list[dict[str, Any]]:
+    """Collect Desktop/StartMenu .lnk shortcuts & top-level game folders for heuristic + AI matching."""
+    out: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+
+    # 1. Desktop & Start Menu shortcuts
+    shortcut_dirs = [
+        Path.home() / "Desktop",
+        Path(r"C:\Users\Public\Desktop"),
+        Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"),
+    ]
+    bad_lnk_kw = ("uninstall", "卸载", "readme", "help", "manual", "website", "官网", "driver", "update", "setup", "install")
+    for sdir in shortcut_dirs:
+        if not sdir.is_dir():
+            continue
+        try:
+            items = emulator_scanner._resolve_lnk_targets(sdir)
+        except Exception:
+            items = []
+        for it in items:
+            tgt = str(it.get("Target") or "").strip()
+            lname = Path(str(it.get("Name") or "")).stem.strip()
+            if not tgt or not tgt.lower().endswith(".exe") or not Path(tgt).is_file():
+                continue
+            low = f"{lname} {tgt}".lower()
+            if any(b in low for b in bad_lnk_kw):
+                continue
+            if Path(tgt).name.lower() in _BLOCKED_DIRECT_EXES:
+                continue
+            norm = os.path.normpath(tgt)
+            if norm.lower() in seen_paths:
+                continue
+            seen_paths.add(norm.lower())
+            out.append({
+                "idx": len(out),
+                "kind": "shortcut",
+                "name": lname,
+                "path": norm,
+                "dir": os.path.normpath(str(Path(norm).parent)),
+                "exes": [Path(norm).name],
+            })
+
+    # 2. Common PC game folders across drives
+    skip_dirs = {"wegame", "riot client", "steam", "epic games", "gog galaxy", "pegasus g quick"}
+    for d in _existing_drives():
+        for root_rel in ("Games", "Game", "单机游戏", "WeGameApps", "Riot Games"):
+            rp = Path(f"{d}\\{root_rel}")
+            if not rp.is_dir():
+                continue
+            try:
+                for sub in rp.iterdir():
+                    if not sub.is_dir() or sub.name.startswith(".") or sub.name.lower() in skip_dirs:
+                        continue
+                    norm_d = os.path.normpath(str(sub))
+                    if norm_d.lower() in exclude_dirs or norm_d.lower() in seen_paths:
+                        continue
+                    exes = [
+                        e for e in steam_import._find_candidate_exes(sub)
+                        if e.lower() not in _BLOCKED_DIRECT_EXES
+                    ]
+                    if not exes:
+                        continue
+                    seen_paths.add(norm_d.lower())
+                    out.append({
+                        "idx": len(out),
+                        "kind": "dir",
+                        "name": sub.name,
+                        "path": norm_d,
+                        "dir": norm_d,
+                        "exes": exes[:6],
+                    })
+                    if len(out) >= 180:
+                        return out
+            except OSError:
+                continue
+    return out
+
+
+def batch_auto_configure_launch_paths(
+    only_missing: bool = True,
+    use_ai: bool = True,
+    workers: int = 6,
+    progress_cb: Callable[[int, str], None] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Stage 1 (heuristics: PC storefronts, launchers, emulators/.lnk/RetroArch cores, Desktop shortcuts)
+    + Stage 2 (concurrent AI fuzzy matcher for remaining unconfigured PC games).
+    """
+    from app import ai_service
+
+    def _rep(p: int, msg: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(p, msg)
+            except Exception:
+                pass
+
+    _rep(2, "正在扫描本机 PC 平台库、启动器、模拟器快捷方式与桌面快捷方式...")
+    pc_items, steam_inst = _get_scanned_pc_games(force=True)
+    launchers = detect_installed_launchers(force=True)
+    _discover_emulator_exes(force=True)
+
+    all_games = db.list_games()
+    heuristic_configured = 0
+    already_ready = 0
+    skipped_console = 0
+    ai_candidates: list[dict[str, Any]] = []
+    used_dirs: set[str] = set()
+
+    # Build shortcut lookup by canonical key
+    raw_cands = _collect_local_shortcuts_and_folders(set())
+    cand_by_canon: dict[str, dict[str, Any]] = {}
+    for c in raw_cands:
+        ck = platform_sync._canon_key(c["name"])
+        if ck and ck not in cand_by_canon:
+            cand_by_canon[ck] = c
+
+    total = max(1, len(all_games))
+    for i, g in enumerate(all_games):
+        if cancel_event and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("任务已被用户撤销")
+        if i % 60 == 0:
+            _rep(5 + int(i / total * 45), f"启发式匹配启动路径 [{i + 1}/{total}]...")
+
+        if not is_platform_launchable(g):
+            skipped_console += 1
+            continue
+
+        gid = int(g["id"])
+        info = _resolve_for_game_obj(g, persist_dir=True)
+        if info.get("install_dir"):
+            used_dirs.add(info["install_dir"].lower())
+        if info["can_launch"]:
+            # If heuristics newly bound an emulator / platform option and game had no install_dir yet, count it
+            if not g.get("install_dir") and info.get("install_dir"):
+                heuristic_configured += 1
+            else:
+                already_ready += 1
+            continue
+
+        # Try exact canonical match against Desktop/StartMenu shortcuts & local game folders
+        keys = [platform_sync._canon_key(g.get("name") or ""), platform_sync._canon_key(g.get("en_name") or "")]
+        keys.extend(platform_sync._canon_key(a) for a in (g.get("aliases") or []))
+        hit = next((cand_by_canon[k] for k in keys if k and k in cand_by_canon), None)
+        if hit:
+            if hit["kind"] == "shortcut":
+                prof = {
+                    "id": f"auto:lnk_{gid}",
+                    "label": f"快捷方式 · {hit['name']}",
+                    "server": "",
+                    "platform": str(g.get("platform") or "Windows"),
+                    "kind": "exe",
+                    "target": hit["path"],
+                    "args": [],
+                    "install_dir": hit["dir"],
+                    "auto": True,
+                }
+                existing_profs = [p for p in (g.get("launch_profiles") or []) if not p.get("auto")]
+                db.update_game_launch_prefs(gid, launch_profiles=[*existing_profs, prof], install_dir=hit["dir"])
+            else:
+                db.update_game_launch_prefs(gid, install_dir=hit["dir"])
+            used_dirs.add(hit["dir"].lower())
+            heuristic_configured += 1
+            continue
+
+        # Queue PC games (skip Steam cloud uninstalled ones with no local dir, skip ROM-less emu entries) for AI matcher
+        if g.get("platform") != "模拟器" and not (g.get("steam_appid") and str(g["steam_appid"]) not in steam_inst):
+            ai_candidates.append(g)
+
+    ai_configured = 0
+    unmatched_local = [c for c in raw_cands if c["dir"].lower() not in used_dirs]
+    # Re-index unmatched local candidates cleanly for AI prompt
+    for new_i, c in enumerate(unmatched_local):
+        c["idx"] = new_i
+
+    if use_ai and ai_candidates and (unmatched_local or launchers):
+        _rep(52, f"AI 辅助匹配剩余 {len(ai_candidates)} 款 PC 游戏与本机目录/启动器...")
+        ai_matches = ai_service.ai_match_launch_paths(
+            games=ai_candidates[:240],
+            local_candidates=unmatched_local,
+            installed_launchers=list(launchers.values()),
+            workers=workers,
+            progress_cb=lambda p, d: _rep(52 + int(p * 0.44), d),
+            cancel_event=cancel_event,
+        )
+        cand_by_idx = {c["idx"]: c for c in unmatched_local}
+        by_gid = {int(g["id"]): g for g in ai_candidates}
+        for gid, m in ai_matches.items():
+            g = by_gid.get(gid)
+            if not g:
+                continue
+            existing_profs = [p for p in (g.get("launch_profiles") or []) if not p.get("auto")]
+            c_idx = m.get("c_idx")
+            cand = cand_by_idx.get(c_idx) if isinstance(c_idx, int) else None
+            lid = str(m.get("launcher_id") or "").strip().lower()
+            srv = str(m.get("server") or "").strip()
+
+            if cand and Path(cand["path"]).exists():
+                if cand["kind"] == "shortcut" and Path(cand["path"]).is_file():
+                    prof = {
+                        "id": f"auto:ai_lnk_{gid}",
+                        "label": f"{srv + ' · ' if srv else ''}AI 匹配启动",
+                        "server": srv,
+                        "platform": str(g.get("platform") or "Windows"),
+                        "kind": "exe",
+                        "target": cand["path"],
+                        "args": [],
+                        "install_dir": cand["dir"],
+                        "auto": True,
+                    }
+                    db.update_game_launch_prefs(gid, launch_profiles=[*existing_profs, prof], install_dir=cand["dir"])
+                    ai_configured += 1
+                elif Path(cand["dir"]).is_dir():
+                    main_exe = str(m.get("main_exe") or "").strip()
+                    exe_path = None
+                    if main_exe and main_exe.lower() not in _BLOCKED_DIRECT_EXES:
+                        for pat in (main_exe, f"*/{main_exe}", f"*/*/{main_exe}"):
+                            hits = list(Path(cand["dir"]).glob(pat))
+                            if hits and hits[0].is_file():
+                                exe_path = os.path.normpath(str(hits[0]))
+                                break
+                    if exe_path:
+                        prof = {
+                            "id": f"auto:ai_exe_{gid}",
+                            "label": f"{srv + ' · ' if srv else ''}直接启动",
+                            "server": srv,
+                            "platform": str(g.get("platform") or "Windows"),
+                            "kind": "exe",
+                            "target": exe_path,
+                            "args": [],
+                            "install_dir": cand["dir"],
+                            "auto": True,
+                        }
+                        db.update_game_launch_prefs(gid, launch_profiles=[*existing_profs, prof], install_dir=cand["dir"])
+                    else:
+                        db.update_game_launch_prefs(gid, install_dir=cand["dir"])
+                    ai_configured += 1
+            elif lid and lid in launchers and Path(launchers[lid]["exe"]).is_file():
+                ln = launchers[lid]
+                prof = {
+                    "id": f"auto:ai_{lid}_{gid}",
+                    "label": f"{srv + ' · ' if srv else ''}{ln['label']} 启动",
+                    "server": srv,
+                    "platform": ln["label"],
+                    "kind": "launcher",
+                    "target": ln["exe"],
+                    "args": [],
+                    "install_dir": str(g.get("install_dir") or Path(ln["exe"]).parent),
+                    "auto": True,
+                }
+                db.update_game_launch_prefs(gid, launch_profiles=[*existing_profs, prof])
+                ai_configured += 1
+
+    total_ready = already_ready + heuristic_configured + ai_configured
+    summary = (
+        f"自动配置启动路径完成：新增配置 {heuristic_configured + ai_configured} 款"
+        f"（启发式 {heuristic_configured} / AI {ai_configured}）· 当前共 {total_ready} 款就绪 · 跳过 {skipped_console} 款非 PC 实机游戏"
+    )
+    _rep(100, summary)
+    return {
+        "ok": True,
+        "heuristic_configured": heuristic_configured,
+        "ai_configured": ai_configured,
+        "total_ready": total_ready,
+        "skipped_console": skipped_console,
+        "summary_text": summary,
     }
 
 
 def _allow_foreground() -> None:
     try:
-        # ASFW_ANY = -1 (0xFFFFFFFF) lets the newly launched Explorer window steal focus cleanly
         ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_uint(-1))
     except Exception:
         pass
@@ -917,7 +1404,7 @@ def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str =
                     is_file = False
         if not target:
             if not info["can_open_dir"]:
-                raise FileNotFoundError("未找到该游戏的本机安装目录或 ROM 路径（主机云端游戏可先在编辑设置中指定目录）。")
+                raise FileNotFoundError("未找到该游戏的本机安装目录或 ROM 路径。")
             p = Path(info["open_dir_target"])
             if not p.exists():
                 raise FileNotFoundError(f"目录已不存在：{p}")
@@ -927,9 +1414,7 @@ def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str =
     _allow_foreground()
     if is_file:
         if not _select_file_in_explorer(target):
-            # Pass raw Windows command string so quotes wrap ONLY the path, never /select,
             subprocess.Popen(f'explorer.exe /select,"{target}"')
     else:
-        # Open directly INTO the target directory in a foreground Explorer window
         subprocess.Popen(f'explorer.exe "{target}"')
     return {"ok": True, "opened": target, "is_file": is_file}

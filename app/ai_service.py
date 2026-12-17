@@ -322,6 +322,261 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+AI_PROVIDERS: dict[str, dict[str, Any]] = {
+    "gemini": {
+        "label": "Google Gemini（原生 API）",
+        "protocol": "gemini",
+        "default_base_url": "https://generativelanguage.googleapis.com",
+        "default_vision_model": "gemini-4-hydrogen",
+        "default_writer_model": "gemini-4-neon",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "desc": "快速全能多模态，日常看图推荐", "vision": True, "reasoning": True},
+            {"id": "gemini-4-neon", "name": "Gemini 4 Neon", "desc": "强跨模态理解与长文写作", "vision": True, "reasoning": True},
+            {"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "desc": "旗舰深度推理写作", "vision": True, "reasoning": True},
+            {"id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "desc": "极速低成本多模态", "vision": True, "reasoning": True},
+            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "desc": "强推理与长文生成", "vision": True, "reasoning": True},
+            {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "desc": "均衡性价比多模态", "vision": True, "reasoning": True},
+        ],
+    },
+    "openai": {
+        "label": "OpenAI / GPT（官方 & 兼容）",
+        "protocol": "openai",
+        "default_base_url": "https://api.openai.com/v1",
+        "default_vision_model": "gpt-4o",
+        "default_writer_model": "gpt-5",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "gpt-5", "name": "GPT-5", "desc": "旗舰多模态与深度写作", "vision": True, "reasoning": True},
+            {"id": "gpt-5-mini", "name": "GPT-5 mini", "desc": "高性价比多模态", "vision": True, "reasoning": True},
+            {"id": "gpt-4.1", "name": "GPT-4.1", "desc": "长上下文稳定精准", "vision": True, "reasoning": False},
+            {"id": "gpt-4.1-mini", "name": "GPT-4.1 mini", "desc": "快速低成本", "vision": True, "reasoning": False},
+            {"id": "gpt-4o", "name": "GPT-4o", "desc": "经典全能视觉模型", "vision": True, "reasoning": False},
+            {"id": "gpt-4o-mini", "name": "GPT-4o mini", "desc": "轻量高性价比视觉", "vision": True, "reasoning": False},
+            {"id": "o3", "name": "OpenAI o3", "desc": "强深度推理", "vision": True, "reasoning": True},
+            {"id": "o4-mini", "name": "OpenAI o4-mini", "desc": "快速视觉推理", "vision": True, "reasoning": True},
+        ],
+    },
+    "anthropic": {
+        "label": "Anthropic Claude（原生 API）",
+        "protocol": "anthropic",
+        "default_base_url": "https://api.anthropic.com",
+        "default_vision_model": "claude-sonnet-4-5",
+        "default_writer_model": "claude-opus-4-1",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "claude-opus-4-1", "name": "Claude Opus 4.1", "desc": "顶级文笔与深度长评", "vision": True, "reasoning": True},
+            {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "desc": "文笔细腻、看图与速度俱佳", "vision": True, "reasoning": True},
+            {"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "desc": "均衡多模态与长文写作", "vision": True, "reasoning": True},
+            {"id": "claude-3-7-sonnet-latest", "name": "Claude 3.7 Sonnet", "desc": "混合思考与优质写作", "vision": True, "reasoning": True},
+            {"id": "claude-3-5-sonnet-latest", "name": "Claude 3.5 Sonnet", "desc": "经典口碑写作视觉模型", "vision": True, "reasoning": False},
+            {"id": "claude-3-5-haiku-latest", "name": "Claude 3.5 Haiku", "desc": "极速低成本", "vision": True, "reasoning": False},
+        ],
+    },
+    "deepseek": {
+        "label": "DeepSeek 深度求索",
+        "protocol": "openai",
+        "default_base_url": "https://api.deepseek.com/v1",
+        "default_vision_model": "deepseek-chat",
+        "default_writer_model": "deepseek-reasoner",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "deepseek-chat", "name": "DeepSeek-V3 (Chat)", "desc": "中文文笔极佳、极低成本（纯文本，写作/分类强推）", "vision": False, "reasoning": False},
+            {"id": "deepseek-reasoner", "name": "DeepSeek-R1 (Reasoner)", "desc": "深度推理长评（纯文本）", "vision": False, "reasoning": True},
+        ],
+    },
+    "qwen": {
+        "label": "通义千问 Qwen（阿里云 DashScope）",
+        "protocol": "openai",
+        "default_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "default_vision_model": "qwen-vl-max",
+        "default_writer_model": "qwen-max",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "qwen-vl-max", "name": "Qwen-VL-Max", "desc": "旗舰中文视觉理解", "vision": True, "reasoning": False},
+            {"id": "qwen-vl-plus", "name": "Qwen-VL-Plus", "desc": "高性价比视觉理解", "vision": True, "reasoning": False},
+            {"id": "qwen-max", "name": "Qwen-Max", "desc": "通义旗舰中文写作", "vision": False, "reasoning": False},
+            {"id": "qwen-plus", "name": "Qwen-Plus", "desc": "均衡中文长文模型", "vision": False, "reasoning": False},
+            {"id": "qwq-plus", "name": "QwQ-Plus", "desc": "通义深度推理模型", "vision": False, "reasoning": True},
+        ],
+    },
+    "moonshot": {
+        "label": "月之暗面 Kimi (Moonshot)",
+        "protocol": "openai",
+        "default_base_url": "https://api.moonshot.cn/v1",
+        "default_vision_model": "moonshot-v1-32k-vision-preview",
+        "default_writer_model": "kimi-k2-0711-preview",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "kimi-k2-0711-preview", "name": "Kimi K2", "desc": "旗舰中文长文与游戏评测", "vision": False, "reasoning": False},
+            {"id": "moonshot-v1-32k-vision-preview", "name": "Moonshot Vision 32K", "desc": "多图视觉理解", "vision": True, "reasoning": False},
+            {"id": "moonshot-v1-8k-vision-preview", "name": "Moonshot Vision 8K", "desc": "轻量视觉理解", "vision": True, "reasoning": False},
+        ],
+    },
+    "zhipu": {
+        "label": "智谱 GLM（BigModel）",
+        "protocol": "openai",
+        "default_base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "default_vision_model": "glm-4v-plus",
+        "default_writer_model": "glm-4-plus",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "glm-4v-plus", "name": "GLM-4V-Plus", "desc": "多图视觉理解", "vision": True, "reasoning": False},
+            {"id": "glm-4v-flash", "name": "GLM-4V-Flash", "desc": "免费/极速视觉模型", "vision": True, "reasoning": False},
+            {"id": "glm-4-plus", "name": "GLM-4-Plus", "desc": "旗舰中文写作", "vision": False, "reasoning": False},
+            {"id": "glm-z1-air", "name": "GLM-Z1-Air", "desc": "高性价比推理", "vision": False, "reasoning": True},
+        ],
+    },
+    "doubao": {
+        "label": "火山方舟 / 豆包（字节跳动）",
+        "protocol": "openai",
+        "default_base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "default_vision_model": "doubao-1-5-vision-pro-32k-250115",
+        "default_writer_model": "doubao-1-5-pro-32k-250115",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "doubao-1-5-vision-pro-32k-250115", "name": "豆包 1.5 Vision Pro", "desc": "多模态看图", "vision": True, "reasoning": False},
+            {"id": "doubao-1-5-pro-32k-250115", "name": "豆包 1.5 Pro", "desc": "高性价比中文长文", "vision": False, "reasoning": False},
+            {"id": "deepseek-r1-250120", "name": "方舟 DeepSeek-R1", "desc": "深度推理", "vision": False, "reasoning": True},
+        ],
+    },
+    "siliconflow": {
+        "label": "硅基流动 SiliconFlow（多模型聚合）",
+        "protocol": "openai",
+        "default_base_url": "https://api.siliconflow.cn/v1",
+        "default_vision_model": "Qwen/Qwen2.5-VL-72B-Instruct",
+        "default_writer_model": "deepseek-ai/DeepSeek-V3",
+        "requires_key": True,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "Qwen/Qwen2.5-VL-72B-Instruct", "name": "Qwen2.5-VL-72B", "desc": "强开源视觉模型", "vision": True, "reasoning": False},
+            {"id": "deepseek-ai/DeepSeek-V3", "name": "DeepSeek-V3", "desc": "高性价比中文写作", "vision": False, "reasoning": False},
+            {"id": "deepseek-ai/DeepSeek-R1", "name": "DeepSeek-R1", "desc": "深度推理", "vision": False, "reasoning": True},
+        ],
+    },
+    "openrouter": {
+        "label": "OpenRouter（聚合 GPT / Claude / Gemini / DeepSeek）",
+        "protocol": "openai",
+        "default_base_url": "https://openrouter.ai/api/v1",
+        "default_vision_model": "google/gemini-2.5-flash",
+        "default_writer_model": "anthropic/claude-sonnet-4",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "anthropic/claude-sonnet-4", "name": "Claude Sonnet 4", "desc": "顶级文笔 + 视觉", "vision": True, "reasoning": True},
+            {"id": "openai/gpt-4o", "name": "GPT-4o", "desc": "全能多模态", "vision": True, "reasoning": False},
+            {"id": "google/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "desc": "高速性价比视觉", "vision": True, "reasoning": True},
+            {"id": "deepseek/deepseek-chat-v3-0324", "name": "DeepSeek V3", "desc": "高性价比中文长文", "vision": False, "reasoning": False},
+            {"id": "deepseek/deepseek-r1", "name": "DeepSeek R1", "desc": "深度推理", "vision": False, "reasoning": True},
+        ],
+    },
+    "xai": {
+        "label": "xAI Grok",
+        "protocol": "openai",
+        "default_base_url": "https://api.x.ai/v1",
+        "default_vision_model": "grok-2-vision-1212",
+        "default_writer_model": "grok-3",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "grok-3", "name": "Grok 3", "desc": "旗舰写作与锐评", "vision": False, "reasoning": True},
+            {"id": "grok-3-mini", "name": "Grok 3 mini", "desc": "快速低成本推理", "vision": False, "reasoning": True},
+            {"id": "grok-2-vision-1212", "name": "Grok 2 Vision", "desc": "多模态看图", "vision": True, "reasoning": False},
+        ],
+    },
+    "ollama": {
+        "label": "Ollama / LM Studio（本地模型，免 Key）",
+        "protocol": "openai",
+        "default_base_url": "http://127.0.0.1:11434/v1",
+        "default_vision_model": "qwen2.5vl:7b",
+        "default_writer_model": "qwen2.5:14b",
+        "requires_key": False,
+        "supports_thinking": False,
+        "curated_models": [
+            {"id": "qwen2.5vl:7b", "name": "Qwen2.5-VL 7B", "desc": "本地多模态视觉", "vision": True, "reasoning": False},
+            {"id": "gemma3:12b", "name": "Gemma 3 12B", "desc": "本地视觉与文本", "vision": True, "reasoning": False},
+            {"id": "deepseek-r1:14b", "name": "DeepSeek-R1 14B", "desc": "本地深度推理", "vision": False, "reasoning": True},
+            {"id": "qwen2.5:14b", "name": "Qwen2.5 14B", "desc": "本地中文写作", "vision": False, "reasoning": False},
+        ],
+    },
+    "openai_compat": {
+        "label": "自定义 OpenAI 兼容中转站",
+        "protocol": "openai",
+        "default_base_url": "https://api.openai.com/v1",
+        "default_vision_model": "gpt-4o",
+        "default_writer_model": "claude-sonnet-4-5",
+        "requires_key": True,
+        "supports_thinking": True,
+        "curated_models": [
+            {"id": "gpt-4o", "name": "GPT-4o", "desc": "通用视觉与对话", "vision": True, "reasoning": False},
+            {"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "desc": "长文评测推荐", "vision": True, "reasoning": True},
+            {"id": "deepseek-chat", "name": "DeepSeek-V3", "desc": "中文高性价比", "vision": False, "reasoning": False},
+            {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "desc": "极速多模态", "vision": True, "reasoning": True},
+        ],
+    },
+}
+
+
+def get_ai_providers_meta() -> dict[str, Any]:
+    return {
+        k: {
+            "id": k,
+            "label": v["label"],
+            "protocol": v["protocol"],
+            "default_base_url": v["default_base_url"],
+            "default_vision_model": v["default_vision_model"],
+            "default_writer_model": v["default_writer_model"],
+            "requires_key": v["requires_key"],
+            "supports_thinking": v["supports_thinking"],
+            "curated_models": v["curated_models"],
+        }
+        for k, v in AI_PROVIDERS.items()
+    }
+
+
+def _openai_endpoint(base_url: str, suffix: str) -> str:
+    """Build OpenAI-compatible URL without duplicating /v1 or breaking /v3, /v4, /compatible-mode/v1."""
+    b = base_url.rstrip("/")
+    suf = suffix.lstrip("/")
+    if b.endswith("/chat/completions"):
+        b = b[: -len("/chat/completions")]
+    elif b.endswith("/models"):
+        b = b[: -len("/models")]
+    if re.search(r"/v\d+(?:alpha|beta)?$", b, re.IGNORECASE) or "/compatible-mode/" in b.lower():
+        return f"{b}/{suf}"
+    return f"{b}/v1/{suf}"
+
+
+def _anthropic_endpoint(base_url: str, suffix: str) -> str:
+    b = base_url.rstrip("/")
+    suf = suffix.lstrip("/")
+    if b.endswith("/messages"):
+        b = b[: -len("/messages")]
+    if re.search(r"/v\d+$", b, re.IGNORECASE):
+        return f"{b}/{suf}"
+    return f"{b}/v1/{suf}"
+
+
+def _infer_model_caps(model_id: str, provider: str = "") -> tuple[bool, bool]:
+    ml = model_id.lower()
+    is_reasoning = any(k in ml for k in ("reasoner", "deepseek-r1", "-r1", "thinking", "qwq", "o1", "o3", "o4", "gpt-5", "claude-opus-4", "claude-sonnet-4", "claude-3-7", "gemini-4", "gemini-3", "gemini-2.5", "grok-3", "glm-z1"))
+    if provider == "deepseek" and not any(k in ml for k in ("vl", "vision")):
+        is_vision = False
+    elif any(k in ml for k in ("vl", "vision", "4o", "gpt-4.1", "gpt-5", "o3", "o4", "claude-3", "claude-4", "claude-sonnet-4", "claude-opus-4", "gemini", "gemma3", "gemma-3", "llava", "pixtral", "minicpm-v", "internvl", "glm-4v", "doubao-1-5-vision")):
+        is_vision = True
+    else:
+        is_vision = False
+    return is_vision, is_reasoning
+
+
 def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[str, Any]:
     base_provider = (settings.get("ai_provider_type") or "gemini").strip().lower()
     base_key = (settings.get("ai_api_key") or "").strip()
@@ -330,26 +585,28 @@ def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[st
     timeout = float(settings.get("ai_timeout_seconds") or 180)
 
     if tier == "writer":
-        provider = (settings.get("ai_writer_provider_type") or base_provider).strip().lower()
+        explicit_wp = (settings.get("ai_writer_provider_type") or "").strip().lower()
+        provider = explicit_wp or base_provider
         api_key = (settings.get("ai_writer_api_key") or base_key).strip()
-        url = (settings.get("ai_writer_base_url") or base_url).strip()
-        model = (settings.get("ai_writer_model") or settings.get("ai_vision_model") or "gemini-4-neon").strip()
+        pmeta = AI_PROVIDERS.get(provider, AI_PROVIDERS["openai_compat"])
+        explicit_wu = (settings.get("ai_writer_base_url") or "").strip()
+        url = explicit_wu or (pmeta["default_base_url"] if explicit_wp and explicit_wp != base_provider else base_url)
+        model = (settings.get("ai_writer_model") or settings.get("ai_vision_model") or pmeta["default_writer_model"]).strip()
         thinking = str(settings.get("ai_writer_thinking_level") or "").strip().upper()
     else:
         provider = base_provider
         api_key = base_key
+        pmeta = AI_PROVIDERS.get(provider, AI_PROVIDERS["openai_compat"])
         url = base_url
-        model = (settings.get("ai_vision_model") or "gemini-4-hydrogen").strip()
+        model = (settings.get("ai_vision_model") or pmeta["default_vision_model"]).strip()
         thinking = str(settings.get("ai_vision_thinking_level") or "").strip().upper()
 
     if not url:
-        url = (
-            "https://generativelanguage.googleapis.com"
-            if provider == "gemini"
-            else "https://api.openai.com/v1"
-        )
+        url = pmeta["default_base_url"]
     return {
         "provider": provider,
+        "protocol": pmeta["protocol"],
+        "requires_key": bool(pmeta.get("requires_key", True)),
         "api_key": api_key,
         "base_url": url.rstrip("/"),
         "model": model,
@@ -366,22 +623,20 @@ def _call_llm(
     temperature: float = 0.65,
     use_google_search: bool = False,
 ) -> dict[str, Any]:
-    """Unified multimodal caller for Gemini Native REST & OpenAI-Compatible APIs.
-
-    Each element of `prompt_parts` is either:
-      {"type": "text", "text": "..."}
-      {"type": "image", "bytes": b"...", "mime": "image/jpeg"}
+    """Unified multimodal caller for Gemini Native, Anthropic Claude Native, and OpenAI-Compatible APIs
+    (OpenAI GPT, DeepSeek, Qwen, Kimi, Zhipu GLM, Doubao, SiliconFlow, OpenRouter, xAI Grok, Ollama).
     """
-    if not cfg["api_key"]:
-        raise RuntimeError("尚未配置 AI API Key，请先在「设置」页面填写 API Key。")
+    if cfg.get("requires_key", True) and not cfg["api_key"]:
+        raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面填写 API Key。")
 
     provider = cfg["provider"]
+    protocol = cfg.get("protocol") or ("gemini" if provider == "gemini" else ("anthropic" if provider == "anthropic" else "openai"))
     model = cfg["model"]
     timeout = cfg["timeout"]
     proxy = cfg["proxy"]
 
     with httpx.Client(timeout=timeout, proxy=proxy, follow_redirects=True) as client:
-        if provider == "gemini":
+        if protocol == "gemini":
             model_path = model if model.startswith("models/") else f"models/{model}"
             base = cfg["base_url"]
             if base.endswith("/v1beta") or base.endswith("/v1"):
@@ -414,7 +669,6 @@ def _call_llm(
                 ],
             }
             if use_google_search:
-                # Gemini native Google Search Grounding: omit responseMimeType so REST API accepts tool grounding cleanly
                 payload["tools"] = [{"google_search": {}}]
             elif expect_json:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -433,7 +687,6 @@ def _call_llm(
                 headers={"Content-Type": "application/json"},
                 json=payload,
             )
-            # Auto-fallback if a specific model/relay rejects unsupported thinkingConfig or google_search tools
             for _ in range(2):
                 if resp.status_code != 400:
                     break
@@ -488,74 +741,140 @@ def _call_llm(
                 "grounding_sources": grounding_sources,
             }
 
-        else:
-            # OpenAI-compatible Chat Completions API
-            base = cfg["base_url"]
-            if base.endswith("/chat/completions"):
-                endpoint = base
-            elif base.endswith("/v1"):
-                endpoint = f"{base}/chat/completions"
-            else:
-                endpoint = f"{base}/v1/chat/completions"
-
-            content: list[dict[str, Any]] = []
+        elif protocol == "anthropic":
+            endpoint = _anthropic_endpoint(cfg["base_url"], "messages")
+            content_blocks: list[dict[str, Any]] = []
             for p in prompt_parts:
                 if p["type"] == "text":
-                    content.append({"type": "text", "text": p["text"]})
+                    content_blocks.append({"type": "text", "text": p["text"]})
                 elif p["type"] == "image":
-                    b64 = base64.b64encode(p["bytes"]).decode("ascii")
-                    mime = p.get("mime", "image/jpeg")
-                    content.append(
+                    content_blocks.append(
                         {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "auto"},
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": p.get("mime", "image/jpeg"),
+                                "data": base64.b64encode(p["bytes"]).decode("ascii"),
+                            },
                         }
                     )
+            payload = {
+                "model": model,
+                "max_tokens": 8192,
+                "messages": [{"role": "user", "content": content_blocks}],
+                "temperature": min(1.0, max(0.0, float(temperature))),
+            }
+            if expect_json:
+                payload["system"] = "You must respond with valid JSON only, without markdown explanations."
+            t_lvl = (cfg.get("thinking_level") or "").strip().upper()
+            if t_lvl in ("MEDIUM", "HIGH", "XHIGH") and any(k in model.lower() for k in ("3-7", "sonnet-4", "opus-4", "claude-4")):
+                bmap = {"MEDIUM": 2048, "HIGH": 6144, "XHIGH": 10240}
+                payload["thinking"] = {"type": "enabled", "budget_tokens": bmap[t_lvl]}
+                payload["max_tokens"] = max(8192, bmap[t_lvl] + 4096)
+                payload.pop("temperature", None)  # Anthropic requires temperature omitted when thinking enabled
+
+            headers = {
+                "x-api-key": cfg["api_key"],
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            resp = client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code == 400 and "thinking" in payload and "thinking" in resp.text.lower():
+                payload.pop("thinking", None)
+                payload["max_tokens"] = 8192
+                payload["temperature"] = min(1.0, max(0.0, float(temperature)))
+                resp = client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Claude API 错误 ({resp.status_code}): {resp.text[:400]}")
+            data = resp.json()
+            blocks = data.get("content") or []
+            out_text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+            if not out_text:
+                raise RuntimeError(f"Claude 返回内容为空: {json.dumps(data, ensure_ascii=False)[:300]}")
+            usage = data.get("usage") or {}
+            return {
+                "text": out_text,
+                "tokens_in": int(usage.get("input_tokens") or 0),
+                "tokens_out": int(usage.get("output_tokens") or 0),
+                "model": model,
+            }
+
+        else:
+            # OpenAI-compatible Chat Completions API (OpenAI / DeepSeek / Qwen / Kimi / GLM / Doubao / OpenRouter / Grok / Ollama)
+            endpoint = _openai_endpoint(cfg["base_url"], "chat/completions")
+            is_vis_cap, is_reason_cap = _infer_model_caps(model, provider)
+            has_images = any(p["type"] == "image" for p in prompt_parts)
+            # Known text-only providers (e.g. DeepSeek official) reject image_url blocks — send pure text cleanly
+            strip_images = has_images and (provider == "deepseek" and not is_vis_cap)
+
+            def _build_content(allow_img: bool) -> Any:
+                if not allow_img or not has_images:
+                    return "\n\n".join(p["text"] for p in prompt_parts if p["type"] == "text")
+                blocks: list[dict[str, Any]] = []
+                for p in prompt_parts:
+                    if p["type"] == "text":
+                        blocks.append({"type": "text", "text": p["text"]})
+                    elif p["type"] == "image":
+                        b64 = base64.b64encode(p["bytes"]).decode("ascii")
+                        mime = p.get("mime", "image/jpeg")
+                        blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "auto"}})
+                return blocks
 
             payload = {
                 "model": model,
-                "messages": [{"role": "user", "content": content}],
-                "temperature": temperature,
+                "messages": [{"role": "user", "content": _build_content(not strip_images)}],
             }
-            if expect_json:
+            ml = model.lower()
+            no_temp = any(k in ml for k in ("deepseek-reasoner", "o1", "o3", "o4", "gpt-5"))
+            if not no_temp:
+                payload["temperature"] = temperature
+            if expect_json and "deepseek-reasoner" not in ml:
                 payload["response_format"] = {"type": "json_object"}
             t_lvl = (cfg.get("thinking_level") or "").strip().upper()
-            if t_lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
+            if t_lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH") and provider in ("openai", "openrouter", "xai", "openai_compat") and is_reason_cap:
                 rmap = {"MINIMAL": "low", "LOW": "low", "MEDIUM": "medium", "HIGH": "high", "XHIGH": "high"}
                 payload["reasoning_effort"] = rmap[t_lvl]
 
-            resp = client.post(
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {cfg['api_key']}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-            # Some OpenAI-compatible relays reject response_format or reasoning_effort — auto-retry cleanly
-            if resp.status_code == 400 and (
-                ("response_format" in resp.text.lower() and "response_format" in payload)
-                or ("reasoning" in resp.text.lower() and "reasoning_effort" in payload)
-            ):
-                if "response_format" in resp.text.lower():
+            headers = {"Content-Type": "application/json"}
+            if cfg["api_key"]:
+                headers["Authorization"] = f"Bearer {cfg['api_key']}"
+            elif provider == "ollama":
+                headers["Authorization"] = "Bearer ollama"
+            if provider == "openrouter":
+                headers["HTTP-Referer"] = "https://github.com/ZeldaBreath/GameChronicle"
+                headers["X-Title"] = "GameChronicle"
+
+            resp = client.post(endpoint, headers=headers, json=payload)
+            # Auto-retry stripping unsupported params or image blocks (for text-only models)
+            for _ in range(3):
+                if resp.status_code != 400:
+                    break
+                el = resp.text.lower()
+                retried = False
+                if "response_format" in payload and ("response_format" in el or "json_object" in el):
                     payload.pop("response_format", None)
-                if "reasoning" in resp.text.lower():
+                    retried = True
+                if "reasoning_effort" in payload and ("reasoning" in el or "unknown" in el or "unrecognized" in el):
                     payload.pop("reasoning_effort", None)
-                resp = client.post(
-                    endpoint,
-                    headers={
-                        "Authorization": f"Bearer {cfg['api_key']}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
+                    retried = True
+                if "temperature" in payload and "temperature" in el:
+                    payload.pop("temperature", None)
+                    retried = True
+                if isinstance(payload["messages"][0]["content"], list) and any(k in el for k in ("image", "vision", "multimodal", "expected a string", "content must be")):
+                    payload["messages"][0]["content"] = _build_content(False)
+                    retried = True
+                if not retried:
+                    break
+                resp = client.post(endpoint, headers=headers, json=payload)
+
             if resp.status_code >= 400:
-                raise RuntimeError(f"OpenAI 兼容接口错误 ({resp.status_code}): {resp.text[:400]}")
+                raise RuntimeError(f"AI 接口错误 ({resp.status_code}): {resp.text[:400]}")
             data = resp.json()
             choices = data.get("choices") or []
             if not choices:
                 raise RuntimeError(f"模型返回空结果: {json.dumps(data, ensure_ascii=False)[:300]}")
-            msg = choices[0].get("message", {}).get("content", "")
+            msg_obj = choices[0].get("message") or {}
+            msg = msg_obj.get("content", "")
             if isinstance(msg, list):
                 msg = "\n".join(x.get("text", "") for x in msg if isinstance(x, dict))
             usage = data.get("usage") or {}
@@ -567,11 +886,170 @@ def _call_llm(
             }
 
 
-def test_ai_connection(settings_override: dict[str, Any] | None = None) -> dict[str, Any]:
+_MODEL_NOISE_KW = (
+    "embedding", "embed-", "text-embedding", "tts-", "whisper", "dall-e",
+    "moderation", "audio-", "realtime", "transcribe", "rerank", "bge-",
+    "aqa", "imagen", "veo-", "lyria",
+)
+
+
+def list_available_models(settings_override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
+    """Fetch live model catalog from the selected provider (Gemini / Claude / OpenAI / DeepSeek / Qwen / OpenRouter / Ollama / etc.) with curated fallback."""
     settings = db.get_all_settings()
     if settings_override:
         settings.update({k: v for k, v in settings_override.items() if v is not None})
-    cfg = _resolve_provider(settings, tier="vision")
+    cfg = _resolve_provider(settings, tier=tier)
+    provider = cfg["provider"]
+    protocol = cfg["protocol"]
+    pmeta = AI_PROVIDERS.get(provider, AI_PROVIDERS["openai_compat"])
+    curated = list(pmeta.get("curated_models") or [])
+
+    if cfg.get("requires_key", True) and not cfg["api_key"]:
+        return {
+            "ok": True,
+            "source": "curated",
+            "provider": provider,
+            "base_url": cfg["base_url"],
+            "count": len(curated),
+            "models": curated,
+            "notice": "填写 API Key 后可实时拉取账号全部可用模型，当前展示常用推荐列表。",
+        }
+
+    live: list[dict[str, Any]] = []
+    err_msg = ""
+    try:
+        with httpx.Client(timeout=18.0, proxy=cfg["proxy"], follow_redirects=True) as client:
+            if protocol == "gemini":
+                base = cfg["base_url"]
+                ep = f"{base}/models" if (base.endswith("/v1beta") or base.endswith("/v1")) else f"{base}/v1beta/models"
+                resp = client.get(ep, params={"key": cfg["api_key"], "pageSize": 200})
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                for m in (resp.json().get("models") or []):
+                    methods = m.get("supportedGenerationMethods") or []
+                    if methods and "generateContent" not in methods:
+                        continue
+                    mid = str(m.get("name") or "").removeprefix("models/").strip()
+                    if not mid or any(bad in mid.lower() for bad in _MODEL_NOISE_KW):
+                        continue
+                    vis, reas = _infer_model_caps(mid, provider)
+                    live.append({
+                        "id": mid,
+                        "name": str(m.get("displayName") or mid),
+                        "desc": str(m.get("description") or "")[:90],
+                        "vision": vis,
+                        "reasoning": reas,
+                    })
+
+            elif protocol == "anthropic":
+                ep = _anthropic_endpoint(cfg["base_url"], "models")
+                resp = client.get(
+                    ep,
+                    params={"limit": 100},
+                    headers={"x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01"},
+                )
+                if resp.status_code >= 400:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                for m in (resp.json().get("data") or []):
+                    mid = str(m.get("id") or "").strip()
+                    if not mid:
+                        continue
+                    vis, reas = _infer_model_caps(mid, provider)
+                    live.append({
+                        "id": mid,
+                        "name": str(m.get("display_name") or mid),
+                        "desc": "",
+                        "vision": vis,
+                        "reasoning": reas,
+                    })
+
+            else:
+                ep = _openai_endpoint(cfg["base_url"], "models")
+                headers: dict[str, str] = {}
+                if cfg["api_key"]:
+                    headers["Authorization"] = f"Bearer {cfg['api_key']}"
+                resp = client.get(ep, headers=headers)
+                raw_list: list[Any] = []
+                if resp.status_code < 400:
+                    jd = resp.json()
+                    raw_list = jd.get("data") if isinstance(jd, dict) else (jd if isinstance(jd, list) else [])
+                    if not raw_list and isinstance(jd, dict) and isinstance(jd.get("models"), list):
+                        raw_list = jd["models"]
+                elif provider == "ollama":
+                    # Fallback to Ollama native /api/tags
+                    origin = re.sub(r"/v\d+$", "", cfg["base_url"])
+                    r2 = client.get(f"{origin}/api/tags")
+                    if r2.status_code < 400:
+                        raw_list = [{"id": m.get("name"), "name": m.get("name")} for m in (r2.json().get("models") or [])]
+                    else:
+                        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+                else:
+                    raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+
+                for m in raw_list:
+                    if isinstance(m, str):
+                        mid, mname, mdesc = m.strip(), m.strip(), ""
+                        arch_vis = False
+                    elif isinstance(m, dict):
+                        mid = str(m.get("id") or m.get("name") or "").strip()
+                        mname = str(m.get("name") or mid)
+                        mdesc = str(m.get("description") or "")[:90]
+                        arch = m.get("architecture") or {}
+                        inp_mods = arch.get("input_modalities") if isinstance(arch, dict) else []
+                        arch_vis = isinstance(inp_mods, list) and "image" in inp_mods
+                    else:
+                        continue
+                    if not mid or any(bad in mid.lower() for bad in _MODEL_NOISE_KW):
+                        continue
+                    vis, reas = _infer_model_caps(mid, provider)
+                    live.append({
+                        "id": mid,
+                        "name": mname,
+                        "desc": mdesc,
+                        "vision": vis or arch_vis,
+                        "reasoning": reas,
+                    })
+    except Exception as exc:
+        err_msg = str(exc)
+
+    if live:
+        # Deduplicate and put curated flagship models first (when present in live list)
+        curated_order = {c["id"].lower(): idx for idx, c in enumerate(curated)}
+        curated_desc = {c["id"].lower(): c.get("desc", "") for c in curated}
+        dedup: dict[str, dict[str, Any]] = {}
+        for m in live:
+            k = m["id"].lower()
+            if k not in dedup:
+                if not m.get("desc") and curated_desc.get(k):
+                    m["desc"] = curated_desc[k]
+                dedup[k] = m
+        models_out = list(dedup.values())
+        models_out.sort(key=lambda m: (0 if m["id"].lower() in curated_order else 1, curated_order.get(m["id"].lower(), 999), m["id"].lower()))
+        return {
+            "ok": True,
+            "source": "live",
+            "provider": provider,
+            "base_url": cfg["base_url"],
+            "count": len(models_out),
+            "models": models_out,
+        }
+
+    return {
+        "ok": True,
+        "source": "curated",
+        "provider": provider,
+        "base_url": cfg["base_url"],
+        "count": len(curated),
+        "models": curated,
+        "notice": f"在线拉取失败（{err_msg[:120]}），已展示常用推荐列表，也可手动输入模型 ID。" if err_msg else "已展示常用推荐列表。",
+    }
+
+
+def test_ai_connection(settings_override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
+    settings = db.get_all_settings()
+    if settings_override:
+        settings.update({k: v for k, v in settings_override.items() if v is not None})
+    cfg = _resolve_provider(settings, tier=tier)
     t0 = time.perf_counter()
     try:
         res = _call_llm(
@@ -2287,3 +2765,110 @@ def ai_clean_emulator_items(
                 it["release_year"] = ry
         kept.append(it)
     return kept, {"cleaned": cleaned, "filtered": filtered}
+
+
+def ai_match_launch_paths(
+    games: list[dict[str, Any]],
+    local_candidates: list[dict[str, Any]],
+    installed_launchers: list[dict[str, str]],
+    workers: int = 6,
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> dict[int, dict[str, Any]]:
+    """Use concurrent AI to match unconfigured PC games to real local folders, shortcuts, or platform launchers."""
+    if not games or (not local_candidates and not installed_launchers):
+        return {}
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="vision")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="writer")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        return {}
+
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("protocol") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+
+    cand_lines = []
+    for c in local_candidates[:160]:
+        exes = ", ".join((c.get("exes") or [])[:5])
+        cand_lines.append(
+            f"- c_idx={c['idx']} | 类型:{c.get('kind', 'dir')} | 名:{c.get('name', '')} | 路径:{c.get('path', '')}"
+            + (f" | EXE:[{exes}]" if exes else "")
+        )
+    cand_block = "\n".join(cand_lines) or "（无本地未匹配目录/快捷方式）"
+    lnch_block = ", ".join(f"{l['id']}({l['label']})" for l in installed_launchers) or "无"
+
+    chunk_size = 30
+    chunks = [games[i : i + chunk_size] for i in range(0, len(games), chunk_size)]
+    eff_workers = max(1, min(8, int(workers or 6), len(chunks)))
+
+    def _run(batch: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+        if cancel_event and cancel_event.is_set():
+            return {}
+        g_lines = []
+        for g in batch:
+            als = ", ".join((g.get("aliases") or [])[:4])
+            g_lines.append(
+                f"- id={g['id']} | 《{g['name']}》"
+                + (f" | en:{g['en_name']}" if g.get("en_name") else "")
+                + (f" | 别名:{als}" if als else "")
+                + f" | 平台:{g.get('platform', '')}"
+            )
+        prompt = (
+            "你是 Windows 游戏启动路径匹配助手。请将【待配置游戏】与【本机候选目录/快捷方式】进行严格精确匹配。\n"
+            "严格原则：\n"
+            "1. 只有当你**非常确信**某款游戏对应某个本机候选（c_idx）时才输出匹配，绝不硬凑或猜错游戏（续作/不同代不能乱配）。\n"
+            "2. 若匹配到的是目录，请从其 EXE 列表中选出最正确的游戏主程序填入 main_exe（避开 crashhandler / unins / setup）；若是快捷方式，main_exe 留空。\n"
+            "3. 若某款游戏必须通过本机已安装的专属平台启动器运行（且本机确实装了对应游戏目录或专属网游如战网/米哈游/WeGame/Riot），可在 launcher_id 填入对应启动器 id，server 填区服名（如 国服/国际服）。\n"
+            f"【本机已安装平台启动器】{lnch_block}\n\n"
+            f"【本机候选目录与快捷方式】\n{cand_block}\n\n"
+            f"【待配置游戏】\n" + "\n".join(g_lines) + "\n\n"
+            "仅返回确定命中的匹配项（未命中的不要输出），严格 JSON：\n"
+            '{"matches": [{"id": 123, "c_idx": 5, "main_exe": "sekiro.exe", "launcher_id": "", "server": ""}]}'
+        )
+        res = None
+        for attempt in range(2):
+            if cancel_event and cancel_event.is_set():
+                return {}
+            try:
+                res = _call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.1)
+                break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(1.2)
+        if res is None:
+            return {}
+        parsed = _extract_json(res.get("text") or "") or {}
+        out: dict[int, dict[str, Any]] = {}
+        for m in (parsed.get("matches") or []):
+            if not isinstance(m, dict):
+                continue
+            try:
+                gid = int(m.get("id"))
+            except Exception:
+                continue
+            out[gid] = m
+        return out
+
+    merged: dict[int, dict[str, Any]] = {}
+    done = 0
+    with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-launch") as ex:
+        futs = [ex.submit(_run, b) for b in chunks]
+        for fut in as_completed(futs):
+            done += 1
+            try:
+                merged.update(fut.result() or {})
+            except Exception:
+                pass
+            if cancel_event and cancel_event.is_set():
+                for f in futs:
+                    f.cancel()
+                from app.task_manager import TaskCancelledError
+                raise TaskCancelledError("任务已被用户撤销")
+            if progress_cb:
+                progress_cb(
+                    int(done / max(1, len(chunks)) * 100),
+                    f"AI 智能匹配启动路径（{eff_workers}路并发）[{done}/{len(chunks)}批 · 命中 {len(merged)} 款]",
+                )
+    return merged

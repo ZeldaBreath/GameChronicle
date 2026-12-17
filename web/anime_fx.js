@@ -693,6 +693,16 @@
       </div>
     `;
 
+    // Pre-fetch real launch readiness in parallel with the 1s gacha animation
+    let launchMap = {};
+    const launchStatusProm = (typeof window.api === "function")
+      ? window.api("/api/games/launch-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ game_ids: picks.map((g) => g.id) }),
+        }).then((r) => { launchMap = (r && r.statuses) || {}; }).catch(() => { launchMap = {}; })
+      : Promise.resolve();
+
     setTimeout(() => {
       const cap = document.getElementById("gachaLiveCap");
       const txt = document.getElementById("gachaSummonTxt");
@@ -708,7 +718,8 @@
       if (txt) txt.textContent = hasTop ? "🌟 彩光迸发！！命运之作降临！！" : "✨ 命运星轨已锁定！";
     }, 680);
 
-    setTimeout(() => {
+    setTimeout(async () => {
+      try { await Promise.race([launchStatusProm, new Promise((r) => setTimeout(r, 450))]); } catch { }
       fxRuntime.gachaBusy = false;
       const RAR_TAG = { UR: "UR ★ 传说", SSR: "SSR ★ 神作", SR: "SR ✦ 佳作", R: "R 良作", N: "N 普通" };
       window.playAnimeSfx(hasTop ? "gacha_ssr" : "gacha_tick");
@@ -737,6 +748,14 @@
         const retryBtn = picks.length === 1
           ? `<button type="button" class="btn btn-sm btn-ghost" onclick="triggerGachaPull(1)">🎲 再抽</button>`
           : "";
+        const ls = launchMap[g.id] || launchMap[String(g.id)] || {};
+        // Only show Launch when this PC/Emulator game actually has a verified, configured launch path!
+        const actsHtml = ls.can_launch
+          ? `<button type="button" class="btn btn-sm btn-accent" style="flex:1" onclick="gachaLaunchGame(${g.id})">🚀 启动开玩</button>
+             <button type="button" class="btn btn-sm btn-outline" onclick="closeModal('gachaModal');openGameDetail(${g.id})">详情</button>
+             ${retryBtn}`
+          : `<button type="button" class="btn btn-sm btn-outline" style="flex:1" onclick="closeModal('gachaModal');openGameDetail(${g.id})">查看详情</button>
+             ${retryBtn}`;
         return `
           <div class="gacha-card ${rCls}" style="animation-delay:${idx * 0.11}s">
             <div class="gacha-card-cov">
@@ -750,16 +769,27 @@
                 <span class="muted" style="font-size:11.5px">⏱ ${_fmtH(g.total_seconds)}h${g.release_year ? ` · ${g.release_year}` : ""}</span>
               </div>
               <div class="gacha-card-quote">${quote}</div>
-              <div class="gacha-card-acts">
-                <button type="button" class="btn btn-sm btn-accent" style="flex:1" onclick="closeModal('gachaModal');startManualTrack(${g.id})">▶ 立刻开玩</button>
-                <button type="button" class="btn btn-sm btn-outline" onclick="closeModal('gachaModal');openGameDetail(${g.id})">详情</button>
-                ${retryBtn}
-              </div>
+              <div class="gacha-card-acts">${actsHtml}</div>
             </div>
           </div>
         `;
       }).join("")}</div>`;
     }, 1020);
+  };
+
+  window.gachaLaunchGame = async (gameId) => {
+    try {
+      const res = await window.api(`/api/games/${gameId}/launch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile_id: "", auto_track: true }),
+      });
+      if (typeof window.closeModal === "function") window.closeModal("gachaModal");
+      if (typeof window.toast === "function") window.toast(res.message || "已启动游戏！");
+      window.playAnimeSfx("nav");
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast(e.message, true);
+    }
   };
 
   /* =====================================================================

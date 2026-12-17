@@ -41,6 +41,10 @@
             <input type="checkbox" id="soAiAliases" checked />
             <div><b>AI 跨语言搜索索引 <em>推荐</em></b><span>多路并发为全库游戏建立中/英/日译名与常见简称索引，搜中文秒找英文/日文游戏</span></div>
           </label>
+          <label class="so-opt">
+            <input type="checkbox" id="soAutoLaunch" checked />
+            <div><b>自动配置启动路径（启发式 + AI）</b><span>匹配本机 PC 平台库、启动器、模拟器快捷方式与目录，自动跳过非 PC 主机平台</span></div>
+          </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiMerge" />
             <div><b>AI 多平台合并</b><span>多路并发识别同一游戏的多平台版本，分析完由你确认后才合并</span></div>
@@ -128,13 +132,14 @@
     const aiTags = document.getElementById("soAiTags").checked;
     const aiRatings = document.getElementById("soAiRatings").checked;
     const aiAliases = document.getElementById("soAiAliases").checked;
+    const autoLaunch = document.getElementById("soAutoLaunch").checked;
     const aiMerge = document.getElementById("soAiMerge").checked;
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
-    if (!platform && !aiTags && !aiAliases && !aiMerge) { toast("请至少勾选一项", true); return; }
+    if (!platform && !aiTags && !aiAliases && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
     closeModal("smartOrganizeModal");
     try {
-      if (platform || aiTags || aiAliases) {
+      if (platform || aiTags || aiAliases || autoLaunch) {
         const res = await api("/api/smart-organize", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -143,6 +148,7 @@
             ai_tags: aiTags,
             ai_ratings: aiRatings && platform,
             ai_aliases: aiAliases,
+            auto_launch: autoLaunch,
             scope,
             workers,
           }),

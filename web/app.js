@@ -7335,15 +7335,7 @@ function bindEvents() {
     } catch (err) { toast(err.message, true); }
   });
 
-  $("#setAiProvider").addEventListener("change", () => {
-    const p = $("#setAiProvider").value;
-    if (p === "gemini" && (!$("#setBaseUrl").value || $("#setBaseUrl").value.includes("openai"))) {
-      $("#setBaseUrl").value = "https://generativelanguage.googleapis.com";
-      if (!$("#setVisionModel").value) $("#setVisionModel").value = "gemini-4-hydrogen";
-    } else if (p === "openai" && $("#setBaseUrl").value.includes("googleapis")) {
-      $("#setBaseUrl").value = "https://api.openai.com/v1";
-    }
-  });
+  // Provider switching is handled universally by web/model_picker.js for all 13 LLM providers.
 
   // Settings: Custom Storage Folders
   $("#btnBrowseShotsDir").addEventListener("click", async () => {
@@ -7401,28 +7393,32 @@ function bindEvents() {
     } catch (e) { toast(e.message, true); }
   });
 
-  $("#btnTestAi").addEventListener("click", async () => {
+  async function _runAiConnTest(tier = "vision") {
     const out = $("#aiTestResult");
-    out.textContent = "正在测试连接...";
+    const label = tier === "writer" ? "写作模型" : "主/视觉模型";
+    out.style.color = "var(--text-muted)";
+    out.textContent = `正在测试${label}连接...`;
     try {
-      const res = await api("/api/settings/test-ai", {
+      const res = await api(`/api/settings/test-ai?tier=${tier}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(collectSettingsPatch()),
       });
       if (res.ok) {
         out.style.color = "var(--accent)";
-        out.textContent = `✓ 连接成功（${res.model} · ${res.latency_ms}ms · 回复：${res.reply}）`;
-        toast("AI 接口连通测试通过！");
+        out.textContent = `✓ ${label}连接成功（${res.provider} / ${res.model} · ${res.latency_ms}ms · 回复：${res.reply}）`;
+        toast(`${label}连通测试通过！`);
       } else {
-        out.style.color = "#ff8e8e";
-        out.textContent = `✗ 失败：${res.error}`;
+        out.style.color = "#ef4444";
+        out.textContent = `✗ ${label}失败：${res.error}`;
       }
     } catch (e) {
-      out.style.color = "#ff8e8e";
-      out.textContent = `✗ 异常：${e.message}`;
+      out.style.color = "#ef4444";
+      out.textContent = `✗ ${label}异常：${e.message}`;
     }
-  });
+  }
+  $("#btnTestAi").addEventListener("click", () => _runAiConnTest("vision"));
+  if ($("#btnTestWriterAi")) $("#btnTestWriterAi").addEventListener("click", () => _runAiConnTest("writer"));
 
   // Non-Fullscreen Unmatched Emulator Quick Manual Bind Banner
   $("#emuBindSearch").addEventListener("input", (e) => populateEmuBindOptions(e.target.value));

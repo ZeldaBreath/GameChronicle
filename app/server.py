@@ -159,8 +159,13 @@ class SmartOrganizeReq(BaseModel):
     ai_tags: bool = True         # AI refines tags on top of platform tags
     ai_ratings: bool = True      # AI grounded search fills missing ratings
     ai_aliases: bool = True      # AI builds CN/EN/JP cross-language search aliases
+    auto_launch: bool = True     # Heuristics + AI auto-configure local PC/Emulator launch paths
     scope: str = "pending"       # pending | all
-    workers: int = 8             # concurrent workers for ratings, tagging & aliases
+    workers: int = 8             # concurrent workers for ratings, tagging, aliases & launch matching
+
+
+class LaunchStatusBatchReq(BaseModel):
+    game_ids: list[int] = Field(default_factory=list)
 
 
 class PlatformSyncReq(BaseModel):
@@ -787,6 +792,11 @@ def api_create_game(body: GameCreate) -> dict[str, Any]:
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="游戏名称不能为空")
     return db.create_game(body.model_dump())
+
+
+@app.post("/api/games/launch-status")
+def api_games_launch_status(body: LaunchStatusBatchReq) -> dict[str, Any]:
+    return {"ok": True, "statuses": game_launcher.get_batch_launch_status(body.game_ids)}
 
 
 @app.post("/api/games/merge")
@@ -2418,9 +2428,19 @@ def api_open_storage_folder(kind: str = "screenshots") -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/settings/ai-providers")
+def api_ai_providers() -> dict[str, Any]:
+    return {"ok": True, "providers": ai_service.get_ai_providers_meta()}
+
+
+@app.post("/api/settings/ai-models")
+def api_ai_models(override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
+    return ai_service.list_available_models(override, tier="writer" if tier == "writer" else "vision")
+
+
 @app.post("/api/settings/test-ai")
-def api_test_ai(override: dict[str, Any] | None = None) -> dict[str, Any]:
-    return ai_service.test_ai_connection(override)
+def api_test_ai(override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
+    return ai_service.test_ai_connection(override, tier="writer" if tier == "writer" else "vision")
 
 
 @app.post("/api/settings/avatar")
@@ -2905,17 +2925,18 @@ def api_ai_tag_games(body: AiTagBatchReq, async_mode: bool = True) -> dict[str, 
 
 @app.post("/api/smart-organize")
 def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
-    """One-click library organizer: platform data -> AI tags -> AI cross-language search index."""
-    if not (body.platform_data or body.ai_tags or body.ai_aliases):
+    """One-click library organizer: platform data -> AI tags -> AI cross-language search index -> Auto launch paths."""
+    if not (body.platform_data or body.ai_tags or body.ai_aliases or body.auto_launch):
         raise HTTPException(status_code=400, detail="请至少勾选一项")
     pending = body.scope != "all"
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         parts: list[str] = []
         weights = [
-            ("platform", 45 if body.platform_data else 0),
-            ("tags", 30 if body.ai_tags else 0),
-            ("aliases", 25 if body.ai_aliases else 0),
+            ("platform", 40 if body.platform_data else 0),
+            ("tags", 25 if body.ai_tags else 0),
+            ("aliases", 20 if body.ai_aliases else 0),
+            ("launch", 15 if body.auto_launch else 0),
         ]
         total_w = max(1, sum(w for _, w in weights))
         cursor = 0.0
@@ -2930,7 +2951,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             return _cb
 
         if body.platform_data:
-            span = (45.0 / total_w) * 100.0
+            span = (40.0 / total_w) * 100.0
             r = ratings.batch_refresh(
                 stale_days=30 if pending else 0,
                 use_ai=body.ai_ratings,
@@ -2942,7 +2963,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             cursor += span
             parts.append(f"评分/标签 {r.get('updated', 0)}/{r.get('total', 0)}")
         if body.ai_tags:
-            span = (30.0 / total_w) * 100.0
+            span = (25.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(
                 only_untagged=pending,
                 max_games=0,
@@ -2953,7 +2974,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             cursor += span
             parts.append(f"AI 分类 {r2.get('tagged', 0)} 款")
         if body.ai_aliases:
-            span = (25.0 / total_w) * 100.0
+            span = (20.0 / total_w) * 100.0
             r3 = ai_service.batch_build_search_aliases(
                 only_missing=pending,
                 progress_cb=_slice_cb(span),
@@ -2962,6 +2983,17 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
             )
             cursor += span
             parts.append(f"搜索索引 {r3.get('indexed', 0)} 款")
+        if body.auto_launch:
+            span = (15.0 / total_w) * 100.0
+            r4 = game_launcher.batch_auto_configure_launch_paths(
+                only_missing=pending,
+                use_ai=True,
+                workers=min(8, w_ai),
+                progress_cb=_slice_cb(span),
+                cancel_event=rep.cancel_event,
+            )
+            cursor += span
+            parts.append(f"启动路径就绪 {r4.get('total_ready', 0)} 款")
         rep.update(progress=100, detail="智能整理完成")
         return {"ok": True, "summary_text": "智能整理完成：" + "，".join(parts)}
 
@@ -2989,7 +3021,13 @@ def api_smart_organize_stats() -> dict[str, Any]:
     rated = sum(1 for g in games if g.get("gc_rarity"))
     aliased = sum(1 for g in games if g.get("aliases"))
     s = db.get_all_settings()
-    has_ai = bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
+    prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
+    wprov = str(s.get("ai_writer_provider_type") or "").strip().lower()
+    has_ai = (
+        prov == "ollama"
+        or wprov == "ollama"
+        or bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
+    )
     return {"total": len(games), "tags": by_src, "rated": rated, "aliased": aliased, "has_ai": has_ai}
 
 
@@ -3035,6 +3073,7 @@ def serve_index() -> HTMLResponse:
         ("src", "smart_organize.js"),
         ("src", "pretty_select.js"),
         ("src", "multilang_search.js"),
+        ("src", "model_picker.js"),
     ):
         fpath = WEB_DIR / fname
         ver = int(fpath.stat().st_mtime) if fpath.exists() else 1
