@@ -1359,9 +1359,12 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
   position: relative;
-  min-height: 540px;
+  height: 576px;
   display: flex;
   flex-direction: column;
+}
+@media (max-width: 680px) {
+  .rs-story-shell { height: auto; min-height: 520px; }
 }
 
 .rs-story-progress {
@@ -1402,11 +1405,14 @@
 
 .rs-story-slide {
   flex: 1;
-  padding: 14px 28px 22px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 12px 28px 18px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 16px;
+  gap: 12px;
   animation: rsSlideIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 

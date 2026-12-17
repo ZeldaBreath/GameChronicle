@@ -499,6 +499,9 @@ function handleTaskCompletion(task) {
     });
   } else if ((task.kind === "ai_merge_apply" || task.kind === "ai_merge_reset") && task.status === "done") {
     loadAiMergeCached(false).catch(() => { });
+  } else if (task.kind === "ach_batch_sync" && task.status === "done") {
+    const gm = $("#globalAchModal");
+    if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
   }
   if (state.activeView === "dashboard") loadDashboard();
   else if (state.activeView === "games") loadGames();

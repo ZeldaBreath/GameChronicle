@@ -273,6 +273,7 @@
                 <div class="gc-menu-group-lbl">云端</div>
                 <button type="button" class="gc-menu-item" id="btnOpenPlatformCatalog">☁ 云端游戏库</button>
                 <button type="button" class="gc-menu-item" id="btnOpenPlatformSync">🔄 数据校准</button>
+                <button type="button" class="gc-menu-item" onclick="batchSyncAllAchievements(true)">🏆 同步成就/奖杯</button>
               </div>
             </div>
             <div class="gc-menu-wrap">
@@ -2115,8 +2116,10 @@
       </div>
       <div class="modal-body" id="globalAchBody"></div>
       <div class="modal-foot">
-        <span class="muted" style="font-size:12px">支持 Steam 成就、PlayStation 铜/银/金/白金奖杯、Xbox 成就及本机 GOG Galaxy 缓存</span>
+        <span class="muted" style="font-size:12px">支持 Steam / PlayStation / Xbox / GOG（8 路并发，后台可撤销）</span>
         <div class="spacer"></div>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="batchSyncAllAchievements(false, 'all')" title="重新拉取全部支持成就的平台游戏（含 0h 游戏）">全量重刷</button>
+        <button type="button" class="btn btn-sm btn-accent" onclick="batchSyncAllAchievements(true, 'played')">🔄 一键同步全部成就/奖杯</button>
         <button type="button" class="btn btn-ghost" data-close="globalAchModal">关闭</button>
       </div>
     </div>

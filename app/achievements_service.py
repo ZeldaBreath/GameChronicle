@@ -5,18 +5,28 @@ rarity %, Bronze/Silver/Gold/Platinum or Gamerscore) and caches them in SQLite `
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+import httpx
 
 from app import db, platform_sync
 
+_PSN_LOCK = threading.Lock()
 _PSN_TOKEN_CACHE: dict[str, Any] = {"token": "", "npsso": "", "expires": 0.0}
-_PSN_TITLES_CACHE: dict[str, Any] = {"items": [], "expires": 0.0}
+_PSN_TITLES_CACHE: dict[str, Any] = {"items": [], "by_np": {}, "by_ck": {}, "expires": 0.0}
+
+_XBOX_LOCK = threading.Lock()
+_XBOX_AUTH_CACHE: dict[str, Any] = {"uhs": "", "xsts": "", "xuid": "", "ref": "", "expires": 0.0}
+_XBOX_TITLES_CACHE: dict[str, Any] = {"xuid": "", "by_ck": {}, "expires": 0.0}
 
 
 def _ts_to_iso(ts_val: Any) -> str:
@@ -29,7 +39,9 @@ def _ts_to_iso(ts_val: Any) -> str:
         return ""
 
 
-def _fetch_steam_achievements(appid: str, api_key: str, steam_id: str) -> tuple[list[dict[str, Any]], str]:
+def _fetch_steam_achievements(
+    appid: str, api_key: str, steam_id: str, client: httpx.Client | None = None
+) -> tuple[list[dict[str, Any]], str]:
     key = (api_key or "").strip()
     sid = (steam_id or platform_sync._detect_steam_id64()).strip()
     if not appid or not appid.isdigit():
@@ -37,11 +49,22 @@ def _fetch_steam_achievements(appid: str, api_key: str, steam_id: str) -> tuple[
     if not key or not sid:
         return [], "未配置 Steam Web API Key 或 SteamID64（可在「设置 → 多平台校准」中填写）"
 
-    with platform_sync._build_client(timeout=14.0) as client:
-        # 1. Schema (Chinese titles, descriptions, icons)
+    own = client is None
+    cli = client or platform_sync._build_client(timeout=12.0)
+    try:
+        # 1. Player unlock status FIRST -> fast-fail when game has no achievements ("Requested app has no stats")
+        r_pl = cli.get(
+            "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/",
+            params={"key": key, "steamid": sid, "appid": appid, "l": "schinese"},
+        )
+        if r_pl.status_code == 400 and "no stats" in (r_pl.text or "").lower():
+            return [], "该 Steam 游戏无成就"
+        pl_list = ((r_pl.json() or {}).get("playerstats") or {}).get("achievements") or [] if r_pl.status_code == 200 else []
+
+        # 2. Schema (Chinese titles, descriptions, icons)
         schema_map: dict[str, dict[str, Any]] = {}
         try:
-            r_sch = client.get(
+            r_sch = cli.get(
                 "https://api.steampowered.com/ISteamUserStats/GetSchemaForGame/v2/",
                 params={"key": key, "appid": appid, "l": "schinese"},
             )
@@ -54,10 +77,13 @@ def _fetch_steam_achievements(appid: str, api_key: str, steam_id: str) -> tuple[
         except Exception:
             pass
 
-        # 2. Global rarity percentages
+        if not pl_list and not schema_map:
+            return [], f"Steam API 返回 HTTP {r_pl.status_code}（该游戏可能无成就或资料未公开）"
+
+        # 3. Global rarity percentages
         pct_map: dict[str, float] = {}
         try:
-            r_pct = client.get(
+            r_pct = cli.get(
                 "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/",
                 params={"gameid": appid},
             )
@@ -70,19 +96,6 @@ def _fetch_steam_achievements(appid: str, api_key: str, steam_id: str) -> tuple[
                         pass
         except Exception:
             pass
-
-        # 3. Player unlock status
-        r_pl = client.get(
-            "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1/",
-            params={"key": key, "steamid": sid, "appid": appid, "l": "schinese"},
-        )
-        if r_pl.status_code != 200:
-            if not schema_map:
-                return [], f"Steam API 返回 HTTP {r_pl.status_code}（该游戏可能无成就或资料未公开）"
-            pl_list = []
-        else:
-            pstats = (r_pl.json() or {}).get("playerstats") or {}
-            pl_list = pstats.get("achievements") or []
 
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -129,60 +142,64 @@ def _fetch_steam_achievements(appid: str, api_key: str, steam_id: str) -> tuple[
         if not items:
             return [], "该 Steam 游戏暂未查询到成就条目"
         return items, f"已从 Steam 同步 {len(items)} 项成就"
+    except Exception as exc:
+        return [], f"Steam 成就拉取异常：{exc}"
+    finally:
+        if own:
+            cli.close()
 
 
 def _get_psn_access_token(npsso: str) -> tuple[str, str]:
     tok = (npsso or "").strip()
     if not tok:
         return "", "未配置 PlayStation npsso Cookie"
-    now = time.time()
-    if _PSN_TOKEN_CACHE["token"] and _PSN_TOKEN_CACHE["npsso"] == tok and now < _PSN_TOKEN_CACHE["expires"]:
-        return _PSN_TOKEN_CACHE["token"], ""
-    psn_redir = "com.scee.psxandroid.scecompcall://redirect"
-    with platform_sync._build_client(timeout=15.0) as client:
-        auth_resp = client.get(
-            "https://ca.account.sony.com/api/authz/v3/oauth/authorize",
-            params={
-                "access_type": "offline",
-                "client_id": "09515159-7237-4370-9b40-3806e67c0891",
-                "redirect_uri": psn_redir,
-                "response_type": "code",
-                "scope": "psn:mobile.v2.core psn:clientapp",
-            },
-            cookies={"npsso": tok},
-            follow_redirects=False,
-        )
-        loc = auth_resp.headers.get("location") or ""
-        import urllib.parse
-        parsed = urllib.parse.urlparse(loc)
-        code = (urllib.parse.parse_qs(parsed.query).get("code") or [""])[0]
-        if not code:
-            return "", "PSN npsso 已过期或无效，请在「多平台校准」更新 npsso"
-        basic = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
-        tok_resp = client.post(
-            "https://ca.account.sony.com/api/authz/v3/oauth/token",
-            headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
-            data={"code": code, "redirect_uri": psn_redir, "grant_type": "authorization_code", "token_format": "jwt"},
-        )
-        if tok_resp.status_code != 200:
-            return "", f"PSN 令牌交换失败 (HTTP {tok_resp.status_code})"
-        access_token = (tok_resp.json() or {}).get("access_token") or ""
-        if not access_token:
-            return "", "未获取到 PSN access_token"
-        _PSN_TOKEN_CACHE.update({"token": access_token, "npsso": tok, "expires": now + 2400})
-        return access_token, ""
-
-
-def _fetch_psn_trophies(game_name: str, external_id: str, npsso: str) -> tuple[list[dict[str, Any]], str]:
-    access_token, err = _get_psn_access_token(npsso)
-    if err:
-        return [], err
-    auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
-    with platform_sync._build_client(timeout=15.0) as client:
-        # Load cached trophyTitles list
+    with _PSN_LOCK:
         now = time.time()
-        if not _PSN_TITLES_CACHE["items"] or now >= _PSN_TITLES_CACHE["expires"]:
-            all_t: list[dict[str, Any]] = []
+        if _PSN_TOKEN_CACHE["token"] and _PSN_TOKEN_CACHE["npsso"] == tok and now < _PSN_TOKEN_CACHE["expires"]:
+            return _PSN_TOKEN_CACHE["token"], ""
+        psn_redir = "com.scee.psxandroid.scecompcall://redirect"
+        with platform_sync._build_client(timeout=15.0) as client:
+            auth_resp = client.get(
+                "https://ca.account.sony.com/api/authz/v3/oauth/authorize",
+                params={
+                    "access_type": "offline",
+                    "client_id": "09515159-7237-4370-9b40-3806e67c0891",
+                    "redirect_uri": psn_redir,
+                    "response_type": "code",
+                    "scope": "psn:mobile.v2.core psn:clientapp",
+                },
+                cookies={"npsso": tok},
+                follow_redirects=False,
+            )
+            loc = auth_resp.headers.get("location") or ""
+            import urllib.parse
+            parsed = urllib.parse.urlparse(loc)
+            code = (urllib.parse.parse_qs(parsed.query).get("code") or [""])[0]
+            if not code:
+                return "", "PSN npsso 已过期或无效，请在「多平台校准」更新 npsso"
+            basic = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
+            tok_resp = client.post(
+                "https://ca.account.sony.com/api/authz/v3/oauth/token",
+                headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
+                data={"code": code, "redirect_uri": psn_redir, "grant_type": "authorization_code", "token_format": "jwt"},
+            )
+            if tok_resp.status_code != 200:
+                return "", f"PSN 令牌交换失败 (HTTP {tok_resp.status_code})"
+            access_token = (tok_resp.json() or {}).get("access_token") or ""
+            if not access_token:
+                return "", "未获取到 PSN access_token"
+            _PSN_TOKEN_CACHE.update({"token": access_token, "npsso": tok, "expires": now + 2400})
+            return access_token, ""
+
+
+def _ensure_psn_titles(access_token: str) -> dict[str, Any]:
+    with _PSN_LOCK:
+        now = time.time()
+        if _PSN_TITLES_CACHE["items"] and now < _PSN_TITLES_CACHE["expires"]:
+            return _PSN_TITLES_CACHE
+        auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
+        all_t: list[dict[str, Any]] = []
+        with platform_sync._build_client(timeout=15.0) as client:
             off = 0
             for _ in range(15):
                 r = client.get(
@@ -199,34 +216,38 @@ def _fetch_psn_trophies(game_name: str, external_id: str, npsso: str) -> tuple[l
                 if not nxt or len(batch) < 200:
                     break
                 off = int(nxt)
-            _PSN_TITLES_CACHE.update({"items": all_t, "expires": now + 900})
+        by_np = {str(t.get("npCommunicationId") or ""): t for t in all_t if t.get("npCommunicationId")}
+        by_ck = {platform_sync._canon_key(str(t.get("trophyTitleName") or "")): t for t in all_t if t.get("trophyTitleName")}
+        _PSN_TITLES_CACHE.update({"items": all_t, "by_np": by_np, "by_ck": by_ck, "expires": now + 900})
+        return _PSN_TITLES_CACHE
 
-        ext_clean = (external_id or "").replace("psn_", "").strip()
-        target_ck = platform_sync._canon_key(game_name)
-        matched = None
-        for t in _PSN_TITLES_CACHE["items"]:
-            np_id = str(t.get("npCommunicationId") or "")
-            if ext_clean and np_id and np_id == ext_clean:
-                matched = t
-                break
-        if not matched:
-            for t in _PSN_TITLES_CACHE["items"]:
-                if platform_sync._canon_key(str(t.get("trophyTitleName") or "")) == target_ck:
-                    matched = t
-                    break
-        if not matched:
-            return [], f"在你的 PSN 奖杯列表中未找到《{game_name}》"
 
+def _fetch_psn_trophies(
+    game_name: str, external_id: str, npsso: str, client: httpx.Client | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    access_token, err = _get_psn_access_token(npsso)
+    if err:
+        return [], err
+    cache = _ensure_psn_titles(access_token)
+    ext_clean = (external_id or "").replace("psn_", "").strip()
+    matched = (cache["by_np"].get(ext_clean) if ext_clean else None) or cache["by_ck"].get(platform_sync._canon_key(game_name))
+    if not matched:
+        return [], f"在你的 PSN 奖杯列表中未找到《{game_name}》"
+
+    auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
+    own = client is None
+    cli = client or platform_sync._build_client(timeout=15.0)
+    try:
         np_comm_id = str(matched.get("npCommunicationId") or "")
         np_svc = str(matched.get("npServiceName") or "trophy")
         params = {"npServiceName": np_svc} if np_svc != "trophy2" else {}
 
-        r_def = client.get(
+        r_def = cli.get(
             f"https://m.np.playstation.com/api/trophy/v1/npCommunicationIds/{np_comm_id}/trophyGroups/all/trophies",
             params=params,
             headers=auth_h,
         )
-        r_earn = client.get(
+        r_earn = cli.get(
             f"https://m.np.playstation.com/api/trophy/v1/users/me/npCommunicationIds/{np_comm_id}/trophyGroups/all/trophies",
             params=params,
             headers=auth_h,
@@ -263,6 +284,11 @@ def _fetch_psn_trophies(game_name: str, external_id: str, npsso: str) -> tuple[l
                 }
             )
         return items, f"已从 PlayStation 同步 {len(items)} 枚奖杯"
+    except Exception as exc:
+        return [], f"PSN 奖杯同步异常：{exc}"
+    finally:
+        if own:
+            cli.close()
 
 
 def _parse_xbox_ach_items(raw_list: list[dict[str, Any]], tid: str) -> list[dict[str, Any]]:
@@ -310,12 +336,14 @@ def _parse_xbox_ach_items(raw_list: list[dict[str, Any]], tid: str) -> list[dict
     return items
 
 
-def _fetch_xbox_direct_achievements(game_name: str, external_id: str, refresh_token: str) -> tuple[list[dict[str, Any]], str]:
+def _get_xbox_auth(refresh_token: str) -> tuple[str, str, str, str]:
     ref = (refresh_token or "").strip()
     if not ref:
-        return [], ""
-    tid = (external_id or "").replace("xbox_", "").strip()
-    try:
+        return "", "", "", "未配置 Xbox 微软官方授权"
+    with _XBOX_LOCK:
+        now = time.time()
+        if _XBOX_AUTH_CACHE["xsts"] and _XBOX_AUTH_CACHE["ref"] == ref and now < _XBOX_AUTH_CACHE["expires"]:
+            return _XBOX_AUTH_CACHE["uhs"], _XBOX_AUTH_CACHE["xsts"], _XBOX_AUTH_CACHE["xuid"], ""
         with platform_sync._build_client(timeout=15.0) as client:
             tr = client.post(
                 "https://login.live.com/oauth20_token.srf",
@@ -330,33 +358,72 @@ def _fetch_xbox_direct_achievements(game_name: str, external_id: str, refresh_to
                 timeout=14.0,
             )
             if tr.status_code != 200:
-                return [], "Xbox 微软官方授权已过期，请在「多平台校准」重新授权"
+                return "", "", "", "Xbox 微软官方授权已过期，请在「多平台校准」重新授权"
             td = tr.json() or {}
             ms_acc = str(td.get("access_token") or "").strip()
             new_ref = str(td.get("refresh_token") or "").strip()
             if new_ref and new_ref != ref:
                 db.update_settings({"sync_xbox_refresh_token": new_ref})
+                ref = new_ref
             uhs, xsts_tok, xuid, _ = platform_sync._xbox_xsts_auth(client, ms_acc)
-            hdrs = {
-                "Authorization": f"XBL3.0 x={uhs};{xsts_tok}",
-                "x-xbl-contract-version": "4",
-                "Accept": "application/json",
-                "Accept-Language": "zh-CN,en-US;q=0.9",
-            }
-            if not tid:
+            _XBOX_AUTH_CACHE.update({"uhs": uhs, "xsts": xsts_tok, "xuid": xuid, "ref": ref, "expires": now + 1500})
+            return uhs, xsts_tok, xuid, ""
+
+
+def _ensure_xbox_titles(uhs: str, xsts_tok: str, xuid: str) -> dict[str, str]:
+    with _XBOX_LOCK:
+        now = time.time()
+        if _XBOX_TITLES_CACHE["xuid"] == xuid and _XBOX_TITLES_CACHE["by_ck"] and now < _XBOX_TITLES_CACHE["expires"]:
+            return _XBOX_TITLES_CACHE["by_ck"]
+        by_ck: dict[str, str] = {}
+        try:
+            with platform_sync._build_client(timeout=15.0) as client:
                 r_th = client.get(
                     f"https://titlehub.xboxlive.com/users/xuid({xuid})/titles/titlehistory/decoration/achievement",
-                    headers={**hdrs, "x-xbl-contract-version": "2"},
+                    headers={
+                        "Authorization": f"XBL3.0 x={uhs};{xsts_tok}",
+                        "x-xbl-contract-version": "2",
+                        "Accept": "application/json",
+                        "Accept-Language": "zh-CN,en-US;q=0.9",
+                    },
                 )
                 if r_th.status_code == 200:
-                    ck = platform_sync._canon_key(game_name)
                     for t in (r_th.json() or {}).get("titles") or []:
-                        if platform_sync._canon_key(str(t.get("name") or "")) == ck:
-                            tid = str(t.get("titleId") or "")
-                            break
-            if not tid:
-                return [], f"在你的 Xbox Live 记录中未找到《{game_name}》的 TitleID"
-            r = client.get(
+                        ck = platform_sync._canon_key(str(t.get("name") or ""))
+                        if ck and t.get("titleId"):
+                            by_ck[ck] = str(t["titleId"])
+        except Exception:
+            pass
+        _XBOX_TITLES_CACHE.update({"xuid": xuid, "by_ck": by_ck, "expires": now + 900})
+        return by_ck
+
+
+def _fetch_xbox_direct_achievements(
+    game_name: str, external_id: str, refresh_token: str, client: httpx.Client | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    ref = (refresh_token or "").strip()
+    if not ref:
+        return [], ""
+    try:
+        uhs, xsts_tok, xuid, err = _get_xbox_auth(ref)
+        if err:
+            return [], err
+        tid = (external_id or "").replace("xbox_", "").strip()
+        if not tid:
+            by_ck = _ensure_xbox_titles(uhs, xsts_tok, xuid)
+            tid = by_ck.get(platform_sync._canon_key(game_name), "")
+        if not tid:
+            return [], f"在你的 Xbox Live 记录中未找到《{game_name}》的 TitleID"
+        hdrs = {
+            "Authorization": f"XBL3.0 x={uhs};{xsts_tok}",
+            "x-xbl-contract-version": "4",
+            "Accept": "application/json",
+            "Accept-Language": "zh-CN,en-US;q=0.9",
+        }
+        own = client is None
+        cli = client or platform_sync._build_client(timeout=14.0)
+        try:
+            r = cli.get(
                 f"https://achievements.xboxlive.com/users/xuid({xuid})/achievements",
                 params={"titleId": tid, "maxItems": 200},
                 headers=hdrs,
@@ -365,6 +432,9 @@ def _fetch_xbox_direct_achievements(game_name: str, external_id: str, refresh_to
                 return [], f"Xbox Live Achievements API 返回 HTTP {r.status_code}"
             items = _parse_xbox_ach_items((r.json() or {}).get("achievements") or [], tid)
             return items, f"已从 Xbox Live 官方直连同步 {len(items)} 项成就"
+        finally:
+            if own:
+                cli.close()
     except Exception as exc:
         return [], f"Xbox Live 成就同步失败：{exc}"
 
@@ -586,4 +656,291 @@ def get_global_achievements_overview() -> dict[str, Any]:
             }
             for g in with_ach[:80]
         ],
+    }
+
+
+
+def _load_gog_local_index() -> tuple[dict[str, tuple[str, list[dict[str, Any]]]], dict[str, tuple[str, list[dict[str, Any]]]]]:
+    """Read ALL GOG Galaxy 2.0 cached achievements in ONE pass (avoids copying the DB per game)."""
+    by_rk: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    by_ck: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    db_path = platform_sync.GOG_GALAXY_DB_PATH
+    if not db_path.exists():
+        return by_rk, by_ck
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gc_gog_ach_bulk_"))
+    conn = None
+    try:
+        dst = tmp_dir / "galaxy.db"
+        shutil.copy2(db_path, dst)
+        for ext in ("-wal", "-shm"):
+            s = Path(str(db_path) + ext)
+            if s.exists():
+                shutil.copy2(s, Path(str(dst) + ext))
+        conn = sqlite3.connect(str(dst), timeout=10)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT a.gameReleaseKey, a.apikey, a.name, a.description, a.imageUrlUnlocked, a.imageUrlLocked,
+                   a.rarity, a.visible, ua.isUnlocked, ua.dateUnlocked
+            FROM Achievements a
+            LEFT JOIN UserAchievements ua
+              ON ua.gameReleaseKey = a.gameReleaseKey AND ua.apikey = a.apikey
+            """
+        ).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            rk = str(r["gameReleaseKey"] or "")
+            if not rk:
+                continue
+            grouped.setdefault(rk, []).append(
+                {
+                    "api_name": str(r["apikey"] or ""),
+                    "title": str(r["name"] or r["apikey"] or "").strip(),
+                    "description": str(r["description"] or "").strip(),
+                    "icon_url": str(r["imageUrlUnlocked"] or "").strip(),
+                    "icon_gray_url": str(r["imageUrlLocked"] or "").strip(),
+                    "rarity_pct": round(float(r["rarity"]), 2) if r["rarity"] is not None else None,
+                    "trophy_type": "",
+                    "gamerscore": 0,
+                    "unlocked": bool(r["isUnlocked"]),
+                    "unlocked_at": str(r["dateUnlocked"] or "")[:19].replace("T", " "),
+                    "hidden": not bool(r["visible"]) if r["visible"] is not None else False,
+                }
+            )
+        for rk, items in grouped.items():
+            prefix = rk.split("_", 1)[0].lower()
+            plat = platform_sync._GOG_PLATFORM_MAP.get(prefix, "GOG")
+            by_rk[rk] = (plat, items)
+        t_row = conn.execute("SELECT id FROM GamePieceTypes WHERE type = 'title' LIMIT 1").fetchone()
+        if t_row:
+            for r in conn.execute("SELECT releaseKey, value FROM GamePieces WHERE gamePieceTypeId = ?", (t_row["id"],)).fetchall():
+                rk = str(r["releaseKey"] or "")
+                if rk not in by_rk:
+                    continue
+                try:
+                    val = json.loads(r["value"] or "{}")
+                    ck = platform_sync._canon_key(str(val.get("title") or ""))
+                    if ck and ck not in by_ck:
+                        by_ck[ck] = by_rk[rk]
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return by_rk, by_ck
+
+
+def batch_sync_all_achievements(
+    only_missing: bool = True,
+    scope: str = "played",
+    workers: int = 8,
+    progress_cb: Callable[[int, str], None] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Concurrently sync detailed achievements & trophies across Steam, PlayStation, Xbox & local GOG.
+
+    - scope='played': games with playtime >= 1 min or known achievements count (fast & relevant).
+    - scope='all': every Steam / PS / Xbox / GOG game in the library.
+    - only_missing=True: skip games that already have detailed achievements cached with up-to-date unlock counts.
+    """
+    from app.config import is_demo_or_trial_game
+
+    settings = db.get_all_settings()
+    hide_demos = bool(settings.get("hide_demo_games", True))
+    steam_key = str(settings.get("sync_steam_api_key") or "").strip()
+    steam_id = (str(settings.get("sync_steam_id") or "").strip() or platform_sync._detect_steam_id64()).strip()
+    psn_npsso = str(settings.get("sync_psn_npsso") or "").strip()
+    xb_ref = str(settings.get("sync_xbox_refresh_token") or "").strip()
+
+    if progress_cb:
+        progress_cb(2, "正在准备平台凭证与游戏列表...")
+
+    # Pre-warm shared cloud tokens & title lists ONCE before spawning workers
+    warnings: list[str] = []
+    psn_ready = False
+    if psn_npsso:
+        tok, err = _get_psn_access_token(psn_npsso)
+        if err:
+            warnings.append(err)
+        else:
+            _ensure_psn_titles(tok)
+            psn_ready = True
+
+    xbox_ready = False
+    if xb_ref:
+        uhs, xsts, xuid, err = _get_xbox_auth(xb_ref)
+        if err:
+            warnings.append(err)
+        else:
+            _ensure_xbox_titles(uhs, xsts, xuid)
+            xbox_ready = True
+
+    steam_ready = bool(steam_key and steam_id)
+    gog_by_rk, gog_by_ck = _load_gog_local_index()
+
+    # Cached counts per game_id to allow smart incremental skipping
+    cached_map: dict[int, tuple[int, int]] = {}
+    with db.get_db() as conn:
+        for r in conn.execute(
+            "SELECT game_id, COUNT(*) AS tot, SUM(CASE WHEN unlocked = 1 THEN 1 ELSE 0 END) AS unl FROM game_achievements GROUP BY game_id"
+        ).fetchall():
+            cached_map[int(r["game_id"])] = (int(r["tot"] or 0), int(r["unl"] or 0))
+
+    all_games = db.list_games()
+    pool: list[tuple[dict[str, Any], set[str]]] = []
+    for g in all_games:
+        if hide_demos and is_demo_or_trial_game(str(g.get("name") or "")):
+            continue
+        gid = int(g["id"])
+        plats = {str(g.get("platform") or "")} | {str(e.get("platform") or "") for e in (g.get("editions") or [])}
+        ext_id = str(g.get("external_id") or "")
+        can_steam = steam_ready and bool(g.get("steam_appid")) and str(g.get("steam_appid")).isdigit()
+        can_psn = psn_ready and ("PlayStation" in plats or ext_id.startswith("psn_"))
+        can_xbox = xbox_ready and ("Xbox / XGP" in plats or ext_id.startswith("xbox_"))
+        can_gog = bool(gog_by_rk) and (
+            f"steam_{g.get('steam_appid')}" in gog_by_rk
+            or ext_id in gog_by_rk
+            or platform_sync._canon_key(g.get("name") or "") in gog_by_ck
+        )
+        if not (can_steam or can_psn or can_xbox or can_gog):
+            continue
+        has_known_ach = int(g.get("achievements_total") or 0) > 0 or int(g.get("achievements_unlocked") or 0) > 0
+        if scope != "all" and not has_known_ach and int(g.get("total_seconds") or 0) < 60:
+            continue
+        if only_missing and gid in cached_map:
+            c_tot, c_unl = cached_map[gid]
+            if c_tot > 0 and c_unl >= int(g.get("achievements_unlocked") or 0):
+                continue
+        targets: set[str] = set()
+        if can_steam:
+            targets.add("steam")
+        if can_psn:
+            targets.add("psn")
+        if can_xbox:
+            targets.add("xbox")
+        if can_gog:
+            targets.add("gog")
+        pool.append((g, targets))
+
+    # Prioritize games with unlocked achievements -> known achievements -> most played
+    pool.sort(
+        key=lambda pair: (
+            -int(pair[0].get("achievements_unlocked") or 0),
+            -int(pair[0].get("achievements_total") or 0),
+            -int(pair[0].get("total_seconds") or 0),
+        )
+    )
+
+    total = len(pool)
+    if not total:
+        msg = "所有符合条件的游戏成就/奖杯明细均已同步！" + (f"（提示：{'；'.join(warnings)}）" if warnings else "")
+        if progress_cb:
+            progress_cb(100, msg)
+        return {"ok": True, "total": 0, "synced_games": 0, "synced_items": 0, "warnings": warnings, "summary_text": msg}
+
+    eff_workers = max(1, min(12, int(workers or 8), total))
+    if progress_cb:
+        progress_cb(4, f"({eff_workers}路并发) 开始同步 {total} 款游戏的成就与奖杯...")
+
+    tls = threading.local()
+    all_clients: list[httpx.Client] = []
+    clients_lock = threading.Lock()
+
+    def _sync_one(g: dict[str, Any], targets: set[str]) -> int:
+        if cancel_event and cancel_event.is_set():
+            return 0
+        cli = getattr(tls, "client", None)
+        if cli is None:
+            cli = platform_sync._build_client(timeout=12.0)
+            tls.client = cli
+            with clients_lock:
+                all_clients.append(cli)
+        gid = int(g["id"])
+        got = 0
+        if "steam" in targets:
+            items, _ = _fetch_steam_achievements(str(g["steam_appid"]), steam_key, steam_id, client=cli)
+            if items:
+                db.upsert_game_achievements(gid, "Steam", items)
+                got += len(items)
+        if "psn" in targets:
+            items, _ = _fetch_psn_trophies(g["name"], str(g.get("external_id") or ""), psn_npsso, client=cli)
+            if items:
+                db.upsert_game_achievements(gid, "PlayStation", items)
+                got += len(items)
+        if "xbox" in targets:
+            items, _ = _fetch_xbox_direct_achievements(g["name"], str(g.get("external_id") or ""), xb_ref, client=cli)
+            if items:
+                db.upsert_game_achievements(gid, "Xbox / XGP", items)
+                got += len(items)
+        if got == 0 and "gog" in targets:
+            hit = (
+                (gog_by_rk.get(f"steam_{g.get('steam_appid')}") if g.get("steam_appid") else None)
+                or (gog_by_rk.get(str(g.get("external_id") or "")) if g.get("external_id") else None)
+                or gog_by_ck.get(platform_sync._canon_key(g.get("name") or ""))
+            )
+            if hit:
+                g_plat, g_items = hit
+                if g_items:
+                    db.upsert_game_achievements(gid, g_plat, g_items)
+                    got += len(g_items)
+        return got
+
+    done = synced_games = synced_items = 0
+    abort_exc: BaseException | None = None
+    try:
+        with ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ach-sync") as ex:
+            futs = {ex.submit(_sync_one, g, targets): g for g, targets in pool}
+            for fut in as_completed(futs):
+                g = futs[fut]
+                done += 1
+                try:
+                    n = int(fut.result() or 0)
+                    if n > 0:
+                        synced_games += 1
+                        synced_items += n
+                except Exception:
+                    pass
+                try:
+                    if cancel_event and cancel_event.is_set():
+                        raise RuntimeError("cancelled")
+                    if progress_cb:
+                        progress_cb(
+                            4 + int(done / total * 95),
+                            f"({eff_workers}路并发) [{done}/{total}] 已同步 {synced_games} 款 / {synced_items} 项 · 《{g['name'][:18]}》",
+                        )
+                except BaseException as exc:
+                    abort_exc = exc
+                    for f in futs:
+                        f.cancel()
+                    break
+    finally:
+        for c in all_clients:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    if abort_exc is not None:
+        from app.task_manager import TaskCancelledError
+        raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
+
+    summary = f"成就/奖杯同步完成（{eff_workers}路并发）：{synced_games}/{total} 款游戏，共 {synced_items:,} 项明细" + (
+        f"（提示：{'；'.join(warnings)}）" if warnings else ""
+    )
+    if progress_cb:
+        progress_cb(100, summary)
+    return {
+        "ok": True,
+        "total": total,
+        "synced_games": synced_games,
+        "synced_items": synced_items,
+        "workers": eff_workers,
+        "warnings": warnings,
+        "summary_text": summary,
     }

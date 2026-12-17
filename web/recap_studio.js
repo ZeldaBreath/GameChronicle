@@ -863,8 +863,8 @@
           <h2 class="rs-story-big">${_esc(chrono.icon || "🎮")} ${_esc(chrono.label || "全天候玩家")}</h2>
           <div class="rs-story-desc">${_esc(chrono.summary || "")}</div>
           ${shots.length ? `
-            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:4px">
-              ${shots.map((s) => `<img src="${_shotThumb(s)}" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;border:1px solid rgba(255,255,255,0.22);cursor:pointer" onclick="openLightboxById(${s.id}, 'recap_hl')"/>`).join("")}
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:2px">
+              ${shots.map((s) => `<div style="aspect-ratio:16/9;overflow:hidden;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(0,0,0,0.3);cursor:pointer" onclick="openLightboxById(${s.id}, 'recap_hl')"><img src="${_shotThumb(s)}" style="width:100%;height:100%;object-fit:cover;display:block"/></div>`).join("")}
             </div>
           ` : ""}
         `,

@@ -443,6 +443,12 @@ class RatingBatchReq(BaseModel):
     workers: int = 10
 
 
+class AchBatchSyncReq(BaseModel):
+    only_missing: bool = True    # True = skip games with up-to-date cached details
+    scope: str = "played"        # played (has playtime or achievement counts) | all
+    workers: int = 8
+
+
 # --- Bootstrap & Tracker ---
 
 @app.get("/api/bootstrap")
@@ -2498,6 +2504,29 @@ def api_guild_delete_title(label: str = Query(...)) -> dict[str, Any]:
 @app.get("/api/achievements/overview")
 def api_global_achievements_overview() -> dict[str, Any]:
     return achievements_service.get_global_achievements_overview()
+
+
+@app.post("/api/achievements/batch-sync")
+def api_batch_sync_achievements(body: AchBatchSyncReq) -> dict[str, Any]:
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return achievements_service.batch_sync_all_achievements(
+            only_missing=body.only_missing,
+            scope=body.scope,
+            workers=max(1, min(12, int(body.workers or 8))),
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="ach_batch_sync",
+        title="全库同步成就与奖杯明细",
+        fn=_run,
+        detail="正在准备多路并发同步 Steam / PS / Xbox / GOG 成就...",
+        indeterminate=False,
+        refresh_hint="games",
+        dedup_key="ach_batch_sync",
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
 
 
 @app.get("/api/games/{game_id}/achievements")

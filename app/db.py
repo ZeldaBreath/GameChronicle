@@ -3081,8 +3081,8 @@ def upsert_game_achievements(game_id: int, platform: str, items: list[dict[str, 
                 new_unl = max(int(cur_g["achievements_unlocked"] or 0), int(agg["unl"] or 0))
                 new_rare = max(int(cur_g["rare_achievements"] or 0), int(agg["rare"] or 0))
                 conn.execute(
-                    "UPDATE games SET achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?, updated_at = ? WHERE id = ?",
-                    (new_unl, new_tot, new_rare, ts, game_id),
+                    "UPDATE games SET achievements_unlocked = ?, achievements_total = ?, rare_achievements = ? WHERE id = ?",
+                    (new_unl, new_tot, new_rare, game_id),
                 )
     return {"ok": True, "upserted": count}
 

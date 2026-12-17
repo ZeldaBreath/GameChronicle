@@ -237,6 +237,21 @@
     }
   };
 
+  window.batchSyncAllAchievements = async (onlyMissing = true, scope = "played", workers = 8) => {
+    try {
+      const res = await api("/api/achievements/batch-sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ only_missing: onlyMissing, scope, workers }),
+      });
+      if (res && res.task && typeof attachSubmittedTask === "function") {
+        if (attachSubmittedTask(res.task, true)) {
+          toast(`全库成就/奖杯同步（${workers}路并发）已转入后台，完成后自动刷新！`);
+        }
+      }
+    } catch (e) { toast("启动成就同步失败：" + e.message, true); }
+  };
+
   window.openGlobalAchievementsModal = async () => {
     if (typeof openModal === "function") openModal("globalAchModal");
     const body = document.getElementById("globalAchBody");
