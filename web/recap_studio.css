@@ -1323,9 +1323,27 @@
   margin: 0 0 10px;
 }
 
-/* --- SVG Charts Contrast Adaption --- */
+/* --- SVG Charts & Scoped Button Contrast Adaption (works across ALL dark/light skin combinations!) --- */
 .rs-svg-label {
   fill: var(--rs-text);
+}
+
+.rs-stage .btn-ghost {
+  color: var(--rs-text) !important;
+  border-color: var(--rs-border) !important;
+  background: transparent;
+}
+
+.rs-stage .btn-ghost:hover {
+  background: var(--rs-card-soft) !important;
+}
+
+.rs-stage .bar-rect {
+  background: color-mix(in srgb, var(--rs-accent) 44%, var(--rs-bg-elev));
+}
+
+.rs-stage .bar-rect.peak {
+  background: var(--rs-accent);
 }
 
 /* ============================================================================

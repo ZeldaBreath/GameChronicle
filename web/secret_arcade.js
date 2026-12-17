@@ -118,6 +118,13 @@
     try { localStorage.setItem(UNLOCK_KEY, "1"); } catch { }
     const btn = document.getElementById("btnMascotSecretArcade");
     if (btn) btn.style.display = "inline-flex";
+    const gbtn = document.getElementById("btnGuildSecretArcade");
+    if (gbtn) gbtn.style.display = "inline-flex";
+  }
+
+  function isTypingInField() {
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
 
   function renderShell(activeTab) {
@@ -152,6 +159,7 @@
     let streak = 0;
     let best = loadBestScores().quiz || 0;
     let mosaicTimer = null;
+    let duelToken = 0;
     let activeAnswer = null;
     let duelLeft = null;
     let duelRight = null;
@@ -204,12 +212,12 @@
       ctx.drawImage(tmp, 0, 0, sw, sh, 0, 0, W, H);
     }
 
-    function nextMosaicRound() {
+    function nextMosaicRound(retryCount = 0) {
       clearQuizTimer();
       const box = document.getElementById("saQuizInner");
       if (!box) return;
-      if (withCover.length < 4) {
-        box.innerHTML = `<div style="padding:28px;text-align:center;color:#94a3b8">需要游戏库中至少 4 款有封面的游戏才能开启猜封面挑战！</div>`;
+      if (withCover.length < 4 || retryCount >= 6) {
+        box.innerHTML = `<div style="padding:28px;text-align:center;color:#94a3b8">${retryCount >= 6 ? "连续几张封面加载失败，建议先切换「时长大比拼」或联网补全封面！" : "需要游戏库中至少 4 款有封面的游戏才能开启猜封面挑战！"}</div>`;
         return;
       }
       // Prefer games user has played or popular titles first, mixed with full library
@@ -271,7 +279,10 @@
           if (stepIdx >= steps.length - 1) clearQuizTimer();
         }, 1400);
       };
-      img.onerror = () => { nextMosaicRound(); };
+      img.onerror = () => {
+        if (!isArcadeOpen() || rt.activeTab !== "quiz" || subMode !== "mosaic") return;
+        nextMosaicRound(retryCount + 1);
+      };
       img.src = _gameCover(target);
 
       box.querySelectorAll(".sa-quiz-opt").forEach((btn) => {
@@ -308,7 +319,7 @@
           if (stEl) stEl.textContent = `${streak} 🔥`;
           if (bEl) bEl.textContent = String(best);
           const nb = document.getElementById("saQNextBtn");
-          if (nb) nb.addEventListener("click", nextMosaicRound);
+          if (nb) nb.addEventListener("click", () => nextMosaicRound(0));
         });
       });
     }
@@ -324,6 +335,7 @@
     function renderDuelRound() {
       clearQuizTimer();
       duelLocked = false;
+      const myToken = ++duelToken;
       const box = document.getElementById("saQuizInner");
       if (!box) return;
       if (withHours.length < 2) {
@@ -388,7 +400,7 @@
         if (stEl) stEl.textContent = `${streak} 🔥`;
         if (bEl) bEl.textContent = String(best);
         const tm = setTimeout(() => {
-          if (!isArcadeOpen() || rt.activeTab !== "quiz" || subMode !== "duel") return;
+          if (!isArcadeOpen() || rt.activeTab !== "quiz" || subMode !== "duel" || myToken !== duelToken) return;
           duelLeft = duelRight;
           renderDuelRound();
         }, 1250);
@@ -575,7 +587,7 @@
     }
 
     const onKey = (e) => {
-      if (!isArcadeOpen() || rt.activeTab !== "snake") return;
+      if (!isArcadeOpen() || rt.activeTab !== "snake" || isTypingInField()) return;
       const k = e.key.toLowerCase();
       if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d", " "].includes(k)) e.preventDefault();
       if (k === " ") {
@@ -626,7 +638,7 @@
     let balls = [];
     let bricks = [];
     let drops = [];
-    let mysteryGame = null, mysteryImg = null;
+    let mysteryGame = null, mysteryImg = null, stageToken = 0;
     let keys = { left: false, right: false };
     let rafId = 0;
 
@@ -678,10 +690,11 @@
         }
       }
       mysteryImg = null;
+      const myStageTok = ++stageToken;
       if (covPool.length) {
         mysteryGame = covPool[Math.floor(Math.random() * covPool.length)];
         const im = new Image();
-        im.onload = () => { mysteryImg = im; };
+        im.onload = () => { if (myStageTok === stageToken) mysteryImg = im; };
         im.src = _gameCover(mysteryGame);
       } else {
         mysteryGame = null;
@@ -841,7 +854,7 @@
       else if (gameOver) { initStage(true); }
     };
     const onKeyDown = (e) => {
-      if (!isArcadeOpen() || rt.activeTab !== "breakout") return;
+      if (!isArcadeOpen() || rt.activeTab !== "breakout" || isTypingInField()) return;
       const k = e.key.toLowerCase();
       if (k === "arrowleft" || k === "a") { e.preventDefault(); keys.left = true; }
       if (k === "arrowright" || k === "d") { e.preventDefault(); keys.right = true; }
@@ -1113,7 +1126,7 @@
     }
 
     const onKeyDown = (e) => {
-      if (!isArcadeOpen() || rt.activeTab !== "rhythm") return;
+      if (!isArcadeOpen() || rt.activeTab !== "rhythm" || isTypingInField()) return;
       if (e.repeat) return;
       const idx = LANE_KEYS.indexOf(e.key.toLowerCase());
       if (idx >= 0) { e.preventDefault(); hitLane(idx); }
@@ -1121,8 +1134,9 @@
     window.addEventListener("keydown", onKeyDown);
     addCleanup(() => { window.removeEventListener("keydown", onKeyDown); cancelAnimationFrame(rafId); });
 
-    document.getElementById("saRhTrack").addEventListener("change", (e) => { trackIdx = Number(e.target.value || 0); });
-    document.getElementById("saRhStart").addEventListener("click", startTrack);
+    const trSel = document.getElementById("saRhTrack");
+    if (trSel) trSel.addEventListener("change", (e) => { trackIdx = Number(e.target.value || 0); trSel.blur(); });
+    document.getElementById("saRhStart").addEventListener("click", () => { if (trSel) trSel.blur(); startTrack(); });
     stage.querySelectorAll(".sa-rhythm-key").forEach((b) => {
       b.addEventListener("pointerdown", () => hitLane(Number(b.dataset.lane)));
     });

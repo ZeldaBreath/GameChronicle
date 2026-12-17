@@ -6926,10 +6926,8 @@ function bindEvents() {
 
   if ($("#recapQuoteInput")) {
     $("#recapQuoteInput").addEventListener("input", () => {
-      if (state.recapData) {
-        if (window.renderRecapStudio) window.renderRecapStudio(state.recapData);
-        else if ($("#replayStripStage")) renderReplayStrip(state.recapData);
-      }
+      if (window.renderRecapStudio) return; // Handled directly by recap_studio.js with userEdited guard
+      if (state.recapData && $("#replayStripStage")) renderReplayStrip(state.recapData);
     });
   }
 

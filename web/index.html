@@ -1378,18 +1378,6 @@
         <button class="icon-btn" data-close="manualLogModal">✕</button>
       </div>
       <div class="modal-body">
-        <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
-          <div>
-            <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
-            <select id="vidGameId" class="input input-sm">
-              <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
-            </select>
-          </div>
-          <div>
-            <label class="field-label">新游戏名称（左侧留空时生效）</label>
-            <input type="text" id="vidGameName" class="input input-sm" placeholder="例如：动森 / 塞尔达传说" />
-          </div>
-        </div>
         <div class="form-row">
           <label class="field-label">开始时间</label>
           <input type="datetime-local" id="mlStart" class="input" />
@@ -1956,6 +1944,7 @@
       <div class="modal-foot">
         <span class="muted" style="font-size:12px">所有等级、六维雷达与称号均由你的真实全平台游玩数据生成</span>
         <div class="spacer"></div>
+        <button type="button" class="btn btn-sm btn-ghost" id="btnGuildSecretArcade" style="display:none" onclick="closeModal('guildCardModal'); openSecretArcade()">🕹 秘密街机</button>
         <button type="button" class="btn btn-outline" onclick="exportGuildCardPng()">📸 导出高清名片 PNG</button>
         <button type="button" class="btn btn-ghost" data-close="guildCardModal">关闭</button>
       </div>

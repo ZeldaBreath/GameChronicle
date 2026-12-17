@@ -916,6 +916,11 @@
     const root = document.getElementById("recapStudioRoot");
     if (!root || !data) return;
     rsState.lastData = data;
+    // Prune picked highlight shot IDs that don't exist in the current period/source view
+    const validShotIds = new Set((data.highlight_shots || []).map((s) => s.id));
+    for (const sid of [...rsState.pickedShotIds]) {
+      if (!validShotIds.has(sid)) rsState.pickedShotIds.delete(sid);
+    }
     syncToolbarActiveStates();
     syncQuoteAndAiInputs(data);
 
@@ -1144,8 +1149,10 @@
   function loadCanvasImg(url, timeoutMs = 4000) {
     return new Promise((resolve) => {
       if (!url) return resolve(null);
+      // Only load same-origin media so canvas.toBlob() can never throw CORS SecurityError!
+      const isSameOrigin = url.startsWith("/") || url.startsWith(window.location.origin);
+      if (!isSameOrigin) return resolve(null);
       const img = new Image();
-      img.crossOrigin = "anonymous";
       let settled = false;
       const done = (v) => { if (!settled) { settled = true; clearTimeout(tm); resolve(v); } };
       const tm = setTimeout(() => done(null), timeoutMs);
@@ -1215,18 +1222,18 @@
 
   function getPosterPalette(style) {
     if (style === "journal") {
-      return { bg: "#fffaf2", card: "#ffffff", soft: "#fdf2f8", border: "#f2bdd5", text: "#2e2032", muted: "#6c546e", accent: "#e11d74", accent2: "#f59e0b", isDark: false };
+      return { bg: "#fffaf2", card: "#ffffff", soft: "#fdf2f8", border: "#f2bdd5", text: "#2e2032", muted: "#6c546e", accent: "#e11d74", accent2: "#f59e0b", accentInk: "#ffffff", isDark: false };
     }
     if (style === "receipt") {
-      return { bg: "#f5f2e8", card: "#faf8f1", soft: "#efeadd", border: "#999488", text: "#191919", muted: "#4b4b45", accent: "#191919", accent2: "#c2410c", isDark: false };
+      return { bg: "#f5f2e8", card: "#faf8f1", soft: "#efeadd", border: "#999488", text: "#191919", muted: "#4b4b45", accent: "#191919", accent2: "#c2410c", accentInk: "#faf8f1", isDark: false };
     }
     if (style === "cyber") {
-      return { bg: "#080c18", card: "#101930", soft: "#152340", border: "#22d3ee", text: "#f1f5f9", muted: "#94a3b8", accent: "#22d3ee", accent2: "#f472b6", isDark: true };
+      return { bg: "#080c18", card: "#101930", soft: "#152340", border: "#22d3ee", text: "#f1f5f9", muted: "#94a3b8", accent: "#22d3ee", accent2: "#f472b6", accentInk: "#04131c", isDark: true };
     }
     if (style === "magazine") {
-      return { bg: "#fcfbf7", card: "#ffffff", soft: "#f4f1e8", border: "#18181b", text: "#18181b", muted: "#52525b", accent: "#c81e3a", accent2: "#0f766e", isDark: false };
+      return { bg: "#fcfbf7", card: "#ffffff", soft: "#f4f1e8", border: "#18181b", text: "#18181b", muted: "#52525b", accent: "#c81e3a", accent2: "#0f766e", accentInk: "#ffffff", isDark: false };
     }
-    // theme: sample live CSS variables cleanly
+    // theme: sample live CSS variables cleanly with high-contrast accentInk
     const cs = getComputedStyle(document.documentElement);
     const modeLight = document.documentElement.dataset.themeMode === "light";
     return {
@@ -1238,6 +1245,7 @@
       muted: cs.getPropertyValue("--text-muted").trim() || (modeLight ? "#5b6b82" : "#95b2a1"),
       accent: cs.getPropertyValue("--accent").trim() || "#10b981",
       accent2: cs.getPropertyValue("--cyan").trim() || "#38bdf8",
+      accentInk: cs.getPropertyValue("--accent-ink").trim() || (modeLight ? "#ffffff" : "#07140b"),
       isDark: !modeLight,
     };
   }
@@ -1400,18 +1408,18 @@
     for (const s of chosenShots) urls.add(_shotThumb(s));
     await Promise.all([...urls].map(async (u) => { imgCache.set(u, await loadCanvasImg(u)); }));
 
-    // Calculate dynamic total height
-    let estH = 380; // Hero
-    if (mods.champion && data.champion) estH += 270;
-    if (mods.yoy) estH += 170;
-    if (mods.calendar && buckets.length) estH += 390;
-    if (mods.awards && awards.length) estH += 110 + Math.ceil(awards.length / 2) * 116;
-    if (mods.top_games && top.length) estH += 360;
-    if (mods.camps && camps.length) estH += 175;
-    if (mods.chronotype) estH += 200;
-    if (mods.photos && chosenShots.length) estH += 100 + Math.ceil(chosenShots.length / 3) * 215;
-    if (mods.ai_summary && aiBlock && aiBlock.ai_summary) estH += 240;
-    estH += 110; // footer
+    // Calculate dynamic total height with generous safety headroom (trimmed cleanly at the end)
+    let estH = 400; // Hero
+    if (mods.champion && data.champion) estH += 290;
+    if (mods.yoy) estH += 190;
+    if (mods.calendar && buckets.length) estH += 100 + Math.ceil(buckets.length / Math.min(6, Math.max(3, buckets.length))) * 170;
+    if (mods.awards && awards.length) estH += 120 + Math.ceil(awards.length / 2) * 120;
+    if (mods.top_games && top.length) estH += 380;
+    if (mods.camps && camps.length) estH += 190;
+    if (mods.chronotype) estH += 220;
+    if (mods.photos && chosenShots.length) estH += 120 + Math.ceil(chosenShots.length / 3) * 230;
+    if (mods.ai_summary && aiBlock && aiBlock.ai_summary) estH += 260;
+    estH += 260; // footer + headroom
 
     const canvas = document.createElement("canvas");
     canvas.width = W;
@@ -1486,7 +1494,7 @@
       roundRectPath(ctx, kx, y + 132, tw, 32, 16);
       ctx.fillStyle = idx === 0 ? pal.accent : "rgba(255,255,255,0.18)";
       ctx.fill();
-      ctx.fillStyle = idx === 0 ? "#ffffff" : "#f8fafc";
+      ctx.fillStyle = idx === 0 ? (pal.accentInk || "#ffffff") : "#f8fafc";
       ctx.fillText(p, kx + 12, y + 153);
       kx += tw + 10;
     });
