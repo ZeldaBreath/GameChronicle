@@ -295,6 +295,7 @@ let rinneEnabled = true;
 let voiceEnabled = true;
 let voiceLang = "zh";
 let voicePreset = "rinne_cool_muse_clone";
+let voiceMode = "async_only";
 let voicePresetsMeta = null;
 let bakedDynamicPool = [];
 let lastDynamicPoolSyncAt = 0;
@@ -312,6 +313,7 @@ let lastAiFetchAt = 0;
 
 let speechTimer = 0;
 let emoteTimer = 0;
+let thinkingTimer = 0;
 let currentAudio = null;
 let audioCtx = null;
 let audioAnalyser = null;
@@ -477,8 +479,8 @@ function buildTwoLayerLive2DCharacter() {
   }
   const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=5", true);
   const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=6");
-  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=6", true);
-  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=6");
+  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=7", true);
+  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=7");
   const braidTex = loadTex("/static/mascots/rinne_layer_braid.webp?v=6");
   const mouthAtlasTex = loadTex("/static/mascots/rinne_mouth_atlas.webp?v=5");
   mouthAtlasTex.minFilter = THREE.LinearFilter;
@@ -795,15 +797,15 @@ function buildTwoLayerLive2DCharacter() {
         }
         if (alpha < 0.02) discard;
 
-        // Soft dynamic cast shadow on the clean forehead directly beneath the separated bangs layer!
+        // Delicate dynamic cast shadow on the spotless forehead beneath parted bangs (strictly arc-matched, never muddy!)
         if (vUv.x > 0.34 && vUv.x < 0.59 && vUv.y > 0.60 && vUv.y < 0.77) {
           float bangsDeformGate = smoothstep(0.016, 0.038, bangsMotion);
-          float liftMag = clamp(abs(uBangsLift) + abs(uBangsSwing) * 0.6, 0.0, 0.85) * bangsDeformGate;
+          float liftMag = clamp(abs(uBangsSwing) * 0.7 + abs(uBangsPart) * 0.65 + abs(uBangsLift) * 0.35, 0.0, 0.85) * bangsDeformGate;
           if (liftMag > 0.02) {
-            vec2 shadowUv = vUv + vec2(-clamp(uBangsSwing, -0.9, 0.9) * 0.010, 0.008 - max(0.0, clamp(uBangsLift, -0.2, 0.9)) * 0.010);
+            vec2 shadowUv = vUv + vec2(-clamp(uBangsSwing, -0.9, 0.9) * 0.011, 0.005);
             float bShad = texture2D(uBangsTex, clamp(shadowUv, vec2(0.001), vec2(0.999))).a;
-            float onForehead = smoothstep(0.08, 0.65, effBangsErase);
-            col.rgb = mix(col.rgb, col.rgb * vec3(0.94, 0.89, 0.90), bShad * 0.16 * liftMag * onForehead);
+            float onForehead = smoothstep(0.10, 0.70, effBangsErase);
+            col.rgb = mix(col.rgb, col.rgb * vec3(0.95, 0.91, 0.92), bShad * 0.11 * liftMag * onForehead);
           }
         }
 
@@ -898,19 +900,22 @@ function buildTwoLayerLive2DCharacter() {
         float effPart  = clamp(uBangsPart, 0.0, 0.95);
         float effLift  = clamp(uBangsLift, -0.18, 0.90);
 
-        // Rotate smoothly around crown hinge pivot (uv=(0.465, 0.742) -> mesh xy=(-0.0833, +0.5760))
+        // True length-preserving cohesive pendulum curtain sway (ZERO taffy-stretch, ZERO vertical chop, ZERO side-seam wedge!)
+        float edgeTaper = smoothstep(0.374, 0.418, uv.x) * (1.0 - smoothstep(0.508, 0.552, uv.x));
+        float hairBend = bend * edgeTaper;
         vec2 crownPivot = deformBodyHead(vec3(-0.0833, 0.5760, 0.0), vec2(0.465, 0.742)).xy;
         vec2 relB = p.xy - crownPivot;
-        float sweepAng = (effSwing * 0.14 + partSign * effPart * 0.115) * bend * locW;
+        float strandWave = 0.85 + 0.15 * cos(dxF * 18.0);
+        float sweepAng = (effSwing * 0.145 + effPart * 0.055 * sin(dxF * 14.0)) * hairBend * locW * strandWave;
         float cb = cos(sweepAng);
         float sb = sin(sweepAng);
         p.xy = crownPivot + vec2(relB.x * cb - relB.y * sb, relB.x * sb + relB.y * cb);
 
-        // Graceful upward curl & subtle 3D depth separation (zero Z-pop at rest!)
-        float liftK = effLift * bend * locW;
-        p.y += liftK * 0.028;
-        p.x += clamp(uHairSway.x, -1.0, 1.0) * 0.006 * bend;
-        p.z += 0.0005 + (max(0.0, liftK) * 0.055 + abs(effPart) * 0.024 * bend);
+        // Whisper-light 3D forward fluff (+Z) with ZERO vertical length compression!
+        float liftK = clamp(effLift, -0.10, 0.50) * hairBend * locW;
+        p.y += liftK * 0.004;
+        p.x += clamp(uHairSway.x, -1.0, 1.0) * 0.006 * hairBend;
+        p.z += 0.0005 + (max(0.0, liftK) * 0.036 + abs(effPart) * 0.018 * hairBend);
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
@@ -2231,6 +2236,8 @@ function _resetLipSyncState(immediate = false) {
 
 function stopCurrentVoice(immediateLipReset = true) {
   voicePlaySeq += 1;
+  clearTimeout(thinkingTimer);
+  thinkingTimer = 0;
   if (audioFetchCtrl) { try { audioFetchCtrl.abort(); } catch { } audioFetchCtrl = null; }
   if (currentAudio) {
     try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { }
@@ -2238,7 +2245,7 @@ function stopCurrentVoice(immediateLipReset = true) {
   isSpeaking = false;
   _resetLipSyncState(Boolean(immediateLipReset));
   auditioningPresetId = "";
-  if (dotEl) dotEl.classList.remove("speaking");
+  if (dotEl) dotEl.classList.remove("speaking", "thinking");
   _updateAuditionBtnStates();
 }
 
@@ -2300,11 +2307,18 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
   try {
     let blobUrl = ttsBlobCache.get(cacheKey);
     let rawArrayBuf = null;
+    const tFetchStart = performance.now();
     if (blobUrl) {
       // Refresh LRU position on hit
       ttsBlobCache.delete(cacheKey);
       ttsBlobCache.set(cacheKey, blobUrl);
     } else {
+      if (voiceMode === "realtime" && dotEl) {
+        clearTimeout(thinkingTimer);
+        thinkingTimer = setTimeout(() => {
+          if (mySeq === voicePlaySeq && dotEl && !isSpeaking) dotEl.classList.add("thinking");
+        }, 220);
+      }
       const resp = await fetch("/api/rinne/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2318,6 +2332,9 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
         }),
         signal: ctrl.signal,
       });
+      clearTimeout(thinkingTimer);
+      thinkingTimer = 0;
+      if (dotEl) dotEl.classList.remove("thinking");
       if (mySeq !== voicePlaySeq || ctrl.signal.aborted || resp.status !== 200) {
         if (mySeq === voicePlaySeq) {
           auditioningPresetId = "";
@@ -2385,21 +2402,31 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
     activeLipTrack = lipTrack;
     currentAudio.src = blobUrl;
     isSpeaking = true;
-    if (dotEl) dotEl.classList.add("speaking");
+    if (dotEl) {
+      dotEl.classList.remove("thinking");
+      dotEl.classList.add("speaking");
+    }
+    // If real-time GPU synthesis took >450ms, keep subtitle fresh through playback & softly sync dynamic pool
+    if (performance.now() - tFetchStart > 450 && !isAudition) {
+      showSubtitle(lineObj);
+      setTimeout(() => refreshBakedDynamicPool(), 1800);
+    }
     await currentAudio.play().catch(() => {
       if (mySeq !== voicePlaySeq) return;
       isSpeaking = false;
       _resetLipSyncState(true);
       auditioningPresetId = "";
-      if (dotEl) dotEl.classList.remove("speaking");
+      if (dotEl) dotEl.classList.remove("speaking", "thinking");
       _updateAuditionBtnStates();
     });
   } catch {
     if (mySeq !== voicePlaySeq) return;
+    clearTimeout(thinkingTimer);
+    thinkingTimer = 0;
     isSpeaking = false;
     _resetLipSyncState(true);
     auditioningPresetId = "";
-    if (dotEl) dotEl.classList.remove("speaking");
+    if (dotEl) dotEl.classList.remove("speaking", "thinking");
     _updateAuditionBtnStates();
   }
 }
@@ -2549,6 +2576,7 @@ async function ensurePersonaDataLoaded() {
       voiceEnabled = Boolean(st.voice_enabled);
       voiceLang = st.voice_lang === "ja" ? "ja" : "zh";
       if (st.voice_preset) voicePreset = st.voice_preset;
+      voiceMode = st.voice_mode === "realtime" ? "realtime" : "async_only";
       aiMode = Boolean(st.ai_mode);
       hasAiKey = Boolean(st.has_ai_key);
       if (st.context) libContext = st.context;
@@ -2623,6 +2651,8 @@ function renderVoicePackPanel() {
   const modelDownloaded = Boolean(hw.model_downloaded);
   const ready = Boolean(hw.ready != null ? hw.ready : (canLocal && envInstalled));
   const idleOn = vp.idle_bake_enabled !== false;
+  const curVoiceMode = (vp.voice_mode === "realtime") ? "realtime" : "async_only";
+  voiceMode = curVoiceMode;
   const availModels = Array.isArray(hw.available_models) ? hw.available_models : [];
   const selectedModel = availModels.find((m) => m && m.selected);
   const activeTier = (hw.tier && hw.tier !== "static_only")
@@ -2647,10 +2677,45 @@ function renderVoicePackPanel() {
     ? `有效专属语音：中 ${Number(pk.dynamic_zh_baked || 0)} 句 · 日 ${Number(pk.dynamic_ja_baked || 0)} 句${aiSubTxt}${expSubTxt}`
     : "配备 4 GB 以上 N 卡时，还可额外为你的游戏库作品生成专属语音";
 
-  const vramTxt = (canLocal && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${Number(wk.vram_mb)} MB` : "";
+  const vramTxt = (canLocal && wk.loaded && wk.vram_mb > 0)
+    ? ` · 显存 ${Number(wk.vram_mb)} MB${wk.dual_graph ? " · ⚡双图" : ""}`
+    : "";
   const pol = pk.policy || {};
   const aiNewsH = Number(pol.ai_news_ttl_hours || 24);
   const aiDefH = Number(pol.ai_ttl_hours || 48);
+
+  const modeRowHtml = canLocal ? `
+    <div class="s3d-model-tiers s3d-voice-modes" role="radiogroup" aria-label="语音生成模式">
+      <button
+        type="button"
+        class="s3d-tier-btn s3d-mode-btn ${curVoiceMode === "realtime" ? "active" : ""}"
+        data-mode="realtime"
+        role="radio"
+        aria-checked="${curVoiceMode === "realtime" ? "true" : "false"}"
+        title="启用全双图 CUDA Graph 实时发声：未预烤的 AI 台词与动态库台词约 1.2–1.7 秒直接发声并自动缓存复用；开启游戏立即释放显存"
+      >
+        <span class="s3d-tier-top">
+          <span class="s3d-tier-name">⚡ 实时对话</span>
+          <span class="s3d-tier-size">~1.5s</span>
+        </span>
+        <span class="s3d-mode-desc">双图实时发声 + 异步烘焙</span>
+      </button>
+      <button
+        type="button"
+        class="s3d-tier-btn s3d-mode-btn ${curVoiceMode === "async_only" ? "active" : ""}"
+        data-mode="async_only"
+        role="radio"
+        aria-checked="${curVoiceMode === "async_only" ? "true" : "false"}"
+        title="仅播放预烘焙语音，聊天绝不临时唤醒显卡；未烘焙台词保持静音并排队等空闲异步生成"
+      >
+        <span class="s3d-tier-top">
+          <span class="s3d-tier-name">💎 仅异步精修</span>
+          <span class="s3d-tier-size">0 等待</span>
+        </span>
+        <span class="s3d-mode-desc">仅后台烘焙 · 不临时占显存</span>
+      </button>
+    </div>
+  ` : "";
 
   const tierRowHtml = (canLocal && availModels.length > 0) ? `
     <div class="s3d-model-tiers" role="radiogroup" aria-label="本地语音模型档位">
@@ -2730,6 +2795,7 @@ function renderVoicePackPanel() {
     <div class="s3d-vp-stat">${statTxt}</div>
     ${staticInstallHtml}
     ${canLocal ? `
+      ${modeRowHtml}
       ${tierRowHtml}
       <div class="s3d-vp-ops">
         <button type="button" class="s3d-ico active" id="s3dBtnBakeDyn" title="${_esc(bakeBtnTitle)}">${bakeBtnLabel}</button>
@@ -2801,13 +2867,42 @@ function renderVoicePackPanel() {
     });
   }
 
-  panel.querySelectorAll(".s3d-tier-btn").forEach((tierBtn) => {
+  panel.querySelectorAll(".s3d-mode-btn").forEach((modeBtn) => {
+    modeBtn.addEventListener("click", async () => {
+      if (modeBtn.disabled || modeBtn.classList.contains("active")) return;
+      const nextMode = modeBtn.dataset.mode === "realtime" ? "realtime" : "async_only";
+      const allModeBtns = Array.from(panel.querySelectorAll(".s3d-mode-btn"));
+      allModeBtns.forEach((b) => { b.disabled = true; });
+      try {
+        await persistRinneSetting({ voice_mode: nextMode });
+        voiceMode = nextMode;
+        if (voicePresetsMeta && voicePresetsMeta.voice_pack) {
+          voicePresetsMeta.voice_pack.voice_mode = nextMode;
+          renderVoicePackPanel();
+        } else {
+          await loadVoicePresetsList();
+        }
+        if (typeof window.toast === "function") {
+          window.toast(
+            nextMode === "realtime"
+              ? `已开启「实时对话模式」：${activeTier} 双图加速 1–2 秒实时发声（玩游戏自动释放显存）`
+              : "已切回「仅异步精修模式」：仅秒播预烘焙语音，绝不临时唤醒显卡"
+          );
+        }
+      } catch (e) {
+        allModeBtns.forEach((b) => { b.disabled = false; });
+        if (typeof window.toast === "function") window.toast((e && e.message) || "切换模式失败", true);
+      }
+    });
+  });
+
+  panel.querySelectorAll(".s3d-tier-btn:not(.s3d-mode-btn)").forEach((tierBtn) => {
     tierBtn.addEventListener("click", async () => {
       if (tierBtn.disabled || tierBtn.classList.contains("active")) return;
       const tierId = tierBtn.dataset.tier || "";
       const tierLabel = tierBtn.dataset.tierLabel || tierId;
       if (!tierId) return;
-      const allTierBtns = Array.from(panel.querySelectorAll(".s3d-tier-btn"));
+      const allTierBtns = Array.from(panel.querySelectorAll(".s3d-tier-btn:not(.s3d-mode-btn)"));
       const prevDisabled = allTierBtns.map((b) => b.disabled);
       allTierBtns.forEach((b) => { b.disabled = true; });
       try {
@@ -4350,7 +4445,10 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   } else {
     resizeRenderer();
     startLoop();
-    ensurePersonaDataLoaded();
+    await ensurePersonaDataLoaded();
+  }
+  if (voiceMode === "realtime" && voiceEnabled) {
+    fetch("/api/rinne/voice-pack/warmup", { method: "POST" }).catch(() => { });
   }
   if (!wasOpen && !opts.silentGreeting) {
     const line = greeting ? { zh: greeting, ja: greeting, mood: "warm" } : pickNextLine("");
