@@ -14,6 +14,7 @@ const S3D_OPEN_KEY = "gc_secret_3d_open_v1";
 const S3D_LARGE_KEY = "gc_secret_3d_large_v1";
 const S3D_WIDGET_KEY = "gc_secret_3d_widget_v1";
 const S3D_POS_KEY = "gc_secret_3d_pos_v1";
+const S3D_CHAT_HIST_KEY = "gc_rinne_chat_hist_v1";
 
 /* ── 10 Pixel-Locked Flat-Cel Base Faces ── */
 const FACE_KEYS = [
@@ -344,6 +345,13 @@ let jaCharVisMap = null; // char -> [bilabialBool, visemeId]
 let isLarge = false;
 let isWidgetMode = false;
 let isDrawerOpen = false;
+let isChatOpen = false;
+let chatInFlight = false;
+let chatSynthInFlight = false;
+let chatHistory = [];
+let chatErrorNote = "";
+let chatModelName = "";
+let chatProviderName = "";
 let isInitialized = false;
 let cachedStageRect = null;
 let cachedWinW = window.innerWidth || 1280;
@@ -581,11 +589,11 @@ function buildTwoLayerLive2DCharacter() {
       // Soft synchronized 2D cheek/face elasticity shared identically across Base, Bangs & Braid (zero layer drift!)
       if (length(uPokeVec) > 0.0005) {
         float dPoke = length(uv - uPokeUv);
-        float pokeW = exp(-dPoke * dPoke * 42.0);
+        float pokeW = exp(-dPoke * dPoke * 32.0);
         vec2 pv = clamp(uPokeVec, vec2(-0.85), vec2(0.85));
-        p.x += pv.x * 0.032 * pokeW;
-        p.y += pv.y * 0.024 * pokeW;
-        p.z -= length(pv) * 0.015 * pokeW;
+        p.x += pv.x * 0.026 * pokeW;
+        p.y += pv.y * 0.020 * pokeW;
+        p.z -= length(pv) * 0.012 * pokeW;
       }
       return p;
     }
@@ -615,59 +623,64 @@ function buildTwoLayerLive2DCharacter() {
         vUv = uv;
         vec3 p = deformBodyHead(position, uv);
 
-        // Articulated Left Side-Hair Lock (temple-hinged pendulum strictly outside cheek & above shoulder!)
+        // Articulated Left Side-Hair Pendulum (wide C1-smooth temple-pivot arc, Jacobian < 0.28 -> ZERO kink/break!)
         if (length(uSideHairL) > 0.001) {
-          float lx = 1.0 - smoothstep(0.285, 0.348, uv.x);
-          float lyTop = smoothstep(0.79, 0.62, uv.y);
-          float lyBot = smoothstep(0.35, 0.43, uv.y);
-          float lw = lx * lyTop * lyBot;
-          vec2 sL = clamp(uSideHairL, vec2(-1.0), vec2(1.0));
-          float tipL = clamp((0.76 - uv.y) / 0.34, 0.0, 1.0);
-          float bendL = pow(tipL, 1.32) * lw;
-          p.x += sL.x * 0.088 * bendL;
-          p.y += sL.y * 0.052 * bendL;
-          p.z += (abs(sL.x) * 0.036 + max(0.0, sL.y) * 0.032) * bendL;
+          float lx = 1.0 - smoothstep(0.225, 0.362, uv.x);
+          float tL = clamp((0.83 - uv.y) / 0.45, 0.0, 1.0);
+          float lyBot = smoothstep(0.25, 0.38, uv.y);
+          float bendL = (tL * tL) * lx * lyBot;
+          vec2 sL = vec2(clamp(uSideHairL.x, -1.0, 0.55), clamp(uSideHairL.y, -0.6, 1.0));
+          // Pure circular-arc rotation around upper-left temple pivot (preserves 100% continuous hair curve!)
+          vec2 pivL = deformBodyHead(vec3(-0.452, 0.785, 0.0), vec2(0.31, 0.83)).xy;
+          vec2 relL = p.xy - pivL;
+          float angL = (sL.x * 0.085 - sL.y * 0.032) * bendL;
+          float cL = cos(angL);
+          float snL = sin(angL);
+          p.xy = pivL + vec2(relL.x * cL - relL.y * snL, relL.x * snL + relL.y * cL);
+          p.z += abs(sL.x) * 0.020 * bendL;
         }
 
-        // Articulated Right Outer Side-Hair Lock (temple-hinged pendulum strictly outside ear & above shoulder!)
+        // Articulated Right Outer Side-Hair Pendulum (wide C1-smooth temple-pivot arc, ZERO kink/break!)
         if (length(uSideHairR) > 0.001) {
-          float rx = smoothstep(0.675, 0.728, uv.x);
-          float ryTop = smoothstep(0.79, 0.62, uv.y);
-          float ryBot = smoothstep(0.34, 0.42, uv.y);
-          float rw = rx * ryTop * ryBot;
-          vec2 sR = clamp(uSideHairR, vec2(-1.0), vec2(1.0));
-          float tipR = clamp((0.76 - uv.y) / 0.35, 0.0, 1.0);
-          float bendR = pow(tipR, 1.32) * rw;
-          p.x += sR.x * 0.088 * bendR;
-          p.y += sR.y * 0.052 * bendR;
-          p.z += (abs(sR.x) * 0.036 + max(0.0, sR.y) * 0.032) * bendR;
+          float rx = smoothstep(0.655, 0.788, uv.x);
+          float tR = clamp((0.83 - uv.y) / 0.45, 0.0, 1.0);
+          float ryBot = smoothstep(0.25, 0.38, uv.y);
+          float bendR = (tR * tR) * rx * ryBot;
+          vec2 sR = vec2(clamp(uSideHairR.x, -0.55, 1.0), clamp(uSideHairR.y, -0.6, 1.0));
+          vec2 pivR = deformBodyHead(vec3(0.476, 0.785, 0.0), vec2(0.70, 0.83)).xy;
+          vec2 relR = p.xy - pivR;
+          float angR = (sR.x * 0.085 + sR.y * 0.032) * bendR;
+          float cR = cos(angR);
+          float snR = sin(angR);
+          p.xy = pivR + vec2(relR.x * cR - relR.y * snR, relR.x * snR + relR.y * cR);
+          p.z += abs(sR.x) * 0.020 * bendR;
         }
 
-        // Responsive Raised Hand & Wrist Nudge (pivoted smoothly at sleeve cuff, fades cleanly before chin & collar!)
+        // Responsive Raised Hand & Wrist Nudge (wide Jacobian-safe envelope, zero finger/collar crease!)
         if (length(uHandMove) > 0.001) {
-          float hxW = smoothstep(0.19, 0.27, uv.x) * (1.0 - smoothstep(0.415, 0.455, uv.x));
-          float hyW = smoothstep(0.14, 0.25, uv.y) * (1.0 - smoothstep(0.435, 0.475, uv.y));
+          float hxW = smoothstep(0.16, 0.28, uv.x) * (1.0 - smoothstep(0.375, 0.475, uv.x));
+          float hyW = smoothstep(0.11, 0.25, uv.y) * (1.0 - smoothstep(0.405, 0.495, uv.y));
           float hw = hxW * hyW;
           vec2 hm = clamp(uHandMove, vec2(-1.0), vec2(1.0));
           vec2 wristPivot = deformBodyHead(vec3(-0.476, -0.714, 0.0), vec2(0.30, 0.20)).xy;
           vec2 relH = p.xy - wristPivot;
-          float hAng = hm.x * 0.090 * hw;
+          float hAng = hm.x * 0.055 * hw;
           float ch = cos(hAng);
           float sh = sin(hAng);
           p.xy = wristPivot + vec2(relH.x * ch - relH.y * sh, relH.x * sh + relH.y * ch);
-          p.y += hm.y * 0.036 * hw;
-          p.z += (abs(hm.x) * 0.020 + max(0.0, hm.y) * 0.024) * hw;
+          p.y += hm.y * 0.022 * hw;
+          p.z += (abs(hm.x) * 0.014 + max(0.0, hm.y) * 0.016) * hw;
         }
 
-        // 2D Directional Wool-Cape / Cloak Fabric Pull (zero jelly wobble, anchored cleanly below collar!)
+        // 2D Directional Wool-Cape / Cloak Fabric Pull (wide Gaussian drape, Jacobian < 0.26 -> zero pinch!)
         if (length(uCloakPull) > 0.001) {
           float dC = length(uv - uCloakUv);
-          float cZone = 1.0 - smoothstep(0.34, 0.44, uv.y);
-          float cW = exp(-dC * dC * 16.0) * cZone;
+          float cZone = 1.0 - smoothstep(0.30, 0.44, uv.y);
+          float cW = exp(-dC * dC * 10.0) * cZone;
           vec2 cp = clamp(uCloakPull, vec2(-1.0), vec2(1.0));
-          p.x += cp.x * 0.048 * cW;
-          p.y += cp.y * 0.042 * cW;
-          p.z += length(cp) * 0.022 * cW;
+          p.x += cp.x * 0.030 * cW;
+          p.y += cp.y * 0.026 * cW;
+          p.z += length(cp) * 0.014 * cW;
         }
 
         vDepth = p.z;
@@ -1349,7 +1362,7 @@ function ensureStaticLipSyncLoaded() {
 
 function _lookupStaticLipTrack(lineObj, lang) {
   if (!staticLipSyncData || !lineObj || lineObj.id == null) return null;
-  if (lineObj.is_dynamic || lineObj.is_ai || lineObj.text_key) return null;
+  if (lineObj.is_dynamic || lineObj.is_ai || lineObj.is_chat || lineObj.text_key) return null;
   const numId = Number(lineObj.id);
   if (!Number.isInteger(numId) || numId <= 0) return null;
   const lk = lang === "ja" ? "ja" : "zh";
@@ -2238,6 +2251,7 @@ function stopCurrentVoice(immediateLipReset = true) {
   voicePlaySeq += 1;
   clearTimeout(thinkingTimer);
   thinkingTimer = 0;
+  chatSynthInFlight = false;
   if (audioFetchCtrl) { try { audioFetchCtrl.abort(); } catch { } audioFetchCtrl = null; }
   if (currentAudio) {
     try { currentAudio.pause(); currentAudio.currentTime = 0; } catch { }
@@ -2245,8 +2259,10 @@ function stopCurrentVoice(immediateLipReset = true) {
   isSpeaking = false;
   _resetLipSyncState(Boolean(immediateLipReset));
   auditioningPresetId = "";
-  if (dotEl) dotEl.classList.remove("speaking", "thinking");
+  if (dotEl && !chatInFlight) dotEl.classList.remove("speaking", "thinking");
+  else if (dotEl) dotEl.classList.remove("speaking");
   _updateAuditionBtnStates();
+  _syncChatStatusBadge();
 }
 
 function ensureAudioElementAndAnalyser() {
@@ -2255,11 +2271,13 @@ function ensureAudioElementAndAnalyser() {
     currentAudio.preload = "auto";
     const onStop = () => {
       isSpeaking = false;
+      chatSynthInFlight = false;
       lastSpeechEndedAt = performance.now();
       _resetLipSyncState(false);
       auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
       _updateAuditionBtnStates();
+      _syncChatStatusBadge();
     };
     currentAudio.addEventListener("ended", onStop);
     currentAudio.addEventListener("error", onStop);
@@ -2286,17 +2304,18 @@ function ensureAudioElementAndAnalyser() {
   return Promise.resolve();
 }
 
-async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, isAudition = false) {
+async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, isAudition = false, opts = {}) {
   stopCurrentVoice(true);
   if ((!voiceEnabled && !forcePlay) || !lineObj) return;
   const lang = voiceLang === "ja" ? "ja" : "zh";
   const text = (lang === "ja" ? lineObj.ja : lineObj.zh) || lineObj.zh || "";
   const mood = lineObj.mood || "warm";
   const effPreset = presetOverride || voicePreset;
+  const isRealtimeChat = Boolean(opts && opts.realtimeChat);
   if (!text.trim()) return;
 
   const mySeq = voicePlaySeq;
-  const cacheKey = `${effPreset}|${lang}|${lineObj.id || ""}|${isAudition ? "aud" : "dlg"}|${text}`;
+  const cacheKey = `${effPreset}|${lang}|${lineObj.id || ""}|${isAudition ? "aud" : (isRealtimeChat ? "chat" : "dlg")}|${text}`;
   const ctrl = new AbortController();
   audioFetchCtrl = ctrl;
   if (presetOverride) {
@@ -2313,11 +2332,15 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
       ttsBlobCache.delete(cacheKey);
       ttsBlobCache.set(cacheKey, blobUrl);
     } else {
-      if (voiceMode === "realtime" && dotEl) {
+      if (isRealtimeChat) {
+        chatSynthInFlight = true;
+        _syncChatStatusBadge();
+      }
+      if ((voiceMode === "realtime" || isRealtimeChat) && dotEl) {
         clearTimeout(thinkingTimer);
         thinkingTimer = setTimeout(() => {
           if (mySeq === voicePlaySeq && dotEl && !isSpeaking) dotEl.classList.add("thinking");
-        }, 220);
+        }, isRealtimeChat ? 120 : 220);
       }
       const resp = await fetch("/api/rinne/tts", {
         method: "POST",
@@ -2329,16 +2352,19 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
           preset: effPreset,
           line_id: lineObj.id ?? null,
           audition: Boolean(isAudition),
+          realtime_chat: isRealtimeChat,
         }),
         signal: ctrl.signal,
       });
       clearTimeout(thinkingTimer);
       thinkingTimer = 0;
-      if (dotEl) dotEl.classList.remove("thinking");
+      chatSynthInFlight = false;
+      if (dotEl && !chatInFlight) dotEl.classList.remove("thinking");
       if (mySeq !== voicePlaySeq || ctrl.signal.aborted || resp.status !== 200) {
         if (mySeq === voicePlaySeq) {
           auditioningPresetId = "";
           _updateAuditionBtnStates();
+          _syncChatStatusBadge();
         }
         return;
       }
@@ -2347,6 +2373,7 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
         if (mySeq === voicePlaySeq) {
           auditioningPresetId = "";
           _updateAuditionBtnStates();
+          _syncChatStatusBadge();
         }
         return;
       }
@@ -2381,7 +2408,7 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
       }
     }
     let lipTrack = (!isAudition ? _lookupStaticLipTrack(lineObj, lang) : null) || ttsLipTrackCache.get(cacheKey) || null;
-    // Priority 1: Dynamic / AI / Audition lines -> exact Text-Phoneme x Audio Voiced-Island Alignment (<2ms)
+    // Priority 1: Dynamic / AI / Chat / Audition lines -> exact Text-Phoneme x Audio Voiced-Island Alignment (<2ms)
     if (!lipTrack) {
       if (!rawArrayBuf && blobUrl) {
         try { rawArrayBuf = await fetch(blobUrl).then((r) => r.arrayBuffer()); } catch { rawArrayBuf = null; }
@@ -2402,32 +2429,39 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
     activeLipTrack = lipTrack;
     currentAudio.src = blobUrl;
     isSpeaking = true;
+    chatSynthInFlight = false;
     if (dotEl) {
       dotEl.classList.remove("thinking");
       dotEl.classList.add("speaking");
     }
-    // If real-time GPU synthesis took >450ms, keep subtitle fresh through playback & softly sync dynamic pool
+    _syncChatStatusBadge();
+    // If real-time GPU synthesis took >450ms, keep subtitle fresh through playback & softly sync dynamic pool (skip for ephemeral 1-on-1 chat)
     if (performance.now() - tFetchStart > 450 && !isAudition) {
       showSubtitle(lineObj);
-      setTimeout(() => refreshBakedDynamicPool(), 1800);
+      if (!isRealtimeChat) setTimeout(() => refreshBakedDynamicPool(), 1800);
     }
     await currentAudio.play().catch(() => {
       if (mySeq !== voicePlaySeq) return;
       isSpeaking = false;
+      chatSynthInFlight = false;
       _resetLipSyncState(true);
       auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking", "thinking");
       _updateAuditionBtnStates();
+      _syncChatStatusBadge();
     });
   } catch {
     if (mySeq !== voicePlaySeq) return;
     clearTimeout(thinkingTimer);
     thinkingTimer = 0;
     isSpeaking = false;
+    chatSynthInFlight = false;
     _resetLipSyncState(true);
     auditioningPresetId = "";
-    if (dotEl) dotEl.classList.remove("speaking", "thinking");
+    if (dotEl && !chatInFlight) dotEl.classList.remove("speaking", "thinking");
+    else if (dotEl) dotEl.classList.remove("speaking");
     _updateAuditionBtnStates();
+    _syncChatStatusBadge();
   }
 }
 
@@ -2497,7 +2531,7 @@ function _recordRinneInteraction(zone = "") {
 }
 
 function _canTriggerHoverDialogue(now, lastZoneAt) {
-  if (isSpeaking) return false;
+  if (isSpeaking || chatInFlight) return false;
   if (lastSpeechEndedAt && now - lastSpeechEndedAt < 3000) return false;
   if (lastTouchDialogueAt && now - lastTouchDialogueAt < 9000) return false;
   if (lastZoneAt && now - lastZoneAt < 13000) return false;
@@ -2505,7 +2539,7 @@ function _canTriggerHoverDialogue(now, lastZoneAt) {
 }
 
 function _canTriggerClickDialogue(now) {
-  if (isSpeaking) return false;
+  if (isSpeaking || chatInFlight) return false;
   if (lastSpeechEndedAt && now - lastSpeechEndedAt < 1500) return false;
   if (lastTouchDialogueAt && now - lastTouchDialogueAt < 3200) return false;
   return true;
@@ -2579,9 +2613,12 @@ async function ensurePersonaDataLoaded() {
       voiceMode = st.voice_mode === "realtime" ? "realtime" : "async_only";
       aiMode = Boolean(st.ai_mode);
       hasAiKey = Boolean(st.has_ai_key);
+      chatModelName = String(st.chat_model || "");
+      chatProviderName = String(st.chat_provider || "");
       if (st.context) libContext = st.context;
       _syncGlobalEntryVisibility();
       syncTopBarControls();
+      _syncChatModelBtn();
     }
   } catch { }
 
@@ -4212,8 +4249,270 @@ function clampDockToViewport() {
   refreshStageRect();
 }
 
+/* ============================================================================
+   7b. Interactive Multi-Turn AI + Real-Time Voice Chat with Rinne
+   ============================================================================ */
+const _CHAT_STARTER_CHIPS = [
+  "今晚推荐玩什么？",
+  "点评下我的游戏库",
+  "最近有什么值得玩的新游？",
+];
+
+function _loadChatHistory() {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(S3D_CHAT_HIST_KEY) || "[]");
+    if (Array.isArray(raw)) {
+      chatHistory = raw.filter((m) => m && (m.role === "user" || m.role === "rinne")).slice(-20);
+    }
+  } catch {
+    chatHistory = [];
+  }
+}
+
+function _saveChatHistory() {
+  try {
+    sessionStorage.setItem(S3D_CHAT_HIST_KEY, JSON.stringify(chatHistory.slice(-20)));
+  } catch { }
+}
+
+function _syncChatModelBtn() {
+  const btn = document.getElementById("s3dChatModelBtn");
+  if (!btn) return;
+  const shortModel = (chatModelName || "").split("/").pop() || "配置模型";
+  btn.textContent = `⚙ ${shortModel}`;
+  btn.title = chatModelName
+    ? `当前实时聊天模型：${chatProviderName ? chatProviderName + " / " : ""}${chatModelName}（点击单独设置聊天模型）`
+    : "点击前往「设置与 AI」单独设置实时聊天模型";
+}
+
+window.gcRefreshRinneChatModel = async () => {
+  try {
+    const st = await fetch("/api/rinne/state").then((r) => r.json());
+    if (st && st.ok) {
+      hasAiKey = Boolean(st.has_ai_key);
+      chatModelName = String(st.chat_model || "");
+      chatProviderName = String(st.chat_provider || "");
+      _syncChatModelBtn();
+      syncTopBarControls();
+    }
+  } catch { }
+};
+
+function _syncChatStatusBadge() {
+  const badge = document.getElementById("s3dChatStatus");
+  if (!badge) return;
+  badge.classList.remove("busy", "speaking");
+  if (chatInFlight) {
+    badge.textContent = "AI 思考中…";
+    badge.classList.add("busy");
+  } else if (chatSynthInFlight) {
+    badge.textContent = "合成实时语音…";
+    badge.classList.add("busy");
+  } else if (isSpeaking) {
+    badge.textContent = "正在开口说话";
+    badge.classList.add("speaking");
+  } else {
+    badge.textContent = voiceEnabled ? "实时语音" : "静音文字";
+  }
+}
+
+function renderChatLog() {
+  const log = document.getElementById("s3dChatLog");
+  if (!log) return;
+
+  if (!chatHistory.length && !chatInFlight && !chatErrorNote) {
+    const chipsHtml = _CHAT_STARTER_CHIPS
+      .map((c) => `<button type="button" class="s3d-chat-chip" data-chip="${_esc(c)}">${_esc(c)}</button>`)
+      .join("");
+    log.innerHTML = `
+      <div class="s3d-chat-empty">
+        <div class="s3d-chat-welcome">窗外飘着雪呢——想问游戏库里的某款作品、让我挑今晚玩的，还是随便聊几句？</div>
+        <div class="s3d-chat-chips">${chipsHtml}</div>
+      </div>
+    `;
+    log.querySelectorAll(".s3d-chat-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prompt = btn.dataset.chip || "";
+        if (prompt) sendRinneChatMessage(prompt);
+      });
+    });
+    return;
+  }
+
+  const parts = [];
+  chatHistory.forEach((m, idx) => {
+    if (m.role === "user") {
+      parts.push(`<div class="s3d-chat-msg user">${_esc(m.text || "")}</div>`);
+    } else {
+      const mainText = (voiceLang === "ja" && m.ja) ? m.ja : (m.zh || m.ja || "");
+      const subHtml = (voiceLang === "ja" && m.ja && m.zh && m.ja !== m.zh)
+        ? `<span class="s3d-chat-msg-sub">${_esc(m.zh)}</span>`
+        : "";
+      parts.push(`
+        <div class="s3d-chat-msg rinne">
+          ${_esc(mainText)}${subHtml}
+          <button type="button" class="s3d-chat-replay" data-idx="${idx}" title="重播这句语音">🔊</button>
+        </div>
+      `);
+    }
+  });
+
+  if (chatInFlight) {
+    parts.push(`
+      <div class="s3d-chat-msg rinne typing">
+        凛音正在想怎么回答你<span class="s3d-chat-dots"><span></span><span></span><span></span></span>
+      </div>
+    `);
+  }
+
+  if (chatErrorNote) {
+    parts.push(`<div class="s3d-chat-msg error">${_esc(chatErrorNote)}</div>`);
+  }
+
+  log.innerHTML = parts.join("");
+  log.querySelectorAll(".s3d-chat-replay").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.idx);
+      const item = chatHistory[idx];
+      if (!item || item.role !== "rinne") return;
+      applyExpressionObj(pickExpressionForMood(item.mood || "warm"), false);
+      showSubtitle(item);
+      speakLineVoice(item, "", true, false, { realtimeChat: true });
+      _recordRinneLangHeard(voiceLang);
+    });
+  });
+  log.scrollTop = log.scrollHeight;
+}
+
+function setChatDockOpen(open) {
+  isChatOpen = Boolean(open);
+  const chatDock = document.getElementById("s3dChatDock");
+  const btnChat = document.getElementById("s3dBtnChat");
+  if (chatDock) chatDock.classList.toggle("open", isChatOpen);
+  if (dockEl) dockEl.classList.toggle("chat-open", isChatOpen);
+  if (btnChat) btnChat.classList.toggle("active", isChatOpen);
+
+  if (isChatOpen) {
+    // Mutually exclusive with Settings Drawer so the Snow Window stays compact
+    if (isDrawerOpen) {
+      isDrawerOpen = false;
+      document.getElementById("s3dDrawer")?.classList.remove("open");
+      dockEl?.classList.remove("drawer-open");
+      document.getElementById("s3dBtnSettings")?.classList.remove("active");
+    }
+    renderChatLog();
+    _syncChatStatusBadge();
+    _syncChatModelBtn();
+    window.gcRefreshRinneChatModel?.();
+    if (voiceEnabled) {
+      fetch("/api/rinne/voice-pack/warmup?force=true", { method: "POST" }).catch(() => { });
+    }
+    requestAnimationFrame(() => {
+      clampDockToViewport();
+      const inp = document.getElementById("s3dChatInput");
+      if (inp && !inp.disabled) inp.focus();
+    });
+    setTimeout(resizeRenderer, 230);
+  } else {
+    requestAnimationFrame(refreshStageRect);
+    setTimeout(resizeRenderer, 230);
+  }
+}
+
+async function sendRinneChatMessage(rawText) {
+  const msg = String(rawText || "").trim();
+  if (!msg || chatInFlight) return;
+
+  const inp = document.getElementById("s3dChatInput");
+  const sendBtn = document.getElementById("s3dChatSend");
+  if (inp) inp.value = "";
+
+  const prevTurns = chatHistory.slice(-10).map((m) => ({
+    role: m.role === "user" ? "user" : "rinne",
+    text: m.role === "user" ? (m.text || "") : ((voiceLang === "ja" && m.ja) ? m.ja : (m.zh || m.ja || "")),
+  }));
+
+  chatErrorNote = "";
+  chatHistory.push({ role: "user", text: msg });
+  if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+  _saveChatHistory();
+
+  chatInFlight = true;
+  if (inp) inp.disabled = true;
+  if (sendBtn) sendBtn.disabled = true;
+  renderChatLog();
+  _syncChatStatusBadge();
+
+  stopCurrentVoice(true);
+  applyExpressionObj(pickExpressionForMood("curious"), false);
+  if (dotEl) dotEl.classList.add("thinking");
+
+  try {
+    const resp = await fetch("/api/rinne/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: msg,
+        history: prevTurns,
+        lang: voiceLang,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data || !data.ok || !data.reply) {
+      const detail = (data && data.detail) ? String(data.detail) : `凛音暂时没能连通 AI（HTTP ${resp.status}）`;
+      throw new Error(detail);
+    }
+
+    const r = data.reply;
+    if (r.model) chatModelName = String(r.model);
+    if (r.provider) chatProviderName = String(r.provider);
+    _syncChatModelBtn();
+    const replyObj = {
+      id: r.id || `chat_${Date.now()}`,
+      role: "rinne",
+      zh: r.zh || r.ja || "",
+      ja: r.ja || r.zh || "",
+      mood: r.mood || "warm",
+      is_chat: true,
+    };
+
+    chatInFlight = false;
+    chatHistory.push(replyObj);
+    if (chatHistory.length > 20) chatHistory = chatHistory.slice(-20);
+    _saveChatHistory();
+    renderChatLog();
+
+    lastTouchDialogueAt = performance.now();
+    applyExpressionObj(pickExpressionForMood(replyObj.mood), true);
+    showSubtitle(replyObj);
+    _recordRinneInteraction("");
+
+    if (voiceEnabled) {
+      _recordRinneLangHeard(voiceLang);
+      speakLineVoice(replyObj, "", false, false, { realtimeChat: true });
+    } else if (dotEl) {
+      dotEl.classList.remove("thinking");
+    }
+  } catch (err) {
+    chatInFlight = false;
+    chatErrorNote = (err && err.message) ? err.message : "AI 对话请求失败，请检查设置与网络";
+    if (dotEl) dotEl.classList.remove("thinking");
+    applyExpressionObj(pickExpressionForMood("pout"), false);
+    renderChatLog();
+  } finally {
+    chatInFlight = false;
+    if (inp) inp.disabled = false;
+    if (sendBtn) sendBtn.disabled = false;
+    _syncChatStatusBadge();
+    if (isChatOpen && inp) {
+      setTimeout(() => { try { inp.focus(); } catch { } }, 40);
+    }
+  }
+}
+
 function ensureDockDom() {
   if (dockEl) return;
+  _loadChatHistory();
   dockEl = document.createElement("aside");
   dockEl.id = "gcSecret3DDock";
   dockEl.className = "s3d-dock";
@@ -4227,6 +4526,7 @@ function ensureDockDom() {
       <div class="s3d-head-ops">
         <button type="button" class="s3d-ico active" id="s3dBtnVoice" title="关闭语音">🔊</button>
         <button type="button" class="s3d-ico" id="s3dBtnLang" title="切换配音语言（普通话 / 日语）">中</button>
+        <button type="button" class="s3d-ico" id="s3dBtnChat" title="和凛音实时聊天（AI 作答 + 实时语音）">💬</button>
         <button type="button" class="s3d-ico" id="s3dBtnSize" title="切换窗口尺寸">⤢</button>
         <button type="button" class="s3d-ico" id="s3dBtnWidget" title="无框透明挂件模式">🪟</button>
         <button type="button" class="s3d-ico" id="s3dBtnSettings" title="语音包、AI 灵感与外观设置">⚙</button>
@@ -4238,6 +4538,23 @@ function ensureDockDom() {
       <div class="s3d-fx-layer" id="s3dFxLayer"></div>
       <div class="s3d-speech" id="s3dSpeech"></div>
       <div class="s3d-loading" id="s3dLoading">正在加载...</div>
+    </div>
+    <div class="s3d-chat-dock" id="s3dChatDock">
+      <div class="s3d-chat-head">
+        <div class="s3d-chat-head-left">
+          <span class="s3d-chat-title">💬 雪窗对话</span>
+          <span class="s3d-chat-status" id="s3dChatStatus">实时语音</span>
+        </div>
+        <div class="s3d-chat-head-right">
+          <button type="button" class="s3d-chat-model-btn" id="s3dChatModelBtn" title="点击前往「设置与 AI」单独设置实时聊天模型">⚙ 配置模型</button>
+          <button type="button" class="s3d-chat-clear" id="s3dChatClear" title="清空当前会话记录">清空</button>
+        </div>
+      </div>
+      <div class="s3d-chat-log" id="s3dChatLog"></div>
+      <form class="s3d-chat-form" id="s3dChatForm">
+        <input type="text" class="s3d-chat-input" id="s3dChatInput" maxlength="280" placeholder="对凛音说点什么… (Enter 发送)" autocomplete="off" />
+        <button type="submit" class="s3d-chat-send" id="s3dChatSend">发送</button>
+      </form>
     </div>
     <div class="s3d-drawer" id="s3dDrawer">
       <div class="s3d-set-row">
@@ -4345,6 +4662,7 @@ function ensureDockDom() {
     voiceEnabled = !voiceEnabled;
     if (!voiceEnabled) stopCurrentVoice();
     syncTopBarControls();
+    _syncChatStatusBadge();
     persistRinneSetting({ voice_enabled: voiceEnabled });
   });
 
@@ -4353,10 +4671,44 @@ function ensureDockDom() {
     syncTopBarControls();
     persistRinneSetting({ voice_lang: voiceLang });
     refreshBakedDynamicPool();
+    if (isChatOpen) renderChatLog();
     const greet = voiceLang === "ja"
       ? { zh: "好呀，接下来就用日语陪你聊吧。", ja: "うん、ここからは日本語でお話ししようね。", mood: "warm" }
       : { zh: "切回普通话了，这样听起来还习惯吗？", ja: "中国語に戻したよ、こっちのほうが馴染むかな？", mood: "warm" };
     triggerDialogue(greet);
+  });
+
+  document.getElementById("s3dBtnChat").addEventListener("click", () => {
+    setChatDockOpen(!isChatOpen);
+  });
+
+  document.getElementById("s3dChatModelBtn").addEventListener("click", () => {
+    if (typeof window.openRinneChatModelSettings === "function") {
+      window.openRinneChatModelSettings();
+    }
+  });
+
+  document.getElementById("s3dChatClear").addEventListener("click", () => {
+    if (chatInFlight) return;
+    chatHistory = [];
+    chatErrorNote = "";
+    _saveChatHistory();
+    renderChatLog();
+    const inp = document.getElementById("s3dChatInput");
+    if (inp) inp.focus();
+  });
+
+  document.getElementById("s3dChatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("s3dChatInput");
+    if (inp) sendRinneChatMessage(inp.value);
+  });
+
+  document.getElementById("s3dChatInput").addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.target.blur();
+    }
   });
 
   document.getElementById("s3dBtnSize").addEventListener("click", (e) => {
@@ -4377,6 +4729,7 @@ function ensureDockDom() {
 
   document.getElementById("s3dBtnSettings").addEventListener("click", (e) => {
     isDrawerOpen = !isDrawerOpen;
+    if (isDrawerOpen && isChatOpen) setChatDockOpen(false);
     document.getElementById("s3dDrawer").classList.toggle("open", isDrawerOpen);
     dockEl.classList.toggle("drawer-open", isDrawerOpen);
     e.currentTarget.classList.toggle("active", isDrawerOpen);
