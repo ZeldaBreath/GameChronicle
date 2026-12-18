@@ -6,6 +6,8 @@ import io
 import os
 import secrets
 import shutil
+import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +25,7 @@ from pydantic import BaseModel, Field
 from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_persona, rinne_voice, rinne_voice_baker, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
+    DATA_DIR,
     EMULATOR_SUBPLATFORMS,
     EXPORTS_DIR,
     GENRE_PRESETS,
