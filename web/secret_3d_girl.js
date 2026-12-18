@@ -202,15 +202,15 @@ const spHeadY = new Spring(0, 64, 12);
 const spLeanZ = new Spring(0, 55, 11);
 const spHairX = new Spring(0, 38, 6.2);
 const spHairY = new Spring(0, 42, 7.0);
-const spBangsLift = new Spring(0, 52, 7.4);
-const spBangsSwing = new Spring(0, 46, 6.6);
-const spBangsPart = new Spring(0, 48, 7.2);
-const spBraidSwingX = new Spring(0, 32, 4.2);
-const spBraidLiftY = new Spring(0, 48, 6.4);
+const spBangsLift = new Spring(0, 62, 11.2);
+const spBangsSwing = new Spring(0, 56, 10.2);
+const spBangsPart = new Spring(0, 58, 10.8);
+const spBraidSwingX = new Spring(0, 38, 6.2);
+const spBraidLiftY = new Spring(0, 54, 8.8);
 const spCloakRipple = new Spring(0, 62, 12.5);
 const spClaspGlow = new Spring(0, 36, 7.5);
-const spSquish = new Spring(0, 110, 13);
-const spPokeX = new Spring(0, 130, 12);
+const spSquish = new Spring(0, 96, 15.0);
+const spPokeX = new Spring(0, 120, 16.0);
 const spBlush = new Spring(0.06, 26, 8.5);
 
 let activeExpr = RINNE_100_EXPRESSIONS[0];
@@ -418,10 +418,10 @@ function buildTwoLayerLive2DCharacter() {
     textures[k] = loadTex(`/static/mascots/rinne_face_${k}.webp?v=3`);
   }
   const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=5", true);
-  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=5");
-  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=5", true);
-  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=5");
-  const braidTex = loadTex("/static/mascots/rinne_layer_braid.webp?v=4");
+  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=6");
+  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=6", true);
+  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=6");
+  const braidTex = loadTex("/static/mascots/rinne_layer_braid.webp?v=6");
   const mouthAtlasTex = loadTex("/static/mascots/rinne_mouth_atlas.webp?v=5");
   mouthAtlasTex.minFilter = THREE.LinearFilter;
   mouthAtlasTex.generateMipmaps = false;
@@ -491,28 +491,39 @@ function buildTwoLayerLive2DCharacter() {
       float headWeight = smoothstep(0.32, 0.68, uv.y);
       vec2 pivot = vec2(0.0, -0.18);
       vec2 rel = p.xy - pivot;
-      float rz = uHeadPivotRot.z * headWeight;
+      float rz = clamp(uHeadPivotRot.z, -0.35, 0.35) * headWeight;
       float cz = cos(rz);
       float sz = sin(rz);
       p.xy = pivot + vec2(rel.x * cz - rel.y * sz, rel.x * sz + rel.y * cz);
-      p.x += uHeadPivotRot.y * 0.14 * headWeight * (0.4 + p.z * 2.2);
-      p.y += uHeadPivotRot.x * 0.11 * headWeight;
-      p.z += uHeadPivotRot.y * rel.x * 0.22 * headWeight;
+      p.x += clamp(uHeadPivotRot.y, -0.35, 0.35) * 0.14 * headWeight * (0.4 + p.z * 2.2);
+      p.y += clamp(uHeadPivotRot.x, -0.28, 0.28) * 0.11 * headWeight;
+      p.z += clamp(uHeadPivotRot.y, -0.35, 0.35) * rel.x * 0.22 * headWeight;
 
       float chestW = smoothstep(0.05, 0.50, uv.y) * (1.0 - smoothstep(0.65, 0.96, uv.y));
       p.y += uBreath * 0.015 * smoothstep(0.04, 0.85, uv.y);
       p.x *= 1.0 + uBreath * 0.006 * chestW;
 
+      // Gentle rigid-preserving anime head-pat dip (pivots at neck so skull NEVER flattens or balloons!)
       if (abs(uSquish) > 0.0005) {
-        float topW = smoothstep(0.34, 0.92, uv.y);
-        p.y -= uSquish * 0.055 * topW;
-        p.x *= 1.0 + uSquish * 0.022 * topW;
+        float sq = clamp(uSquish, -0.35, 0.65);
+        float neckW = smoothstep(0.26, 0.54, uv.y);
+        p.y -= sq * 0.022 * neckW;
+        p.z += sq * 0.008 * neckW;
+      }
+
+      // Soft synchronized cheek/mouth elasticity shared identically across Base, Bangs & Braid (zero layer drift!)
+      if (abs(uPokeForce) > 0.0005) {
+        float dPoke = length(uv - uPokeUv);
+        float pokeW = exp(-dPoke * dPoke * 38.0);
+        float pClamped = clamp(uPokeForce, -0.65, 0.65);
+        p.x += pClamped * 0.022 * pokeW;
+        p.z -= abs(pClamped) * 0.012 * pokeW;
       }
       return p;
     }
   `;
 
-  // --- Layer 2A: Base Character Mesh (Clean Under-Layer Forehead/Cloak + Hand-Drawn 6-Frame Cel Mouth Atlas) ---
+  // --- Layer 2A: Base Character Mesh (Clean Under-Layer Forehead/Cloak + Hand-Drawn 8-Viseme Cel Mouth Atlas) ---
   const charGeo = buildCurvedPortraitGeo(44, 44);
   const charMat = new THREE.ShaderMaterial({
     uniforms,
@@ -532,12 +543,6 @@ function buildTwoLayerLive2DCharacter() {
       void main() {
         vUv = uv;
         vec3 p = deformBodyHead(position, uv);
-        if (abs(uPokeForce) > 0.0005) {
-          float dPoke = length(uv - uPokeUv);
-          float pokeW = exp(-dPoke * dPoke * 34.0);
-          p.x += uPokeForce * 0.055 * pokeW;
-          p.z -= abs(uPokeForce) * 0.03 * pokeW;
-        }
         if (abs(uCloakRipple) > 0.001) {
           float dC = length(uv - uCloakUv);
           float cW = exp(-dC * dC * 32.0) * (1.0 - smoothstep(0.32, 0.44, uv.y));
@@ -568,6 +573,7 @@ function buildTwoLayerLive2DCharacter() {
       uniform float uBangsSwing;
       uniform float uBangsPart;
       uniform float uBangsFocusX;
+      uniform vec2  uBraidSwing;
       uniform vec2  uCloakUv;
       uniform float uCloakRipple;
       uniform float uClaspGlow;
@@ -601,8 +607,8 @@ function buildTwoLayerLive2DCharacter() {
         vec2 uv = vUv;
         // Subtle natural ambient hair breeze ONLY on non-separated outer locks (zero UV smudging!)
         float outerHairM = hairM * (1.0 - max(bangsErase, braidErase));
-        uv.x -= uHairSway.x * 0.0045 * outerHairM;
-        uv.y -= uHairSway.y * 0.0030 * outerHairM;
+        uv.x -= clamp(uHairSway.x, -1.2, 1.2) * 0.0032 * outerHairM;
+        uv.y -= clamp(uHairSway.y, -1.2, 1.2) * 0.0020 * outerHairM;
 
         // Gentle cloth-tug shading instead of bouncy sine-wave jelly distortion
         if (abs(uCloakRipple) > 0.002) {
@@ -633,7 +639,7 @@ function buildTwoLayerLive2DCharacter() {
             1.0 - smoothstep(0.68, 1.08, dot(dl, dl)),
             1.0 - smoothstep(0.68, 1.08, dot(dr, dr))
           );
-          float blinkW = clamp(uBlink, 0.0, 1.0) * eyeMask;
+          float blinkW = smoothstep(0.16, 0.84, clamp(uBlink, 0.0, 1.0)) * eyeMask;
           if (blinkW > 0.002) {
             col.rgb = mix(col.rgb, sampleFace(uTexBlink, vUv).rgb, blinkW);
           }
@@ -641,14 +647,22 @@ function buildTwoLayerLive2DCharacter() {
 
         float alpha = mix(colPrev.a, colCurr.a, eMix);
 
-        // Replace baked-in bangs ONLY when bangs are actively lifted/parted (100% spotless native portrait at rest!)
+        // 3-Stage Zero-Bleed Handoff:
+        // Stage 1: Overlay mesh fades 0->1 at 0px offset (100% identical pixels)
+        // Stage 2: Underlayer swaps 0->1 completely hidden behind the 100% opaque overlay (ZERO skin bleed!)
+        // Stage 3: Vertex deformation ramps up smoothly ONLY after both layers are at 1.0!
         float bangsMotion = abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart);
-        float effBangsErase = bangsErase * smoothstep(0.015, 0.13, bangsMotion);
-        float underM = max(effBangsErase, braidErase);
+        float bangsEraseGate = smoothstep(0.010, 0.016, bangsMotion);
+        float effBangsErase = bangsErase * bangsEraseGate;
+        float braidMotion = abs(uBraidSwing.x) + abs(uBraidSwing.y);
+        float braidEraseGate = smoothstep(0.012, 0.020, braidMotion);
+        float effBraidErase = braidErase * braidEraseGate;
+
+        float underM = max(effBangsErase, effBraidErase);
         if (underM > 0.01) {
           vec4 up = texture2D(uUnderPatch, vUv);
-          if (braidErase > effBangsErase && isCloakUnder < 0.5) {
-            alpha *= (1.0 - braidErase);
+          if (effBraidErase > effBangsErase && isCloakUnder < 0.5) {
+            alpha *= (1.0 - effBraidErase);
           } else if (up.a > 0.05) {
             col.rgb = mix(col.rgb, up.rgb, underM);
           }
@@ -656,13 +670,14 @@ function buildTwoLayerLive2DCharacter() {
         if (alpha < 0.02) discard;
 
         // Soft dynamic cast shadow on the clean forehead directly beneath the separated bangs layer!
-        if (vUv.x > 0.28 && vUv.x < 0.65 && vUv.y > 0.60 && vUv.y < 0.84) {
-          float liftMag = clamp(abs(uBangsLift) + abs(uBangsSwing) * 0.6, 0.0, 1.0);
+        if (vUv.x > 0.34 && vUv.x < 0.59 && vUv.y > 0.60 && vUv.y < 0.77) {
+          float bangsDeformGate = smoothstep(0.015, 0.038, bangsMotion);
+          float liftMag = clamp(abs(uBangsLift) + abs(uBangsSwing) * 0.6, 0.0, 0.85) * bangsDeformGate;
           if (liftMag > 0.02) {
-            vec2 shadowUv = vUv + vec2(-uBangsSwing * 0.016, 0.012 - max(0.0, uBangsLift) * 0.016);
+            vec2 shadowUv = vUv + vec2(-clamp(uBangsSwing, -0.9, 0.9) * 0.010, 0.008 - max(0.0, clamp(uBangsLift, -0.2, 0.9)) * 0.010);
             float bShad = texture2D(uBangsTex, clamp(shadowUv, vec2(0.001), vec2(0.999))).a;
-            float onForehead = smoothstep(0.08, 0.60, effBangsErase);
-            col.rgb = mix(col.rgb, col.rgb * vec3(0.93, 0.87, 0.89), bShad * 0.22 * liftMag * onForehead);
+            float onForehead = smoothstep(0.08, 0.65, effBangsErase);
+            col.rgb = mix(col.rgb, col.rgb * vec3(0.94, 0.89, 0.90), bShad * 0.16 * liftMag * onForehead);
           }
         }
 
@@ -701,7 +716,7 @@ function buildTwoLayerLive2DCharacter() {
     `,
   });
 
-  // --- Layer 2B: Independent Articulated Forehead Bangs Mesh (True Root-Anchored Hair Lift & Part!) ---
+  // --- Layer 2B: Independent Articulated Center Forehead Bangs Mesh (Zero-Ghosting, Crown-Pinned!) ---
   const bangsGeo = buildCurvedPortraitGeo(28, 28);
   const bangsMat = new THREE.ShaderMaterial({
     uniforms,
@@ -710,6 +725,8 @@ function buildTwoLayerLive2DCharacter() {
     vertexShader: `
       uniform float uBreath;
       uniform float uSquish;
+      uniform vec2  uPokeUv;
+      uniform float uPokeForce;
       uniform vec3  uHeadPivotRot;
       uniform float uBangsLift;
       uniform float uBangsSwing;
@@ -722,26 +739,33 @@ function buildTwoLayerLive2DCharacter() {
       void main() {
         vUv = uv;
         vec3 p = deformBodyHead(position, uv);
-        // Hairline-hinge 3D curtain rotation & parting (keeps anime bangs tips 100% razor-sharp, zero accordion squash!)
-        float lenW = clamp((0.832 - uv.y) / 0.21, 0.0, 1.0);
-        float bend = pow(lenW, 1.15);
+        float bangsMotion = abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart);
+        // Zero-ghosting deadzone: vertices stay 100% locked until Stage 1 (overlay) & Stage 2 (underlayer) finish!
+        float bangsDeformGate = smoothstep(0.016, 0.038, bangsMotion);
+        // Strictly pinned at crown hinge uv.y=0.742 (y_img=198, well below top feather y=174..194 -> ZERO seam!)
+        float lenW = clamp((0.742 - uv.y) / 0.145, 0.0, 1.0);
+        float bend = pow(lenW, 1.50) * bangsDeformGate;
         float dxF = uv.x - uBangsFocusX;
         float partSign = sign(dxF) * smoothstep(0.0, 0.075, abs(dxF));
-        float locW = 0.45 + 0.55 * exp(-(dxF * dxF) / 0.036);
+        float locW = 0.50 + 0.50 * exp(-(dxF * dxF) / 0.032);
 
-        // Rotate smoothly around crown hairline pivot so bangs sweep sideways & lift forward in 3D space!
-        vec2 crownPivot = deformBodyHead(vec3(-0.08, 0.79, 0.0), vec2(0.465, 0.832)).xy;
+        float effSwing = clamp(uBangsSwing, -0.90, 0.90);
+        float effPart  = clamp(uBangsPart, 0.0, 0.95);
+        float effLift  = clamp(uBangsLift, -0.18, 0.90);
+
+        // Rotate smoothly around crown hinge pivot (uv=(0.465, 0.742) -> mesh xy=(-0.0833, +0.5760))
+        vec2 crownPivot = deformBodyHead(vec3(-0.0833, 0.5760, 0.0), vec2(0.465, 0.742)).xy;
         vec2 relB = p.xy - crownPivot;
-        float sweepAng = (uBangsSwing * 0.24 + partSign * uBangsPart * 0.16) * bend * locW;
+        float sweepAng = (effSwing * 0.14 + partSign * effPart * 0.115) * bend * locW;
         float cb = cos(sweepAng);
         float sb = sin(sweepAng);
         p.xy = crownPivot + vec2(relB.x * cb - relB.y * sb, relB.x * sb + relB.y * cb);
 
-        // Gentle 3D forward curl off forehead (+Z) & slight natural arc lift without squishing strand length!
-        float liftK = clamp(uBangsLift, -0.3, 1.2) * bend * locW;
-        p.y += liftK * 0.048;
-        p.x += uHairSway.x * 0.011 * bend;
-        p.z += 0.016 + max(0.0, liftK) * 0.16 + abs(uBangsPart) * 0.05 * bend;
+        // Graceful upward curl & subtle 3D depth separation (zero Z-pop at rest!)
+        float liftK = effLift * bend * locW;
+        p.y += liftK * 0.028;
+        p.x += clamp(uHairSway.x, -1.0, 1.0) * 0.006 * bend;
+        p.z += 0.0005 + (max(0.0, liftK) * 0.055 + abs(effPart) * 0.024 * bend);
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
@@ -756,7 +780,7 @@ function buildTwoLayerLive2DCharacter() {
       varying vec2 vUv;
       varying float vDepth;
       void main() {
-        float bangsActive = smoothstep(0.012, 0.11, abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart));
+        float bangsActive = smoothstep(0.002, 0.010, abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart));
         if (bangsActive < 0.005) discard;
         vec4 col = texture2D(uBangsTex, vUv);
         col.a *= bangsActive;
@@ -769,7 +793,7 @@ function buildTwoLayerLive2DCharacter() {
     `,
   });
 
-  // --- Layer 2C: Independent Articulated Side-Braid Pendulum Mesh (True Behind-Ear Skeletal Bend!) ---
+  // --- Layer 2C: Independent Articulated Side-Braid Pendulum Mesh (Zero-Ghosting, Root-Pinned!) ---
   const braidGeo = buildCurvedPortraitGeo(18, 28);
   const braidMat = new THREE.ShaderMaterial({
     uniforms,
@@ -778,6 +802,8 @@ function buildTwoLayerLive2DCharacter() {
     vertexShader: `
       uniform float uBreath;
       uniform float uSquish;
+      uniform vec2  uPokeUv;
+      uniform float uPokeForce;
       uniform vec3  uHeadPivotRot;
       uniform vec2  uBraidSwing;
       uniform vec2  uHairSway;
@@ -787,29 +813,37 @@ function buildTwoLayerLive2DCharacter() {
       void main() {
         vUv = uv;
         vec3 p = deformBodyHead(position, uv);
-        // Pivot behind right ear in mesh coordinates: uv=(0.665, 0.56) -> xy=(+0.3927, +0.1428)
-        float bT = clamp((0.56 - uv.y) / 0.30, 0.0, 1.0);
-        float bend = pow(bT, 1.22);
-        vec2 earPivot = deformBodyHead(vec3(0.3927, 0.1428, 0.0), vec2(0.665, 0.56)).xy;
+        float braidMotion = abs(uBraidSwing.x) + abs(uBraidSwing.y);
+        float braidDeformGate = smoothstep(0.020, 0.044, braidMotion);
+        // Strictly pinned at ear root uv.y=0.552 (y_img=344, below root feather y=326..344 -> ZERO root seam!)
+        float bT = clamp((0.552 - uv.y) / 0.30, 0.0, 1.0);
+        float bend = pow(bT, 1.25) * braidDeformGate;
+        vec2 earPivot = deformBodyHead(vec3(0.3927, 0.1238, 0.0), vec2(0.665, 0.552)).xy;
         vec2 rel = p.xy - earPivot;
-        float ang = (uBraidSwing.x * 0.28 + uHairSway.x * 0.035) * bend;
+        float effBx = clamp(uBraidSwing.x, -1.15, 1.15);
+        float effBy = clamp(uBraidSwing.y, -0.35, 0.95);
+        float ang = (effBx * 0.22 + clamp(uHairSway.x, -1.0, 1.0) * 0.022) * bend;
         float cb = cos(ang);
         float sb = sin(ang);
         p.xy = earPivot + vec2(rel.x * cb - rel.y * sb, rel.x * sb + rel.y * cb);
-        p.y += uBraidSwing.y * 0.085 * bend;
-        p.z += 0.022 + (abs(uBraidSwing.x) * 0.055 + abs(uBraidSwing.y) * 0.065) * bend;
+        p.y += effBy * 0.055 * bend;
+        p.z += 0.0005 + (abs(effBx) * 0.035 + abs(effBy) * 0.042) * bend;
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
     `,
     fragmentShader: `
       uniform sampler2D uBraidTex;
+      uniform vec2 uBraidSwing;
       uniform vec2 uLight;
       uniform vec3 uTint;
       varying vec2 vUv;
       varying float vDepth;
       void main() {
+        float braidActive = smoothstep(0.004, 0.012, abs(uBraidSwing.x) + abs(uBraidSwing.y));
+        if (braidActive < 0.005) discard;
         vec4 col = texture2D(uBraidTex, vUv);
+        col.a *= braidActive;
         if (col.a < 0.02) discard;
         float rim = smoothstep(0.02, 0.24, vDepth);
         float glint = clamp((vUv.x - 0.48) * uLight.x * 0.07 + (vUv.y - 0.5) * uLight.y * 0.05, -0.025, 0.045);
@@ -1560,7 +1594,7 @@ function startLoop() {
 
     if (t >= nextBlinkAt && blinkPhase === 0) blinkPhase = 0.001;
     if (blinkPhase > 0) {
-      blinkPhase += dt * 7.8;
+      blinkPhase += dt * 9.6;
       if (blinkPhase < 1.0) blinkVal = blinkPhase;
       else if (blinkPhase < 2.0) blinkVal = 2.0 - blinkPhase;
       else {
@@ -1601,14 +1635,14 @@ function startLoop() {
     const hairY = spHairY.step(dt);
 
     spBangsLift.target = 0.0;
-    spBangsSwing.target = -spHeadZ.vel * 0.25 + Math.sin(t * 1.25) * 0.015;
+    spBangsSwing.target = Math.abs(spHeadZ.vel) > 0.08 ? (-spHeadZ.vel * 0.14) : 0.0;
     spBangsPart.target = 0.0;
     let bangsLift = spBangsLift.step(dt);
     let bangsSwing = spBangsSwing.step(dt);
     let bangsPart = spBangsPart.step(dt);
     let effBangsFocusX = bangsFocusX;
 
-    spBraidSwingX.target = -spHeadZ.vel * 0.72 + Math.sin(t * 1.45) * 0.04;
+    spBraidSwingX.target = Math.abs(spHeadZ.vel) > 0.06 ? (-spHeadZ.vel * 0.46) : 0.0;
     spBraidLiftY.target = 0.0;
     let braidSwingX = spBraidSwingX.step(dt);
     let braidLiftY = spBraidLiftY.step(dt);
@@ -1621,10 +1655,12 @@ function startLoop() {
 
     if (earBlushTimer > 0) earBlushTimer = Math.max(0, earBlushTimer - dt);
 
-    spSquish.target = isPetting ? 0.58 + Math.sin(t * 8.5) * 0.14 : 0.0;
-    const squish = spSquish.step(dt);
+    spSquish.target = isPetting ? 0.36 + Math.sin(t * 5.4) * 0.08 : 0.0;
+    let squish = spSquish.step(dt);
     spPokeX.target = 0.0;
-    const pokeX = spPokeX.step(dt);
+    let pokeX = spPokeX.step(dt);
+    let effPokeUvX = pokeUv.x;
+    let effPokeUvY = pokeUv.y;
     spBlush.target = Math.min(
       1.0,
       activeExpr.blush
@@ -1663,6 +1699,10 @@ function startLoop() {
       if (typeof testPoseOverride.braidSwingX === "number") braidSwingX = testPoseOverride.braidSwingX;
       if (typeof testPoseOverride.braidLiftY === "number") braidLiftY = testPoseOverride.braidLiftY;
       if (typeof testPoseOverride.claspGlow === "number") claspGlow = testPoseOverride.claspGlow;
+      if (typeof testPoseOverride.squish === "number") squish = testPoseOverride.squish;
+      if (typeof testPoseOverride.pokeX === "number") pokeX = testPoseOverride.pokeX;
+      if (typeof testPoseOverride.pokeUvX === "number") effPokeUvX = testPoseOverride.pokeUvX;
+      if (typeof testPoseOverride.pokeUvY === "number") effPokeUvY = testPoseOverride.pokeUvY;
     }
 
     stepSnowField(snowBackPoints, dt, t, 0.12);
@@ -1721,7 +1761,7 @@ function startLoop() {
       u.uSpeaking.value = effSpeaking;
       u.uBreath.value = breath;
       u.uSquish.value = squish;
-      u.uPokeUv.value.set(pokeUv.x, 1.0 - pokeUv.y);
+      u.uPokeUv.value.set(effPokeUvX, 1.0 - effPokeUvY);
       u.uPokeForce.value = pokeX;
       u.uHeadPivotRot.value.set(hx, hy, hz);
       u.uLight.value.set(gx, gy);
@@ -2823,11 +2863,11 @@ function handleStagePointerMove(e) {
       isPetting = true;
       petHighlightTimer = 0.65;
       stageEl.classList.add("petting");
-      bangsFocusX = Math.max(0.32, Math.min(0.60, ux));
-      spBangsSwing.impulse(Math.max(-1.6, Math.min(1.6, dx * 0.055)));
-      spBangsLift.impulse(Math.max(-0.4, Math.min(1.2, -dy * 0.035 + 0.14)));
-      spHeadZ.impulse(dx * 0.0045);
-      spHairX.impulse(-dx * 0.028);
+      bangsFocusX = Math.max(0.38, Math.min(0.55, ux));
+      spBangsSwing.impulse(Math.max(-0.70, Math.min(0.70, dx * 0.024)));
+      spBangsLift.impulse(Math.max(-0.15, Math.min(0.55, -dy * 0.016 + 0.06)));
+      spHeadZ.impulse(Math.max(-0.08, Math.min(0.08, dx * 0.0032)));
+      spHairX.impulse(Math.max(-0.65, Math.min(0.65, -dx * 0.018)));
       if (currFaceKey !== "gentle_smile" && currFaceKey !== "shy_avert" && currFaceKey !== "laugh_bright") {
         prevFaceKey = currFaceKey;
         currFaceKey = "gentle_smile";
@@ -2846,15 +2886,15 @@ function handleStagePointerMove(e) {
       }
     }
   } else if (zone === "bangs") {
-    // True articulated 2.5D bangs lift & parting over clean hand-drawn forehead!
+    // True articulated 2.5D bangs lift & parting over spotless eyebrow-free forehead!
     if (dist > 1.6 && dist < 80) {
       stageEl.classList.add("petting");
-      bangsFocusX = Math.max(0.32, Math.min(0.60, ux));
-      spBangsSwing.impulse(Math.max(-2.6, Math.min(2.6, dx * 0.095)));
-      spBangsLift.impulse(Math.max(-0.6, Math.min(2.6, -dy * 0.10 + Math.abs(dx) * 0.038)));
-      spBangsPart.impulse(Math.min(2.4, dist * 0.065));
-      spHairX.impulse(-dx * 0.030);
-      spHairY.impulse(-dy * 0.020);
+      bangsFocusX = Math.max(0.38, Math.min(0.55, ux));
+      spBangsSwing.impulse(Math.max(-1.2, Math.min(1.2, dx * 0.045)));
+      spBangsLift.impulse(Math.max(-0.22, Math.min(1.2, -dy * 0.048 + Math.abs(dx) * 0.018)));
+      spBangsPart.impulse(Math.min(1.1, dist * 0.032));
+      spHairX.impulse(Math.max(-0.7, Math.min(0.7, -dx * 0.018)));
+      spHairY.impulse(Math.max(-0.5, Math.min(0.5, -dy * 0.012)));
       bangsStrokeAccum += dist;
       if (now - lastSparkAt > 280) {
         lastSparkAt = now;
@@ -2868,12 +2908,12 @@ function handleStagePointerMove(e) {
       }
     }
   } else if (zone === "braid") {
-    // True articulated side-braid pendulum flick & lift over spotless dark cloak!
+    // True articulated side-braid pendulum flick & lift over spotless cel-shaded cloak!
     if (dist > 1.8 && dist < 80) {
       stageEl.classList.add("petting");
-      spBraidSwingX.impulse(Math.max(-3.0, Math.min(3.0, dx * 0.11)));
-      spBraidLiftY.impulse(Math.max(-0.6, Math.min(2.2, -dy * 0.065 + Math.abs(dx) * 0.035)));
-      spHairX.impulse(Math.max(-1.2, Math.min(1.2, -dx * 0.035)));
+      spBraidSwingX.impulse(Math.max(-1.8, Math.min(1.8, dx * 0.065)));
+      spBraidLiftY.impulse(Math.max(-0.35, Math.min(1.2, -dy * 0.042 + Math.abs(dx) * 0.020)));
+      spHairX.impulse(Math.max(-0.8, Math.min(0.8, -dx * 0.022)));
       braidSwingAccum += dist;
       if (braidSwingAccum > 175 && _canTriggerHoverDialogue(now, lastBraidSpeakAt)) {
         braidSwingAccum = 0;
@@ -2938,8 +2978,8 @@ function handleStagePointerMove(e) {
   } else if (zone === "cheek" && dist > 1.5 && dist < 70) {
     stageEl.classList.add("petting");
     pokeUv = { x: ux, y: uy };
-    spPokeX.impulse(Math.max(-1.6, Math.min(1.6, dx * 0.08)));
-    spHeadZ.impulse(Math.max(-0.08, Math.min(0.08, -dx * 0.004)));
+    spPokeX.impulse(Math.max(-0.9, Math.min(0.9, dx * 0.042)));
+    spHeadZ.impulse(Math.max(-0.06, Math.min(0.06, -dx * 0.003)));
     earBlushTimer = Math.max(earBlushTimer, 2.2);
     cheekStrokeAccum += dist;
     if (now - lastSparkAt > 280) {
@@ -2997,25 +3037,25 @@ function handleStageClick(e) {
   if (zone === "headpat") {
     isPetting = true;
     petHighlightTimer = 0.85;
-    bangsFocusX = Math.max(0.32, Math.min(0.60, ux));
-    spBangsLift.impulse(1.8);
-    spBangsSwing.impulse((Math.random() - 0.5) * 1.6);
-    spSquish.impulse(1.8);
-    spHairX.impulse((Math.random() - 0.5) * 1.1);
+    bangsFocusX = Math.max(0.38, Math.min(0.55, ux));
+    spBangsLift.impulse(0.95);
+    spBangsSwing.impulse((Math.random() - 0.5) * 0.85);
+    spSquish.impulse(0.95);
+    spHairX.impulse((Math.random() - 0.5) * 0.65);
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 12, py - 8, "✦", false);
     if (canSpeakNow) triggerDialogue(pickNextLine("touch_headpat"));
     return;
   }
   if (zone === "bangs") {
-    // Graceful articulated upward lift + parting revealing clean forehead underneath!
-    bangsFocusX = Math.max(0.32, Math.min(0.60, ux));
+    // Graceful articulated upward lift + parting revealing spotless eyebrow-free forehead!
+    bangsFocusX = Math.max(0.38, Math.min(0.55, ux));
     const outDir = ux < 0.48 ? -1 : 1;
-    spBangsLift.impulse(4.8);
-    spBangsPart.impulse(4.2);
-    spBangsSwing.impulse(outDir * 2.4);
-    spHairX.impulse(-outDir * 1.1);
-    spHeadZ.impulse(-outDir * 0.14);
+    spBangsLift.impulse(2.2);
+    spBangsPart.impulse(2.1);
+    spBangsSwing.impulse(outDir * 1.25);
+    spHairX.impulse(-outDir * 0.65);
+    spHeadZ.impulse(-outDir * 0.10);
     spawnTouchSpark(px, py, "✨", false);
     if (canSpeakNow) triggerDialogue(pickNextLine("zone:bangs"));
     return;
@@ -3023,10 +3063,10 @@ function handleStageClick(e) {
   if (zone === "ear") {
     // Sensitive ear touch: instant shy blush spike + tiny startled head-tilt away
     earBlushTimer = 4.2;
-    spHeadZ.impulse(-0.46);
-    spHeadY.impulse(-0.24);
-    spSquish.impulse(0.95);
-    spBraidSwingX.impulse(1.3);
+    spHeadZ.impulse(-0.34);
+    spHeadY.impulse(-0.18);
+    spSquish.impulse(0.55);
+    spBraidSwingX.impulse(0.95);
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 10, py - 10, "///", true);
     const shyExpr = pickExpressionForMood("shy");
@@ -3037,8 +3077,8 @@ function handleStageClick(e) {
     // Forced playful double-blink + subtle lean back
     blinkPhase = 0.001;
     doubleBlinkPending = true;
-    spLeanZ.impulse(-0.18);
-    spHeadX.impulse(-0.14);
+    spLeanZ.impulse(-0.14);
+    spHeadX.impulse(-0.10);
     spawnTouchSpark(px, py, "✦", false);
     const eyeExpr = pickExpressionForMood(Math.random() < 0.5 ? "tease" : "curious");
     if (canSpeakNow) triggerDialogue(pickNextLine("zone:eyes"), eyeExpr);
@@ -3047,8 +3087,8 @@ function handleStageClick(e) {
   if (zone === "mouth") {
     pokeUv = { x: ux, y: uy };
     earBlushTimer = 2.6;
-    spPokeX.impulse(2.8);
-    spHeadZ.impulse(0.22);
+    spPokeX.impulse(1.3);
+    spHeadZ.impulse(0.14);
     spawnTouchSpark(px, py, "✿", true);
     const shyExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "smirk");
     if (canSpeakNow) triggerDialogue(pickNextLine("zone:mouth"), shyExpr);
@@ -3057,18 +3097,18 @@ function handleStageClick(e) {
   if (zone === "cheek") {
     pokeUv = { x: ux, y: uy };
     const dir = ux < 0.48 ? 1 : -1;
-    spPokeX.impulse(dir * 5.2);
-    spHeadZ.impulse(-dir * 0.38);
-    spHairX.impulse(dir * 0.9);
+    spPokeX.impulse(dir * 2.3);
+    spHeadZ.impulse(-dir * 0.24);
+    spHairX.impulse(dir * 0.6);
     spawnTouchSpark(px, py, "✿", true);
     if (canSpeakNow) triggerDialogue(pickNextLine("touch_cheek"));
     return;
   }
   if (zone === "braid") {
-    spBraidSwingX.impulse(3.8);
-    spBraidLiftY.impulse(2.4);
-    spHairX.impulse(1.8);
-    spHeadZ.impulse(0.22);
+    spBraidSwingX.impulse(2.3);
+    spBraidLiftY.impulse(1.2);
+    spHairX.impulse(1.0);
+    spHeadZ.impulse(0.16);
     spawnTouchSpark(px, py, "♪", false);
     if (canSpeakNow) triggerDialogue(pickNextLine("zone:braid"));
     return;
