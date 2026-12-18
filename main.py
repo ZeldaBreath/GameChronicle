@@ -188,8 +188,13 @@ def main() -> None:
             if shutdown_done.is_set():
                 return
             shutdown_done.set()
-            # Signal uvicorn exit FIRST so port releases concurrently while tracker & voice worker stop
+            # Signal uvicorn exit & cancel background tasks FIRST so port releases immediately
             server.should_exit = True
+            try:
+                from app.task_manager import task_manager
+                task_manager.shutdown()
+            except Exception:
+                pass
             tracker.stop()
             try:
                 from app import rinne_voice_baker
@@ -221,13 +226,27 @@ def main() -> None:
         try:
             run_tray(port=args.port, on_exit=_shutdown, on_restart=_request_restart, stop_ref=tray_stop_ref)
         finally:
+            # Hard-exit safety watchdog so no stuck HTTP keep-alive or worker thread can EVER leave a zombie tray process
+            _wd = threading.Timer(5.0, lambda: os._exit(0))
+            _wd.daemon = True
+            _wd.start()
             _shutdown()
             try:
-                srv_thread.join(timeout=4.0)
+                srv_thread.join(timeout=1.8)
+                if srv_thread.is_alive():
+                    server.force_exit = True
+                    srv_thread.join(timeout=1.2)
             except Exception:
                 pass
             try:
                 db.close_connection()
+            except Exception:
+                pass
+            try:
+                if sys.stdout:
+                    sys.stdout.flush()
+                if sys.stderr:
+                    sys.stderr.flush()
             except Exception:
                 pass
             if restarting.is_set():
@@ -236,7 +255,9 @@ def main() -> None:
                 except Exception as exc:
                     print(f"Restart failed: {exc}")
                 time.sleep(0.15)
-                os._exit(0)
+            # Always terminate cleanly via os._exit(0) after DB/tracker/server cleanup so non-daemon
+            # ThreadPoolExecutor / httpx threads never hang process teardown on Exit!
+            os._exit(0)
 
 
 if __name__ == "__main__":

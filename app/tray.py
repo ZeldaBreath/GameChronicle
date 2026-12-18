@@ -66,28 +66,34 @@ def run_tray(
         except Exception:
             pass
 
+    def _stop_icon_cleanly(icon: pystray.Icon) -> None:
+        try:
+            icon.visible = False
+        except Exception:
+            pass
+        try:
+            icon.stop()
+        except Exception:
+            pass
+
     def restart_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+        try:
+            icon.visible = False
+        except Exception:
+            pass
         try:
             if on_restart:
                 on_restart()
             else:
                 icon.stop()
         except Exception:
-            try:
-                icon.stop()
-            except Exception:
-                pass
+            _stop_icon_cleanly(icon)
 
     def quit_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        try:
-            icon.stop()
-        except Exception:
-            pass
-        if on_exit:
-            try:
-                on_exit()
-            except Exception:
-                pass
+        # Never run blocking shutdown work synchronously inside the Win32 tray menu callback:
+        # hide + stop icon immediately so the Win32 message loop exits cleanly, then main.py's
+        # `finally:` performs full graceful shutdown & guaranteed process exit.
+        _stop_icon_cleanly(icon)
 
     def pause_label(_item: pystray.MenuItem) -> str:
         try:
@@ -117,5 +123,5 @@ def run_tray(
         menu=menu,
     )
     if stop_ref is not None:
-        stop_ref.append(icon.stop)
+        stop_ref.append(lambda: _stop_icon_cleanly(icon))
     icon.run()

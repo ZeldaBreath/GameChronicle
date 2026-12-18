@@ -358,5 +358,18 @@ class TaskManager:
             self._order = keep
             return removed
 
+    def shutdown(self) -> None:
+        """Cancel all active background tasks and release the executor without blocking exit."""
+        with self._lock:
+            for ev in self._cancel_events.values():
+                try:
+                    ev.set()
+                except Exception:
+                    pass
+        try:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
 
 task_manager = TaskManager(max_workers=4)
