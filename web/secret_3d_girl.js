@@ -610,6 +610,8 @@ function buildTwoLayerLive2DCharacter() {
       uniform float uSquish;
       uniform vec2  uPokeUv;
       uniform vec2  uPokeVec;
+      uniform float uBangsLift;
+      uniform float uBangsSwing;
       uniform vec2  uSideHairL;
       uniform vec2  uSideHairR;
       uniform vec2  uHandMove;
@@ -622,6 +624,18 @@ function buildTwoLayerLive2DCharacter() {
       void main() {
         vUv = uv;
         vec3 p = deformBodyHead(position, uv);
+
+        // Unbroken C1-smooth crown & upper-bangs wave (strictly above eyebrows uv.y >= 0.70 -> ZERO broken hair, ZERO forehead dots, ZERO eyebrow artifacts!)
+        if (abs(uBangsSwing) > 0.001 || abs(uBangsLift) > 0.001) {
+          float topHairW = smoothstep(0.695, 0.835, uv.y) * smoothstep(0.96, 0.86, uv.y);
+          float horizW = smoothstep(0.24, 0.36, uv.x) * (1.0 - smoothstep(0.62, 0.74, uv.x));
+          float wB = topHairW * horizW;
+          float sw = clamp(uBangsSwing, -0.9, 0.9);
+          float lf = clamp(uBangsLift, -0.25, 0.85);
+          p.x += sw * 0.024 * wB;
+          p.y += lf * 0.012 * wB;
+          p.z += (abs(sw) * 0.014 + max(0.0, lf) * 0.018) * wB;
+        }
 
         // Articulated Left Side-Hair Pendulum (wide C1-smooth temple-pivot arc, Jacobian < 0.28 -> ZERO kink/break!)
         if (length(uSideHairL) > 0.001) {
@@ -737,15 +751,10 @@ function buildTwoLayerLive2DCharacter() {
         vec4 m = texture2D(uMask, vUv);
         float irisM = m.r, hairM = m.g, blushM = m.b, mouthM = m.a;
         vec4 lm = texture2D(uLayerMask, vUv);
-        float bangsErase = lm.r;
         float braidErase = lm.g;
         float isCloakUnder = lm.b;
 
         vec2 uv = vUv;
-        // Subtle natural ambient hair breeze ONLY on non-separated outer locks (zero UV smudging!)
-        float outerHairM = hairM * (1.0 - max(bangsErase, braidErase));
-        uv.x -= clamp(uHairSway.x, -1.2, 1.2) * 0.0032 * outerHairM;
-        uv.y -= clamp(uHairSway.y, -1.2, 1.2) * 0.0020 * outerHairM;
 
         // Subtle directional cloth-fold tension highlight when pulling cloak
         float cloakFoldShade = 0.0;
@@ -788,39 +797,20 @@ function buildTwoLayerLive2DCharacter() {
 
         float alpha = mix(colPrev.a, colCurr.a, eMix);
 
-        // 3-Stage Zero-Bleed Handoff:
-        // Stage 1: Overlay mesh fades 0->1 at 0px offset (100% identical pixels)
-        // Stage 2: Underlayer swaps 0->1 completely hidden behind the 100% opaque overlay (ZERO skin bleed!)
-        // Stage 3: Vertex deformation ramps up smoothly ONLY after both layers are at 1.0!
-        float bangsMotion = abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart);
-        float bangsEraseGate = smoothstep(0.010, 0.016, bangsMotion);
-        float effBangsErase = bangsErase * bangsEraseGate;
+        // 3-Stage Zero-Bleed Handoff for Side-Braid ONLY (forehead hair stays 100% native unbroken artwork on all 10 faces!)
         float braidMotion = abs(uBraidSwing.x) + abs(uBraidSwing.y);
         float braidEraseGate = smoothstep(0.012, 0.020, braidMotion);
         float effBraidErase = braidErase * braidEraseGate;
 
-        float underM = max(effBangsErase, effBraidErase);
-        if (underM > 0.01) {
+        if (effBraidErase > 0.01) {
           vec4 up = texture2D(uUnderPatch, vUv);
-          if (effBraidErase > effBangsErase && isCloakUnder < 0.5) {
+          if (isCloakUnder < 0.5) {
             alpha *= (1.0 - effBraidErase);
           } else if (up.a > 0.05) {
-            col.rgb = mix(col.rgb, up.rgb, underM);
+            col.rgb = mix(col.rgb, up.rgb, effBraidErase);
           }
         }
         if (alpha < 0.02) discard;
-
-        // Delicate dynamic cast shadow on the spotless forehead beneath parted bangs (strictly arc-matched, never muddy!)
-        if (vUv.x > 0.34 && vUv.x < 0.59 && vUv.y > 0.60 && vUv.y < 0.77) {
-          float bangsDeformGate = smoothstep(0.016, 0.038, bangsMotion);
-          float liftMag = clamp(abs(uBangsSwing) * 0.7 + abs(uBangsPart) * 0.65 + abs(uBangsLift) * 0.35, 0.0, 0.85) * bangsDeformGate;
-          if (liftMag > 0.02) {
-            vec2 shadowUv = vUv + vec2(-clamp(uBangsSwing, -0.9, 0.9) * 0.011, 0.005);
-            float bShad = texture2D(uBangsTex, clamp(shadowUv, vec2(0.001), vec2(0.999))).a;
-            float onForehead = smoothstep(0.10, 0.70, effBangsErase);
-            col.rgb = mix(col.rgb, col.rgb * vec3(0.95, 0.91, 0.92), bShad * 0.11 * liftMag * onForehead);
-          }
-        }
 
         // Hand-Drawn Cel-Shaded 8-Viseme Mouth Atlas (unified across ALL 10 base faces — including laugh/wink/curious/sleepy!)
         if (uMouthActive > 0.005) {
@@ -1020,6 +1010,8 @@ function buildTwoLayerLive2DCharacter() {
   charMesh.renderOrder = 1;
   const bangsMesh = new THREE.Mesh(bangsGeo, bangsMat);
   bangsMesh.renderOrder = 2;
+  // Permanently disabled: forehead bangs stay 100% native unbroken artwork on charMesh (zero eyebrow cuts, zero dots, zero ghosting!)
+  bangsMesh.visible = false;
   const braidMesh = new THREE.Mesh(braidGeo, braidMat);
   braidMesh.renderOrder = 3;
 
@@ -3307,27 +3299,29 @@ function handleStagePointerMove(e) {
       }
     }
   } else if (zone === "bangs") {
-    // True articulated 2.5D bangs lift, sweep & parting smoothly tracking cursor!
+    // Unbroken silky crown/hair wave + cascading side-hair & braid flow + soft starlight sheen!
     if (dist > 1.2 && dist < 85) {
       stageEl.classList.add("petting");
       bangsFocusX = Math.max(0.38, Math.min(0.55, tu));
-      _pulseTouchGlow(tu, tvGl, [0.92, 0.96, 1.0], 0.36);
-      dragHold.bangsSwing = Math.max(-0.75, Math.min(0.75, relTu * 5.2));
-      dragHold.bangsLift = Math.max(-0.12, Math.min(0.78, relTv * 5.8 + Math.abs(relTu) * 2.2));
-      dragHold.bangsPart = Math.min(0.80, Math.hypot(relTu, relTv) * 4.8);
-      spBangsSwing.impulse(Math.max(-1.1, Math.min(1.1, dx * 0.040)));
-      spBangsLift.impulse(Math.max(-0.22, Math.min(1.1, -dy * 0.044 + Math.abs(dx) * 0.016)));
-      spBangsPart.impulse(Math.min(1.0, dist * 0.028));
-      spSideHairLX.impulse(Math.max(-0.45, Math.min(0.45, dx * 0.016)));
-      spSideHairRX.impulse(Math.max(-0.45, Math.min(0.45, dx * 0.016)));
+      _pulseTouchGlow(tu, tvGl, [0.94, 0.97, 1.0], 0.42);
+      dragHold.bangsSwing = Math.max(-0.80, Math.min(0.80, relTu * 5.2));
+      dragHold.bangsLift = Math.max(-0.12, Math.min(0.75, relTv * 5.0 + Math.abs(relTu) * 2.0));
+      dragHold.sideLX = Math.max(-0.65, Math.min(0.45, relTu * 3.6));
+      dragHold.sideRX = Math.max(-0.45, Math.min(0.65, relTu * 3.6));
+      dragHold.headZ = Math.max(-0.08, Math.min(0.08, relTu * 0.45));
+      spBangsSwing.impulse(Math.max(-1.1, Math.min(1.1, dx * 0.042)));
+      spBangsLift.impulse(Math.max(-0.22, Math.min(1.0, -dy * 0.042 + Math.abs(dx) * 0.014)));
+      spSideHairLX.impulse(Math.max(-0.95, Math.min(0.95, dx * 0.036)));
+      spSideHairRX.impulse(Math.max(-0.95, Math.min(0.95, dx * 0.036)));
+      spBraidSwingX.impulse(Math.max(-0.85, Math.min(0.85, dx * 0.032)));
       spHairX.impulse(Math.max(-0.7, Math.min(0.7, -dx * 0.018)));
       spHairY.impulse(Math.max(-0.5, Math.min(0.5, -dy * 0.012)));
       bangsStrokeAccum += dist;
-      if (now - lastSparkAt > 260) {
+      if (now - lastSparkAt > 250) {
         lastSparkAt = now;
         spawnTouchSpark(px, py, "✨", false);
       }
-      if (bangsStrokeAccum > 165 && _canTriggerHoverDialogue(now, lastBangsSpeakAt)) {
+      if (bangsStrokeAccum > 160 && _canTriggerHoverDialogue(now, lastBangsSpeakAt)) {
         bangsStrokeAccum = 0;
         lastBangsSpeakAt = now;
         triggerDialogue(pickNextLine("zone:bangs"));
@@ -3626,17 +3620,19 @@ function handleStageClick(e) {
     return;
   }
   if (zone === "bangs") {
-    // Graceful articulated upward lift + parting revealing spotless eyebrow-free forehead!
+    // Silky unbroken hair-crown ripple + full coiffure cascade (side locks + braid + soft sheen!)
     bangsFocusX = Math.max(0.38, Math.min(0.55, tu));
     const outDir = tu < 0.48 ? -1 : 1;
-    _pulseTouchGlow(tu, tvGl, [0.92, 0.96, 1.0], 0.48);
-    spBangsLift.impulse(2.2);
-    spBangsPart.impulse(2.1);
-    spBangsSwing.impulse(outDir * 1.25);
-    spSideHairLX.impulse(-0.55);
-    spSideHairRX.impulse(0.55);
+    _pulseTouchGlow(tu, tvGl, [0.94, 0.97, 1.0], 0.52);
+    spBangsLift.impulse(1.8);
+    spBangsSwing.impulse(outDir * 1.45);
+    spSideHairLX.impulse(-1.35);
+    spSideHairLY.impulse(0.65);
+    spSideHairRX.impulse(1.35);
+    spSideHairRY.impulse(0.65);
+    spBraidSwingX.impulse(outDir * 1.15);
     spHairX.impulse(-outDir * 0.65);
-    spHeadZ.impulse(-outDir * 0.10);
+    spHeadZ.impulse(-outDir * 0.12);
     spawnTouchSpark(px, py, "✨", false);
     if (canSpeakNow) triggerDialogue(pickNextLine("zone:bangs"));
     return;

@@ -862,12 +862,13 @@
           <div class="panel span-2">
             <div class="panel-head">
               <div>
-                <h3>双层 AI 模型与多图喂送配置</h3>
-                <span class="muted">日常历程总结用高性价比视觉模型 + 2×2 拼图，最终长评小作文用旗舰写作模型</span>
+                <h3>三层 AI 模型与多图喂送配置</h3>
+                <span class="muted">视觉模型看图记历程 · 旗舰模型写长评 · 实时聊天模型专供凛音对话（支持独立配置服务商与低延迟模型）</span>
               </div>
               <div class="row-inline" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-sm btn-ghost" id="btnReplayOnboarding">新手引导</button>
                 <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试主模型</button>
-                <button class="btn btn-sm btn-outline" id="btnTestWriterAi">✍️ 测试写作模型</button></div>
+                <button class="btn btn-sm btn-outline" id="btnTestWriterAi">✍️ 测试写作模型</button>
+                <button class="btn btn-sm btn-outline" id="btnTestChatAi">💬 测试聊天模型</button></div>
             </div>
 
             <div class="form-grid-2">
@@ -953,6 +954,29 @@
                 </select>
                 <div class="field-hint">写长评小作文与金句建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
               </div>
+              <div id="settingsChatAiRow">
+                <label class="field-label">💬 凛音实时聊天模型（可单独指定快速对话模型，留空沿用主模型）</label>
+                <div class="gc-mp-wrap">
+                  <div class="gc-mp-row">
+                    <input type="text" id="setChatModel" class="input" placeholder="留空则沿用主/视觉模型（推荐 Flash / DeepSeek-V3 / 4.1-mini）" autocomplete="off" />
+                    <button type="button" class="btn btn-sm btn-outline gc-mp-drop" id="btnOpenChatPicker" title="展开搜索实时聊天模型列表">▾</button>
+                    <button type="button" class="btn btn-sm btn-outline" id="btnFetchChatModels" title="从聊天服务商实时拉取全部可用模型">↻ 拉取列表</button>
+                  </div>
+                  <div class="gc-mp-pop" id="chatModelPop" style="display:none"></div>
+                </div>
+              </div>
+              <div>
+                <label class="field-label">💬 实时聊天模型思考深度</label>
+                <select id="setChatThinking" class="input">
+                  <option value="">跟随模型官方默认</option>
+                  <option value="MINIMAL">MINIMAL（极简思考 · 最快开口）</option>
+                  <option value="LOW">LOW（低深度 · 实时语音对话推荐）</option>
+                  <option value="MEDIUM">MEDIUM（中等深度 · 推理更细腻）</option>
+                  <option value="HIGH">HIGH（高深度 · 回复稍慢）</option>
+                  <option value="XHIGH">XHIGH（极高深度）</option>
+                </select>
+                <div class="field-hint">实时语音对话建议选 MINIMAL 或 LOW，降低首句开口等待时间</div>
+              </div>
               <div>
                 <label class="field-label">单次总结最大 2×2 拼图组数（每组 4 帧）</label>
                 <input type="number" id="setMaxGrids" class="input" min="4" max="80" />
@@ -1004,6 +1028,43 @@
                 <div class="span-2">
                   <label class="field-label">写作 Base URL（可选）</label>
                   <input type="text" id="setWriterBaseUrl" class="input" placeholder="留空则沿用上方 Base URL" />
+                </div>
+              </div>
+            </details>
+
+            <details class="adv-details" id="settingsChatAdvDetails" style="margin-top:8px">
+              <summary>高级：为「凛音实时聊天模型」单独配置不同的服务商 / API Key（如混搭 DeepSeek / Ollama / Flash，留空则复用主模型）</summary>
+              <div class="form-grid-2" style="margin-top:12px">
+                <div>
+                  <label class="field-label">实时聊天接口服务商（可选）</label>
+                  <select id="setChatProvider" class="input">
+                    <option value="">继承主模型配置</option>
+                    <option value="gemini">Google Gemini（原生 API）</option>
+                    <option value="openai">OpenAI / GPT</option>
+                    <option value="anthropic">Anthropic Claude（原生 API）</option>
+                    <option value="deepseek">DeepSeek 深度求索</option>
+                    <option value="qwen">通义千问 Qwen</option>
+                    <option value="moonshot">月之暗面 Kimi</option>
+                    <option value="zhipu">智谱 GLM</option>
+                    <option value="doubao">火山方舟 / 豆包</option>
+                    <option value="siliconflow">硅基流动 SiliconFlow</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="xai">xAI Grok</option>
+                    <option value="ollama">Ollama 本地模型</option>
+                    <option value="openai_compat">自定义 OpenAI 兼容</option>
+                  </select>
+                </div>
+                <div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+                    <label class="field-label" for="setChatKey" style="margin-bottom:0">实时聊天 API Key（可选）</label>
+                    <a class="cred-link" id="chatKeyGetLink" href="#" target="_blank" rel="noopener noreferrer" style="display:none">🔑 获取 Key ↗</a>
+                    <span id="chatKeyGetHint" class="muted" style="display:none;font-size:11.5px"></span>
+                  </div>
+                  <input type="password" id="setChatKey" class="input" placeholder="留空则沿用上方 Key" />
+                </div>
+                <div class="span-2">
+                  <label class="field-label">实时聊天 Base URL（可选）</label>
+                  <input type="text" id="setChatBaseUrl" class="input" placeholder="留空则沿用上方 Base URL" />
                 </div>
               </div>
             </details>
@@ -2015,7 +2076,8 @@
           <span><strong>✨ 启用 AI 智能扫描识别</strong>（多路并发清洗杂乱 ROM 名称、过滤 BIOS/非游戏、自动补全中英日搜索名与类型）</span>
         </label>
       </div>
-      <div class="modal-foot">
+      <div class="modal-foot" style="flex-wrap:wrap;gap:8px">
+        <button type="button" class="btn btn-outline" id="btnLinkPegasusLauncher">🐴 关联天马启动器</button>
         <button class="btn btn-outline" id="btnJumpEmuCatalog">📚 打开天马 ROM 图鉴</button>
         <button type="button" class="btn btn-outline" onclick="closeModal('emuScanModal'); openEmulatorCenter()">🤖 AI 推荐 / 安装模拟器</button>
         <div class="spacer"></div>
@@ -2548,7 +2610,7 @@
   <script src="/static/recap_studio.js"></script>
   <script src="/static/vocaloid_engine.js"></script>
   <script src="/static/secret_arcade.js"></script>
-  <script type="module" src="/static/secret_3d_girl.js"></script>
+  <script type="module" src="/static/secret_3d_girl.js?v=9"></script>
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>
