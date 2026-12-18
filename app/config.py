@@ -129,7 +129,7 @@ DEFAULT_SETTINGS = {
     # Open-source Auto-Update (GitHub Releases + Git Fast-Forward)
     "update_auto_check": True,
     "update_repo": "ZeldaBreath/GameChronicle",
-    "update_channel": "auto",       # "auto" | "release" | "main"
+    "update_channel": "release",    # Strictly official GitHub Releases only
 }
 
 GENRE_PRESETS = [

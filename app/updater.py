@@ -323,7 +323,7 @@ def get_cached_update_status() -> dict[str, Any]:
     v = get_version_info()
     s = db.get_all_settings()
     repo = _sanitize_repo(str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
-    channel = str(s.get("update_channel") or "auto").strip().lower()
+    channel = "release"
     with _UPDATE_CACHE_LOCK:
         cached = (
             dict(_UPDATE_CACHE["data"])
@@ -351,10 +351,10 @@ def _github_rate_limit_msg(resp: httpx.Response) -> str | None:
 
 
 def check_for_updates(force: bool = False, repo_override: str = "", channel_override: str = "") -> dict[str, Any]:
-    """Check GitHub Releases (and Git main branch commits for git installs / pre-release repos)."""
+    """Check official GitHub Releases strictly (never pulls unreleased main branch commits)."""
     s = db.get_all_settings()
     repo = _sanitize_repo(repo_override or str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
-    channel = (channel_override or str(s.get("update_channel") or "auto")).strip().lower()
+    channel = "release"
     now = time.time()
 
     with _UPDATE_CACHE_LOCK:
@@ -374,12 +374,14 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
         "repo": repo,
         "repo_url": f"https://github.com/{repo}",
         "releases_url": f"https://github.com/{repo}/releases",
+        "channel": "release",
         "current_version": cur["version"],
         "current_commit": cur["commit_short"],
         "install_mode": cur["install_mode"],
         "has_update": False,
-        "update_kind": "",  # "release" | "git"
+        "update_kind": "",  # Strictly "release" when an official GitHub Release is newer
         "latest_version": cur["version"],
+        "release_tag": "",
         "latest_commit": cur["commit_short"],
         "behind_commits": 0,
         "release_name": "",
@@ -387,92 +389,35 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
         "release_url": f"https://github.com/{repo}/releases",
         "download_url": "",
         "published_at": "",
-        "message": "当前已是最新版本",
+        "message": f"当前已是最新稳定发行版（v{cur['version']}）",
     }
 
     try:
         with _build_client(timeout=14.0) as client:
-            # 1. Check latest GitHub Release
-            rel_found = False
-            if channel in ("auto", "release"):
-                rr = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
-                if rr.status_code == 200:
-                    rd = rr.json()
-                    tag = str(rd.get("tag_name") or "").strip()
-                    rel_ver = tag.lstrip("vV") or cur["version"]
-                    rel_found = True
-                    result["latest_version"] = rel_ver
-                    result["release_name"] = str(rd.get("name") or tag)
-                    result["release_notes"] = str(rd.get("body") or "").strip()[:6000]
-                    result["release_url"] = str(rd.get("html_url") or result["releases_url"])
-                    result["published_at"] = str(rd.get("published_at") or "")[:10]
-                    result["download_url"] = _pick_release_zip_url(rd)
-                    if _parse_semver(rel_ver) > _parse_semver(cur["version"]):
-                        result["has_update"] = True
-                        result["update_kind"] = "release"
-                        result["message"] = f"发现新发行版 v{rel_ver}（当前 v{cur['version']}）"
-                elif rr.status_code not in (404,):
-                    rl_msg = _github_rate_limit_msg(rr)
-                    raise RuntimeError(rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}")
-
-            # 2. Check Git branch commits (for git installs on auto/main, or informational when no Release exists yet)
-            should_check_commits = (
-                not result["has_update"]
-                and (
-                    channel == "main"
-                    or (channel == "auto" and (cur["install_mode"] == "git" or not rel_found))
-                    or (channel == "release" and not rel_found)
-                )
-            )
-            if should_check_commits:
-                branch = cur["branch"] or DEFAULT_UPDATE_BRANCH
-                cr = client.get(f"https://api.github.com/repos/{repo}/commits/{branch}")
-                if cr.status_code == 200:
-                    cd = cr.json()
-                    remote_sha = str(cd.get("sha") or "")
-                    remote_short = remote_sha[:7]
-                    remote_date = str((cd.get("commit") or {}).get("committer", {}).get("date") or "")[:10]
-                    remote_msg = str((cd.get("commit") or {}).get("message") or "").splitlines()[0]
-                    result["latest_commit"] = remote_short
-                    result["published_at"] = result["published_at"] or remote_date
-                    result["download_url"] = result["download_url"] or f"https://api.github.com/repos/{repo}/zipball/{branch}"
-                    if not rel_found:
-                        result["release_url"] = f"https://github.com/{repo}/commits/{branch}"
-
-                    if cur["commit_sha"] and remote_sha and remote_sha.lower() != cur["commit_sha"].lower():
-                        # Check commit comparison so local-ahead commits never trigger a false update!
-                        cmp_r = client.get(f"https://api.github.com/repos/{repo}/compare/{cur['commit_sha']}...{branch}")
-                        if cmp_r.status_code == 200:
-                            cmp_d = cmp_r.json()
-                            ahead = int(cmp_d.get("ahead_by") or 0)
-                            if ahead > 0:
-                                result["has_update"] = True
-                                result["update_kind"] = "git"
-                                result["behind_commits"] = ahead
-                                result["release_name"] = f"{branch} 分支最新提交 ({remote_short})"
-                                result["release_url"] = f"https://github.com/{repo}/commits/{branch}"
-                                notes = []
-                                for c in (cmp_d.get("commits") or [])[-12:]:
-                                    csha = str(c.get("sha") or "")[:7]
-                                    cmsg = str((c.get("commit") or {}).get("message") or "").splitlines()[0]
-                                    notes.append(f"- `{csha}` {cmsg}")
-                                result["release_notes"] = "\n".join(reversed(notes))
-                                result["message"] = f"发现 {ahead} 个新提交可更新（最新 {remote_short}）"
-                            else:
-                                result["message"] = f"当前已是最新版本（v{cur['version']} · {cur['commit_short']}）"
-                        else:
-                            result["release_notes"] = f"- `{remote_short}` {remote_msg}"
-                    elif not cur["commit_sha"] and channel == "main":
-                        result["message"] = f"主分支最新提交 {remote_short} · {remote_date}（发行版安装请按正式 Release 升级）"
-                    elif not cur["commit_sha"] and not rel_found:
-                        result["message"] = f"仓库暂无正式 Release（主分支最新提交 {remote_short} · {remote_date}）"
-                    else:
-                        result["message"] = f"当前已是最新版本（v{cur['version']}{(' · ' + cur['commit_short']) if cur['commit_short'] else ''}）"
-                elif cr.status_code == 404:
-                    result["message"] = f"未找到仓库 {repo}（若仓库为私有，公开开源后即可自动检查更新）"
-                elif not rel_found:
-                    rl_msg = _github_rate_limit_msg(cr)
-                    raise RuntimeError(rl_msg or f"GitHub API 返回 HTTP {cr.status_code}")
+            # Strictly check latest official GitHub Release only
+            rr = client.get(f"https://api.github.com/repos/{repo}/releases/latest")
+            if rr.status_code == 200:
+                rd = rr.json()
+                tag = str(rd.get("tag_name") or "").strip()
+                rel_ver = tag.lstrip("vV") or cur["version"]
+                result["latest_version"] = rel_ver
+                result["release_tag"] = tag
+                result["release_name"] = str(rd.get("name") or tag)
+                result["release_notes"] = str(rd.get("body") or "").strip()[:6000]
+                result["release_url"] = str(rd.get("html_url") or result["releases_url"])
+                result["published_at"] = str(rd.get("published_at") or "")[:10]
+                result["download_url"] = _pick_release_zip_url(rd)
+                if _parse_semver(rel_ver) > _parse_semver(cur["version"]):
+                    result["has_update"] = True
+                    result["update_kind"] = "release"
+                    result["message"] = f"发现新稳定发行版 v{rel_ver}（当前 v{cur['version']}）"
+                else:
+                    result["message"] = f"当前已是最新稳定发行版（v{cur['version']}）"
+            elif rr.status_code == 404:
+                result["message"] = f"仓库 {repo} 暂无已发布的正式 Release"
+            else:
+                rl_msg = _github_rate_limit_msg(rr)
+                raise RuntimeError(rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}")
 
     except Exception as exc:
         return {
@@ -707,8 +652,8 @@ def apply_update(
     info = check_for_updates(force=True)
     if not info.get("ok"):
         raise RuntimeError(info.get("error") or "无法连接更新源")
-    if not info.get("has_update"):
-        return {"ok": True, "updated": False, "restart_required": False, "summary_text": info.get("message") or "当前已是最新版本"}
+    if not info.get("has_update") or info.get("update_kind") != "release":
+        return {"ok": True, "updated": False, "restart_required": False, "summary_text": info.get("message") or "当前已是最新稳定发行版"}
 
     _rep(12, "正在备份本地游戏数据库 (chronicle.db)...")
     backup_path = backup_database()
@@ -721,26 +666,20 @@ def apply_update(
         raise TaskCancelledError("更新已撤销")
 
     if info.get("install_mode") == "git" and (BASE_DIR / ".git").exists():
-        # Git fast-forward update (also cleanly handles detached HEAD after a previous tag rollback)
+        # Git install: strictly switch to the exact official Release tag (never pull unreleased main commits)
+        target_tag = str(info.get("release_tag") or "").strip() or f"v{info.get('latest_version')}"
         _rep(22, "正在检查本地工作区状态...")
         st = _run_git(["status", "--porcelain"], timeout=10.0)
         if st.stdout.strip():
             raise RuntimeError("检测到本地源码有未提交修改，为防覆盖已中止自动更新；请先提交或暂存本地改动，或前往 GitHub 手动下载。")
-        vinfo = get_version_info()
-        branch = vinfo.get("branch") or DEFAULT_UPDATE_BRANCH
-        if vinfo.get("detached"):
-            _rep(28, f"检测到处于历史标签状态，正在切回分支 {branch}...")
-            r_sw = _run_git(["checkout", branch], timeout=30.0)
-            if r_sw.returncode != 0:
-                raise RuntimeError(f"切回分支 {branch} 失败：{r_sw.stderr.strip()[:260]}")
-        _rep(35, f"正在拉取远端更新 (origin/{branch})...")
-        r_fetch = _run_git(["fetch", "origin", branch], proxy=proxy, timeout=90.0)
+        _rep(35, f"正在拉取远端发行版标签 ({target_tag})...")
+        r_fetch = _run_git(["fetch", "--tags", "--force", "origin"], proxy=proxy, timeout=90.0)
         if r_fetch.returncode != 0:
-            raise RuntimeError(f"git fetch 失败：{r_fetch.stderr.strip()[:300]}")
-        _rep(65, "正在应用快进合并 (git pull --ff-only)...")
-        r_pull = _run_git(["pull", "--ff-only", "origin", branch], proxy=proxy, timeout=90.0)
-        if r_pull.returncode != 0:
-            raise RuntimeError(f"git pull 失败（可能与远端分支分叉）：{r_pull.stderr.strip()[:300]}")
+            raise RuntimeError(f"git fetch tags 失败：{r_fetch.stderr.strip()[:300]}")
+        _rep(65, f"正在切换至正式发行版 {target_tag}...")
+        r_co = _run_git(["checkout", f"tags/{target_tag}"], timeout=30.0)
+        if r_co.returncode != 0:
+            raise RuntimeError(f"切换发行版标签 {target_tag} 失败：{r_co.stderr.strip()[:300]}")
     else:
         # Release / Zipball download & safe staged overwrite (never touches data/ or .venv/)
         dl_url = str(info.get("download_url") or "").strip()

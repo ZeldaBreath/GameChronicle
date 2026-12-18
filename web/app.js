@@ -6608,7 +6608,7 @@ function fillSettingsForm() {
   if (typeof window.refreshAiProviderUi === "function") window.refreshAiProviderUi();
   if ($("#setUpdateAutoCheck")) $("#setUpdateAutoCheck").checked = s.update_auto_check !== false;
   if ($("#setUpdateRepo")) $("#setUpdateRepo").value = s.update_repo || "ZeldaBreath/GameChronicle";
-  if ($("#setUpdateChannel")) $("#setUpdateChannel").value = s.update_channel || "auto";
+  if ($("#setUpdateChannel")) $("#setUpdateChannel").value = "release";
   const rinneRow = $("#settingsRinneRow");
   const rinneChk = $("#setRinneEnabled");
   const isRinneUnlocked = Boolean(s.rinne_unlocked) || Boolean((s.gc_unlocked_achievements || {}).ach_rinne_window);
@@ -6669,7 +6669,7 @@ function collectSettingsPatch() {
     rinne_enabled: $("#setRinneEnabled") ? $("#setRinneEnabled").checked : true,
     update_auto_check: $("#setUpdateAutoCheck") ? $("#setUpdateAutoCheck").checked : true,
     update_repo: ($("#setUpdateRepo")?.value || "ZeldaBreath/GameChronicle").trim(),
-    update_channel: $("#setUpdateChannel") ? $("#setUpdateChannel").value : "auto",
+    update_channel: "release",
   };
 }
 

@@ -1167,10 +1167,8 @@
               </div>
               <div>
                 <label class="field-label">更新通道</label>
-                <select id="setUpdateChannel" class="input input-sm">
-                  <option value="auto">智能自动（优先正式 Release，无发布版时跟踪主分支）</option>
-                  <option value="release">仅稳定发行版（GitHub Releases）</option>
-                  <option value="main">开发最新提交（main 分支）</option>
+                <select id="setUpdateChannel" class="input input-sm" disabled title="为保障稳定性，已锁定仅通过 GitHub Releases 正式发行版更新">
+                  <option value="release" selected>仅稳定发行版（GitHub Releases）</option>
                 </select>
               </div>
             </div>

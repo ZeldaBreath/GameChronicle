@@ -64,9 +64,7 @@
     const banner = document.createElement("div");
     banner.id = "gcUpdateBanner";
     banner.className = "gc-upd-banner";
-    const headline = chk.update_kind === "release"
-      ? `发现新版本 v${chk.latest_version}`
-      : `发现 ${chk.behind_commits || "最新"} 个开源更新提交`;
+    const headline = `发现新稳定发行版 v${chk.latest_version}`;
     const subTxt = (chk.release_notes || chk.message || "点击查看更新内容并一键安全备份升级")
       .replace(/\s+/g, " ")
       .slice(0, 72);
@@ -183,7 +181,7 @@
       statusEl.innerHTML = `<strong>🎉 ${_e(chk.message)}</strong><span class="muted" style="margin-left:6px;font-size:12px">${_e(pub)}</span>`;
       if (applyBtn) {
         applyBtn.style.display = "";
-        applyBtn.textContent = chk.update_kind === "release" ? `⬇ 一键更新至 v${chk.latest_version}` : `⬇ 一键拉取 ${chk.behind_commits || ""} 个新提交`;
+        applyBtn.textContent = `⬇ 一键更新至 v${chk.latest_version}`;
       }
       if (notesEl) {
         if (chk.release_notes) {
@@ -211,7 +209,7 @@
       const chanSel = document.getElementById("setUpdateChannel");
       if (autoChk) autoChk.checked = meta.auto_check !== false;
       if (repoInp) repoInp.value = meta.repo || "ZeldaBreath/GameChronicle";
-      if (chanSel) chanSel.value = meta.channel || "auto";
+      if (chanSel) chanSel.value = "release";
       _renderCard();
       if (meta && meta.cached_check && meta.cached_check.has_update && meta.auto_check !== false) {
         _showUpdateBanner(meta.cached_check, false);
@@ -234,7 +232,7 @@
     if (!silent) _renderCard();
     try {
       const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
-      const channel = (document.getElementById("setUpdateChannel")?.value || "").trim();
+      const channel = "release";
       const res = await api("/api/system/check-update", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
