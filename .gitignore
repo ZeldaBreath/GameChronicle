@@ -4,6 +4,8 @@ data/
 *.db-wal
 *.db-shm
 *.log
+.env
+.env.*
 
 # Virtual environments & caches
 .venv/
@@ -13,6 +15,19 @@ tmp/
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Release packaging & build outputs
+dist/
+build/
+release/
+*.zip
+*.7z
+*.tar.gz
+*.bak
+*.tmp
 
 # Machine-specific shortcuts & OS/editor junk
 *.lnk

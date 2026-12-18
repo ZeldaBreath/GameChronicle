@@ -191,6 +191,7 @@ class PlatformSyncReq(BaseModel):
     existing_only: bool = True
     min_import_hours: float = 1.0
     enrich_steam_meta: bool = True
+    sync_achievements_detail: bool = True
 
 
 class PlatformCatalogReq(BaseModel):
@@ -555,6 +556,7 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
                 existing_only=body.existing_only,
                 min_import_hours=body.min_import_hours,
                 enrich_steam_meta=body.enrich_steam_meta,
+                sync_achievements_detail=body.sync_achievements_detail,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 cancel_check=rep.is_cancelled,
                 warn_cb=rep.warn,
@@ -562,9 +564,9 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
 
         task = task_manager.submit(
             kind="platform_sync",
-            title="全平台游戏时长与元数据校准",
+            title="全平台数据与成就/奖杯校准",
             fn=_job,
-            detail="正在连接已选平台并读取时长/成就/元数据...",
+            detail="正在连接已选平台并读取时长、成就/奖杯与元数据...",
             indeterminate=False,
             refresh_hint="games",
             dedup_key="platform_sync",
@@ -575,6 +577,7 @@ def api_sync_run(body: PlatformSyncReq, async_mode: bool = True) -> dict[str, An
         existing_only=body.existing_only,
         min_import_hours=body.min_import_hours,
         enrich_steam_meta=body.enrich_steam_meta,
+        sync_achievements_detail=body.sync_achievements_detail,
     )
 
 
@@ -852,7 +855,9 @@ def api_list_games(full: bool = False) -> list[dict[str, Any]]:
 def api_create_game(body: GameCreate) -> dict[str, Any]:
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="游戏名称不能为空")
-    return db.create_game(body.model_dump())
+    created = db.create_game(body.model_dump())
+    rinne_persona.invalidate_library_context()
+    return created
 
 
 @app.post("/api/games/launch-status")
@@ -881,6 +886,7 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
         except Exception:
             pass
         merged = db.get_game(body.target_game_id)
+        rinne_persona.invalidate_library_context()
         return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1250,6 +1256,7 @@ def api_update_game(game_id: int, body: GameUpdate) -> dict[str, Any]:
     updated = db.update_game(game_id, patch)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到该游戏")
+    rinne_persona.invalidate_library_context()
     return updated
 
 
@@ -1277,6 +1284,7 @@ def api_delete_game(game_id: int) -> dict[str, Any]:
         shot_dir = base / str(game_id)
         if shot_dir.exists():
             shutil.rmtree(shot_dir, ignore_errors=True)
+    rinne_persona.invalidate_library_context()
     return {"ok": True}
 
 
@@ -2094,11 +2102,25 @@ def api_update_session(session_id: int, body: SessionUpdate) -> dict[str, Any]:
     updated = db.update_session(session_id, body.model_dump(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=404, detail="未找到游玩记录")
+    rinne_persona.invalidate_library_context()
     return updated
 
 
 @app.delete("/api/sessions/{session_id}")
 def api_delete_session(session_id: int) -> dict[str, Any]:
+    # If the session is currently active in GameTracker, cleanly detach/discard it first
+    try:
+        st = tracker.get_status()
+        if st.get("active_session_id") == session_id:
+            s_pre = db.get_session(session_id)
+            pre_shot_ids = [int(sh["id"]) for sh in ((s_pre or {}).get("screenshots") or []) if sh.get("id")]
+            tracker.force_stop_session(trigger_ai=False, discard=True)
+            _cleanup_shot_thumbs(pre_shot_ids)
+            if not db.get_session(session_id):
+                rinne_persona.invalidate_library_context()
+                return {"ok": True}
+    except Exception:
+        pass
     s = db.get_session(session_id)
     if not s:
         raise HTTPException(status_code=404, detail="未找到游玩记录")
@@ -2113,6 +2135,7 @@ def api_delete_session(session_id: int) -> dict[str, Any]:
                     pass
     db.delete_session(session_id)
     _cleanup_shot_thumbs(shot_ids)
+    rinne_persona.invalidate_library_context()
     return {"ok": True}
 
 
@@ -2855,6 +2878,7 @@ def api_batch_sync_achievements(body: AchBatchSyncReq) -> dict[str, Any]:
             workers=max(1, min(12, int(body.workers or 8))),
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
+            warn_cb=rep.warn,
         )
 
     task = task_manager.submit(
@@ -3053,7 +3077,9 @@ def api_system_backups() -> dict[str, Any]:
 def api_system_restore_backup(body: RestoreBackupReq) -> dict[str, Any]:
     try:
         with db.suspended_connection():
-            return updater.restore_database_backup(body.filename)
+            res = updater.restore_database_backup(body.filename)
+        rinne_persona.invalidate_library_context()
+        return res
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -3584,6 +3610,14 @@ class RinneBakeDynamicReq(BaseModel):
     max_new: int = 18
 
 
+class RinneSelectModelReq(BaseModel):
+    tier: str = "auto"
+
+
+class RinneDownloadModelReq(BaseModel):
+    tier: str = ""
+
+
 @app.get("/api/rinne/state")
 def api_rinne_state() -> dict[str, Any]:
     s = db.get_all_settings()
@@ -3694,27 +3728,52 @@ def api_rinne_voice_pack_status() -> dict[str, Any]:
     return rinne_voice_baker.baker.status()
 
 
+@app.post("/api/rinne/voice-pack/select-model")
+def api_rinne_select_model(body: RinneSelectModelReq) -> dict[str, Any]:
+    try:
+        return rinne_voice_baker.select_local_model_tier(body.tier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/rinne/voice-pack/download-model")
-def api_rinne_download_model() -> dict[str, Any]:
+def api_rinne_download_model(body: RinneDownloadModelReq | None = None) -> dict[str, Any]:
     hw = rinne_voice_baker.detect_hardware_tier(force=True)
     if not hw["can_local_clone"]:
         raise HTTPException(status_code=400, detail="当前设备未检测到 ≥ 4 GB NVIDIA 显卡（宁缺勿滥：仅使用静态音声库）")
+    req_tier = (body.tier if body else "").strip()
+    if req_tier:
+        try:
+            resolved_tier, resolved_model_id = rinne_voice_baker.resolve_model_tier_for_hardware(req_tier, hw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    else:
+        resolved_tier = str(hw.get("tier") or "")
+        resolved_model_id = str(hw.get("model_id") or "")
+
+    need_env = not hw["env_installed"]
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         return rinne_voice_baker.download_local_model(
-            model_id=hw["model_id"],
+            model_id=resolved_model_id,
+            tier=req_tier or resolved_tier,
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
         )
 
     task = task_manager.submit(
         kind="rinne_model_dl",
-        title=f"下载本地声线克隆模型 ({hw['tier']})",
+        title=f"{'部署本地语音环境并下载' if need_env else '下载本地声线克隆模型'} ({resolved_tier})",
         fn=_run,
-        detail="正在从 ModelScope 6 路并发下载模型权重...",
+        detail=(
+            "正在自动部署独立 GPU 推理环境并从 ModelScope 下载模型权重..."
+            if need_env
+            else "正在从 ModelScope 6 路并发下载模型权重..."
+        ),
         indeterminate=False,
         refresh_hint="",
         dedup_key="rinne_model_download",
+        stall_threshold=60,
     )
     return {"ok": True, "async": True, "task": task}
 
@@ -3746,12 +3805,14 @@ def api_rinne_bake_static(body: RinneBakeStaticReq) -> dict[str, Any]:
 
 
 @app.post("/api/rinne/voice-pack/bake-dynamic")
-def api_rinne_bake_dynamic(body: RinneBakeDynamicReq) -> dict[str, Any]:
+def api_rinne_bake_dynamic(body: RinneBakeDynamicReq | None = None) -> dict[str, Any]:
     hw = rinne_voice_baker.detect_hardware_tier(force=True)
-    if not hw["ready"]:
-        raise HTTPException(status_code=400, detail="当前设备未启用本地克隆引擎（宁缺勿滥：需 ≥ 4 GB N 卡）")
-    langs = [l for l in (body.langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
-    mx = max(4, min(60, int(body.max_new or 18)))
+    if not hw["can_local_clone"]:
+        raise HTTPException(status_code=400, detail="当前设备未检测到 ≥ 4 GB NVIDIA 显卡（宁缺勿滥：仅使用静态音声库）")
+    req = body or RinneBakeDynamicReq()
+    langs = [l for l in (req.langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
+    mx = max(4, min(60, int(req.max_new or 18)))
+    needs_bootstrap = (not hw["env_installed"]) or (not hw["model_downloaded"])
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         return rinne_voice_baker.baker.bake_dynamic_pool_batch(
@@ -3760,16 +3821,22 @@ def api_rinne_bake_dynamic(body: RinneBakeDynamicReq) -> dict[str, Any]:
             require_idle=False,
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
+            auto_bootstrap=True,
         )
 
     task = task_manager.submit(
         kind="rinne_dynamic_bake",
         title="为游戏库生成凛音专属语音",
         fn=_run,
-        detail="正在按你的游戏库离线生成个性化推荐语音（玩游戏会自动暂停释显存）...",
+        detail=(
+            f"首次生成将自动部署本地语音环境并下载 {hw['tier']} 模型，随后为你的游戏库离线生成专属语音..."
+            if needs_bootstrap
+            else "正在按你的游戏库离线生成个性化推荐语音（玩游戏会自动暂停释显存）..."
+        ),
         indeterminate=False,
         refresh_hint="",
         dedup_key="rinne_dynamic_voice_bake",
+        stall_threshold=60,
     )
     return {"ok": True, "async": True, "task": task}
 

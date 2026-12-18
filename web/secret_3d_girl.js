@@ -234,6 +234,8 @@ let lastPetX = 0;
 let lastPetY = 0;
 let lastPetAt = 0;
 let lastPetSpeakAt = 0;
+let lastTouchDialogueAt = 0;
+let lastSpeechEndedAt = 0;
 let lastSparkAt = 0;
 let petHighlightTimer = 0;
 let pokeUv = { x: 0.5, y: 0.5 };
@@ -296,8 +298,11 @@ let mouthIdxCurr = 0;
 let mouthFrameMix = 1.0;
 let mouthActive = 0.0;
 let lipStepAccum = 0.0;
+let rollingPeakRms = 0.12;
+let activeLipTrack = null;
 let isSpeaking = false;
 const ttsBlobCache = new Map();
+const ttsLipTrackCache = new Map();
 
 let isLarge = false;
 let isWidgetMode = false;
@@ -1078,15 +1083,179 @@ function stepSnowField(pts, dt, t, speed) {
   pts.geometry.attributes.position.needsUpdate = true;
 }
 
+/* ============================================================================
+   Audio-Locked 5-Band Female-Formant Lip-Sync Pre-Analyzer (Zero-Lag Lookahead)
+   - Runs < 2ms on decoded OGG/WAV AudioBuffer, cached per utterance
+   - Auto-calibrates per-sentence loudness (92nd-percentile RMS) -> never sticks wide-open
+   - Detects inter-syllable consonant/plosive valleys -> crisp open-close on every syllable
+   - Goertzel 5-band female vocal formant classifier -> accurate 0..5 visemes (closed/slight/ou/ie/a/awide)
+   ============================================================================ */
+function _goertzelMag(samples, offset, winLen, sampleRate, targetHz) {
+  const k = (winLen * targetHz) / sampleRate;
+  const omega = (2 * Math.PI * k) / winLen;
+  const coeff = 2 * Math.cos(omega);
+  let q0 = 0, q1 = 0, q2 = 0;
+  for (let n = 0; n < winLen; n++) {
+    // Lightweight Hann-like taper avoids spectral leakage across formant bands
+    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (winLen - 1));
+    q0 = coeff * q1 - q2 + samples[offset + n] * w;
+    q2 = q1;
+    q1 = q0;
+  }
+  const p = q1 * q1 + q2 * q2 - q1 * q2 * coeff;
+  return Math.sqrt(Math.max(0, p)) / winLen;
+}
+
+async function _buildLipSyncTrackFromArrayBuffer(arrayBuf) {
+  if (!arrayBuf || arrayBuf.byteLength < 256 || !audioCtx) return null;
+  try {
+    const audioBuf = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+    const sr = audioBuf.sampleRate || 24000;
+    const ch = audioBuf.getChannelData(0);
+    const totalLen = ch.length;
+    if (totalLen < 256) return null;
+
+    const hopSec = 0.020; // 50 Hz timeline (20ms frame resolution)
+    const hop = Math.max(128, Math.round(sr * hopSec));
+    const winLen = Math.min(512, Math.max(192, Math.round(sr * 0.022)));
+    const nFrames = Math.max(1, Math.floor((totalLen - winLen) / hop) + 1);
+
+    const rmsArr = new Float32Array(nFrames);
+    const zcrArr = new Float32Array(nFrames);
+    const f1LowArr = new Float32Array(nFrames);
+    const f1HiArr = new Float32Array(nFrames);
+    const f2BackArr = new Float32Array(nFrames);
+    const f2FrontArr = new Float32Array(nFrames);
+    const sibArr = new Float32Array(nFrames);
+    const voicedRms = [];
+
+    for (let f = 0; f < nFrames; f++) {
+      const off = f * hop;
+      if (off + winLen > totalLen) break;
+      let sumSq = 0;
+      let zc = 0;
+      let prev = ch[off];
+      for (let i = 0; i < winLen; i++) {
+        const s = ch[off + i];
+        sumSq += s * s;
+        if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zc++;
+        prev = s;
+      }
+      const rms = Math.sqrt(sumSq / winLen);
+      rmsArr[f] = rms;
+      zcrArr[f] = zc / winLen;
+      if (rms > 0.012) {
+        voicedRms.push(rms);
+        // Female anime voice formants (f0 ~220-340Hz):
+        // f1Low (340/470Hz: i,u) | f1Hi (740/980Hz: a,o,e)
+        // f2Back (1180/1440Hz: o,u) | f2Front (2350/2850Hz: i,e) | sib (4800/6400Hz: s,sh,ch,ts)
+        f1LowArr[f]   = (_goertzelMag(ch, off, winLen, sr, 340)  + _goertzelMag(ch, off, winLen, sr, 470))  * 0.5;
+        f1HiArr[f]    = (_goertzelMag(ch, off, winLen, sr, 740)  + _goertzelMag(ch, off, winLen, sr, 980))  * 0.5;
+        f2BackArr[f]  = (_goertzelMag(ch, off, winLen, sr, 1180) + _goertzelMag(ch, off, winLen, sr, 1440)) * 0.5;
+        f2FrontArr[f] = (_goertzelMag(ch, off, winLen, sr, 2350) + _goertzelMag(ch, off, winLen, sr, 2850)) * 0.5;
+        sibArr[f]     = (_goertzelMag(ch, off, winLen, sr, 4800) + _goertzelMag(ch, off, winLen, sr, 6400)) * 0.5;
+      }
+    }
+
+    // Per-utterance auto-calibration (92nd percentile of voiced frames)
+    let peakRef = 0.14;
+    if (voicedRms.length >= 4) {
+      voicedRms.sort((a, b) => a - b);
+      peakRef = Math.max(0.038, voicedRms[Math.min(voicedRms.length - 1, Math.floor(voicedRms.length * 0.92))]);
+    } else if (voicedRms.length > 0) {
+      peakRef = Math.max(0.038, voicedRms[voicedRms.length - 1]);
+    }
+    const noiseFloor = Math.max(0.008, peakRef * 0.085);
+
+    const openArr = new Float32Array(nFrames);
+    const visArr = new Uint8Array(nFrames);
+
+    // Local 180ms moving-average RMS to sharpen inter-syllable consonant dips
+    const halfWin = 4; // +-80ms
+    for (let f = 0; f < nFrames; f++) {
+      const r = rmsArr[f];
+      if (r <= noiseFloor) {
+        openArr[f] = 0;
+        visArr[f] = 0;
+        continue;
+      }
+      let locSum = 0, locCnt = 0;
+      const a0 = Math.max(0, f - halfWin), a1 = Math.min(nFrames - 1, f + halfWin);
+      for (let k = a0; k <= a1; k++) { locSum += rmsArr[k]; locCnt++; }
+      const locAvg = locCnt ? (locSum / locCnt) : r;
+
+      // Normalized loudness [0..1] + syllable valley attenuation (makes every syllable open/close crisply!)
+      let norm = Math.max(0, Math.min(1.0, (r - noiseFloor) / (peakRef - noiseFloor + 1e-5)));
+      if (locAvg > noiseFloor * 1.6 && r < locAvg * 0.62) {
+        norm *= Math.max(0.18, r / (locAvg * 0.62));
+      }
+
+      const zcr = zcrArr[f];
+      const f1L = f1LowArr[f], f1H = f1HiArr[f], f2B = f2BackArr[f], f2F = f2FrontArr[f], sb = sibArr[f];
+      const isFricative = (zcr > 0.18 && sb > f1H * 0.52) || (sb > (f1L + f1H) * 0.72);
+
+      // Weight vertical openness by true vowel openness (high F1 opens jaw; close vowels i/u & sibilants keep it tighter)
+      const f1OpenBias = (f1H + 1e-5) / (f1H + f1L + 1e-5);
+      let open = norm * (0.64 + 0.44 * f1OpenBias);
+      if (isFricative) open *= 0.42;
+      open = Math.max(0, Math.min(1.0, open));
+      openArr[f] = open;
+
+      // Classify exact cel mouth frame 0..5 matching rinne_mouth_atlas.webp
+      if (open < 0.09) {
+        visArr[f] = 0; // 0_closed
+      } else if (open < 0.21 || isFricative) {
+        visArr[f] = 1; // 1_slight (consonants, sibilants, soft onset/release)
+      } else if (open > 0.78 && f1H >= f1L * 0.80) {
+        visArr[f] = 5; // 5_awide (emphatic stressed open 'a')
+      } else if (f2F > f2B * 1.24 && f2F > f1H * 0.32 && open < 0.68) {
+        visArr[f] = 3; // 3_ie (spread front vowels i / e)
+      } else if ((f2B > f2F * 1.16 || f1L > f1H * 1.28) && open < 0.64) {
+        visArr[f] = 2; // 2_ou (rounded back vowels o / u)
+      } else {
+        visArr[f] = 4; // 4_a (natural open vowel a)
+      }
+    }
+
+    // 1-pass single-frame (20ms) jitter suppression while preserving crisp closures
+    const cleanVis = new Uint8Array(visArr);
+    for (let f = 1; f < nFrames - 1; f++) {
+      if (visArr[f - 1] === visArr[f + 1] && visArr[f] !== visArr[f - 1] && visArr[f] !== 0) {
+        cleanVis[f] = visArr[f - 1];
+      }
+    }
+    // Natural anime closing in-between: wide open (4/5) -> slight (1) -> closed (0)
+    for (let f = 1; f < nFrames - 1; f++) {
+      if (cleanVis[f] === 0 && cleanVis[f - 1] >= 4 && cleanVis[f + 1] === 0) {
+        cleanVis[f] = 1;
+      }
+    }
+
+    return {
+      hopSec,
+      duration: audioBuf.duration || (nFrames * hopSec),
+      open: openArr,
+      viseme: cleanVis,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function updateAudioAmplitude(dt) {
-  if (!isSpeaking || !audioAnalyser || !audioDataArr) {
-    voiceEnergy += (0 - voiceEnergy) * 0.24;
-    mouthOpen   += (0 - mouthOpen)   * 0.28;
-    mouthWide   += (0 - mouthWide)   * 0.24;
-    mouthRound  += (0 - mouthRound)  * 0.24;
-    mouthSib    += (0 - mouthSib)    * 0.28;
-    mouthActive += (0 - mouthActive) * Math.min(1, dt * 16.0);
-    if (mouthActive < 0.01) {
+  const playingNow = Boolean(
+    isSpeaking && currentAudio && !currentAudio.paused && !currentAudio.ended
+  );
+
+  if (!playingNow && (!isSpeaking || !audioAnalyser || !audioDataArr)) {
+    const kDecay = 1 - Math.exp(-dt * 20.0);
+    voiceEnergy += (0 - voiceEnergy) * kDecay;
+    mouthOpen   += (0 - mouthOpen)   * kDecay;
+    mouthWide   += (0 - mouthWide)   * kDecay;
+    mouthRound  += (0 - mouthRound)  * kDecay;
+    mouthSib    += (0 - mouthSib)    * kDecay;
+    mouthActive += (0 - mouthActive) * Math.min(1, dt * 20.0);
+    if (mouthActive < 0.015) {
       mouthIdxPrev = 0;
       mouthIdxCurr = 0;
       mouthFrameMix = 1.0;
@@ -1094,6 +1263,45 @@ function updateAudioAmplitude(dt) {
     return;
   }
 
+  // Fast crisp cel-frame crossfade (~24ms) so mouth hits consonants cleanly without blur or lag
+  mouthFrameMix = Math.min(1.0, mouthFrameMix + dt * 42.0);
+
+  // Path 1 (Preferred): Exact audio-locked pre-analyzed 5-band formant timeline with 38ms lookahead!
+  if (activeLipTrack && currentAudio) {
+    const tLook = (Number(currentAudio.currentTime) || 0) + 0.038;
+    const tr = activeLipTrack;
+    let targetOpen = 0;
+    let nextIdx = 0;
+    if (playingNow && tLook >= 0 && tLook <= tr.duration + 0.02) {
+      const fIdx = Math.min(tr.viseme.length - 1, Math.max(0, Math.floor(tLook / tr.hopSec)));
+      targetOpen = tr.open[fIdx] || 0;
+      nextIdx = tr.viseme[fIdx] || 0;
+    }
+
+    const kEnv = 1 - Math.exp(-dt * (targetOpen > mouthOpen ? 34.0 : 26.0));
+    mouthOpen   += (targetOpen - mouthOpen) * kEnv;
+    voiceEnergy += (targetOpen - voiceEnergy) * kEnv;
+    mouthWide   += ((nextIdx === 3 ? 0.85 : 0) - mouthWide) * kEnv;
+    mouthRound  += ((nextIdx === 2 ? 0.85 : 0) - mouthRound) * kEnv;
+    mouthSib    += ((nextIdx === 1 ? 0.7 : 0) - mouthSib) * kEnv;
+
+    // Responsive 40ms minimum hold only for mid-vowel transitions; closures & onsets snap immediately!
+    lipStepAccum += dt;
+    const isUrgent = (nextIdx === 0 && mouthIdxCurr !== 0) || (mouthIdxCurr === 0 && nextIdx !== 0);
+    if (nextIdx !== mouthIdxCurr && (isUrgent || lipStepAccum >= 0.038)) {
+      lipStepAccum = 0;
+      mouthIdxPrev = mouthIdxCurr;
+      mouthIdxCurr = nextIdx;
+      mouthFrameMix = 0.0;
+    }
+    const targetActive = (mouthIdxCurr > 0 || (mouthIdxPrev > 0 && mouthFrameMix < 0.92)) ? 1.0 : 0.0;
+    mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 32.0);
+    return;
+  }
+
+  // Path 2 (Real-time fallback when decodeAudioData hasn't finished yet):
+  // Dynamic rolling-peak auto-gain + 5-band female formant FFT (1024-pt)
+  if (!audioAnalyser || !audioDataArr) return;
   audioAnalyser.getByteTimeDomainData(audioDataArr);
   let sum = 0;
   for (let i = 0; i < audioDataArr.length; i++) {
@@ -1101,60 +1309,56 @@ function updateAudioAmplitude(dt) {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / audioDataArr.length);
-  const gatedRms = rms < 0.018 ? 0 : Math.min(1.0, (rms - 0.018) * 5.8);
+  if (rms > rollingPeakRms) rollingPeakRms += (rms - rollingPeakRms) * 0.35;
+  else rollingPeakRms = Math.max(0.065, rollingPeakRms * (1 - dt * 0.25));
+  const floor = Math.max(0.012, rollingPeakRms * 0.11);
+  const gatedRms = rms <= floor ? 0 : Math.min(1.0, (rms - floor) / (rollingPeakRms - floor + 1e-4));
 
-  let eF1 = 0, eMid = 0, eF2 = 0, eSib = 0;
+  let eF1L = 0, eF1H = 0, eF2B = 0, eF2F = 0, eSib = 0;
   if (audioFreqArr && audioCtx) {
     audioAnalyser.getByteFrequencyData(audioFreqArr);
     const binHz = (audioCtx.sampleRate || 48000) / audioAnalyser.fftSize;
-    let c1 = 0, cM = 0, c2 = 0, cS = 0;
+    let c1L = 0, c1H = 0, c2B = 0, c2F = 0, cS = 0;
     for (let i = 1; i < audioFreqArr.length; i++) {
       const hz = i * binHz;
       const val = audioFreqArr[i] / 255.0;
-      if (hz >= 210 && hz < 820)       { eF1  += val; c1++; }
-      else if (hz >= 820 && hz < 1800) { eMid += val; cM++; }
-      else if (hz >= 1800 && hz < 3900){ eF2  += val; c2++; }
-      else if (hz >= 3900 && hz < 7500){ eSib += val; cS++; }
+      if (hz >= 260 && hz < 560)       { eF1L += val; c1L++; }
+      else if (hz >= 560 && hz < 1100) { eF1H += val; c1H++; }
+      else if (hz >= 1100 && hz < 1750){ eF2B += val; c2B++; }
+      else if (hz >= 1950 && hz < 3400){ eF2F += val; c2F++; }
+      else if (hz >= 4200 && hz < 7800){ eSib += val; cS++; }
     }
-    if (c1) eF1  /= c1;
-    if (cM) eMid /= cM;
-    if (c2) eF2  /= c2;
-    if (cS) eSib /= cS;
+    if (c1L) eF1L /= c1L;
+    if (c1H) eF1H /= c1H;
+    if (c2B) eF2B /= c2B;
+    if (c2F) eF2F /= c2F;
+    if (cS)  eSib /= cS;
   }
 
-  const vowelSum = eF1 + eMid + eF2 + 1e-4;
-  const sibRatio = Math.min(1.0, eSib / (eF1 + eMid + 0.06));
-  const targetOpen = Math.max(0, Math.min(1.0, (gatedRms * 0.72 + eF1 * 0.52 + eMid * 0.24) * (1.0 - Math.min(0.60, sibRatio * 0.42))));
-  const targetWide = gatedRms > 0.04 ? Math.max(0, Math.min(1.0, (eF2 / vowelSum) * 2.1)) : 0;
-  const targetRound = gatedRms > 0.04 ? Math.max(0, Math.min(1.0, ((eMid * 0.85 + eF1 * 0.35) / vowelSum - targetWide * 0.35) * 1.4)) : 0;
+  const sibRatio = Math.min(1.0, eSib / (eF1L + eF1H + 0.05));
+  const f1Bias = (eF1H + 0.01) / (eF1H + eF1L + 0.02);
+  const targetOpen = Math.max(0, Math.min(1.0, gatedRms * (0.65 + 0.45 * f1Bias) * (1.0 - Math.min(0.55, sibRatio * 0.45))));
+  const kOpen = 1 - Math.exp(-dt * (targetOpen > mouthOpen ? 30.0 : 22.0));
+  mouthOpen   += (targetOpen - mouthOpen) * kOpen;
+  voiceEnergy += (Math.max(gatedRms, targetOpen) - voiceEnergy) * kOpen;
+  mouthSib    += (sibRatio - mouthSib) * kOpen;
 
-  // Smooth continuous acoustic envelope (zero single-frame spikes)
-  const kOpen = targetOpen > mouthOpen ? 0.38 : 0.26;
-  mouthOpen  += (targetOpen  - mouthOpen)  * kOpen;
-  mouthWide  += (targetWide  - mouthWide)  * 0.24;
-  mouthRound += (targetRound - mouthRound) * 0.24;
-  mouthSib   += (sibRatio    - mouthSib)   * 0.25;
-  voiceEnergy += (Math.max(gatedRms, targetOpen) - voiceEnergy) * 0.32;
-
-  // Kyoto-Animation 13.3fps ("on-twos", 75ms step) hysteresis state machine -> crisp hand-drawn cel frames 0..5!
-  mouthFrameMix = Math.min(1.0, mouthFrameMix + dt * 26.0);
   lipStepAccum += dt;
-  if (lipStepAccum >= 0.075) {
-    lipStepAccum -= 0.075;
+  if (lipStepAccum >= 0.042) {
+    lipStepAccum = 0;
     let nextIdx = mouthIdxCurr;
-    if (mouthOpen < 0.055) {
-      // Smooth anime in-betweening: wide open -> slight (1) -> closed (0)
-      nextIdx = mouthIdxCurr >= 3 ? 1 : 0;
-    } else if (mouthOpen < 0.14 || mouthSib > 0.62) {
-      nextIdx = 1; // 1_slight
-    } else if (mouthOpen > 0.62) {
-      nextIdx = 5; // 5_awide
-    } else if (mouthWide > 0.46 && mouthWide > mouthRound * 1.15) {
-      nextIdx = 3; // 3_ie
-    } else if (mouthRound > 0.42 && mouthOpen < 0.48) {
-      nextIdx = 2; // 2_ou
+    if (mouthOpen < 0.08) {
+      nextIdx = mouthIdxCurr >= 4 ? 1 : 0;
+    } else if (mouthOpen < 0.20 || mouthSib > 0.65) {
+      nextIdx = 1;
+    } else if (mouthOpen > 0.78 && eF1H >= eF1L * 0.85) {
+      nextIdx = 5;
+    } else if (eF2F > eF2B * 1.25 && mouthOpen < 0.68) {
+      nextIdx = 3;
+    } else if ((eF2B > eF2F * 1.15 || eF1L > eF1H * 1.25) && mouthOpen < 0.64) {
+      nextIdx = 2;
     } else {
-      nextIdx = 4; // 4_a
+      nextIdx = 4;
     }
     if (nextIdx !== mouthIdxCurr) {
       mouthIdxPrev = mouthIdxCurr;
@@ -1162,8 +1366,8 @@ function updateAudioAmplitude(dt) {
       mouthFrameMix = 0.0;
     }
   }
-  const targetActive = (mouthIdxCurr > 0 || mouthIdxPrev > 0) ? 1.0 : 0.0;
-  mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 22.0);
+  const targetActive = (mouthIdxCurr > 0 || (mouthIdxPrev > 0 && mouthFrameMix < 0.92)) ? 1.0 : 0.0;
+  mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 28.0);
 }
 
 function shouldRunLoop() {
@@ -1518,6 +1722,23 @@ function _isDynamicEntryValid(item, isLiveAiQueue = false) {
   return true;
 }
 
+function _canFillTemplateLine(item) {
+  if (!item) return false;
+  const txt = `${item.zh || ""} ${item.ja || ""}`;
+  if (!txt.includes("{")) return true;
+  const ctx = libContext || {};
+  const count = Number(ctx.count || 0);
+  if (count <= 0) return false;
+  if (txt.includes("{backlog_") && !(Array.isArray(ctx.backlog_gems) && ctx.backlog_gems.length)) return false;
+  if (txt.includes("{unfinished_") && !(Array.isArray(ctx.unfinished) && ctx.unfinished.length)) return false;
+  if ((txt.includes("{fav_game}") || txt.includes("{fav_hours}")) && !(Array.isArray(ctx.favorites) && ctx.favorites.length)) return false;
+  if (txt.includes("{fav_genre}") && !(Array.isArray(ctx.top_genres) && ctx.top_genres.length)) return false;
+  if (txt.includes("{retro_") && !(Array.isArray(ctx.retro_gems) && ctx.retro_gems.length)) return false;
+  if (txt.includes("{game}") && !(Array.isArray(ctx.recent_games) && ctx.recent_games.length) && !(Array.isArray(ctx.favorites) && ctx.favorites.length)) return false;
+  if (txt.includes("{hours}") && Number(ctx.hours || 0) <= 0) return false;
+  return true;
+}
+
 function pickNextLine(preferredCat = "") {
   // Always drop expired in-memory AI lines & expired pre-baked dynamic pool lines before selecting
   if (aiLineQueue.length > 0) {
@@ -1567,10 +1788,15 @@ function pickNextLine(preferredCat = "") {
         usedLineIds.add(chosenB.id);
         return chosenB;
       }
-      const dynPool = allLines.filter((x) => x.cat === "recommend" || x.cat === "library");
-      if (dynPool.length) pool = dynPool;
+      const dynPool = allLines.filter((x) => (x.cat === "recommend" || x.cat === "library") && _canFillTemplateLine(x));
+      if (dynPool.length) {
+        pool = dynPool;
+      } else {
+        const staticGen = allLines.filter((x) => !String(x.cat || "").startsWith("touch_") && x.cat !== "recommend" && x.cat !== "library" && !String(x.zh || "").includes("{"));
+        if (staticGen.length) pool = staticGen;
+      }
     } else {
-      const genPool = allLines.filter((x) => !String(x.cat || "").startsWith("touch_"));
+      const genPool = allLines.filter((x) => !String(x.cat || "").startsWith("touch_") && x.cat !== "recommend" && x.cat !== "library" && !String(x.zh || "").includes("{"));
       if (genPool.length) pool = genPool;
     }
   }
@@ -1595,6 +1821,8 @@ function _resetLipSyncState(immediate = false) {
   mouthRound = 0;
   mouthSib = 0;
   lipStepAccum = 0;
+  rollingPeakRms = 0.12;
+  activeLipTrack = null;
   if (immediate) {
     mouthActive = 0;
     mouthIdxPrev = 0;
@@ -1631,6 +1859,7 @@ function ensureAudioElementAndAnalyser() {
     currentAudio.preload = "auto";
     const onStop = () => {
       isSpeaking = false;
+      lastSpeechEndedAt = performance.now();
       _resetLipSyncState(false);
       auditioningPresetId = "";
       if (dotEl) dotEl.classList.remove("speaking");
@@ -1646,8 +1875,8 @@ function ensureAudioElementAndAnalyser() {
         audioCtx = new AC();
         const src = audioCtx.createMediaElementSource(currentAudio);
         audioAnalyser = audioCtx.createAnalyser();
-        audioAnalyser.fftSize = 512;
-        audioAnalyser.smoothingTimeConstant = 0.25;
+        audioAnalyser.fftSize = 1024;
+        audioAnalyser.smoothingTimeConstant = 0.08;
         audioDataArr = new Uint8Array(audioAnalyser.fftSize);
         audioFreqArr = new Uint8Array(audioAnalyser.frequencyBinCount);
         src.connect(audioAnalyser);
@@ -1681,6 +1910,7 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
 
   try {
     let blobUrl = ttsBlobCache.get(cacheKey);
+    let rawArrayBuf = null;
     if (blobUrl) {
       // Refresh LRU position on hit
       ttsBlobCache.delete(cacheKey);
@@ -1714,11 +1944,13 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
         }
         return;
       }
+      try { rawArrayBuf = await blob.arrayBuffer(); } catch { rawArrayBuf = null; }
       blobUrl = URL.createObjectURL(blob);
       if (ttsBlobCache.size >= 60) {
         for (const [oldKey, oldUrl] of ttsBlobCache.entries()) {
           if (currentAudio && currentAudio.src === oldUrl) continue;
           ttsBlobCache.delete(oldKey);
+          ttsLipTrackCache.delete(oldKey);
           try { URL.revokeObjectURL(oldUrl); } catch { }
           break;
         }
@@ -1728,6 +1960,27 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
     if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
     await ensureAudioElementAndAnalyser();
     if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
+
+    // Pre-analyze exact audio formant/syllable timeline (<2ms) with 60ms ceiling so playback never stalls
+    let lipTrack = ttsLipTrackCache.get(cacheKey) || null;
+    if (!lipTrack) {
+      if (!rawArrayBuf && blobUrl) {
+        try { rawArrayBuf = await fetch(blobUrl).then((r) => r.arrayBuffer()); } catch { rawArrayBuf = null; }
+      }
+      if (rawArrayBuf) {
+        const trackProm = _buildLipSyncTrackFromArrayBuffer(rawArrayBuf).then((tr) => {
+          if (tr) {
+            ttsLipTrackCache.set(cacheKey, tr);
+            if (mySeq === voicePlaySeq && isSpeaking) activeLipTrack = tr;
+          }
+          return tr;
+        });
+        lipTrack = await Promise.race([trackProm, new Promise((r) => setTimeout(() => r(null), 65))]);
+      }
+    }
+    if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
+
+    activeLipTrack = lipTrack;
     currentAudio.src = blobUrl;
     isSpeaking = true;
     if (dotEl) dotEl.classList.add("speaking");
@@ -1808,7 +2061,31 @@ function _recordRinneInteraction(zone = "") {
   }
 }
 
+function _canTriggerHoverDialogue(now, lastZoneAt) {
+  if (isSpeaking) return false;
+  if (lastSpeechEndedAt && now - lastSpeechEndedAt < 3000) return false;
+  if (lastTouchDialogueAt && now - lastTouchDialogueAt < 9000) return false;
+  if (lastZoneAt && now - lastZoneAt < 13000) return false;
+  return true;
+}
+
+function _canTriggerClickDialogue(now) {
+  if (isSpeaking) return false;
+  if (lastSpeechEndedAt && now - lastSpeechEndedAt < 1500) return false;
+  if (lastTouchDialogueAt && now - lastTouchDialogueAt < 3200) return false;
+  return true;
+}
+
 function triggerDialogue(lineObj, exprOverride = null, speakAudio = true) {
+  lastTouchDialogueAt = performance.now();
+  petStrokeAccum = 0;
+  bangsStrokeAccum = 0;
+  braidSwingAccum = 0;
+  cloakStrokeAccum = 0;
+  claspStrokeAccum = 0;
+  handStrokeAccum = 0;
+  cheekStrokeAccum = 0;
+  earStrokeAccum = 0;
   const expr = exprOverride || pickExpressionForMood(lineObj.mood);
   applyExpressionObj(expr, true);
   showSubtitle(lineObj);
@@ -1932,31 +2209,112 @@ function renderVoicePackPanel() {
   const hw = vp.hardware || {};
   const pk = vp.pack || {};
   const wk = vp.worker || {};
-  const ready = Boolean(hw.ready);
+  const canLocal = Boolean(hw.can_local_clone != null ? hw.can_local_clone : hw.ready);
+  const envInstalled = Boolean(hw.env_installed != null ? hw.env_installed : hw.ready);
+  const modelDownloaded = Boolean(hw.model_downloaded);
+  const ready = Boolean(hw.ready != null ? hw.ready : (canLocal && envInstalled));
   const idleOn = vp.idle_bake_enabled !== false;
+  const availModels = Array.isArray(hw.available_models) ? hw.available_models : [];
+  const selectedModel = availModels.find((m) => m && m.selected);
+  const activeTier = (hw.tier && hw.tier !== "static_only")
+    ? String(hw.tier)
+    : ((selectedModel && selectedModel.id) ? String(selectedModel.id) : "0.6B");
 
-  const badge = ready
-    ? `🟢 本地专属语音就绪 · ${_esc(hw.gpu_name || hw.tier)}`
-    : "✨ 凛音专属声线已就绪";
+  let badge = "✨ 凛音专属声线已就绪";
+  if (canLocal) {
+    if (ready && modelDownloaded) {
+      badge = `🟢 本地专属语音就绪 · ${_esc(hw.gpu_name || activeTier)} (${_esc(activeTier)})`;
+    } else if (envInstalled) {
+      badge = `📦 环境已就绪 · 待下载 ${_esc(activeTier)} 模型`;
+    } else {
+      badge = `⚡ 检测到 ${_esc(hw.gpu_name || "NVIDIA 独显")} · 一键自动配环境与模型`;
+    }
+  }
 
-  const aiSubTxt = (pk.dynamic_ai_count || 0) > 0 ? `（含 AI 实时 ${pk.dynamic_ai_count} 句）` : "";
-  const statTxt = ready
-    ? `有效专属语音：中 ${pk.dynamic_zh_baked || 0} 句 · 日 ${pk.dynamic_ja_baked || 0} 句${aiSubTxt}`
+  const aiSubTxt = (pk.dynamic_ai_count || 0) > 0 ? `（含 AI 实时 ${Number(pk.dynamic_ai_count)} 句）` : "";
+  const expCnt = Number(pk.dynamic_expired_count || 0);
+  const expSubTxt = expCnt > 0 ? ` · 待清理过期 ${expCnt} 条` : "";
+  const statTxt = canLocal
+    ? `有效专属语音：中 ${Number(pk.dynamic_zh_baked || 0)} 句 · 日 ${Number(pk.dynamic_ja_baked || 0)} 句${aiSubTxt}${expSubTxt}`
     : "配备 4 GB 以上 N 卡时，还可额外为你的游戏库作品生成专属语音";
 
-  const vramTxt = (ready && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${wk.vram_mb} MB` : "";
+  const vramTxt = (canLocal && wk.loaded && wk.vram_mb > 0) ? ` · 显存 ${Number(wk.vram_mb)} MB` : "";
+  const pol = pk.policy || {};
+  const aiNewsH = Number(pol.ai_news_ttl_hours || 24);
+  const aiDefH = Number(pol.ai_ttl_hours || 48);
+
+  const tierRowHtml = (canLocal && availModels.length > 0) ? `
+    <div class="s3d-model-tiers" role="radiogroup" aria-label="本地语音模型档位">
+      ${availModels.map((m) => {
+        const tierId = String((m && m.id) || "");
+        const tierLabel = (m && (m.short_label || m.label)) || (tierId === "1.7B" ? "1.7B 旗舰" : (tierId === "0.6B" ? "0.6B 轻量" : tierId));
+        const dlRaw = m && m.download_gb;
+        const dlNum = Number(dlRaw);
+        const sizeTxt = (dlRaw != null && dlRaw !== "" && Number.isFinite(dlNum) && dlNum > 0)
+          ? `~${Number.isInteger(dlNum) ? dlNum : dlNum.toFixed(1).replace(/\.0$/, "")}G`
+          : (typeof dlRaw === "string" && dlRaw.trim() ? dlRaw.trim() : (tierId === "1.7B" ? "~4.2G" : "~1.8G"));
+        const allowed = Boolean(m && m.allowed);
+        const downloaded = Boolean(m && m.downloaded);
+        const selected = Boolean((m && m.selected != null) ? m.selected : (tierId === activeTier));
+        const minVramMb = Number((m && m.min_vram_mb) || 0);
+        const minGb = minVramMb > 0 ? Math.ceil(minVramMb / 1024) : (tierId === "1.7B" ? 8 : 4);
+        const tipTxt = allowed
+          ? ((m && m.vram_hint) ? `${(m && m.desc) || tierLabel}（显存占用约 ${m.vram_hint}）` : ((m && m.desc) || tierLabel))
+          : ((m && m.disabled_reason) || `需要 ≥ ${minGb} GB 显存`);
+        const statusBadge = !allowed
+          ? `<span class="s3d-tier-badge locked">🔒 需≥${minGb}G</span>`
+          : (downloaded
+            ? `<span class="s3d-tier-badge ok">✓ 已下载</span>`
+            : `<span class="s3d-tier-badge pending">待下载</span>`);
+        return `
+          <button
+            type="button"
+            class="s3d-tier-btn ${selected ? "active" : ""} ${!allowed ? "locked" : ""}"
+            data-tier="${_esc(tierId)}"
+            data-tier-label="${_esc(tierLabel)}"
+            role="radio"
+            aria-checked="${selected ? "true" : "false"}"
+            ${!allowed ? "disabled" : ""}
+            title="${_esc(tipTxt)}"
+          >
+            <span class="s3d-tier-top">
+              <span class="s3d-tier-name">${_esc(tierLabel)}</span>
+              <span class="s3d-tier-size">${_esc(sizeTxt)}</span>
+            </span>
+            <span class="s3d-tier-meta">
+              ${statusBadge}
+              ${selected && allowed ? `<span class="s3d-tier-state">当前</span>` : ""}
+            </span>
+          </button>
+        `;
+      }).join("")}
+    </div>
+  ` : "";
+
+  const isFullyReady = ready && modelDownloaded;
+  const bakeBtnLabel = isFullyReady ? "✨ 为游戏库生成专属语音" : "✨ 一键配置并生成专属语音";
+  const bakeBtnTitle = isFullyReady
+    ? "先自动清理过期语音，再把你游戏库里的真实游戏名和推荐台词提前合成为凛音专属语音"
+    : `一键自动完成：${!envInstalled ? "自动安装独立本地语音环境、" : ""}6 路并发下载当前所选 ${activeTier} 模型（右下角实时进度条），完成后自动为你游戏库里的作品生成凛音专属语音`;
+  const dlBtnLabel = !envInstalled
+    ? `⬇ 仅安装环境与模型 (${_esc(activeTier)})`
+    : `⬇ 下载 ${_esc(activeTier)} 模型`;
+  const dlBtnTitle = !envInstalled
+    ? `自动安装独立本地语音环境并从 ModelScope 6 路并发高速下载 ${activeTier} 模型（右下角实时进度条）`
+    : `从 ModelScope 6 路并发高速下载 ${activeTier} 本地语音模型（右下角实时进度条）`;
 
   panel.innerHTML = `
     <div class="s3d-vp-head">${badge}${vramTxt}</div>
     <div class="s3d-vp-stat">${statTxt}</div>
-    ${ready ? `
+    ${canLocal ? `
+      ${tierRowHtml}
       <div class="s3d-vp-ops">
-        ${!hw.model_downloaded ? `<button type="button" class="s3d-ico active" id="s3dBtnDlModel" title="从 ModelScope 6 路并发高速下载本地语音模型（右下角实时进度条）">⬇ 下载本地语音模型 (${_esc(hw.tier)})</button>` : ""}
-        <button type="button" class="s3d-ico ${hw.model_downloaded ? "active" : ""}" id="s3dBtnBakeDyn" title="先自动清理过期语音，再把你游戏库里的真实游戏名和推荐台词提前合成为凛音专属语音">✨ 为游戏库生成专属语音</button>
-        <button type="button" class="s3d-ico" id="s3dBtnPruneDyn" title="立即校验动态游戏库台词与 AI 实时语音，清理超时或与当前游戏库状态不再相符的过期语音">🔄 校验过期</button>
+        <button type="button" class="s3d-ico active" id="s3dBtnBakeDyn" title="${_esc(bakeBtnTitle)}">${bakeBtnLabel}</button>
+        ${(!envInstalled || !modelDownloaded) ? `<button type="button" class="s3d-ico" id="s3dBtnDlModel" title="${_esc(dlBtnTitle)}">${dlBtnLabel}</button>` : ""}
+        <button type="button" class="s3d-ico" id="s3dBtnPruneDyn" title="立即校验动态游戏库台词与 AI 实时语音，清理超时或与当前游戏库状态不再相符的过期语音">🔄 校验过期${expCnt > 0 ? ` (${expCnt})` : ""}</button>
         ${wk.loaded ? `<button type="button" class="s3d-ico" id="s3dBtnUnloadVram" title="立刻释放本地语音占用的显卡显存">🧹 释放显存</button>` : ""}
       </div>
-      <div class="s3d-set-desc">会把常玩、收藏与待玩游戏提前合成语音；AI 台词 24–48 小时过期，游戏库状态变动（如待玩已开玩/已通关/时长大涨）会自动判定过期并清理重烤。</div>
+      <div class="s3d-set-desc">会把常玩、收藏与待玩游戏提前合成语音；AI 台词 ${aiNewsH}–${aiDefH} 小时过期，游戏库状态变动（如待玩已开玩/已通关/时长大涨）会自动判定过期并清理重烤。</div>
       <div class="s3d-set-row" style="margin-top:4px">
         <span class="s3d-set-desc">电脑空闲时自动为游戏库新游戏生成语音并清理过期音频（玩游戏立刻暂停并释放显存）</span>
         <button type="button" class="s3d-switch ${idleOn ? "on" : ""}" id="s3dSwitchIdleBake" role="switch" aria-checked="${idleOn ? "true" : "false"}"></button>
@@ -1964,39 +2322,119 @@ function renderVoicePackPanel() {
     ` : ""}
   `;
 
-  panel.querySelector("#s3dBtnDlModel")?.addEventListener("click", async () => {
+  panel.querySelectorAll(".s3d-tier-btn").forEach((tierBtn) => {
+    tierBtn.addEventListener("click", async () => {
+      if (tierBtn.disabled || tierBtn.classList.contains("active")) return;
+      const tierId = tierBtn.dataset.tier || "";
+      const tierLabel = tierBtn.dataset.tierLabel || tierId;
+      if (!tierId) return;
+      const allTierBtns = Array.from(panel.querySelectorAll(".s3d-tier-btn"));
+      const prevDisabled = allTierBtns.map((b) => b.disabled);
+      allTierBtns.forEach((b) => { b.disabled = true; });
+      try {
+        const r = await fetch("/api/rinne/voice-pack/select-model", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tier: tierId }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.detail || `切换失败 (${r.status})`);
+        if (j.voice_pack && voicePresetsMeta) {
+          voicePresetsMeta.voice_pack = j.voice_pack;
+          renderVoicePackPanel();
+        } else {
+          await loadVoicePresetsList();
+        }
+        if (typeof clampDockToViewport === "function") requestAnimationFrame(clampDockToViewport);
+        if (typeof window.toast === "function") {
+          const toastName = tierLabel.endsWith("模型") ? tierLabel : `${tierLabel}模型`;
+          window.toast(`已切换至 ${toastName}`);
+        }
+      } catch (e) {
+        allTierBtns.forEach((b, idx) => { b.disabled = prevDisabled[idx]; });
+        if (typeof window.toast === "function") window.toast(e.message || "切换模型失败", true);
+      }
+    });
+  });
+
+  panel.querySelector("#s3dBtnDlModel")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.disabled) return;
+    const oldTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "启动中...";
     try {
-      const r = await fetch("/api/rinne/voice-pack/download-model", { method: "POST" });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "启动失败");
-      if (typeof window.toast === "function") window.toast("已开始 6 路并发下载本地语音模型，可在右下角进度栏查看网速与剩余时间");
-      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
+      const r = await fetch("/api/rinne/voice-pack/download-model", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tier: activeTier }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || `启动失败 (${r.status})`);
+      const attached = (j.task && typeof window.attachSubmittedTask === "function")
+        ? window.attachSubmittedTask(j.task, true)
+        : true;
+      if (attached && typeof window.toast === "function") {
+        window.toast(
+          envInstalled
+            ? `已开始 6 路并发下载 ${activeTier} 本地语音模型，可在右下角进度栏查看网速与剩余时间`
+            : `已开始自动配置本地语音环境并下载 ${activeTier} 模型，可在右下角进度栏查看实时进度`
+        );
+      }
     } catch (e) {
       if (typeof window.toast === "function") window.toast(e.message || "下载失败", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
     }
   });
 
-  panel.querySelector("#s3dBtnBakeDyn")?.addEventListener("click", async () => {
+  panel.querySelector("#s3dBtnBakeDyn")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.disabled) return;
+    if (Number((libContext && libContext.count) || 0) === 0 && aiLineQueue.length === 0) {
+      if (typeof window.toast === "function") window.toast("当前游戏库还是空的，添加或导入游戏后再为你生成专属游戏库语音哦", true);
+      return;
+    }
+    const oldTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "提交中...";
     try {
       const r = await fetch("/api/rinne/voice-pack/bake-dynamic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ langs: [voiceLang], max_new: 16 }),
       });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "启动失败");
-      if (typeof window.toast === "function") window.toast("正在后台为你游戏库里的作品生成凛音专属语音，完成后自动生效");
-      if (typeof window.pollTasksNow === "function") window.pollTasksNow();
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || `启动失败 (${r.status})`);
+      const attached = (j.task && typeof window.attachSubmittedTask === "function")
+        ? window.attachSubmittedTask(j.task, true)
+        : true;
+      if (attached && typeof window.toast === "function") {
+        window.toast(
+          isFullyReady
+            ? "正在后台为你游戏库里的作品生成凛音专属语音，完成后自动生效"
+            : "已启动一键配置与专属语音生成任务，可在右下角进度栏查看安装、下载与合成进度"
+        );
+      }
     } catch (e) {
       if (typeof window.toast === "function") window.toast(e.message || "启动失败", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
     }
   });
 
-  panel.querySelector("#s3dBtnPruneDyn")?.addEventListener("click", async () => {
+  panel.querySelector("#s3dBtnPruneDyn")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.disabled) return;
+    const oldTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "校验中...";
     try {
       const r = await fetch("/api/rinne/voice-pack/prune", { method: "POST" });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "校验失败");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || `校验失败 (${r.status})`);
       const pr = j.pruned || {};
       const rem = Number(pr.removed_entries || 0);
       const delF = Number(pr.deleted_files || 0);
@@ -2016,16 +2454,34 @@ function renderVoicePackPanel() {
         }
       }
     } catch (e) {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
       if (typeof window.toast === "function") window.toast(e.message || "校验失败", true);
     }
   });
 
-  panel.querySelector("#s3dBtnUnloadVram")?.addEventListener("click", async () => {
+  panel.querySelector("#s3dBtnUnloadVram")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn.disabled) return;
+    const oldTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "释放中...";
     try {
-      await fetch("/api/rinne/voice-pack/unload", { method: "POST" });
+      const r = await fetch("/api/rinne/voice-pack/unload", { method: "POST" });
+      if (!r.ok) throw new Error(`释放失败 (${r.status})`);
+      const vpStatus = await r.json().catch(() => null);
+      if (vpStatus && voicePresetsMeta) {
+        voicePresetsMeta.voice_pack = vpStatus;
+        renderVoicePackPanel();
+      } else {
+        loadVoicePresetsList();
+      }
       if (typeof window.toast === "function") window.toast("已释放本地语音显存");
-      loadVoicePresetsList();
-    } catch { }
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+      if (typeof window.toast === "function") window.toast(e.message || "释放显存失败", true);
+    }
   });
 
   panel.querySelector("#s3dSwitchIdleBake")?.addEventListener("click", async (ev) => {
@@ -2033,19 +2489,35 @@ function renderVoicePackPanel() {
     const next = !sw.classList.contains("on");
     sw.classList.toggle("on", next);
     sw.setAttribute("aria-checked", next ? "true" : "false");
-    await persistRinneSetting({ idle_bake_enabled: next });
+    const ok = await persistRinneSetting({ idle_bake_enabled: next });
+    if (ok) {
+      if (voicePresetsMeta && voicePresetsMeta.voice_pack) {
+        voicePresetsMeta.voice_pack.idle_bake_enabled = next;
+      }
+    } else {
+      sw.classList.toggle("on", !next);
+      sw.setAttribute("aria-checked", !next ? "true" : "false");
+    }
   });
 }
 
 async function persistRinneSetting(patch) {
   try {
-    await fetch("/api/rinne/settings", {
+    const r = await fetch("/api/rinne/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     });
-  } catch { }
+    return Boolean(r && r.ok);
+  } catch {
+    return false;
+  }
 }
+
+window.gcRefreshRinneVoicePack = () => {
+  loadVoicePresetsList();
+  refreshBakedDynamicPool();
+};
 
 /* ============================================================================
    5. Interactive Touch FX (Sparks, Headpat Stroking, Cheek Poke, Braid Tug)
@@ -2141,7 +2613,7 @@ function handleStagePointerMove(e) {
         const isH = Math.random() < 0.65;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, isH ? "♡" : "✦", isH);
       }
-      if (petStrokeAccum > 130 && now - lastPetSpeakAt > 4600) {
+      if (petStrokeAccum > 160 && _canTriggerHoverDialogue(now, lastPetSpeakAt)) {
         petStrokeAccum = 0;
         lastPetSpeakAt = now;
         triggerDialogue(pickNextLine("touch_headpat"));
@@ -2163,7 +2635,7 @@ function handleStagePointerMove(e) {
         lastSparkAt = now;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "✨", false);
       }
-      if (bangsStrokeAccum > 140 && now - lastBangsSpeakAt > 5200) {
+      if (bangsStrokeAccum > 175 && _canTriggerHoverDialogue(now, lastBangsSpeakAt)) {
         bangsStrokeAccum = 0;
         lastBangsSpeakAt = now;
         triggerDialogue(pickNextLine("zone:bangs"));
@@ -2178,7 +2650,7 @@ function handleStagePointerMove(e) {
       spBraidLiftY.impulse(Math.max(-0.6, Math.min(2.2, -dy * 0.065 + Math.abs(dx) * 0.035)));
       spHairX.impulse(Math.max(-1.2, Math.min(1.2, -dx * 0.035)));
       braidSwingAccum += dist;
-      if (braidSwingAccum > 145 && now - lastBraidSpeakAt > 5200) {
+      if (braidSwingAccum > 175 && _canTriggerHoverDialogue(now, lastBraidSpeakAt)) {
         braidSwingAccum = 0;
         lastBraidSpeakAt = now;
         spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "♪", false);
@@ -2198,7 +2670,7 @@ function handleStagePointerMove(e) {
       lastSparkAt = now;
       spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "❄", false);
     }
-    if (cloakStrokeAccum > 95 && now - lastCloakSpeakAt > 4500) {
+    if (cloakStrokeAccum > 130 && _canTriggerHoverDialogue(now, lastCloakSpeakAt)) {
       cloakStrokeAccum = 0;
       lastCloakSpeakAt = now;
       earBlushTimer = Math.max(earBlushTimer, 2.8);
@@ -2215,7 +2687,7 @@ function handleStagePointerMove(e) {
       lastSparkAt = now;
       spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "☾", false);
     }
-    if (claspStrokeAccum > 70 && now - lastClaspSpeakAt > 4500) {
+    if (claspStrokeAccum > 100 && _canTriggerHoverDialogue(now, lastClaspSpeakAt)) {
       claspStrokeAccum = 0;
       lastClaspSpeakAt = now;
       spClaspGlow.impulse(3.8);
@@ -2230,7 +2702,7 @@ function handleStagePointerMove(e) {
       lastSparkAt = now;
       spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "♡", true);
     }
-    if (handStrokeAccum > 85 && now - lastHandSpeakAt > 4500) {
+    if (handStrokeAccum > 120 && _canTriggerHoverDialogue(now, lastHandSpeakAt)) {
       handStrokeAccum = 0;
       lastHandSpeakAt = now;
       earBlushTimer = Math.max(earBlushTimer, 2.4);
@@ -2249,7 +2721,7 @@ function handleStagePointerMove(e) {
       lastSparkAt = now;
       spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "✿", true);
     }
-    if (cheekStrokeAccum > 80 && now - lastCheekSpeakAt > 4500) {
+    if (cheekStrokeAccum > 115 && _canTriggerHoverDialogue(now, lastCheekSpeakAt)) {
       cheekStrokeAccum = 0;
       lastCheekSpeakAt = now;
       const shyExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "pout");
@@ -2265,7 +2737,7 @@ function handleStagePointerMove(e) {
       lastSparkAt = now;
       spawnTouchSpark(e.clientX - r.left, e.clientY - r.top, "///", true);
     }
-    if (earStrokeAccum > 65 && now - lastEarSpeakAt > 4500) {
+    if (earStrokeAccum > 95 && _canTriggerHoverDialogue(now, lastEarSpeakAt)) {
       earStrokeAccum = 0;
       lastEarSpeakAt = now;
       spHeadZ.impulse(-0.40);
@@ -2293,6 +2765,8 @@ function handleStageClick(e) {
   const px = e.clientX - r.left;
   const py = e.clientY - r.top;
   const zone = detectHitZone(ux, uy);
+  const nowClick = performance.now();
+  const canSpeakNow = _canTriggerClickDialogue(nowClick);
   _recordRinneInteraction(zone || "");
 
   if (zone === "headpat") {
@@ -2305,7 +2779,7 @@ function handleStageClick(e) {
     spHairX.impulse((Math.random() - 0.5) * 1.1);
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 12, py - 8, "✦", false);
-    triggerDialogue(pickNextLine("touch_headpat"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("touch_headpat"));
     return;
   }
   if (zone === "bangs") {
@@ -2318,7 +2792,7 @@ function handleStageClick(e) {
     spHairX.impulse(-outDir * 1.1);
     spHeadZ.impulse(-outDir * 0.14);
     spawnTouchSpark(px, py, "✨", false);
-    triggerDialogue(pickNextLine("zone:bangs"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:bangs"));
     return;
   }
   if (zone === "ear") {
@@ -2331,7 +2805,7 @@ function handleStageClick(e) {
     spawnTouchSpark(px, py, "♡", true);
     spawnTouchSpark(px + 10, py - 10, "///", true);
     const shyExpr = pickExpressionForMood("shy");
-    triggerDialogue(pickNextLine("zone:ear"), shyExpr);
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:ear"), shyExpr);
     return;
   }
   if (zone === "eyes") {
@@ -2342,7 +2816,7 @@ function handleStageClick(e) {
     spHeadX.impulse(-0.14);
     spawnTouchSpark(px, py, "✦", false);
     const eyeExpr = pickExpressionForMood(Math.random() < 0.5 ? "tease" : "curious");
-    triggerDialogue(pickNextLine("zone:eyes"), eyeExpr);
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:eyes"), eyeExpr);
     return;
   }
   if (zone === "mouth") {
@@ -2352,7 +2826,7 @@ function handleStageClick(e) {
     spHeadZ.impulse(0.22);
     spawnTouchSpark(px, py, "✿", true);
     const shyExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "smirk");
-    triggerDialogue(pickNextLine("zone:mouth"), shyExpr);
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:mouth"), shyExpr);
     return;
   }
   if (zone === "cheek") {
@@ -2362,7 +2836,7 @@ function handleStageClick(e) {
     spHeadZ.impulse(-dir * 0.38);
     spHairX.impulse(dir * 0.9);
     spawnTouchSpark(px, py, "✿", true);
-    triggerDialogue(pickNextLine("touch_cheek"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("touch_cheek"));
     return;
   }
   if (zone === "braid") {
@@ -2371,7 +2845,7 @@ function handleStageClick(e) {
     spHairX.impulse(1.8);
     spHeadZ.impulse(0.22);
     spawnTouchSpark(px, py, "♪", false);
-    triggerDialogue(pickNextLine("zone:braid"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:braid"));
     return;
   }
   if (zone === "clasp") {
@@ -2380,7 +2854,7 @@ function handleStageClick(e) {
     spSquish.impulse(0.55);
     spawnTouchSpark(px, py, "☾", false);
     spawnTouchSpark(px + 10, py - 8, "✦", false);
-    triggerDialogue(pickNextLine("zone:clasp"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:clasp"));
     return;
   }
   if (zone === "cloak") {
@@ -2390,19 +2864,19 @@ function handleStageClick(e) {
     earBlushTimer = Math.max(earBlushTimer, 2.4);
     spawnTouchSpark(px, py, "❄", false);
     const reactExpr = pickExpressionForMood(Math.random() < 0.55 ? "shy" : "pout");
-    triggerDialogue(pickNextLine("zone:cloak"), reactExpr);
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:cloak"), reactExpr);
     return;
   }
   if (zone === "hand") {
     spSquish.impulse(0.65);
     spHeadZ.impulse(0.16);
     spawnTouchSpark(px, py, "♡", true);
-    triggerDialogue(pickNextLine("zone:hand"));
+    if (canSpeakNow) triggerDialogue(pickNextLine("zone:hand"));
     return;
   }
 
   spawnTouchSpark(px, py, "❄", false);
-  triggerDialogue(pickNextLine(""));
+  if (canSpeakNow) triggerDialogue(pickNextLine(""));
 }
 
 /* ============================================================================
@@ -2769,12 +3243,19 @@ function renderModelsDrawer(activeVal) {
   box.querySelectorAll(".s3d-del-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const m = btn.dataset.m || "";
-      if (!m) return;
+      if (!m || btn.disabled) return;
+      const ok = typeof window.showConfirm === "function"
+        ? await window.showConfirm(`确定移除已导入的自定义外观模型「${m}」吗？`, { title: "移除外观模型", okText: "确认移除", danger: true })
+        : window.confirm(`确定移除外观模型「${m}」吗？`);
+      if (!ok) return;
+      btn.disabled = true;
       try {
-        await fetch(`/api/mascot/models/${encodeURIComponent(m)}`, { method: "DELETE" });
+        const r = await fetch(`/api/mascot/models/${encodeURIComponent(m)}`, { method: "DELETE" });
+        if (!r.ok) throw new Error(`移除失败 (${r.status})`);
         if (activeModelName === m) loadBuiltinCharacter();
         await refreshModelsList(false);
       } catch (e) {
+        btn.disabled = false;
         if (typeof window.toast === "function") window.toast("移除失败：" + e.message, true);
       }
     });

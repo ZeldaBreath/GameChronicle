@@ -93,8 +93,8 @@ const state = {
   pcSelectedKeys: new Set(),
   switchImportItems: [],
   themeDraft: {
-    ui_theme: "emerald-dark",
-    ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
+    ui_theme: "aizome-ukiyoe",
+    ui_theme_custom: { mode: "dark", accent: "#dfb867", cyan: "#7cb3e8", bg: "#0a1224", card_alpha: 0.84 },
     ui_theme_bg_image: "",
     ui_theme_bg_opacity: 0.28,
     ui_theme_bg_blur: 4,
@@ -274,7 +274,7 @@ const _CUSTOM_CSS_VARS = [
 
 function applyThemeConfig(cfg) {
   const root = document.documentElement;
-  const themeId = cfg.ui_theme || "emerald-dark";
+  const themeId = cfg.ui_theme || "aizome-ukiyoe";
   const custom = cfg.ui_theme_custom || {};
 
   // Clear previous inline custom overrides first
@@ -321,7 +321,7 @@ function applyThemeConfig(cfg) {
     }
   } else {
     const preset = THEME_PRESETS.find((p) => p.id === themeId)
-      || THEME_PRESETS.find((p) => p.id === "emerald-dark")
+      || THEME_PRESETS.find((p) => p.id === "aizome-ukiyoe")
       || THEME_PRESETS[0];
     if (preset.id === "emerald-dark") {
       delete root.dataset.theme;
@@ -358,7 +358,7 @@ function applyThemeConfig(cfg) {
   const lbl = document.getElementById("sbThemeName");
   if (lbl) {
     const found = THEME_PRESETS.find((p) => p.id === themeId);
-    lbl.textContent = themeId === "custom" ? "自定义" : (found ? found.name : "翡翠暗夜");
+    lbl.textContent = themeId === "custom" ? "自定义" : (found ? found.name : "蓝染金箔 · 浮世绘");
   }
   try { localStorage.setItem("gc_theme_cache", JSON.stringify(cfg)); } catch { }
 }
@@ -367,6 +367,7 @@ function applyThemeConfig(cfg) {
 try {
   const cachedTheme = JSON.parse(localStorage.getItem("gc_theme_cache") || "null");
   if (cachedTheme && cachedTheme.ui_theme) applyThemeConfig(cachedTheme);
+  else applyThemeConfig({ ui_theme: "aizome-ukiyoe" });
 } catch { }
 
 const $ = (sel) => document.querySelector(sel);
@@ -411,6 +412,11 @@ function toast(msg, isErr = false) {
 let _confirmResolve = null;
 function showConfirm(message, { title = "确认操作", okText = "确认", danger = true } = {}) {
   return new Promise((resolve) => {
+    if (_confirmResolve) {
+      const prev = _confirmResolve;
+      _confirmResolve = null;
+      prev(false);
+    }
     _confirmResolve = resolve;
     $("#confirmTitle").textContent = title;
     $("#confirmMessage").textContent = message;
@@ -421,12 +427,10 @@ function showConfirm(message, { title = "确认操作", okText = "确认", dange
   });
 }
 function _finishConfirm(val) {
+  const fn = _confirmResolve;
+  _confirmResolve = null;
   closeModal("confirmModal");
-  if (_confirmResolve) {
-    const fn = _confirmResolve;
-    _confirmResolve = null;
-    fn(val);
-  }
+  if (fn) fn(val);
 }
 
 /* --- Collapsible Bottom-Right Floating Task Dock (Auto-Fades when all done) --- */
@@ -822,9 +826,14 @@ function handleTaskCompletion(task) {
     });
   } else if ((task.kind === "ai_merge_apply" || task.kind === "ai_merge_reset") && task.status === "done") {
     loadAiMergeCached(false).catch(() => { });
-  } else if (task.kind === "ach_batch_sync" && task.status === "done") {
+  } else if ((task.kind === "ach_batch_sync" || task.kind === "platform_sync") && task.status === "done") {
     const gm = $("#globalAchModal");
     if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
+  } else if (task.kind === "rinne_model_dl" || task.kind === "rinne_voice_bake" || task.kind === "rinne_dynamic_bake") {
+    if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
+    return;
+  } else if ((task.kind === "app_update" || task.kind === "app_rollback") && task.status === "done") {
+    if (typeof window.refreshDbBackups === "function") window.refreshDbBackups();
   } else if (task.refresh_hint === "arcade_library" && task.status === "done") {
     const tid = task.result && task.result.track_id;
     if (typeof window.saRefreshMusicLibrary === "function") window.saRefreshMusicLibrary(tid);
@@ -1233,11 +1242,32 @@ function coverUrl(path) {
   return `/media/covers/${encodeURIComponent(path)}`;
 }
 
-function resolveGameCoverUrl(g, extraFallbackShot = null, thumbWidth = 360) {
+function _findEditionCoverForPlatform(g, preferredPlatform, preferredSub = "") {
+  if (!g || !preferredPlatform) return "";
+  const wantP = String(preferredPlatform).trim();
+  const wantS = String(preferredSub || "").trim().toLowerCase();
+  const pickFrom = (arr) => {
+    if (!Array.isArray(arr) || !arr.length) return "";
+    if (wantS) {
+      const exact = arr.find((e) => e && e.platform === wantP && String(e.sub_platform || "").trim().toLowerCase() === wantS && e.cover_path && !/^[A-Za-z]:[\\/]/.test(e.cover_path));
+      if (exact) return exact.cover_path;
+    }
+    const byPlat = arr.find((e) => e && e.platform === wantP && e.cover_path && !/^[A-Za-z]:[\\/]/.test(e.cover_path));
+    return byPlat ? byPlat.cover_path : "";
+  };
+  return pickFrom(g.editions) || pickFrom(g.platform_breakdown) || "";
+}
+
+function resolveGameCoverUrl(g, extraFallbackShot = null, thumbWidth = 360, preferredPlatform = "", preferredSub = "") {
   if (!g) return extraFallbackShot ? shotThumbUrl(extraFallbackShot, thumbWidth) : "";
   // Explicit user-uploaded or user-picked cover always wins
   if (g.cover_source === "manual" && g.cover_path && !/^[A-Za-z]:[\\/]/.test(g.cover_path)) {
     return coverUrl(g.cover_path);
+  }
+  // When viewing a specific platform filter, prefer that platform's own edition cover over another console's boxart
+  if (preferredPlatform) {
+    const edCov = _findEditionCoverForPlatform(g, preferredPlatform, preferredSub);
+    if (edCov) return coverUrl(edCov);
   }
   const prio = Array.isArray(state.settings.cover_priority) && state.settings.cover_priority.length
     ? state.settings.cover_priority
@@ -2271,7 +2301,7 @@ function renderDashboardOverview() {
       const topMax = Math.max(1, ranked[0].seconds);
       rightBodyEl.innerHTML = `<div class="dash-rank-list">${ranked.map((it, idx) => {
         const g = it.game;
-        const cov = resolveGameCoverUrl(g, null, 240);
+        const cov = resolveGameCoverUrl(g, null, 240, activePlat);
         const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
         const barW = Math.max(4, (it.seconds / topMax) * 100);
         const rankCls = idx === 0 ? "r1" : idx === 1 ? "r2" : idx === 2 ? "r3" : "";
@@ -2306,7 +2336,7 @@ function renderDashboardOverview() {
     } else {
       rightBodyEl.innerHTML = `<div class="dash-rank-list">${recent.map((it) => {
         const g = it.game;
-        const cov = resolveGameCoverUrl(g, null, 240);
+        const cov = resolveGameCoverUrl(g, null, 240, activePlat);
         const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
         const platStrip = renderPlatformStripHtml(it.breakdown, { compact: true, activePlatform: activePlat });
         const dTxt = (it.lastPlayed || "").slice(0, 10);
@@ -3374,10 +3404,22 @@ window.deleteSession = async (sid) => {
   });
   if (!ok) return;
   try {
+    const prevY = _getScrollY();
+    const wasActive = Boolean(state.status && state.status.active_session_id === sid);
     await api(`/api/sessions/${sid}`, { method: "DELETE" });
+    if (state._viewDirty) {
+      state._viewDirty.games = true;
+      state._viewDirty.recap = true;
+      state._viewDirty.dashboard = true;
+    }
     toast("已删除记录");
-    if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
-    else loadDashboard();
+    if (wasActive && typeof pollStatus === "function") pollStatus(true);
+    if (state.activeView === "game-detail" && state.activeGameId) {
+      await openGameDetail(state.activeGameId, { skipHistory: true, restoreScroll: true, savedScrollY: prevY });
+    } else {
+      await loadDashboard();
+      requestAnimationFrame(() => _setScrollY(prevY));
+    }
   } catch (e) { toast(e.message, true); }
 };
 
@@ -4038,18 +4080,17 @@ window.resetLibraryFilters = () => {
   if (hadAny) toast("已重置全部筛选与排序");
 };
 
-function renderGamesGrid() {
-  updateLibFilterResetState();
-  renderEmuSubPlatformBar();
-  const q = ($("#gameSearch").value || "").trim().toLowerCase();
-  const fStatus = $("#gameFilterStatus").value;
-  const fPlat = $("#gameFilterPlatform").value;
+window.gcGetFilteredLibraryBaseGames = function gcGetFilteredLibraryBaseGames(opts = {}) {
+  const includeTag = opts.includeTag !== false;
+  const qEl = $("#gameSearch");
+  const stEl = $("#gameFilterStatus");
+  const plEl = $("#gameFilterPlatform");
+  const q = ((qEl && qEl.value) || "").trim().toLowerCase();
+  const fStatus = (stEl && stEl.value) || "";
+  const fPlat = (plEl && plEl.value) || "";
   const fSub = (fPlat === "模拟器" || _MODERN_SUB_PRESETS[fPlat]) ? (state.libFilterSubPlatform || "") : "";
-  const defIv = state.settings.default_capture_interval || 20;
-  const exclSet = _buildAiExclusionSet();
-
   const hideDemos = shouldHideDemoGames();
-  const filteredRaw = state.games.filter((g) => {
+  return (state.games || []).filter((g) => {
     if (hideDemos && isDemoOrTrialGame(g.name)) return false;
     if (fStatus && g.status !== fStatus) return false;
     if (fPlat) {
@@ -4061,7 +4102,7 @@ function renderGamesGrid() {
       if (fPlat === "模拟器" && !subs.length) subs.push("Atari / 其它");
       if (!subs.includes(fSub)) return false;
     }
-    if (window.matchGameAgainstActiveCollection && !window.matchGameAgainstActiveCollection(g)) return false;
+    if (includeTag && window.matchGameAgainstActiveTagOnly && !window.matchGameAgainstActiveTagOnly(g)) return false;
     if (window.gcLibRarityPass && !window.gcLibRarityPass(g)) return false;
     if (q) {
       if (window.gcMatchGameQuery) {
@@ -4074,6 +4115,28 @@ function renderGamesGrid() {
     }
     return true;
   });
+};
+
+function renderGamesGrid() {
+  updateLibFilterResetState();
+  renderEmuSubPlatformBar();
+  const q = ($("#gameSearch").value || "").trim().toLowerCase();
+  const fStatus = $("#gameFilterStatus").value;
+  const fPlat = $("#gameFilterPlatform").value;
+  const fSub = (fPlat === "模拟器" || _MODERN_SUB_PRESETS[fPlat]) ? (state.libFilterSubPlatform || "") : "";
+  const defIv = state.settings.default_capture_interval || 20;
+  const exclSet = _buildAiExclusionSet();
+
+  const baseNoTag = window.gcGetFilteredLibraryBaseGames({ includeTag: false });
+  const baseWithTag = window.matchGameAgainstActiveTagOnly
+    ? baseNoTag.filter((g) => window.matchGameAgainstActiveTagOnly(g))
+    : baseNoTag;
+  if (typeof window.renderCollectionsBar === "function") {
+    window.renderCollectionsBar(baseWithTag, baseNoTag);
+  }
+  const filteredRaw = window.matchGameAgainstActiveCollectionOnly
+    ? baseWithTag.filter((g) => window.matchGameAgainstActiveCollectionOnly(g))
+    : baseWithTag;
 
   // Pre-build cross-platform canonical map across ALL games so single-platform views still show all owned platform icons
   const allByCanon = new Map();
@@ -4294,11 +4357,24 @@ function renderGamesGrid() {
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!displayList.length) {
     renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0, { filterPlatform: fPlat, filterSubPlatform: fSub });
-    const rawQ = ($("#gameSearch").value || "").trim();
-    const aiBtn = rawQ
-      ? `<div style="margin-top:10px"><button type="button" class="btn btn-sm btn-accent" onclick="gcAiExpandSearch(document.getElementById('gameSearch').value)">✨ 用 AI 跨语言查找「${esc(rawQ)}」</button></div>`
-      : "";
-    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。${aiBtn}</div>`;
+    if (!(state.games && state.games.length)) {
+      grid.innerHTML = `
+        <div class="empty-state" style="grid-column:1/-1">
+          <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:6px">🎮 游戏库还是空的，开启你的游戏编年史吧！</div>
+          <div class="muted" style="margin-bottom:14px">支持一键扫描 Steam / Epic / GOG / Xbox / 战网本机库、同步主机云端时长与成就，或手动添加第一款游戏。</div>
+          <div class="row-inline" style="justify-content:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-accent" onclick="openSteamModal()">🔍 扫描本机游戏</button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="openPlatformSyncModal()">🔄 多平台数据校准</button>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="openAddGameModal()">+ 手动添加游戏</button>
+          </div>
+        </div>`;
+    } else {
+      const rawQ = ($("#gameSearch").value || "").trim();
+      const aiBtn = rawQ
+        ? `<div style="margin-top:10px"><button type="button" class="btn btn-sm btn-accent" onclick="gcAiExpandSearch(document.getElementById('gameSearch').value)">✨ 用 AI 跨语言查找「${esc(rawQ)}」</button></div>`
+        : "";
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1">没有匹配当前筛选条件的游戏。你可以清空搜索框、切换平台/状态，或点击右上角「+ 添加游戏」。${aiBtn}</div>`;
+    }
     state._lastGamesCardIds = [];
     state._lastGamesCardHtmls = [];
     return;
@@ -4314,7 +4390,7 @@ function renderGamesGrid() {
 
   const renderOneGameCard = (item) => {
     const g = item.primary;
-    const covSrc = resolveGameCoverUrl(item.coverGame, null, 360);
+    const covSrc = resolveGameCoverUrl(item.coverGame, null, 360, fPlat, fSub);
     const cov = covSrc
       ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
@@ -4481,7 +4557,7 @@ function renderGameEditionsPanel(g) {
     );
     const hrsVal = (Number(ed.playtime_seconds || 0) / 3600).toFixed(1);
     const saveBadge = ed.save_path
-      ? `<span class="badge badge-cyan" title="${esc(ed.save_path)}${ed.save_updated_at ? ` (${ed.save_updated_at})` : ""}">💾 有存档</span>`
+      ? `<span class="badge badge-cyan" title="${esc(ed.save_path)}${ed.save_updated_at ? ` (${esc(ed.save_updated_at)})` : ""}">💾 有存档</span>`
       : "";
     const lpTxt = ed.last_played ? `最近游玩 ${ed.last_played.slice(0, 10)}` : "";
     const metaParts = [ed.emulator_name, ed.region_tag, ed.source_label, lpTxt].filter(Boolean);
@@ -5839,15 +5915,15 @@ function renderReplayStrip(data) {
     ? `<img src="${coverUrl(data.user_avatar)}" loading="lazy" decoding="async" alt=""/>`
     : `<div style="width:34px;height:34px;border-radius:8px;background:#7cf24e;color:#07140b;display:grid;place-items:center;font-weight:900">${esc((data.user_nickname || "P").slice(0, 1))}</div>`;
 
-  const ach = data.achievements_unlocked || 0;
-  const heroRightNum = ach > 0 ? ach.toLocaleString() : (data.highlights_count + data.ai_logs_count).toLocaleString();
+  const ach = Number(data.achievements_unlocked || 0);
+  const heroRightNum = ach > 0 ? ach.toLocaleString() : (Number(data.highlights_count || 0) + Number(data.ai_logs_count || 0)).toLocaleString();
   const heroRightLbl = ach > 0 ? "解锁的成就" : "高光与冒险日志";
   const heroRightSub = ach > 0
-    ? `AI 冒险日志 ${data.ai_logs_count} 篇 · 评测 ${data.reviews_count} 篇`
-    : `自动记录 ${data.screenshots_count.toLocaleString()} 帧游戏瞬间`;
+    ? `AI 冒险日志 ${Number(data.ai_logs_count || 0)} 篇 · 评测 ${Number(data.reviews_count || 0)} 篇`
+    : `自动记录 ${Number(data.screenshots_count || 0).toLocaleString()} 帧游戏瞬间`;
   const heroRightBot = ach > 0
-    ? `${data.rare_achievements} 稀有成就 · ${data.perfect_count} 全成就游戏`
-    : `${data.highlights_count} 高光 · ${data.ai_logs_count} AI日志 · ${data.reviews_count} 评测`;
+    ? `${Number(data.rare_achievements || 0)} 稀有成就 · ${Number(data.perfect_count || 0)} 全成就游戏`
+    : `${Number(data.highlights_count || 0)} 高光 · ${Number(data.ai_logs_count || 0)} AI日志 · ${Number(data.reviews_count || 0)} 评测`;
 
   const maxBucketSec = Math.max(...(data.buckets || []).map((b) => b.seconds || 0), 1);
   const favBuckets = (data.buckets || []).filter((b) => b.seconds > 0 || (data.buckets || []).length <= 12).slice(0, 12);
@@ -5860,7 +5936,7 @@ function renderReplayStrip(data) {
         <div class="strip-header-content">
           <div class="strip-user">${avHtml}<span>${esc(data.user_nickname)}</span><span style="color:var(--text);font-weight:500">的</span></div>
           <div class="strip-title">${esc(data.label)}</div>
-          <div class="strip-sub">约 ${data.total_hours.toLocaleString()} 小时 &nbsp;/&nbsp; ${data.total_sessions.toLocaleString()} 次游戏会话</div>
+          <div class="strip-sub">约 ${Number(data.total_hours || 0).toLocaleString()} 小时 &nbsp;/&nbsp; ${Number(data.total_sessions || 0).toLocaleString()} 次游戏会话</div>
         </div>
       </div>
 
@@ -5869,7 +5945,7 @@ function renderReplayStrip(data) {
 
         <div class="strip-heroes">
           <div class="strip-hero-card">
-            <div class="strip-hero-num">${data.games_played.toLocaleString()}</div>
+            <div class="strip-hero-num">${Number(data.games_played || 0).toLocaleString()}</div>
             <div class="strip-hero-lbl">玩过的游戏</div>
             <div class="strip-hero-sub">${data.has_prev ? `比上期${data.games_delta >= 0 ? "多" : "少"} ${Math.abs(data.games_delta)} 款 · ` : ""}累计 ${data.total_hours} 小时</div>
             <div class="strip-hero-bot">${data.first_time_games} 首次玩 · ${data.completed_count} 已通关 · ${data.perfect_count} 全成就</div>
@@ -6816,9 +6892,11 @@ function bindEvents() {
     const reqSeq = ++_psModalReqSeq;
     openModal("platformSyncModal");
     $("#psSourceList").innerHTML = `<div class="muted">正在检测本机 Steam / GOG 库与云端凭证状态...</div>`;
-    $("#psExistingOnly").checked = true;
+    const hasExistingGames = Array.isArray(state.games) && state.games.length > 0;
+    $("#psExistingOnly").checked = hasExistingGames;
+    if ($("#psSyncAchDetail")) $("#psSyncAchDetail").checked = true;
     $("#psEnrichMeta").checked = true;
-    $("#psImportThresholdRow").style.display = "none";
+    $("#psImportThresholdRow").style.display = hasExistingGames ? "none" : "flex";
     const s = state.settings || {};
     $("#psSteamKey").value = s.sync_steam_api_key || "";
     $("#psSteamId").value = s.sync_steam_id || "";
@@ -7785,19 +7863,22 @@ function bindEvents() {
       if (credPatch.sync_exophase_username && !chosen.includes("exophase")) chosen.push("exophase");
       if (!chosen.length) throw new Error("请至少勾选一个校准来源");
 
+      const rawMinH = $("#psMinHours") ? String($("#psMinHours").value).trim() : "";
+      const minImportHours = rawMinH === "" ? 0 : Math.max(0, Number(rawMinH) || 0);
       const res = await api("/api/sync/run?async_mode=true", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sources: chosen,
           existing_only: $("#psExistingOnly").checked,
-          min_import_hours: Number($("#psMinHours").value || 1),
+          min_import_hours: minImportHours,
           enrich_steam_meta: $("#psEnrichMeta").checked,
+          sync_achievements_detail: $("#psSyncAchDetail") ? $("#psSyncAchDetail").checked : true,
         }),
       });
       closeModal("platformSyncModal");
       if (res.async && res.task) {
-        if (attachSubmittedTask(res.task, true)) toast("已开始后台多平台校准，可在右下角查看进度");
+        if (attachSubmittedTask(res.task, true)) toast("已开始后台数据与成就/奖杯校准，可在右下角查看进度");
       }
     } catch (e) { toast(e.message, true); }
     finally { btn.disabled = false; btn.textContent = old; }
@@ -9258,7 +9339,7 @@ function bindEvents() {
   function renderThemePresetCards() {
     const grid = $("#themePresetGrid");
     if (!grid) return;
-    const curId = state.themeDraft.ui_theme || "emerald-dark";
+    const curId = state.themeDraft.ui_theme || "aizome-ukiyoe";
     const renderCard = (p) => {
       const hasArt = Boolean(p.bgImage);
       const previewStyle = hasArt
@@ -9297,13 +9378,13 @@ function bindEvents() {
   function updateThemePreviewBadge() {
     const b = $("#thPreviewBadge");
     if (!b) return;
-    const tid = state.themeDraft.ui_theme || "emerald-dark";
+    const tid = state.themeDraft.ui_theme || "aizome-ukiyoe";
     if (tid === "custom") {
       const mLbl = (state.themeDraft.ui_theme_custom || {}).mode === "light" ? "浅色自定义" : "深色自定义";
       b.textContent = `当前预览：${mLbl}`;
     } else {
       const p = THEME_PRESETS.find((x) => x.id === tid)
-        || THEME_PRESETS.find((x) => x.id === "emerald-dark")
+        || THEME_PRESETS.find((x) => x.id === "aizome-ukiyoe")
         || THEME_PRESETS[0];
       b.textContent = `当前预览：${p.name}`;
     }
@@ -9311,7 +9392,7 @@ function bindEvents() {
 
   window.pickThemePreset = (presetId) => {
     const preset = THEME_PRESETS.find((p) => p.id === presetId)
-      || THEME_PRESETS.find((p) => p.id === "emerald-dark")
+      || THEME_PRESETS.find((p) => p.id === "aizome-ukiyoe")
       || THEME_PRESETS[0];
     state.themeDraft.ui_theme = preset.id;
     // Sync section 2 color controls to this preset's exact palette so step 1 -> step 2 is seamless!
@@ -9361,11 +9442,11 @@ function bindEvents() {
   }
 
   function openThemeModal() {
-    const savedTheme = state.settings.ui_theme || "emerald-dark";
+    const savedTheme = state.settings.ui_theme || "aizome-ukiyoe";
     const preset = savedTheme !== "custom" ? THEME_PRESETS.find((p) => p.id === savedTheme) : null;
     const savedCustom = preset
       ? { mode: preset.mode, accent: preset.accent, cyan: preset.cyan, bg: preset.bg, card_alpha: 0.84 }
-      : { ...(state.settings.ui_theme_custom || { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 }) };
+      : { ...(state.settings.ui_theme_custom || { mode: "dark", accent: "#dfb867", cyan: "#7cb3e8", bg: "#0a1224", card_alpha: 0.84 }) };
     state.themeDraft = {
       ui_theme: savedTheme,
       ui_theme_custom: savedCustom,
@@ -9469,10 +9550,10 @@ function bindEvents() {
       if (state.themeDraft.ui_theme_bg_image || state.settings.ui_theme_bg_image) {
         try { await api("/api/settings/theme-bg", { method: "DELETE" }); } catch { }
       }
-      const prevThemeId = state.settings.ui_theme || "emerald-dark";
+      const prevThemeId = state.settings.ui_theme || "aizome-ukiyoe";
       const defaults = {
-        ui_theme: "emerald-dark",
-        ui_theme_custom: { mode: "dark", accent: "#ff7eb6", cyan: "#7dd3fc", bg: "#150e1c", card_alpha: 0.84 },
+        ui_theme: "aizome-ukiyoe",
+        ui_theme_custom: { mode: "dark", accent: "#dfb867", cyan: "#7cb3e8", bg: "#0a1224", card_alpha: 0.84 },
         ui_theme_bg_image: "",
         ui_theme_bg_opacity: 0.28,
         ui_theme_bg_blur: 4,
@@ -9491,8 +9572,8 @@ function bindEvents() {
       };
       syncThemeModalControls();
       applyThemeConfig(state.settings);
-      toast("已恢复默认「翡翠暗夜」主题与外观设置！");
-      if (prevThemeId !== "emerald-dark" && window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
+      toast("已恢复默认「蓝染金箔 · 浮世绘」主题与外观设置！");
+      if (prevThemeId !== "aizome-ukiyoe" && window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
     } catch (err) { toast(err.message, true); }
   });
 

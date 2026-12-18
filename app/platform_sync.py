@@ -1489,6 +1489,7 @@ def run_platform_sync(
     existing_only: bool = True,
     min_import_hours: float = 1.0,
     enrich_steam_meta: bool = True,
+    sync_achievements_detail: bool = True,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
     warn_cb: Callable[[str], None] | None = None,
@@ -1598,7 +1599,8 @@ def run_platform_sync(
                 if cancel_check and cancel_check():
                     for f in futs:
                         f.cancel()
-                    raise RuntimeError("平台同步已撤销")
+                    from app.task_manager import TaskCancelledError
+                    raise TaskCancelledError("平台同步已撤销")
                 sk, recs, rep = fut.result()
                 all_records.extend(recs)
                 source_reports.append(rep)
@@ -1613,7 +1615,7 @@ def run_platform_sync(
                     done_names.append(f"{lbl}(凭证过期!)")
                 else:
                     done_names.append(f"{lbl}(异常)")
-                pct = int(8 + (done_cnt / n_src) * 62)
+                pct = int(8 + (done_cnt / n_src) * 52)
                 wait_txt = (
                     f" · 等待 {' / '.join(_SOURCE_DISPLAY_LABELS.get(x, x) for x in sources if x in pending_set)}"
                     if pending_set
@@ -1633,7 +1635,7 @@ def run_platform_sync(
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    _rep(72, f"已收集 {len(all_records)} 条平台记录，正在合并匹配并校准游戏库...")
+    _rep(62, f"已收集 {len(all_records)} 条平台记录，正在合并匹配并校准游戏库...")
 
     # Cross-fill unnamed Steam AppIDs (uninstalled localconfig.vdf entries) using GOG Galaxy / Steam API / Exophase names
     steam_names_lookup: dict[str, str] = {}
@@ -1923,16 +1925,66 @@ def run_platform_sync(
 
     steam_meta_enriched = 0
     if enrich_steam_meta:
-        _rep(86, "正在补充缺失的 Steam 发行年份与游戏类型...")
+        _rep(70, "正在补充缺失的 Steam 发行年份与游戏类型...")
         steam_meta_enriched = _enrich_steam_store_metadata(
             db.list_games(),
-            progress_cb=lambda m: _rep(90, m),
+            progress_cb=lambda m: _rep(73, m),
             max_lookups=35,
         )
         metadata_updated += steam_meta_enriched
 
     auth_alerts = record_platform_auth_results(source_reports)
-    _rep(100, f"同步校准完成：校准 {games_calibrated} 款（时长 {playtime_updated} · 成就 {achievements_updated} · 年份/类型 {metadata_updated}）")
+
+    # Phase 3: Default automatic incremental detailed achievements/trophies sync scoped to selected platforms!
+    ach_detail_games = 0
+    ach_detail_items = 0
+    if sync_achievements_detail and not (cancel_check and cancel_check()):
+        auth_failed_providers = {
+            str(r.get("auth_provider") or _provider_key_from_source(str(r.get("source") or "")))
+            for r in source_reports
+            if r.get("auth_expired")
+        }
+        auth_failed_providers.discard("")
+        ach_plats: set[str] = set()
+        if ("steam_api" in sources or "steam_local" in sources) and "steam_api" not in auth_failed_providers:
+            ach_plats.add("steam")
+        if "psn" in sources and "psn" not in auth_failed_providers:
+            ach_plats.add("psn")
+        if "xbox" in sources and "xbox" not in auth_failed_providers:
+            ach_plats.add("xbox")
+        if "gog_local" in sources:
+            ach_plats.add("gog")
+        if ach_plats:
+            _rep(76, "正在增量同步各平台成就 / 奖杯明细...")
+            try:
+                from app import achievements_service
+                ach_res = achievements_service.batch_sync_all_achievements(
+                    only_missing=True,
+                    scope="played",
+                    workers=8,
+                    platforms_filter=ach_plats,
+                    progress_cb=lambda p, m: _rep(min(99, 76 + int(p * 0.23)), f"成就/奖杯明细：{m}"),
+                    cancel_check=cancel_check,
+                    warn_cb=warn_cb,
+                )
+                ach_detail_games = int(ach_res.get("synced_games") or 0)
+                ach_detail_items = int(ach_res.get("synced_items") or 0)
+            except Exception as exc:
+                from app.task_manager import TaskCancelledError
+                if isinstance(exc, TaskCancelledError):
+                    raise
+                if warn_cb:
+                    warn_cb(f"成就/奖杯明细同步异常：{exc}")
+
+    if games_calibrated or games_imported or ach_detail_items:
+        try:
+            from app import rinne_persona
+            rinne_persona.invalidate_library_context()
+        except Exception:
+            pass
+
+    ach_det_txt = f" · 成就明细 {ach_detail_games} 款/{ach_detail_items} 项" if ach_detail_items > 0 else ""
+    _rep(100, f"同步校准完成：校准 {games_calibrated} 款（时长 {playtime_updated} · 成就 {achievements_updated}{ach_det_txt} · 年份/类型 {metadata_updated}）")
     imp_txt = f" · 新导入 {games_imported} 款" if games_imported else ""
     failed_reps = [r for r in source_reports if not r.get("ok")]
     warn_txt = ""
@@ -1943,11 +1995,13 @@ def run_platform_sync(
         "games_calibrated": games_calibrated,
         "playtime_updated": playtime_updated,
         "achievements_updated": achievements_updated,
+        "ach_detail_games": ach_detail_games,
+        "ach_detail_items": ach_detail_items,
         "metadata_updated": metadata_updated,
         "games_imported": games_imported,
         "source_reports": source_reports,
         "auth_alerts": auth_alerts,
-        "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated} / 元数据 {metadata_updated}{imp_txt}）{warn_txt}",
+        "summary_text": f"平台校准完成：{games_calibrated} 款游戏已更新（时长 {playtime_updated} / 成就 {achievements_updated}{ach_det_txt} / 元数据 {metadata_updated}{imp_txt}）{warn_txt}",
     }
 
 

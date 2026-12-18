@@ -13,11 +13,15 @@ Copyright (c) 2026 GameChronicle Contributors (ZeldaBreath). All rights reserved
   3. 去除原作者署名或将本项目伪装为自有商业产品对外提供；
   4. 任何营利性企业/机构内部生产环境的商业集成。
 
-## 2. 原创文档与原创视觉素材许可 / Original Documentation & Artwork
+## 2. 原创文档、视觉与音频素材许可 / Original Documentation, Artwork & Audio
 
-本仓库内由项目作者原创生成的文档、图标与看板娘立绘（如 `web/mascots/*.webp`）采用 **CC BY-NC-SA 4.0（知识共享 署名-非商业性使用-相同方式共享 4.0 国际许可协议）** 发布：
+本仓库内由项目作者原创生成的文档、应用图标（`app/gamechronicle.ico`）、原创主题插画（`web/themes/*.webp`）、看板娘立绘与分层素材（`web/mascots/*.webp`、`*.png`）以及原创合成参考音频（`web/mascots/*.wav`、`*.ogg`）均采用 **CC BY-NC-SA 4.0（知识共享 署名-非商业性使用-相同方式共享 4.0 国际许可协议）** 发布：
 - 完整条款请参阅：https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans
 
-## 3. 免责声明 / Disclaimer
+## 3. 第三方开源组件 / Third-Party Components
+
+本仓库内随附的第三方前端库（`web/vendor/`）与运行依赖的开源生态组件均各自遵循其原始开源协议（MIT / BSD / Apache-2.0 / PSF / LGPL-3.0 等），不因本协议变更其原始授权。详见同目录下的 [NOTICE.md](./NOTICE.md)。
+
+## 4. 免责声明 / Disclaimer
 
 本软件按“现状”（AS IS）提供，不附带任何明示或暗示的担保。使用者自行承担使用本软件及相关第三方接口的风险。详见同目录下的 [NOTICE.md](./NOTICE.md)。

@@ -733,21 +733,21 @@
         <div>
           <h4 style="margin:0 0 8px">🎮 成就 / 奖杯大户榜（点击任意游戏直达成就明细与同步）</h4>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;max-height:42vh;overflow-y:auto">
-            ${(d.top_games || []).map((g) => {
+            ${(d.top_games || []).length ? (d.top_games || []).map((g) => {
               const cov = (typeof resolveGameCoverUrl === "function") ? resolveGameCoverUrl(g, null, 240) : "";
-              const gp = g.achievements_total > 0 ? Math.round((g.achievements_unlocked / g.achievements_total) * 100) : 0;
+              const gp = g.achievements_total > 0 ? Math.round((Number(g.achievements_unlocked || 0) / Number(g.achievements_total)) * 100) : 0;
               return `
                 <div class="pf-gach-game-row" onclick="closeModal('globalAchModal'); openGameDetailToTab(${Number(g.id) || 0}, 'achievements')">
                   ${cov ? `<img src="${_esc(cov)}" loading="lazy" decoding="async" alt=""/>` : `<div style="width:44px;height:56px;border-radius:7px;background:var(--bg-soft);display:grid;place-items:center;font-weight:900">${_esc(String(g.name || "").slice(0, 2))}</div>`}
                   <div style="min-width:0">
                     <div style="font-weight:800;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(g.name)}</div>
-                    <div class="muted" style="font-size:11px">${_esc(g.platform)}${g.rare_achievements ? ` · 稀有 ${g.rare_achievements}` : ""}</div>
+                    <div class="muted" style="font-size:11px">${_esc(g.platform)}${g.rare_achievements ? ` · 稀有 ${Number(g.rare_achievements)}` : ""}</div>
                   </div>
-                  <strong style="color:var(--accent);font-size:13px">${g.achievements_unlocked}/${g.achievements_total}</strong>
+                  <strong style="color:var(--accent);font-size:13px">${Number(g.achievements_unlocked || 0)}/${Number(g.achievements_total || 0)}</strong>
                   <span class="badge ${gp >= 100 ? "badge-gold" : ""}">${gp}%</span>
                 </div>
               `;
-            }).join("")}
+            }).join("") : `<div class="empty-state" style="grid-column:1/-1">暂无已同步成就或奖杯的游戏。在「游戏库 → 导入 → 数据校准」中绑定 Steam / PlayStation / Xbox / GOG，或点上方「一键同步全部成就/奖杯」即可自动汇总！</div>`}
           </div>
         </div>
       `;
@@ -1005,21 +1005,32 @@
     return true;
   }
 
-  window.matchGameAgainstActiveCollection = (g) => {
-    if (pf.activeTagFilter) {
-      const tf = pf.activeTagFilter.toLowerCase();
-      const hay = [...(g.custom_tags || []), ...(g.genres || [])].map((x) => String(x).toLowerCase());
-      if (!hay.includes(tf)) return false;
-    }
+  window.matchGameAgainstActiveTagOnly = (g) => {
+    if (!pf.activeTagFilter) return true;
+    const tf = pf.activeTagFilter.toLowerCase();
+    const hay = [...(g.custom_tags || []), ...(g.genres || [])].map((x) => String(x).toLowerCase());
+    return hay.includes(tf);
+  };
+
+  window.matchGameAgainstActiveCollectionOnly = (g) => {
     if (!pf.activeColId) return true;
     const col = pf.collections.find((c) => c.id === pf.activeColId);
     return col ? _gameMatchesRules(g, col) : true;
   };
 
-  window.refreshLibraryTagDropdown = () => {
+  window.matchGameAgainstActiveCollection = (g) => {
+    if (!window.matchGameAgainstActiveTagOnly(g)) return false;
+    return window.matchGameAgainstActiveCollectionOnly(g);
+  };
+
+  window.refreshLibraryTagDropdown = (scopedGames = null) => {
     const sel = document.getElementById("gameFilterTag");
     if (!sel) return;
-    const games = (window.state && window.state.games) || [];
+    const games = Array.isArray(scopedGames)
+      ? scopedGames
+      : (typeof window.gcGetFilteredLibraryBaseGames === "function"
+        ? window.gcGetFilteredLibraryBaseGames({ includeTag: false })
+        : ((window.state && window.state.games) || []));
     const counts = new Map();
     for (const g of games) {
       const seen = new Set();
@@ -1032,18 +1043,33 @@
     }
     const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60);
     const cur = pf.activeTagFilter || sel.value || "";
-    sel.innerHTML = `<option value="">全部标签 (${counts.size})</option>` +
+    if (cur && !sorted.some(([t]) => t === cur)) {
+      sorted.unshift([cur, counts.get(cur) || 0]);
+    }
+    const nextHtml = `<option value="">全部标签 (${counts.size})</option>` +
       sorted.map(([t, cnt]) => `<option value="${_esc(t)}" ${cur === t ? "selected" : ""}>#${_esc(t)} (${cnt})</option>`).join("");
+    if (sel.dataset._lastTagHtml !== nextHtml) {
+      sel.innerHTML = nextHtml;
+      sel.dataset._lastTagHtml = nextHtml;
+      if (typeof window.gcRefreshPrettySelects === "function") window.gcRefreshPrettySelects();
+    }
   };
 
-  window.renderCollectionsBar = () => {
+  window.renderCollectionsBar = (scopedGames = null, scopedGamesNoTag = null) => {
     const bar = document.getElementById("libCollectionsBar");
     if (!bar) return;
-    const hideDemos = typeof window.shouldHideDemoGames === "function" && window.shouldHideDemoGames();
-    const isDemoFn = typeof window.isDemoOrTrialGame === "function"
-      ? window.isDemoOrTrialGame
-      : (nm) => /demo|trial|体验版|试玩/i.test(String(nm || ""));
-    const games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !isDemoFn(g.name));
+    let games;
+    if (Array.isArray(scopedGames)) {
+      games = scopedGames;
+    } else if (typeof window.gcGetFilteredLibraryBaseGames === "function") {
+      games = window.gcGetFilteredLibraryBaseGames({ includeTag: true });
+    } else {
+      const hideDemos = typeof window.shouldHideDemoGames === "function" && window.shouldHideDemoGames();
+      const isDemoFn = typeof window.isDemoOrTrialGame === "function"
+        ? window.isDemoOrTrialGame
+        : (nm) => /demo|trial|体验版|试玩/i.test(String(nm || ""));
+      games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !isDemoFn(g.name));
+    }
 
     const nextHtml = [
       `<button type="button" class="col-chip ${!pf.activeColId ? "active" : ""}" onclick="pfSelectCollection(null)">📚 全部游戏 <span class="col-cnt">${games.length}</span></button>`,
@@ -1063,7 +1089,7 @@
       bar.innerHTML = nextHtml;
       bar.dataset._lastHtml = nextHtml;
     }
-    window.refreshLibraryTagDropdown();
+    window.refreshLibraryTagDropdown(Array.isArray(scopedGamesNoTag) ? scopedGamesNoTag : null);
   };
 
   window.loadCollections = async () => {
@@ -1151,7 +1177,7 @@
     const sSel = document.getElementById("colRuleStatus");
     if (sSel && sSel.options.length <= 1) {
       const sts = Object.entries((window.state && window.state.presets && window.state.presets.status_labels) || {});
-      sSel.innerHTML = `<option value="">不限状态</option>` + sts.map(([k, v]) => `<option value="${k}">${_esc(v)}</option>`).join("");
+      sSel.innerHTML = `<option value="">不限状态</option>` + sts.map(([k, v]) => `<option value="${_esc(k)}">${_esc(v)}</option>`).join("");
     }
     ["colName", "colRuleMinHours", "colRuleMaxHours", "colRuleTags", "colRuleYearMin", "colRuleYearMax", "colRuleKeyword"].forEach((id) => {
       const el = document.getElementById(id);
@@ -1200,6 +1226,11 @@
 
   window.runAiBatchTagging = async () => {
     if (pf.busy.aiBatchTag) return;
+    const allGames = (window.state && window.state.games) || [];
+    if (!allGames.length) {
+      toast("当前游戏库还是空的，请先扫描或添加游戏再运行 AI 标签识别", true);
+      return;
+    }
     const rawMax = document.getElementById("aiTagMaxCount")?.value;
     const maxG = rawMax === undefined || rawMax === "" ? 0 : Number(rawMax);
     const workers = Number(document.getElementById("aiTagWorkers")?.value || 6);

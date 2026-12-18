@@ -23,8 +23,12 @@
   --radius: 12px;
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   --bg-inset: rgba(0, 0, 0, 0.24);
+  --bg-soft: rgba(255, 255, 255, 0.05);
 }
-html[data-theme-mode="light"] { --bg-inset: rgba(var(--accent-rgb), 0.06); }
+html[data-theme-mode="light"] {
+  --bg-inset: rgba(var(--accent-rgb), 0.06);
+  --bg-soft: rgba(20, 45, 80, 0.048);
+}
 
 * { box-sizing: border-box; }
 html {
@@ -256,6 +260,7 @@ body::before {
 .btn:hover { background: rgba(var(--accent-rgb), 0.16); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+.btn-xs { padding: 4px 10px; font-size: 11.5px; border-radius: 7px; }
 .btn-accent {
   background: linear-gradient(135deg, var(--accent), var(--accent-dim));
   color: var(--accent-ink);
@@ -433,7 +438,7 @@ select.input option { background: var(--bg-elev); color: var(--text); }
 }
 
 /* Detail Hero & Subtabs */
-.detail-back-row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.detail-back-row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; position: relative; z-index: 45; }
 .game-hero {
   display: grid;
   grid-template-columns: minmax(150px, 260px) 1fr;
@@ -1052,9 +1057,10 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   backdrop-filter: blur(4px);
   display: none;
   place-items: center;
-  z-index: 1000;
+  z-index: 1800;
   padding: 20px;
 }
+#confirmModal.modal-backdrop { z-index: 2050; }
 .modal-backdrop.open { display: grid; animation: fadeIn 0.16s ease; }
 .modal {
   width: 100%;
@@ -1187,10 +1193,10 @@ select.input option { background: var(--bg-elev); color: var(--text); }
   pointer-events: auto;
   padding: 10px 16px;
   border-radius: 11px;
-  background: rgba(15, 36, 23, 0.96);
+  background: var(--bg-elev, rgba(15, 36, 23, 0.96));
   backdrop-filter: blur(10px);
   border: 1px solid var(--accent);
-  color: #fff;
+  color: var(--text, #fff);
   font-size: 13px;
   box-shadow: var(--shadow);
   animation: fadeIn 0.2s ease;
@@ -2004,7 +2010,7 @@ html[data-theme-mode="light"] .task-warn-log {
   position: fixed;
   top: 18px;
   right: 22px;
-  z-index: 1880;
+  z-index: 1720;
   max-width: 410px;
   display: flex;
   align-items: center;
@@ -4702,6 +4708,19 @@ html[data-theme="botanical-journal"] .rt-tag.rt-tag-ai {
   position: relative;
   display: inline-flex;
 }
+.gc-menu-wrap.open,
+.gc-menu-wrap.gc-onboard-open {
+  z-index: 950;
+}
+/* Lift parent toolbar / panel stacking context (e.g. backdrop-filter on illustrated themes)
+   so popover menus ALWAYS float cleanly above pagination bars, game cards & hero panels */
+.lib-toolbar-panel:has(.gc-menu-wrap.open, .gc-menu-wrap.gc-onboard-open),
+.panel:has(.gc-menu-wrap.open, .gc-menu-wrap.gc-onboard-open),
+.gc-dash-slot:has(.gc-menu-wrap.open, .gc-menu-wrap.gc-onboard-open),
+.detail-back-row:has(.gc-menu-wrap.open, .gc-menu-wrap.gc-onboard-open) {
+  position: relative;
+  z-index: 120;
+}
 .gc-menu-panel {
   position: absolute;
   top: calc(100% + 6px);
@@ -4770,6 +4789,8 @@ html[data-theme-mode="light"] .gc-menu-item:hover {
 }
 
 .lib-toolbar-panel {
+  position: relative;
+  z-index: 45;
   padding: 12px 14px !important;
   margin-bottom: 12px !important;
   display: flex;
@@ -4900,4 +4921,51 @@ html[data-theme-mode="light"] .gc-upd-banner {
 html[data-theme="botanical-journal"] .gc-upd-banner {
   background: rgba(252, 250, 243, 0.98);
   border-color: rgba(59, 122, 87, 0.42);
+}
+html[data-theme="botanical-journal"] {
+  --bg-soft: rgba(59, 122, 87, 0.065);
+}
+html[data-theme-mode="light"] .gc-upd-status {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(20, 45, 80, 0.14);
+  color: var(--text);
+}
+html[data-theme-mode="light"] .gc-upd-status.is-new {
+  background: rgba(var(--accent-rgb), 0.11);
+  border-color: rgba(var(--accent-rgb), 0.42);
+}
+html[data-theme-mode="light"] .gc-upd-status.is-ok {
+  background: rgba(22, 163, 74, 0.09);
+  border-color: rgba(22, 163, 74, 0.36);
+  color: #166534;
+}
+html[data-theme-mode="light"] .gc-upd-status.is-err {
+  background: #fef2f2;
+  border-color: rgba(220, 38, 38, 0.38);
+  color: #991b1b;
+}
+html[data-theme-mode="light"] .gc-upd-notes {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(20, 45, 80, 0.14);
+}
+html[data-theme="botanical-journal"] .gc-upd-status,
+html[data-theme="botanical-journal"] .gc-upd-notes,
+html[data-theme="botanical-journal"] .col-chip:not(.active) {
+  background: rgba(252, 250, 243, 0.88);
+  border-color: rgba(59, 122, 87, 0.22);
+}
+html[data-theme="botanical-journal"] .gc-upd-status.is-ok {
+  background: rgba(59, 122, 87, 0.11);
+  border-color: rgba(59, 122, 87, 0.38);
+  color: #1f5136;
+}
+html[data-theme="botanical-journal"] .gc-upd-status.is-err {
+  background: #fdf2f2;
+  border-color: rgba(185, 28, 28, 0.35);
+  color: #991b1b;
+}
+html[data-theme="peach-cream"] .badge-cyan {
+  background: rgba(255, 154, 98, 0.16);
+  color: #b45309;
+  border-color: rgba(255, 154, 98, 0.42);
 }

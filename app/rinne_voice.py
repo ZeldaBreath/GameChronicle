@@ -280,9 +280,23 @@ async def synthesize_rinne_speech(
         #     - On >= 4 GB NVIDIA GPU, quietly queue unbaked dynamic text for next idle baking cycle.
         #     - On < 4 GB / no-GPU machines (`static_only`), stay permanently silent for non-static lines.
         if rinne_voice_baker.detect_hardware_tier()["ready"]:
-            rinne_voice_baker.baker.enqueue_ai_lines([
-                {"id": f"q_{rinne_voice_baker.text_audio_hash(raw_text, lang_k)}", "zh": raw_text if lang_k == "zh" else "", "ja": raw_text if lang_k == "ja" else "", "mood": mood, "cat": "dynamic"}
-            ])
+            lid_str = str(line_id or "").strip()
+            is_ai_line = lid_str.startswith("ai_")
+            tpl_id: int | None = None
+            if not is_ai_line and lid_str.isdigit():
+                tpl_id = int(lid_str)
+            queued_item: dict[str, Any] = {
+                "id": f"{'ai_q' if is_ai_line else 'q'}_{rinne_voice_baker.text_audio_hash(raw_text, lang_k)}",
+                "zh": raw_text if lang_k == "zh" else "",
+                "ja": raw_text if lang_k == "ja" else "",
+                "mood": mood,
+                "cat": "live_ai" if is_ai_line else "dynamic",
+                "source_type": "ai" if is_ai_line else "dynamic_tpl",
+                "ephemeral": is_ai_line,
+            }
+            if tpl_id is not None:
+                queued_item["template_id"] = tpl_id
+            rinne_voice_baker.baker.enqueue_ai_lines([queued_item])
         return None
 
     # === 2. OPTIONAL CLOUD PRESETS (only when user explicitly chooses a cloud preset) ===
@@ -314,19 +328,26 @@ async def synthesize_rinne_speech(
     import edge_tts
 
     voice, rate, pitch = preset["edge_ja"] if lang_k == "ja" else preset["edge_zh"]
-    proxy = str(settings.get("ai_proxy") or "").strip() or None
+    raw_proxy = str(settings.get("ai_proxy") or "").strip()
+    proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
     kw: dict[str, Any] = {"voice": voice, "rate": rate, "pitch": pitch}
     if proxy:
         kw["proxy"] = proxy
 
-    comm = edge_tts.Communicate(spoken, **kw)
-    buf = bytearray()
-    async for chunk in comm.stream():
-        if chunk.get("type") == "audio":
-            buf.extend(chunk["data"])
-    if len(buf) < 400:
+    async def _collect_edge_audio() -> bytes:
+        comm = edge_tts.Communicate(spoken, **kw)
+        out = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                out.extend(chunk["data"])
+        return bytes(out)
+
+    try:
+        data = await asyncio.wait_for(_collect_edge_audio(), timeout=18.0)
+    except Exception:
         return None
-    data = bytes(buf)
+    if len(data) < 400:
+        return None
     try:
         mp3_cache.write_bytes(data)
         _trim_cache_if_needed()

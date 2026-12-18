@@ -83,12 +83,12 @@ DEFAULT_SETTINGS = {
     # AI Multi-Platform Merge Exclusions (pairs judged as Remake/Different so live auto-grouping keeps them separate)
     "ai_merge_exclusions": [],
     # UI Theme & Custom Anime Wallpaper
-    "ui_theme": "emerald-dark",
+    "ui_theme": "aizome-ukiyoe",
     "ui_theme_custom": {
         "mode": "dark",
-        "accent": "#ff7eb6",
-        "cyan": "#7dd3fc",
-        "bg": "#150e1c",
+        "accent": "#dfb867",
+        "cyan": "#7cb3e8",
+        "bg": "#0a1224",
         "card_alpha": 0.84,
     },
     "ui_theme_bg_image": "",
@@ -113,7 +113,9 @@ DEFAULT_SETTINGS = {
     "rinne_enabled": True,          # Toggleable in Settings once unlocked
     "rinne_voice_enabled": True,
     "rinne_voice_lang": "zh",       # "zh" | "ja"
-    "rinne_voice_preset": "rinne_gentle_wife",  # Consistent single-speaker anime voice preset
+    "rinne_voice_preset": "rinne_cool_muse_clone",  # Locked-timbre local static voice pack (zero API key needed)
+    "rinne_local_model_tier": "auto",               # "auto" | "1.7B" | "0.6B" (hardware-adaptive Qwen3-TTS tier)
+    "rinne_idle_bake_enabled": True,                # Quiet idle baking on >= 4 GB NVIDIA GPU
     "rinne_ai_mode": False,         # Optional silent low-frequency grounded AI dialogue
     "rinne_use_voicevox": False,
     "rinne_voicevox_speaker": 23,

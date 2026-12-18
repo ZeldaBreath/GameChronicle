@@ -17,8 +17,18 @@ from pathlib import Path
 # and enforce UTF-8 stdio on Windows GBK consoles so CJK/kana/symbols never crash.
 _LOG_DIR = Path(__file__).resolve().parent / "data"
 _LOG_DIR.mkdir(parents=True, exist_ok=True)
+_LOG_PATH = _LOG_DIR / "gamechronicle.log"
+try:
+    if _LOG_PATH.is_file() and _LOG_PATH.stat().st_size > 5 * 1024 * 1024:
+        _rot = _LOG_DIR / "gamechronicle.log.1"
+        try:
+            os.replace(_LOG_PATH, _rot)
+        except OSError:
+            pass
+except OSError:
+    pass
 if sys.stdout is None or sys.stderr is None:
-    _log_fp = open(_LOG_DIR / "gamechronicle.log", "a", encoding="utf-8", buffering=1)
+    _log_fp = open(_LOG_PATH, "a", encoding="utf-8", buffering=1)
     if sys.stdout is None:
         sys.stdout = _log_fp
     if sys.stderr is None:
@@ -65,20 +75,19 @@ def _spawn_restarted_self(port: int, headless: bool) -> None:
         str(port),
         "--no-browser",
         "--wait-port",
-        "18",
+        "25",
     ]
     if headless:
         cmd.append("--headless")
-    flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    )
+    # Avoid combining mutually-exclusive DETACHED_PROCESS and CREATE_NO_WINDOW on Windows
+    if exe.name.lower() == "pythonw.exe":
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
-    log_path = _LOG_DIR / "gamechronicle.log"
-    with open(log_path, "ab") as log_fp:
+    with open(_LOG_PATH, "ab") as log_fp:
         subprocess.Popen(
             cmd,
             cwd=str(Path(__file__).resolve().parent),
@@ -134,13 +143,17 @@ def main() -> None:
 
     if args.headless:
         def _restart_headless() -> None:
+            server.should_exit = True
             tracker.stop()
             try:
                 from app import rinne_voice_baker
                 rinne_voice_baker.baker.stop()
             except Exception:
                 pass
-            server.should_exit = True
+            try:
+                db.close_connection()
+            except Exception:
+                pass
             try:
                 _spawn_restarted_self(args.port, headless=True)
             finally:
@@ -159,21 +172,30 @@ def main() -> None:
                 rinne_voice_baker.baker.stop()
             except Exception:
                 pass
+            try:
+                db.close_connection()
+            except Exception:
+                pass
     else:
         srv_thread = threading.Thread(target=server.run, name="UvicornServer", daemon=True)
         srv_thread.start()
 
         restarting = threading.Event()
+        shutdown_done = threading.Event()
         tray_stop_ref: list[object] = []
 
         def _shutdown() -> None:
+            if shutdown_done.is_set():
+                return
+            shutdown_done.set()
+            # Signal uvicorn exit FIRST so port releases concurrently while tracker & voice worker stop
+            server.should_exit = True
             tracker.stop()
             try:
                 from app import rinne_voice_baker
                 rinne_voice_baker.baker.stop()
             except Exception:
                 pass
-            server.should_exit = True
 
         def _request_restart() -> None:
             # Set restart flag FIRST, then stop tray so the MAIN thread spawns the replacement
@@ -181,6 +203,11 @@ def main() -> None:
             if restarting.is_set():
                 return
             restarting.set()
+            # Wait briefly in case restart was triggered right as the tray was still registering
+            for _ in range(20):
+                if tray_stop_ref:
+                    break
+                time.sleep(0.05)
             if tray_stop_ref:
                 try:
                     tray_stop_ref[0]()  # type: ignore[operator]
@@ -195,11 +222,15 @@ def main() -> None:
             run_tray(port=args.port, on_exit=_shutdown, on_restart=_request_restart, stop_ref=tray_stop_ref)
         finally:
             _shutdown()
+            try:
+                srv_thread.join(timeout=4.0)
+            except Exception:
+                pass
+            try:
+                db.close_connection()
+            except Exception:
+                pass
             if restarting.is_set():
-                try:
-                    srv_thread.join(timeout=3.5)
-                except Exception:
-                    pass
                 try:
                     _spawn_restarted_self(args.port, headless=False)
                 except Exception as exc:

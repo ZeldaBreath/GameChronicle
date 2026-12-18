@@ -158,38 +158,41 @@ def _get_psn_access_token(npsso: str) -> tuple[str, str]:
         if _PSN_TOKEN_CACHE["token"] and _PSN_TOKEN_CACHE["npsso"] == tok and now < _PSN_TOKEN_CACHE["expires"]:
             return _PSN_TOKEN_CACHE["token"], ""
         psn_redir = "com.scee.psxandroid.scecompcall://redirect"
-        with platform_sync._build_client(timeout=15.0) as client:
-            auth_resp = client.get(
-                "https://ca.account.sony.com/api/authz/v3/oauth/authorize",
-                params={
-                    "access_type": "offline",
-                    "client_id": "09515159-7237-4370-9b40-3806e67c0891",
-                    "redirect_uri": psn_redir,
-                    "response_type": "code",
-                    "scope": "psn:mobile.v2.core psn:clientapp",
-                },
-                cookies={"npsso": tok},
-                follow_redirects=False,
-            )
-            loc = auth_resp.headers.get("location") or ""
-            import urllib.parse
-            parsed = urllib.parse.urlparse(loc)
-            code = (urllib.parse.parse_qs(parsed.query).get("code") or [""])[0]
-            if not code:
-                return "", "PSN npsso 已过期或无效，请在「多平台校准」更新 npsso"
-            basic = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
-            tok_resp = client.post(
-                "https://ca.account.sony.com/api/authz/v3/oauth/token",
-                headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
-                data={"code": code, "redirect_uri": psn_redir, "grant_type": "authorization_code", "token_format": "jwt"},
-            )
-            if tok_resp.status_code != 200:
-                return "", f"PSN 令牌交换失败 (HTTP {tok_resp.status_code})"
-            access_token = (tok_resp.json() or {}).get("access_token") or ""
-            if not access_token:
-                return "", "未获取到 PSN access_token"
-            _PSN_TOKEN_CACHE.update({"token": access_token, "npsso": tok, "expires": now + 2400})
-            return access_token, ""
+        try:
+            with platform_sync._build_client(timeout=15.0) as client:
+                auth_resp = client.get(
+                    "https://ca.account.sony.com/api/authz/v3/oauth/authorize",
+                    params={
+                        "access_type": "offline",
+                        "client_id": "09515159-7237-4370-9b40-3806e67c0891",
+                        "redirect_uri": psn_redir,
+                        "response_type": "code",
+                        "scope": "psn:mobile.v2.core psn:clientapp",
+                    },
+                    cookies={"npsso": tok},
+                    follow_redirects=False,
+                )
+                loc = auth_resp.headers.get("location") or ""
+                import urllib.parse
+                parsed = urllib.parse.urlparse(loc)
+                code = (urllib.parse.parse_qs(parsed.query).get("code") or [""])[0]
+                if not code:
+                    return "", "PSN npsso 已过期或无效，请在「多平台校准」更新 npsso"
+                basic = "MDk1MTUxNTktNzIzNy00MzcwLTliNDAtMzgwNmU2N2MwODkxOnVjUGprYTV0bnRCMktxc1A="
+                tok_resp = client.post(
+                    "https://ca.account.sony.com/api/authz/v3/oauth/token",
+                    headers={"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
+                    data={"code": code, "redirect_uri": psn_redir, "grant_type": "authorization_code", "token_format": "jwt"},
+                )
+                if tok_resp.status_code != 200:
+                    return "", f"PSN 令牌交换失败 (HTTP {tok_resp.status_code})"
+                access_token = (tok_resp.json() or {}).get("access_token") or ""
+                if not access_token:
+                    return "", "未获取到 PSN access_token"
+                _PSN_TOKEN_CACHE.update({"token": access_token, "npsso": tok, "expires": now + 2400})
+                return access_token, ""
+        except Exception as exc:
+            return "", f"PSN 认证连接异常：{exc}"
 
 
 def _ensure_psn_titles(access_token: str) -> dict[str, Any]:
@@ -199,23 +202,26 @@ def _ensure_psn_titles(access_token: str) -> dict[str, Any]:
             return _PSN_TITLES_CACHE
         auth_h = {"Authorization": f"Bearer {access_token}", "Accept-Language": "zh-Hans,zh-Hant;q=0.9,en-US;q=0.8"}
         all_t: list[dict[str, Any]] = []
-        with platform_sync._build_client(timeout=15.0) as client:
-            off = 0
-            for _ in range(15):
-                r = client.get(
-                    "https://m.np.playstation.com/api/trophy/v1/users/me/trophyTitles",
-                    params={"limit": 200, "offset": off},
-                    headers=auth_h,
-                )
-                if r.status_code != 200:
-                    break
-                d = r.json() or {}
-                batch = d.get("trophyTitles") or []
-                all_t.extend(batch)
-                nxt = d.get("nextOffset")
-                if not nxt or len(batch) < 200:
-                    break
-                off = int(nxt)
+        try:
+            with platform_sync._build_client(timeout=15.0) as client:
+                off = 0
+                for _ in range(15):
+                    r = client.get(
+                        "https://m.np.playstation.com/api/trophy/v1/users/me/trophyTitles",
+                        params={"limit": 200, "offset": off},
+                        headers=auth_h,
+                    )
+                    if r.status_code != 200:
+                        break
+                    d = r.json() or {}
+                    batch = d.get("trophyTitles") or []
+                    all_t.extend(batch)
+                    nxt = d.get("nextOffset")
+                    if not nxt or len(batch) < 200:
+                        break
+                    off = int(nxt)
+        except Exception:
+            pass
         by_np = {str(t.get("npCommunicationId") or ""): t for t in all_t if t.get("npCommunicationId")}
         by_ck = {platform_sync._canon_key(str(t.get("trophyTitleName") or "")): t for t in all_t if t.get("trophyTitleName")}
         _PSN_TITLES_CACHE.update({"items": all_t, "by_np": by_np, "by_ck": by_ck, "expires": now + 900})
@@ -344,30 +350,33 @@ def _get_xbox_auth(refresh_token: str) -> tuple[str, str, str, str]:
         now = time.time()
         if _XBOX_AUTH_CACHE["xsts"] and _XBOX_AUTH_CACHE["ref"] == ref and now < _XBOX_AUTH_CACHE["expires"]:
             return _XBOX_AUTH_CACHE["uhs"], _XBOX_AUTH_CACHE["xsts"], _XBOX_AUTH_CACHE["xuid"], ""
-        with platform_sync._build_client(timeout=15.0) as client:
-            tr = client.post(
-                "https://login.live.com/oauth20_token.srf",
-                data={
-                    "grant_type": "refresh_token",
-                    "client_id": platform_sync._XBOX_CLIENT_ID,
-                    "refresh_token": ref,
-                    "redirect_uri": platform_sync._XBOX_REDIRECT_URI,
-                    "scope": platform_sync._XBOX_SCOPE,
-                },
-                headers={"Accept": "application/json"},
-                timeout=14.0,
-            )
-            if tr.status_code != 200:
-                return "", "", "", "Xbox 微软官方授权已过期，请在「多平台校准」重新授权"
-            td = tr.json() or {}
-            ms_acc = str(td.get("access_token") or "").strip()
-            new_ref = str(td.get("refresh_token") or "").strip()
-            if new_ref and new_ref != ref:
-                db.update_settings({"sync_xbox_refresh_token": new_ref})
-                ref = new_ref
-            uhs, xsts_tok, xuid, _ = platform_sync._xbox_xsts_auth(client, ms_acc)
-            _XBOX_AUTH_CACHE.update({"uhs": uhs, "xsts": xsts_tok, "xuid": xuid, "ref": ref, "expires": now + 1500})
-            return uhs, xsts_tok, xuid, ""
+        try:
+            with platform_sync._build_client(timeout=15.0) as client:
+                tr = client.post(
+                    "https://login.live.com/oauth20_token.srf",
+                    data={
+                        "grant_type": "refresh_token",
+                        "client_id": platform_sync._XBOX_CLIENT_ID,
+                        "refresh_token": ref,
+                        "redirect_uri": platform_sync._XBOX_REDIRECT_URI,
+                        "scope": platform_sync._XBOX_SCOPE,
+                    },
+                    headers={"Accept": "application/json"},
+                    timeout=14.0,
+                )
+                if tr.status_code != 200:
+                    return "", "", "", "Xbox 微软官方授权已过期，请在「多平台校准」重新授权"
+                td = tr.json() or {}
+                ms_acc = str(td.get("access_token") or "").strip()
+                new_ref = str(td.get("refresh_token") or "").strip()
+                if new_ref and new_ref != ref:
+                    db.update_settings({"sync_xbox_refresh_token": new_ref})
+                    ref = new_ref
+                uhs, xsts_tok, xuid, _ = platform_sync._xbox_xsts_auth(client, ms_acc)
+                _XBOX_AUTH_CACHE.update({"uhs": uhs, "xsts": xsts_tok, "xuid": xuid, "ref": ref, "expires": now + 1500})
+                return uhs, xsts_tok, xuid, ""
+        except Exception as exc:
+            return "", "", "", f"Xbox Live 认证连接异常：{exc}"
 
 
 def _ensure_xbox_titles(uhs: str, xsts_tok: str, xuid: str) -> dict[str, str]:
@@ -602,6 +611,13 @@ def sync_game_achievements(game_id: int) -> dict[str, Any]:
                 total_synced += len(items)
             if msg:
                 messages.append(msg)
+        elif xbox_key:
+            items, msg = _fetch_xbox_achievements(g["name"], str(g.get("external_id") or ""), xbox_key)
+            if items:
+                db.upsert_game_achievements(game_id, "Xbox / XGP", items)
+                total_synced += len(items)
+            if msg:
+                messages.append(msg)
         else:
             messages.append("Xbox 成就明细需先在「多平台校准」完成微软账号官方授权")
 
@@ -625,7 +641,11 @@ def sync_game_achievements(game_id: int) -> dict[str, Any]:
 
 def get_global_achievements_overview() -> dict[str, Any]:
     """Return global multi-platform achievements/trophies summary & recent unlocks."""
-    games = db.list_games()
+    from app.config import is_demo_or_trial_game
+
+    hide_demos = bool(db.get_all_settings().get("hide_demo_games", True))
+    all_games = db.list_games(slim=True)
+    games = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
     with_ach = [g for g in games if int(g.get("achievements_unlocked") or 0) > 0 or int(g.get("achievements_total") or 0) > 0]
     with_ach.sort(key=lambda g: (-int(g.get("achievements_unlocked") or 0), -int(g.get("rare_achievements") or 0)))
     recent_detailed = db.list_game_achievements(unlocked_only=True, limit=60)
@@ -742,14 +762,23 @@ def batch_sync_all_achievements(
     workers: int = 8,
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
+    platforms_filter: set[str] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    warn_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Concurrently sync detailed achievements & trophies across Steam, PlayStation, Xbox & local GOG.
 
     - scope='played': games with playtime >= 1 min or known achievements count (fast & relevant).
     - scope='all': every Steam / PS / Xbox / GOG game in the library.
     - only_missing=True: skip games that already have detailed achievements cached with up-to-date unlock counts.
+    - platforms_filter: optional subset of {'steam', 'psn', 'xbox', 'gog'} (None = all configured platforms).
     """
     from app.config import is_demo_or_trial_game
+
+    def _is_cancelled() -> bool:
+        return bool((cancel_event and cancel_event.is_set()) or (cancel_check and cancel_check()))
+
+    allowed_plats = set(platforms_filter) if platforms_filter is not None else {"steam", "psn", "xbox", "gog"}
 
     settings = db.get_all_settings()
     hide_demos = bool(settings.get("hide_demo_games", True))
@@ -764,25 +793,29 @@ def batch_sync_all_achievements(
     # Pre-warm shared cloud tokens & title lists ONCE before spawning workers
     warnings: list[str] = []
     psn_ready = False
-    if psn_npsso:
+    if "psn" in allowed_plats and psn_npsso:
         tok, err = _get_psn_access_token(psn_npsso)
         if err:
             warnings.append(err)
+            if warn_cb:
+                warn_cb(f"PlayStation 奖杯明细: {err}")
         else:
             _ensure_psn_titles(tok)
             psn_ready = True
 
     xbox_ready = False
-    if xb_ref:
+    if "xbox" in allowed_plats and xb_ref:
         uhs, xsts, xuid, err = _get_xbox_auth(xb_ref)
         if err:
             warnings.append(err)
+            if warn_cb:
+                warn_cb(f"Xbox 成就明细: {err}")
         else:
             _ensure_xbox_titles(uhs, xsts, xuid)
             xbox_ready = True
 
-    steam_ready = bool(steam_key and steam_id)
-    gog_by_rk, gog_by_ck = _load_gog_local_index()
+    steam_ready = ("steam" in allowed_plats) and bool(steam_key and steam_id)
+    gog_by_rk, gog_by_ck = _load_gog_local_index() if ("gog" in allowed_plats) else ({}, {})
 
     # Cached counts per game_id to allow smart incremental skipping
     cached_map: dict[int, tuple[int, int]] = {}
@@ -853,7 +886,7 @@ def batch_sync_all_achievements(
     clients_lock = threading.Lock()
 
     def _sync_one(g: dict[str, Any], targets: set[str]) -> int:
-        if cancel_event and cancel_event.is_set():
+        if _is_cancelled():
             return 0
         cli = getattr(tls, "client", None)
         if cli is None:
@@ -863,22 +896,22 @@ def batch_sync_all_achievements(
                 all_clients.append(cli)
         gid = int(g["id"])
         got = 0
-        if "steam" in targets:
+        if "steam" in targets and not _is_cancelled():
             items, _ = _fetch_steam_achievements(str(g["steam_appid"]), steam_key, steam_id, client=cli)
             if items:
                 db.upsert_game_achievements(gid, "Steam", items)
                 got += len(items)
-        if "psn" in targets:
+        if "psn" in targets and not _is_cancelled():
             items, _ = _fetch_psn_trophies(g["name"], str(g.get("external_id") or ""), psn_npsso, client=cli)
             if items:
                 db.upsert_game_achievements(gid, "PlayStation", items)
                 got += len(items)
-        if "xbox" in targets:
+        if "xbox" in targets and not _is_cancelled():
             items, _ = _fetch_xbox_direct_achievements(g["name"], str(g.get("external_id") or ""), xb_ref, client=cli)
             if items:
                 db.upsert_game_achievements(gid, "Xbox / XGP", items)
                 got += len(items)
-        if got == 0 and "gog" in targets:
+        if got == 0 and "gog" in targets and not _is_cancelled():
             hit = (
                 (gog_by_rk.get(f"steam_{g.get('steam_appid')}") if g.get("steam_appid") else None)
                 or (gog_by_rk.get(str(g.get("external_id") or "")) if g.get("external_id") else None)
@@ -907,7 +940,7 @@ def batch_sync_all_achievements(
                 except Exception:
                     pass
                 try:
-                    if cancel_event and cancel_event.is_set():
+                    if _is_cancelled():
                         raise RuntimeError("cancelled")
                     if progress_cb:
                         progress_cb(

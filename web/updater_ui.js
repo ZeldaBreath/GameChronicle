@@ -8,11 +8,34 @@
     meta: null,
     latestCheck: null,
     checking: false,
+    applying: false,
+    restoring: false,
     restarting: false,
     releases: [],
     backups: [],
     loadingReleases: false,
+    releasesLoadedOnce: false,
   };
+
+  function _safeHttpUrl(u, fallback) {
+    const s = String(u || "").trim();
+    return /^https?:\/\//i.test(s) ? s : fallback;
+  }
+
+  function _formatUpdateErr(rawErr) {
+    const msg = String(rawErr || "检查更新失败");
+    if (/403|rate limit/i.test(msg)) {
+      return `${msg}（GitHub 匿名查询频率受限，可稍后重试、在上方配置 HTTP 代理，或点击「GitHub Releases ↗」手动查看）`;
+    }
+    return msg;
+  }
+
+  async function _confirmDialog(message, opts = {}) {
+    if (typeof showConfirm === "function") {
+      return Boolean(await showConfirm(message, opts));
+    }
+    return window.confirm(message);
+  }
 
   const UPD_DISMISS_KEY = "gc_upd_dismissed_ver_v1";
 
@@ -114,9 +137,13 @@
 
     const chk = up.latestCheck;
     if (relLink) {
-      const href = (chk && chk.release_url) || (up.meta && up.meta.releases_url) || "https://github.com/ZeldaBreath/GameChronicle/releases";
-      relLink.href = href;
+      const fallbackUrl = "https://github.com/ZeldaBreath/GameChronicle/releases";
+      const href = (chk && chk.release_url) || (up.meta && up.meta.releases_url) || fallbackUrl;
+      relLink.href = _safeHttpUrl(href, fallbackUrl);
     }
+
+    const chkBtn = document.getElementById("btnCheckUpdate");
+    if (chkBtn) chkBtn.disabled = Boolean(up.checking);
 
     if (up.checking) {
       statusEl.className = "gc-upd-status";
@@ -135,8 +162,14 @@
     }
 
     if (!chk.ok) {
-      statusEl.className = "gc-upd-status is-err";
-      statusEl.textContent = chk.error || "检查更新失败";
+      _setSidebarBadge(false);
+      if (chk._silentOffline) {
+        statusEl.className = "gc-upd-status";
+        statusEl.textContent = "暂未连接 GitHub 自动检查更新（当前离线或网络受限），随时可手动点击「🔍 检查更新」或配置 HTTP 代理。";
+      } else {
+        statusEl.className = "gc-upd-status is-err";
+        statusEl.textContent = _formatUpdateErr(chk.error);
+      }
       if (applyBtn) applyBtn.style.display = "none";
       if (notesEl) notesEl.style.display = "none";
       return;
@@ -186,11 +219,17 @@
       if (silentAutoCheck && meta.auto_check !== false && !meta.cached_check) {
         window.checkAppUpdates(false, true);
       }
-    } catch { }
+    } catch {
+      up.meta = up.meta || { current: { version: "1.0.0", install_mode: "release" } };
+      _renderCard();
+    }
   };
 
   window.checkAppUpdates = async (force = true, silent = false) => {
-    if (up.checking) return;
+    if (up.checking) {
+      if (!silent) _renderCard();
+      return;
+    }
     up.checking = true;
     if (!silent) _renderCard();
     try {
@@ -201,17 +240,18 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ force, repo, channel }),
       });
-      up.latestCheck = res;
+      up.latestCheck = (silent && res && !res.ok) ? { ...res, _silentOffline: true } : res;
       const hasUpd = Boolean(res && res.ok && res.has_update);
       _setSidebarBadge(hasUpd);
       if (hasUpd) _showUpdateBanner(res, !silent);
       if (!silent && typeof toast === "function") {
-        if (!res.ok) toast(res.error || "检查更新失败", true);
+        if (!res.ok) toast(_formatUpdateErr(res.error), true);
         else if (res.has_update) toast(`🎉 ${res.message}`);
         else toast(res.message || "当前已是最新版本");
       }
     } catch (e) {
-      up.latestCheck = { ok: false, error: e.message };
+      up.latestCheck = { ok: false, error: e.message, _silentOffline: Boolean(silent) };
+      _setSidebarBadge(false);
       if (!silent && typeof toast === "function") toast("检查更新失败：" + e.message, true);
     } finally {
       up.checking = false;
@@ -220,17 +260,21 @@
   };
 
   window.applyAppUpdateNow = async () => {
+    if (up.applying) return;
+    up.applying = true;
     const btn = document.getElementById("btnApplyUpdate");
     if (btn) btn.disabled = true;
     try {
       const res = await api("/api/system/apply-update", { method: "POST" });
       if (res && res.task && typeof attachSubmittedTask === "function") {
-        attachSubmittedTask(res.task, true);
-        toast("已开始后台安全更新（自动备份数据库），完成后点击「重启后台服务」即可生效");
+        if (attachSubmittedTask(res.task, true) && typeof toast === "function") {
+          toast("已开始后台安全更新（自动备份数据库），完成后点击「重启后台服务」即可生效");
+        }
       }
     } catch (e) {
-      toast("启动更新失败：" + e.message, true);
+      if (typeof toast === "function") toast("启动更新失败：" + e.message, true);
     } finally {
+      up.applying = false;
       if (btn) btn.disabled = false;
     }
   };
@@ -278,9 +322,9 @@
         <div style="min-width:0">
           <span class="badge" style="margin-right:6px">${_e(b.kind || "快照")}</span>
           <code style="font-size:11.5px">${_e(b.filename)}</code>
-          <span class="muted" style="margin-left:6px;font-size:11px">${_e(b.created_at)} · ${b.size_mb} MB</span>
+          <span class="muted" style="margin-left:6px;font-size:11px">${_e(b.created_at)} · ${Number(b.size_mb || 0).toFixed(2)} MB</span>
         </div>
-        <button type="button" class="btn btn-xs btn-outline gc-upd-restore-btn" data-bk="${_e(b.filename)}">♻ 恢复此快照</button>
+        <button type="button" class="btn btn-xs btn-outline gc-upd-restore-btn" data-bk="${_e(b.filename)}" ${up.restoring ? "disabled" : ""}>♻ 恢复此快照</button>
       </div>
     `).join("");
     box.querySelectorAll(".gc-upd-restore-btn").forEach((btn) => {
@@ -288,28 +332,59 @@
     });
   }
 
-  function _renderReleasesSelect(noteText = "") {
+  function _syncRollbackBtnState() {
     const sel = document.getElementById("updReleaseSelect");
     const rbBtn = document.getElementById("btnRollbackVersion");
+    if (!rbBtn) return;
+    if (!sel || !up.releases.length || sel.value === "") {
+      rbBtn.disabled = true;
+      rbBtn.textContent = "⏪ 切换至此版本";
+      return;
+    }
+    const item = up.releases[Number(sel.value)];
+    if (!item) {
+      rbBtn.disabled = true;
+      rbBtn.textContent = "⏪ 切换至此版本";
+    } else if (item.is_current) {
+      rbBtn.disabled = true;
+      rbBtn.textContent = "✓ 当前已在此版本";
+    } else {
+      rbBtn.disabled = false;
+      rbBtn.textContent = "⏪ 切换至此版本";
+    }
+  }
+
+  function _renderReleasesSelect(noteText = "") {
+    const sel = document.getElementById("updReleaseSelect");
     const noteEl = document.getElementById("updReleasesNote");
-    if (noteEl && noteText) noteEl.textContent = noteText;
     if (!sel) return;
     if (!up.releases.length) {
       sel.innerHTML = `<option value="">暂无已发布的稳定 Release（可在 GitHub 创建 Tag / Release 后拉取）</option>`;
-      if (rbBtn) rbBtn.disabled = true;
+      if (noteEl && noteText) noteEl.textContent = noteText;
+      _syncRollbackBtnState();
       return;
     }
     sel.innerHTML = up.releases.map((r, i) => {
       const curTag = r.is_current ? " [当前版本]" : "";
+      const titlePart = (r.name && r.name !== r.tag_name) ? ` — ${r.name}` : "";
       const dt = r.published_at ? ` · ${r.published_at}` : "";
-      return `<option value="${i}" ${r.is_current ? "selected" : ""}>${_e(r.tag_name)}${_e(curTag)} — ${_e(r.name)}${_e(dt)}</option>`;
+      return `<option value="${i}" ${r.is_current ? "selected" : ""}>${_e(r.tag_name)}${_e(curTag)}${_e(titlePart)}${_e(dt)}</option>`;
     }).join("");
-    if (rbBtn) rbBtn.disabled = false;
+    if (noteEl) {
+      if (up.releases.length === 1 && up.releases[0].is_current) {
+        noteEl.textContent = `${noteText ? `${noteText} · ` : ""}当前仅有 1 个已发布版本（即正在运行的 ${up.releases[0].tag_name}），后续发布新版本后可在此一键跨版本切换或回退。`;
+      } else if (noteText) {
+        noteEl.textContent = noteText;
+      }
+    }
+    _syncRollbackBtnState();
   }
 
   window.loadStableReleases = async (silent = false) => {
     if (up.loadingReleases) return;
     up.loadingReleases = true;
+    const fetchBtn = document.getElementById("btnFetchReleases");
+    if (fetchBtn) fetchBtn.disabled = true;
     const noteEl = document.getElementById("updReleasesNote");
     if (noteEl && !silent) noteEl.textContent = "正在拉取 GitHub 历史稳定版本列表与本地快照...";
     try {
@@ -317,6 +392,7 @@
       const res = await api(`/api/system/releases?repo=${encodeURIComponent(repo)}`);
       up.releases = (res && res.releases) || [];
       up.backups = (res && res.backups) || [];
+      up.releasesLoadedOnce = true;
       _renderReleasesSelect((res && res.source_note) || "");
       _renderBackups();
     } catch (e) {
@@ -324,6 +400,7 @@
       if (!silent && typeof toast === "function") toast("拉取版本列表失败：" + e.message, true);
     } finally {
       up.loadingReleases = false;
+      if (fetchBtn) fetchBtn.disabled = false;
     }
   };
 
@@ -337,10 +414,14 @@
 
   window.rollbackToSelectedVersion = async () => {
     const sel = document.getElementById("updReleaseSelect");
-    const idx = sel ? Number(sel.value) : -1;
+    const idx = sel && sel.value !== "" ? Number(sel.value) : -1;
     const item = up.releases[idx];
-    if (!item) return;
-    if (!confirm(`确认将程序安全切换至版本 ${item.tag_name}？\n\n切换前会自动备份当前数据库快照，不会删除你的游戏记录、截图与封面。`)) return;
+    if (!item || item.is_current) return;
+    const ok = await _confirmDialog(
+      `确认将程序安全切换至版本 ${item.tag_name}？\n\n切换前会自动备份当前数据库快照，不会删除你的游戏记录、截图与封面。`,
+      { title: "切换 / 回退软件版本", okText: `切换至 ${item.tag_name}`, danger: false }
+    );
+    if (!ok) return;
     const btn = document.getElementById("btnRollbackVersion");
     if (btn) btn.disabled = true;
     try {
@@ -351,19 +432,26 @@
         body: JSON.stringify({ target_tag: item.tag_name, download_url: item.download_url || "", repo }),
       });
       if (res && res.task && typeof attachSubmittedTask === "function") {
-        attachSubmittedTask(res.task, true);
-        if (typeof toast === "function") toast(`已开始切换至 ${item.tag_name}（已自动留存数据库快照），完成后重启后台服务即可生效`);
+        if (attachSubmittedTask(res.task, true) && typeof toast === "function") {
+          toast(`已开始切换至 ${item.tag_name}（已自动留存数据库快照），完成后重启后台服务即可生效`);
+        }
       }
     } catch (e) {
       if (typeof toast === "function") toast("切换版本失败：" + e.message, true);
     } finally {
-      if (btn) btn.disabled = false;
+      _syncRollbackBtnState();
     }
   };
 
   window.restoreDbBackupNow = async (filename) => {
-    if (!filename) return;
-    if (!confirm(`确认将本地数据库恢复为快照 ${filename}？\n\n（恢复前会先为当前数据库自动留存一份保护快照，绝不丢失数据）`)) return;
+    if (!filename || up.restoring) return;
+    const ok = await _confirmDialog(
+      `确认将本地数据库恢复为快照 ${filename}？\n\n（恢复前会先为当前数据库自动留存一份保护快照，绝不丢失数据）`,
+      { title: "恢复数据库快照", okText: "确认恢复快照", danger: true }
+    );
+    if (!ok) return;
+    up.restoring = true;
+    _renderBackups();
     try {
       const res = await api("/api/system/restore-backup", {
         method: "POST",
@@ -371,9 +459,19 @@
         body: JSON.stringify({ filename }),
       });
       if (typeof toast === "function") toast(res.message || "数据库快照已恢复");
-      window.refreshDbBackups();
+      await window.refreshDbBackups();
+      if (res && res.restart_required) {
+        const doRestart = await _confirmDialog(
+          "数据库快照已恢复成功！建议立即重启后台服务以刷新内存缓存并加载恢复后的数据。",
+          { title: "重启后台服务", okText: "立即重启", danger: false }
+        );
+        if (doRestart) window.restartAppBackendNow();
+      }
     } catch (e) {
       if (typeof toast === "function") toast("恢复快照失败：" + e.message, true);
+    } finally {
+      up.restoring = false;
+      _renderBackups();
     }
   };
 
@@ -406,10 +504,12 @@
         if (!nextVal) _hideUpdateBanner();
       });
     }
+    const relSel = document.getElementById("updReleaseSelect");
+    if (relSel) relSel.addEventListener("change", _syncRollbackBtnState);
     const drawer = document.getElementById("updRollbackDrawer");
     if (drawer) {
       drawer.addEventListener("toggle", () => {
-        if (drawer.open && !up.releases.length && !up.backups.length) {
+        if (drawer.open && !up.releasesLoadedOnce) {
           window.loadStableReleases(true);
         }
       });

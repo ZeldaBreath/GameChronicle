@@ -384,6 +384,15 @@ _MODERN_LEGACY_CUTOFF: dict[str, str] = {
     "其它": "2010-01-01",
 }
 
+_XBOX_OR_PC_PLATFORMS_LOWER: set[str] = {
+    "xbox / xgp", "xsx", "xbox one", "xbox 360", "pc xgp",
+    "steam", "gog", "epic games", "ubisoft", "ea app", "windows",
+}
+_RIVAL_CONSOLE_TAGS_LOWER: set[str] = {
+    "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
+    "ns", "switch", "ns2", "3ds", "nds", "ds", "wii", "wiiu", "wii u",
+}
+
 # Generic or truncated folder/edition fragments that should NEVER get an unrelated auto-fetched cover in batch mode
 _AMBIGUOUS_TITLES_LOWER: set[str] = {
     "其他", "其它", "other", "misc", "unknown", "game", "games", "screenshots",
@@ -1564,6 +1573,14 @@ def _expand_launchbox_queries(queries: list[str]) -> list[str]:
         no_dia = _strip_diacritics(sanitized)
         if no_dia.lower() != sanitized.lower():
             _add(no_dia)
+        # Greek symbol word expansion (e.g. "NINJA GAIDEN Σ" -> "NINJA GAIDEN Sigma")
+        if re.search(r"[ΣσΩωΔαβγ]", sanitized):
+            greek_map = {"Σ": "Sigma", "σ": "Sigma", "Ω": "Omega", "ω": "Omega", "Δ": "Delta", "α": "Alpha", "β": "Beta", "γ": "Gamma"}
+            g_exp = re.sub(r"[ΣσΩωΔαβγ]", lambda m: f" {greek_map[m.group(0)]} ", sanitized)
+            g_exp = re.sub(r"\s+", " ", g_exp).strip()
+            if g_exp.lower() != sanitized.lower():
+                _add(g_exp)
+                base_list.append(g_exp)
 
     # Secondary regional franchise aliases & edition-stripped fallbacks (always AFTER exact title!)
     for q in base_list[:4]:
@@ -2772,11 +2789,22 @@ def _search_bangumi(
                     # Catches 3DS-first titles like MHXX (2017-03-18 3DS, Switch port 2017-08-25)
                     is_legacy_boxart = True
 
+            # Cross-console Bangumi guard: Bangumi subjects for multi-platform games almost always use
+            # PlayStation/Switch Japanese retail boxart, so penalize them when fetching Xbox/PC covers
+            # (still exposes orig_title for Steam/LaunchBox/TheGamesDB bridging!).
+            is_cross_console_bgm = (
+                eff_plat.lower() in _XBOX_OR_PC_PLATFORMS_LOWER
+                and bool(item_plat_lower & _RIVAL_CONSOLE_TAGS_LOWER)
+            )
+
             if target_lower:
                 if plat_matched:
                     if is_legacy_boxart:
                         adj_sc = max(0.32, sc - 0.30)
                         src_lbl = f"Bangumi · 旧平台盒绘({'/'.join(item_plats[:2])})"
+                    elif is_cross_console_bgm:
+                        adj_sc = max(0.45, sc - 0.20)
+                        src_lbl = f"Bangumi · 跨平台({eff_plat})"
                     else:
                         adj_sc = min(0.96, sc + 0.06)
                         src_lbl = f"Bangumi · {eff_plat}"
@@ -3699,6 +3727,100 @@ def _save_cover_from_local_file(game_id: int, src_path: Path, as_manual: bool = 
     return {"ok": True, "filename": fname, "game": updated}
 
 
+def _save_edition_cover_bytes(game_id: int, edition_id: int, raw: bytes, old_cover: str = "") -> str:
+    COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    with Image.open(io.BytesIO(raw)) as im:
+        if im.mode in ("P", "LA", "RGBA"):
+            im = im.convert("RGBA").convert("RGB")
+        else:
+            im = im.convert("RGB")
+        if im.width < 80 or im.height < 60:
+            raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
+        im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+        fname = f"ed_{game_id}_{edition_id}_{secrets.token_hex(3)}.webp"
+        im.save(COVERS_DIR / fname, format="WEBP", quality=90)
+    db.update_game_edition(edition_id, {"cover_path": fname})
+    if old_cover and old_cover != fname and old_cover.startswith("ed_"):
+        try:
+            old_p = COVERS_DIR / old_cover
+            if old_p.exists() and old_p.is_file():
+                old_p.unlink()
+        except Exception:
+            pass
+    return fname
+
+
+def fetch_edition_cover(
+    g: dict[str, Any],
+    ed: dict[str, Any],
+    *,
+    client: httpx.Client | None = None,
+    force: bool = False,
+) -> str:
+    """Fetch and persist a platform-authentic boxart for a specific merged game edition."""
+    ed_id = int(ed.get("id") or 0)
+    if not ed_id:
+        return ""
+    cur_cov = str(ed.get("cover_path") or "").strip()
+    if cur_cov and not force and (COVERS_DIR / cur_cov).is_file():
+        return cur_cov
+    ed_plat = str(ed.get("platform") or g.get("platform") or "").strip()
+    ed_sub = str(ed.get("sub_platform") or "").strip()
+    if not ed_plat:
+        return ""
+    own_cli = client is None
+    cli = client or _build_client(timeout=10.0)
+    try:
+        aliases: list[str] = []
+        en = str(g.get("en_name") or "").strip()
+        if en:
+            aliases.append(en)
+        raw_al = g.get("aliases")
+        if isinstance(raw_al, list):
+            for x in raw_al[:4]:
+                sx = str(x or "").strip()
+                if sx and len(sx) >= 3 and sx not in aliases:
+                    aliases.append(sx)
+        cands = search_online_covers(
+            query=str(g.get("name") or ""),
+            steam_appid=str(g.get("steam_appid") or "") if ed_plat in ("Steam", "Windows", "") else "",
+            platform=ed_plat,
+            sub_platform=ed_sub,
+            editions=[ed],
+            limit=6,
+            batch_mode=True,
+            client=cli,
+            extra_aliases=aliases,
+        )
+        min_score = 0.72
+        valid = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
+        bounds = _portrait_aspect_bounds(ed_plat, ed_sub)
+        fb_raw: bytes | None = None
+        for cand in valid[:6]:
+            try:
+                if cand.get("local_path"):
+                    raw = Path(cand["local_path"]).read_bytes()
+                else:
+                    raw = _download_cover_image_bytes(cand["url"], client=cli)
+                with Image.open(io.BytesIO(raw)) as im_chk:
+                    w_chk, h_chk = im_chk.size
+                if w_chk < 80 or h_chk < 60 or (w_chk <= 240 and h_chk <= 120):
+                    continue
+                aspect = w_chk / float(h_chk)
+                if bounds is None or (bounds[0] <= aspect <= bounds[1] and max(w_chk, h_chk) >= 320):
+                    return _save_edition_cover_bytes(int(g["id"]), ed_id, raw, old_cover=cur_cov)
+                if fb_raw is None:
+                    fb_raw = raw
+            except Exception:
+                continue
+        if fb_raw is not None:
+            return _save_edition_cover_bytes(int(g["id"]), ed_id, fb_raw, old_cover=cur_cov)
+        return ""
+    finally:
+        if own_cli:
+            cli.close()
+
+
 def _download_cover_image_bytes(
     image_url: str,
     client: httpx.Client | None = None,
@@ -3838,6 +3960,100 @@ def _save_cover_bytes(
     return {"ok": True, "filename": fname, "game": updated}
 
 
+def _save_edition_cover_bytes(game_id: int, edition_id: int, raw: bytes, old_cover: str = "") -> str:
+    COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    with Image.open(io.BytesIO(raw)) as im:
+        if im.mode in ("P", "LA", "RGBA"):
+            im = im.convert("RGBA").convert("RGB")
+        else:
+            im = im.convert("RGB")
+        if im.width < 80 or im.height < 60:
+            raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
+        im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+        fname = f"ed_{game_id}_{edition_id}_{secrets.token_hex(3)}.webp"
+        im.save(COVERS_DIR / fname, format="WEBP", quality=90)
+    db.update_game_edition(edition_id, {"cover_path": fname})
+    if old_cover and old_cover != fname and old_cover.startswith("ed_"):
+        try:
+            old_p = COVERS_DIR / old_cover
+            if old_p.exists() and old_p.is_file():
+                old_p.unlink()
+        except Exception:
+            pass
+    return fname
+
+
+def fetch_edition_cover(
+    g: dict[str, Any],
+    ed: dict[str, Any],
+    *,
+    client: httpx.Client | None = None,
+    force: bool = False,
+) -> str:
+    """Fetch and persist a platform-authentic boxart for a specific merged game edition."""
+    ed_id = int(ed.get("id") or 0)
+    if not ed_id:
+        return ""
+    cur_cov = str(ed.get("cover_path") or "").strip()
+    if cur_cov and not force and (COVERS_DIR / cur_cov).is_file():
+        return cur_cov
+    ed_plat = str(ed.get("platform") or g.get("platform") or "").strip()
+    ed_sub = str(ed.get("sub_platform") or "").strip()
+    if not ed_plat:
+        return ""
+    own_cli = client is None
+    cli = client or _build_client(timeout=10.0)
+    try:
+        aliases: list[str] = []
+        en = str(g.get("en_name") or "").strip()
+        if en:
+            aliases.append(en)
+        raw_al = g.get("aliases")
+        if isinstance(raw_al, list):
+            for x in raw_al[:4]:
+                sx = str(x or "").strip()
+                if sx and len(sx) >= 3 and sx not in aliases:
+                    aliases.append(sx)
+        cands = search_online_covers(
+            query=str(g.get("name") or ""),
+            steam_appid=str(g.get("steam_appid") or "") if ed_plat in ("Steam", "Windows", "") else "",
+            platform=ed_plat,
+            sub_platform=ed_sub,
+            editions=[ed],
+            limit=6,
+            batch_mode=True,
+            client=cli,
+            extra_aliases=aliases,
+        )
+        min_score = 0.72
+        valid = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
+        bounds = _portrait_aspect_bounds(ed_plat, ed_sub)
+        fb_raw: bytes | None = None
+        for cand in valid[:6]:
+            try:
+                if cand.get("local_path"):
+                    raw = Path(cand["local_path"]).read_bytes()
+                else:
+                    raw = _download_cover_image_bytes(cand["url"], client=cli)
+                with Image.open(io.BytesIO(raw)) as im_chk:
+                    w_chk, h_chk = im_chk.size
+                if w_chk < 80 or h_chk < 60 or (w_chk <= 240 and h_chk <= 120):
+                    continue
+                aspect = w_chk / float(h_chk)
+                if bounds is None or (bounds[0] <= aspect <= bounds[1] and max(w_chk, h_chk) >= 320):
+                    return _save_edition_cover_bytes(int(g["id"]), ed_id, raw, old_cover=cur_cov)
+                if fb_raw is None:
+                    fb_raw = raw
+            except Exception:
+                continue
+        if fb_raw is not None:
+            return _save_edition_cover_bytes(int(g["id"]), ed_id, fb_raw, old_cover=cur_cov)
+        return ""
+    finally:
+        if own_cli:
+            cli.close()
+
+
 def download_and_save_cover(
     game_id: int,
     image_url: str,
@@ -3883,6 +4099,100 @@ def set_cover_from_screenshot(game_id: int, shot_id: int) -> dict[str, Any]:
 
     updated = db.update_game(game_id, {"cover_path": fname, "cover_source": "manual"})
     return {"ok": True, "filename": fname, "game": updated}
+
+
+def _save_edition_cover_bytes(game_id: int, edition_id: int, raw: bytes, old_cover: str = "") -> str:
+    COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    with Image.open(io.BytesIO(raw)) as im:
+        if im.mode in ("P", "LA", "RGBA"):
+            im = im.convert("RGBA").convert("RGB")
+        else:
+            im = im.convert("RGB")
+        if im.width < 80 or im.height < 60:
+            raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
+        im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
+        fname = f"ed_{game_id}_{edition_id}_{secrets.token_hex(3)}.webp"
+        im.save(COVERS_DIR / fname, format="WEBP", quality=90)
+    db.update_game_edition(edition_id, {"cover_path": fname})
+    if old_cover and old_cover != fname and old_cover.startswith("ed_"):
+        try:
+            old_p = COVERS_DIR / old_cover
+            if old_p.exists() and old_p.is_file():
+                old_p.unlink()
+        except Exception:
+            pass
+    return fname
+
+
+def fetch_edition_cover(
+    g: dict[str, Any],
+    ed: dict[str, Any],
+    *,
+    client: httpx.Client | None = None,
+    force: bool = False,
+) -> str:
+    """Fetch and persist a platform-authentic boxart for a specific merged game edition."""
+    ed_id = int(ed.get("id") or 0)
+    if not ed_id:
+        return ""
+    cur_cov = str(ed.get("cover_path") or "").strip()
+    if cur_cov and not force and (COVERS_DIR / cur_cov).is_file():
+        return cur_cov
+    ed_plat = str(ed.get("platform") or g.get("platform") or "").strip()
+    ed_sub = str(ed.get("sub_platform") or "").strip()
+    if not ed_plat:
+        return ""
+    own_cli = client is None
+    cli = client or _build_client(timeout=10.0)
+    try:
+        aliases: list[str] = []
+        en = str(g.get("en_name") or "").strip()
+        if en:
+            aliases.append(en)
+        raw_al = g.get("aliases")
+        if isinstance(raw_al, list):
+            for x in raw_al[:4]:
+                sx = str(x or "").strip()
+                if sx and len(sx) >= 3 and sx not in aliases:
+                    aliases.append(sx)
+        cands = search_online_covers(
+            query=str(g.get("name") or ""),
+            steam_appid=str(g.get("steam_appid") or "") if ed_plat in ("Steam", "Windows", "") else "",
+            platform=ed_plat,
+            sub_platform=ed_sub,
+            editions=[ed],
+            limit=6,
+            batch_mode=True,
+            client=cli,
+            extra_aliases=aliases,
+        )
+        min_score = 0.72
+        valid = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
+        bounds = _portrait_aspect_bounds(ed_plat, ed_sub)
+        fb_raw: bytes | None = None
+        for cand in valid[:6]:
+            try:
+                if cand.get("local_path"):
+                    raw = Path(cand["local_path"]).read_bytes()
+                else:
+                    raw = _download_cover_image_bytes(cand["url"], client=cli)
+                with Image.open(io.BytesIO(raw)) as im_chk:
+                    w_chk, h_chk = im_chk.size
+                if w_chk < 80 or h_chk < 60 or (w_chk <= 240 and h_chk <= 120):
+                    continue
+                aspect = w_chk / float(h_chk)
+                if bounds is None or (bounds[0] <= aspect <= bounds[1] and max(w_chk, h_chk) >= 320):
+                    return _save_edition_cover_bytes(int(g["id"]), ed_id, raw, old_cover=cur_cov)
+                if fb_raw is None:
+                    fb_raw = raw
+            except Exception:
+                continue
+        if fb_raw is not None:
+            return _save_edition_cover_bytes(int(g["id"]), ed_id, fb_raw, old_cover=cur_cov)
+        return ""
+    finally:
+        if own_cli:
+            cli.close()
 
 
 def batch_fetch_missing_covers(
@@ -4079,6 +4389,21 @@ def batch_fetch_missing_covers(
 
             ok_dl, was_loc = _download_best_candidate(cli, g, valid_cands, eff_plat_t, eff_sub_t)
             if ok_dl:
+                # For merged multi-platform games, also fetch platform-authentic covers for secondary editions
+                # on different platforms so filtering by Xbox/Ubisoft/EA never displays a PS4/PS5/Switch boxart!
+                eds = g.get("editions") or []
+                if len(eds) > 1 and not (cancel_check and cancel_check()):
+                    for ed in eds:
+                        ep = str(ed.get("platform") or "").strip()
+                        esub = str(ed.get("sub_platform") or "").strip()
+                        if not ep or (ep == eff_plat_t and esub == eff_sub_t):
+                            continue
+                        if str(ed.get("cover_path") or "").strip():
+                            continue
+                        try:
+                            fetch_edition_cover(g, ed, client=cli, force=False)
+                        except Exception:
+                            pass
                 return "fetched", g, was_loc
             return "failed", g, False
         except Exception:

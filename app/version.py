@@ -37,13 +37,16 @@ def _git_output(args: list[str], timeout: float = 3.0) -> str:
 def get_version_info() -> dict[str, Any]:
     is_git = (BASE_DIR / ".git").exists()
     sha = _git_output(["rev-parse", "HEAD"]) if is_git else ""
-    branch = _git_output(["rev-parse", "--abbrev-ref", "HEAD"]) if is_git else ""
+    raw_branch = _git_output(["rev-parse", "--abbrev-ref", "HEAD"]) if is_git else ""
+    detached = bool(is_git and raw_branch == "HEAD")
+    branch = DEFAULT_UPDATE_BRANCH if (not raw_branch or detached) else raw_branch
     commit_date = _git_output(["log", "-1", "--format=%ci"]) if is_git else ""
     return {
         "name": APP_NAME,
         "version": APP_VERSION,
         "install_mode": "git" if is_git else "release",
-        "branch": branch or DEFAULT_UPDATE_BRANCH,
+        "branch": branch,
+        "detached": detached,
         "commit_sha": sha,
         "commit_short": sha[:7] if sha else "",
         "commit_date": commit_date[:19] if commit_date else "",

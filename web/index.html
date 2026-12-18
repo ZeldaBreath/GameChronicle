@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="aizome-ukiyoe" data-theme-mode="dark" data-theme-illustrated="1">
 
 <head>
   <meta charset="UTF-8" />
@@ -63,7 +63,7 @@
 
       <button type="button" class="sidebar-theme-btn" id="btnOpenThemeModal" title="切换二次元预设或自定义主题与壁纸">
         <span>🎨 主题皮肤</span>
-        <span class="muted" id="sbThemeName" style="font-size:11.5px">翡翠暗夜</span>
+        <span class="muted" id="sbThemeName" style="font-size:11.5px">蓝染金箔 · 浮世绘</span>
       </button>
 
       <div class="sidebar-fun-row">
@@ -338,7 +338,6 @@
                 <div class="gc-menu-group-lbl">云端</div>
                 <button type="button" class="gc-menu-item" id="btnOpenPlatformCatalog">☁ 云端游戏库</button>
                 <button type="button" class="gc-menu-item" id="btnOpenPlatformSync">🔄 数据校准</button>
-                <button type="button" class="gc-menu-item" onclick="batchSyncAllAchievements(true)">🏆 同步成就/奖杯</button>
               </div>
             </div>
             <div class="gc-menu-wrap">
@@ -775,7 +774,7 @@
                 <div class="spacer"></div>
                 <button type="button" class="btn btn-sm btn-accent" id="btnSettingsOpenSync">打开校准面板</button>
               </div>
-              <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (微软官方直连) / Exophase；双轨校准，绝不伪造每日会话污染热力图。</div>
+              <div class="field-hint">支持本机零配置读取 Steam / GOG Galaxy 2.0，以及联网同步 Steam Web API / PlayStation (npsso) / Xbox (微软官方直连) / Exophase；默认一并校准时长、成就/奖杯明细与元数据，绝不伪造每日会话污染热力图。</div>
             </div>
 
             <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
@@ -1840,6 +1839,10 @@
               仅校准已有游戏库（取消勾选可同步并入库未安装在本机 / 主机平台的游戏）
             </label>
             <label class="checkbox-label">
+              <input type="checkbox" id="psSyncAchDetail" checked />
+              同步并补全各平台成就 / 奖杯明细（Steam / PS 奖杯 / Xbox / GOG，智能增量跳过已同步游戏）
+            </label>
+            <label class="checkbox-label">
               <input type="checkbox" id="psEnrichMeta" checked />
               顺带通过 Steam 商店免费补全缺失的发行年份与游戏类型（点亮回顾年代环与六维雷达图）
             </label>
@@ -1854,7 +1857,7 @@
         <input type="file" id="swFileInput" accept=".json,.csv,.tsv,.txt" style="display:none" />
 
         <details class="adv-details" id="psCredsDetails">
-          <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Exophase，仅存本机 SQLite；Xbox 请用下方微软官方直连）</summary>
+          <summary>🔑 配置联网平台凭证（Steam Web API / PlayStation npsso / Exophase，仅存本机 SQLite；Xbox 请用上方微软官方直连）</summary>
           <div class="form-grid-2" style="margin-top:12px">
             <div>
               <label class="field-label cred-label-row">
@@ -2112,7 +2115,7 @@
       <div class="modal-head">
         <div class="row-inline" style="gap:10px;flex-wrap:wrap">
           <h3>🎨 主题工坊 · 二次元皮肤与自定义外观</h3>
-          <span class="badge badge-green" id="thPreviewBadge">当前预览：翡翠暗夜</span>
+          <span class="badge badge-green" id="thPreviewBadge">当前预览：蓝染金箔 · 浮世绘</span>
         </div>
         <button type="button" class="icon-btn" id="btnCloseThemeX">✕</button>
       </div>
@@ -2177,7 +2180,7 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn btn-ghost" id="btnResetTheme" title="恢复默认「翡翠暗夜」主题、配色并清除自定义壁纸">↺ 恢复默认设置</button>
+        <button type="button" class="btn btn-ghost" id="btnResetTheme" title="恢复默认「蓝染金箔 · 浮世绘」主题、配色并清除自定义壁纸">↺ 恢复默认设置</button>
         <div class="spacer"></div>
         <button type="button" class="btn btn-ghost" id="btnCancelTheme">取消</button>
         <button type="button" class="btn btn-accent" id="btnSaveTheme">💾 保存主题设置</button>

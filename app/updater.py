@@ -11,12 +11,14 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -35,7 +37,7 @@ from app.version import (
 )
 
 _UPDATE_CACHE_LOCK = threading.Lock()
-_UPDATE_CACHE: dict[str, Any] = {"data": None, "expires": 0.0, "repo": ""}
+_UPDATE_CACHE: dict[str, Any] = {"data": None, "expires": 0.0, "repo": "", "channel": ""}
 _RESTART_HANDLER: Callable[[], None] | None = None
 
 # Top-level files/directories that may be safely refreshed by a Release ZIP update.
@@ -43,14 +45,33 @@ _RESTART_HANDLER: Callable[[], None] | None = None
 _SAFE_UPDATE_PREFIXES = (
     "app/",
     "web/",
+    "scripts/",
     "main.py",
     "requirements.txt",
     "README.md",
     "LICENSE",
+    "NOTICE.md",
     "start_gamechronicle.bat",
     "start_debug.bat",
     "start_silent.vbs",
+    "install.bat",
+    "setup.bat",
 )
+
+_ALLOWED_GITHUB_DOWNLOAD_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+
+
+def _normalize_proxy(raw: Any) -> str | None:
+    p = str(raw or "").strip()
+    if not p:
+        return None
+    return p if "://" in p else f"http://{p}"
 
 
 def _python_utf8_env() -> dict[str, str]:
@@ -85,22 +106,42 @@ def request_app_restart(delay_seconds: float = 0.55) -> bool:
         return True
     # Fallback if running under external uvicorn
     def _fallback_restart() -> None:
+        exe = Path(sys.executable)
+        if exe.name.lower() == "python.exe":
+            pyw = exe.with_name("pythonw.exe")
+            if pyw.is_file():
+                exe = pyw
         cmd = [
-            sys.executable,
+            str(exe),
             str((BASE_DIR / "main.py").resolve()),
             "--port",
             str(PORT),
             "--no-browser",
             "--wait-port",
-            "15",
+            "25",
         ]
-        flags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
+        if exe.name.lower() == "pythonw.exe":
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        log_path = DATA_DIR / "gamechronicle.log"
         try:
-            subprocess.Popen(cmd, cwd=str(BASE_DIR), env=_python_utf8_env(), creationflags=flags, close_fds=True)
+            db.close_connection()
+        except Exception:
+            pass
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "ab") as log_fp:
+                subprocess.Popen(
+                    cmd,
+                    cwd=str(BASE_DIR),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_fp,
+                    stderr=subprocess.STDOUT,
+                    env=_python_utf8_env(),
+                    creationflags=flags,
+                    close_fds=True,
+                )
         finally:
             os._exit(0)
 
@@ -110,12 +151,62 @@ def request_app_restart(delay_seconds: float = 0.55) -> bool:
     return True
 
 
-def _parse_semver(v: str) -> tuple[int, ...]:
-    cleaned = re.sub(r"^[^0-9]*", "", str(v or "").strip())
+def _parse_semver(v: str) -> tuple[int, int, int, int, int]:
+    """Parse version/tag into a fixed 5-tuple `(major, minor, patch, patch4, is_stable)`.
+
+    Guarantees `v1.0.0 == 1.0.0 == v1.0`, `v1.0.0-rc1 < 1.0.0 < v1.0.1`, and `v0.9.9 < 1.0.0`.
+    """
+    raw = str(v or "").strip()
+    if not raw:
+        return (0, 0, 0, 0, 0)
+    # Strip build metadata (+...) first, then detect prerelease (-... or alpha/beta/rc)
+    no_build = raw.split("+", 1)[0].strip()
+    core_part = no_build
+    is_prerelease = False
+    if "-" in no_build:
+        core_part, pre_part = no_build.split("-", 1)
+        if pre_part.strip():
+            is_prerelease = True
+    elif re.search(r"(?:alpha|beta|rc|pre|dev)", no_build, re.IGNORECASE):
+        is_prerelease = True
+        core_part = re.split(r"(?:alpha|beta|rc|pre|dev)", no_build, maxsplit=1, flags=re.IGNORECASE)[0]
+    cleaned = re.sub(r"^[^0-9]*", "", core_part.strip())
     nums = [int(x) for x in re.findall(r"\d+", cleaned)[:4]]
-    while len(nums) < 3:
+    if not nums:
+        return (0, 0, 0, 0, 0)
+    while len(nums) < 4:
         nums.append(0)
-    return tuple(nums)
+    return (nums[0], nums[1], nums[2], nums[3], 0 if is_prerelease else 1)
+
+
+def _pick_release_zip_url(rd: dict[str, Any]) -> str:
+    """Pick the application release .zip asset (never a voice/model/audio pack) or fall back to zipball_url."""
+    excluded_tokens = ("voice", "audio", "model", "tts", "pack", "checksum", "sha256")
+    preferred = ""
+    fallback_asset = ""
+    for asset in (rd.get("assets") or []):
+        aname = str(asset.get("name") or "").lower()
+        dl = str(asset.get("browser_download_url") or "").strip()
+        if not dl or not aname.endswith(".zip"):
+            continue
+        if any(tok in aname for tok in excluded_tokens):
+            continue
+        if "gamechronicle" in aname and not preferred:
+            preferred = dl
+        elif not fallback_asset:
+            fallback_asset = dl
+    return preferred or fallback_asset or str(rd.get("zipball_url") or "").strip()
+
+
+def _is_allowed_download_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme == "https" and (
+            host in _ALLOWED_GITHUB_DOWNLOAD_HOSTS or host.endswith(".githubusercontent.com")
+        )
+    except Exception:
+        return False
 
 
 def _file_sha256(p: Path) -> str:
@@ -139,8 +230,7 @@ def _sanitize_repo(repo: str) -> str:
 
 def _build_client(timeout: float = 12.0) -> httpx.Client:
     s = db.get_all_settings()
-    raw_proxy = str(s.get("ai_proxy") or "").strip()
-    proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
+    proxy = _normalize_proxy(s.get("ai_proxy"))
     return httpx.Client(
         timeout=timeout,
         proxy=proxy,
@@ -157,8 +247,13 @@ def get_cached_update_status() -> dict[str, Any]:
     v = get_version_info()
     s = db.get_all_settings()
     repo = _sanitize_repo(str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
+    channel = str(s.get("update_channel") or "auto").strip().lower()
     with _UPDATE_CACHE_LOCK:
-        cached = dict(_UPDATE_CACHE["data"]) if (_UPDATE_CACHE["repo"] == repo and _UPDATE_CACHE["data"]) else None
+        cached = (
+            dict(_UPDATE_CACHE["data"])
+            if (_UPDATE_CACHE["repo"] == repo and _UPDATE_CACHE["channel"] == channel and _UPDATE_CACHE["data"])
+            else None
+        )
     return {
         "ok": True,
         "current": v,
@@ -166,9 +261,17 @@ def get_cached_update_status() -> dict[str, Any]:
         "repo_url": f"https://github.com/{repo}",
         "releases_url": f"https://github.com/{repo}/releases",
         "auto_check": bool(s.get("update_auto_check", True)),
-        "channel": str(s.get("update_channel") or "auto"),
+        "channel": channel,
         "cached_check": cached,
     }
+
+
+def _github_rate_limit_msg(resp: httpx.Response) -> str | None:
+    if resp.status_code == 429 or (
+        resp.status_code == 403 and str(resp.headers.get("X-RateLimit-Remaining") or "").strip() == "0"
+    ):
+        return f"GitHub API 请求频率受限（HTTP {resp.status_code}），请稍后再试或切换代理节点"
+    return None
 
 
 def check_for_updates(force: bool = False, repo_override: str = "", channel_override: str = "") -> dict[str, Any]:
@@ -179,7 +282,13 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
     now = time.time()
 
     with _UPDATE_CACHE_LOCK:
-        if not force and _UPDATE_CACHE["data"] and _UPDATE_CACHE["repo"] == repo and now < _UPDATE_CACHE["expires"]:
+        if (
+            not force
+            and _UPDATE_CACHE["data"]
+            and _UPDATE_CACHE["repo"] == repo
+            and _UPDATE_CACHE["channel"] == channel
+            and now < _UPDATE_CACHE["expires"]
+        ):
             return dict(_UPDATE_CACHE["data"])
 
     cur = get_version_info()
@@ -221,23 +330,25 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                     result["release_notes"] = str(rd.get("body") or "").strip()[:6000]
                     result["release_url"] = str(rd.get("html_url") or result["releases_url"])
                     result["published_at"] = str(rd.get("published_at") or "")[:10]
-                    # Prefer a .zip release asset; fall back to GitHub's source zipball
-                    dl_url = ""
-                    for asset in (rd.get("assets") or []):
-                        aname = str(asset.get("name") or "").lower()
-                        if aname.endswith(".zip"):
-                            dl_url = str(asset.get("browser_download_url") or "")
-                            break
-                    result["download_url"] = dl_url or str(rd.get("zipball_url") or "")
+                    result["download_url"] = _pick_release_zip_url(rd)
                     if _parse_semver(rel_ver) > _parse_semver(cur["version"]):
                         result["has_update"] = True
                         result["update_kind"] = "release"
                         result["message"] = f"发现新发行版 v{rel_ver}（当前 v{cur['version']}）"
                 elif rr.status_code not in (404,):
-                    raise RuntimeError(f"GitHub Releases 查询返回 HTTP {rr.status_code}")
+                    rl_msg = _github_rate_limit_msg(rr)
+                    raise RuntimeError(rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}")
 
-            # 2. Check Git branch commits (when running from git clone OR no Release has been published yet)
-            if not result["has_update"] and (cur["install_mode"] == "git" or not rel_found or channel == "main"):
+            # 2. Check Git branch commits (for git installs on auto/main, or informational when no Release exists yet)
+            should_check_commits = (
+                not result["has_update"]
+                and (
+                    channel == "main"
+                    or (channel == "auto" and (cur["install_mode"] == "git" or not rel_found))
+                    or (channel == "release" and not rel_found)
+                )
+            )
+            if should_check_commits:
                 branch = cur["branch"] or DEFAULT_UPDATE_BRANCH
                 cr = client.get(f"https://api.github.com/repos/{repo}/commits/{branch}")
                 if cr.status_code == 200:
@@ -249,7 +360,8 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                     result["latest_commit"] = remote_short
                     result["published_at"] = result["published_at"] or remote_date
                     result["download_url"] = result["download_url"] or f"https://api.github.com/repos/{repo}/zipball/{branch}"
-                    result["release_url"] = f"https://github.com/{repo}/commits/{branch}"
+                    if not rel_found:
+                        result["release_url"] = f"https://github.com/{repo}/commits/{branch}"
 
                     if cur["commit_sha"] and remote_sha and remote_sha.lower() != cur["commit_sha"].lower():
                         # Check commit comparison so local-ahead commits never trigger a false update!
@@ -262,6 +374,7 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                                 result["update_kind"] = "git"
                                 result["behind_commits"] = ahead
                                 result["release_name"] = f"{branch} 分支最新提交 ({remote_short})"
+                                result["release_url"] = f"https://github.com/{repo}/commits/{branch}"
                                 notes = []
                                 for c in (cmp_d.get("commits") or [])[-12:]:
                                     csha = str(c.get("sha") or "")[:7]
@@ -273,6 +386,8 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                                 result["message"] = f"当前已是最新版本（v{cur['version']} · {cur['commit_short']}）"
                         else:
                             result["release_notes"] = f"- `{remote_short}` {remote_msg}"
+                    elif not cur["commit_sha"] and channel == "main":
+                        result["message"] = f"主分支最新提交 {remote_short} · {remote_date}（发行版安装请按正式 Release 升级）"
                     elif not cur["commit_sha"] and not rel_found:
                         result["message"] = f"仓库暂无正式 Release（主分支最新提交 {remote_short} · {remote_date}）"
                     else:
@@ -280,7 +395,8 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                 elif cr.status_code == 404:
                     result["message"] = f"未找到仓库 {repo}（若仓库为私有，公开开源后即可自动检查更新）"
                 elif not rel_found:
-                    raise RuntimeError(f"GitHub API 返回 HTTP {cr.status_code}")
+                    rl_msg = _github_rate_limit_msg(cr)
+                    raise RuntimeError(rl_msg or f"GitHub API 返回 HTTP {cr.status_code}")
 
     except Exception as exc:
         return {
@@ -292,6 +408,7 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
     with _UPDATE_CACHE_LOCK:
         _UPDATE_CACHE["data"] = dict(result)
         _UPDATE_CACHE["repo"] = repo
+        _UPDATE_CACHE["channel"] = channel
         _UPDATE_CACHE["expires"] = now + 1800.0
     return result
 
@@ -303,12 +420,14 @@ def backup_database(tag_label: str = "pre_update") -> str:
     safe_lbl = re.sub(r"[^A-Za-z0-9._-]+", "_", str(tag_label or "pre_update")).strip("_")[:40] or "pre_update"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     dest = backups_dir / f"chronicle_{safe_lbl}_{ts}.db"
+    if dest.exists():
+        dest = backups_dir / f"chronicle_{safe_lbl}_{ts}_{secrets.token_hex(2)}.db"
     if DB_PATH.exists():
         src_conn: sqlite3.Connection | None = None
         dst_conn: sqlite3.Connection | None = None
         try:
-            src_conn = sqlite3.connect(str(DB_PATH))
-            dst_conn = sqlite3.connect(str(dest))
+            src_conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
+            dst_conn = sqlite3.connect(str(dest), timeout=30.0)
             src_conn.backup(dst_conn)
         finally:
             if dst_conn is not None:
@@ -352,23 +471,44 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
     fname = Path(str(filename or "").strip()).name
     if not fname or not fname.startswith("chronicle_") or not fname.endswith(".db"):
         raise ValueError("无效的快照文件名")
-    src = (DATA_DIR / "backups" / fname).resolve()
     backups_root = (DATA_DIR / "backups").resolve()
-    if not str(src).lower().startswith(str(backups_root).lower()) or not src.is_file():
+    src = (backups_root / fname).resolve()
+    try:
+        src.relative_to(backups_root)
+    except ValueError as exc:
+        raise ValueError("非法的快照路径") from exc
+    if not src.is_file():
         raise FileNotFoundError(f"未找到数据库快照：{fname}")
 
-    safety_path = backup_database("pre_restore")
-    src_conn: sqlite3.Connection | None = None
-    dst_conn: sqlite3.Connection | None = None
+    # Validate snapshot integrity & schema before touching live DB
+    chk_conn: sqlite3.Connection | None = None
     try:
-        src_conn = sqlite3.connect(str(src))
-        dst_conn = sqlite3.connect(str(DB_PATH))
-        src_conn.backup(dst_conn)
+        chk_conn = sqlite3.connect(str(src), timeout=10.0)
+        qc = chk_conn.execute("PRAGMA quick_check").fetchone()
+        if not qc or str(qc[0]).lower() != "ok":
+            raise ValueError("数据库快照校验失败（文件可能已损坏）")
+        tbls = {str(r[0]) for r in chk_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if not {"games", "settings"} <= tbls:
+            raise ValueError("该文件不是有效的 GameChronicle 数据库快照")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"快照文件无法作为 SQLite 数据库打开：{exc}") from exc
     finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
-            src_conn.close()
+        if chk_conn is not None:
+            chk_conn.close()
+
+    with db.suspended_connection():
+        safety_path = backup_database("pre_restore")
+        src_conn: sqlite3.Connection | None = None
+        dst_conn: sqlite3.Connection | None = None
+        try:
+            src_conn = sqlite3.connect(str(src), timeout=30.0)
+            dst_conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
+            src_conn.backup(dst_conn)
+        finally:
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
     return {
         "ok": True,
         "restored": fname,
@@ -380,8 +520,9 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
 
 def _run_git(args: list[str], proxy: str = "", timeout: float = 90.0) -> subprocess.CompletedProcess:
     cmd = ["git"]
-    if proxy:
-        cmd.extend(["-c", f"http.proxy={proxy}", "-c", f"https.proxy={proxy}"])
+    norm_proxy = _normalize_proxy(proxy)
+    if norm_proxy:
+        cmd.extend(["-c", f"http.proxy={norm_proxy}", "-c", f"https.proxy={norm_proxy}"])
     cmd.extend(args)
     return subprocess.run(
         cmd,
@@ -397,11 +538,81 @@ def _run_git(args: list[str], proxy: str = "", timeout: float = 90.0) -> subproc
 
 def _is_safe_rel_path(rel: str) -> bool:
     norm = rel.replace("\\", "/").lstrip("/")
-    if not norm or ".." in norm.split("/"):
+    if not norm:
+        return False
+    parts = norm.split("/")
+    if ".." in parts or "__pycache__" in parts or norm.endswith((".pyc", ".pyo")):
         return False
     if norm.startswith(("data/", ".venv/", ".git/", "tmp/")):
         return False
-    return any(norm == p or norm.startswith(p) for p in _SAFE_UPDATE_PREFIXES)
+    return any(norm == p or (p.endswith("/") and norm.startswith(p)) for p in _SAFE_UPDATE_PREFIXES)
+
+
+def _atomic_replace_file(src_file: Path, dst_file: Path) -> None:
+    """Replace `dst_file` via same-directory temp file + os.replace with brief retry for Windows read locks."""
+    dst_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst_file.parent / f".{dst_file.name}.{secrets.token_hex(3)}.upd"
+    try:
+        shutil.copy2(src_file, tmp_dst)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_dst, dst_file)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.08 * (attempt + 1))
+    finally:
+        if tmp_dst.exists():
+            try:
+                tmp_dst.unlink()
+            except OSError:
+                pass
+
+
+def _extract_zip_safely(zip_path: Path) -> int:
+    """Validate and stage safe app files from a Release/Zipball archive, then atomically replace into BASE_DIR."""
+    base_resolved = BASE_DIR.resolve()
+    stage_dir = DATA_DIR / "backups" / f"_update_stage_{secrets.token_hex(4)}"
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            file_members = [m for m in zf.infolist() if not m.is_dir()]
+            norm_files = [m.filename.replace("\\", "/").lstrip("/") for m in file_members]
+            # Detect single top-level wrapper folder (GitHub zipball or packaged release dir)
+            roots = {n.split("/", 1)[0] for n in norm_files if "/" in n}
+            strip_root = ""
+            if len(roots) == 1:
+                root_name = next(iter(roots))
+                prefix = root_name + "/"
+                if all(n.startswith(prefix) for n in norm_files):
+                    strip_root = prefix
+
+            staged_pairs: list[tuple[Path, Path]] = []
+            for member, norm_name in zip(file_members, norm_files):
+                rel = norm_name[len(strip_root):] if (strip_root and norm_name.startswith(strip_root)) else norm_name
+                if not _is_safe_rel_path(rel):
+                    continue
+                dst = (BASE_DIR / rel).resolve()
+                try:
+                    dst.relative_to(base_resolved)
+                except ValueError:
+                    continue
+                staged = stage_dir / rel
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, staged.open("wb") as out_f:
+                    shutil.copyfileobj(src_f, out_f)
+                staged_pairs.append((staged, dst))
+
+            if not staged_pairs:
+                return 0
+
+            # All staged files extracted cleanly — now atomically swap into place
+            for staged, dst in staged_pairs:
+                _atomic_replace_file(staged, dst)
+            return len(staged_pairs)
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def apply_update(
@@ -427,19 +638,25 @@ def apply_update(
     backup_path = backup_database()
     req_before = _file_sha256(BASE_DIR / "requirements.txt")
     s = db.get_all_settings()
-    proxy = str(s.get("ai_proxy") or "").strip()
+    proxy = _normalize_proxy(s.get("ai_proxy")) or ""
 
     if cancel_event and cancel_event.is_set():
         from app.task_manager import TaskCancelledError
         raise TaskCancelledError("更新已撤销")
 
     if info.get("install_mode") == "git" and (BASE_DIR / ".git").exists():
-        # Git fast-forward update
+        # Git fast-forward update (also cleanly handles detached HEAD after a previous tag rollback)
         _rep(22, "正在检查本地工作区状态...")
         st = _run_git(["status", "--porcelain"], timeout=10.0)
         if st.stdout.strip():
             raise RuntimeError("检测到本地源码有未提交修改，为防覆盖已中止自动更新；请先提交或暂存本地改动，或前往 GitHub 手动下载。")
-        branch = get_version_info().get("branch") or DEFAULT_UPDATE_BRANCH
+        vinfo = get_version_info()
+        branch = vinfo.get("branch") or DEFAULT_UPDATE_BRANCH
+        if vinfo.get("detached"):
+            _rep(28, f"检测到处于历史标签状态，正在切回分支 {branch}...")
+            r_sw = _run_git(["checkout", branch], timeout=30.0)
+            if r_sw.returncode != 0:
+                raise RuntimeError(f"切回分支 {branch} 失败：{r_sw.stderr.strip()[:260]}")
         _rep(35, f"正在拉取远端更新 (origin/{branch})...")
         r_fetch = _run_git(["fetch", "origin", branch], proxy=proxy, timeout=90.0)
         if r_fetch.returncode != 0:
@@ -449,11 +666,11 @@ def apply_update(
         if r_pull.returncode != 0:
             raise RuntimeError(f"git pull 失败（可能与远端分支分叉）：{r_pull.stderr.strip()[:300]}")
     else:
-        # Release / Zipball download & safe overwrite (never touches data/ or .venv/)
+        # Release / Zipball download & safe staged overwrite (never touches data/ or .venv/)
         dl_url = str(info.get("download_url") or "").strip()
-        if not dl_url:
-            raise RuntimeError("未找到可用的更新包下载地址，请点击「前往 GitHub Releases」手动下载。")
-        tmp_zip = DATA_DIR / "backups" / "_update_pkg.zip"
+        if not dl_url or not _is_allowed_download_url(dl_url):
+            raise RuntimeError("未找到受信任的 GitHub 更新包下载地址，请点击「前往 GitHub Releases」手动下载。")
+        tmp_zip = DATA_DIR / "backups" / f"_update_pkg_{secrets.token_hex(3)}.zip"
         try:
             _rep(20, "正在下载更新包...")
             with _build_client(timeout=180.0) as client:
@@ -473,27 +690,9 @@ def apply_update(
                                 pct = 20 + int(min(1.0, got / total) * 45)
                                 _rep(pct, f"正在下载更新包... {got / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB")
             _rep(68, "正在校验并解压更新文件（严格保留 data/ 用户数据）...")
-            with zipfile.ZipFile(tmp_zip, "r") as zf:
-                names = zf.namelist()
-                # Detect GitHub zipball top-level wrapper dir (e.g. ZeldaBreath-GameChronicle-abc1234/)
-                roots = {n.split("/", 1)[0] for n in names if "/" in n}
-                strip_root = (next(iter(roots)) + "/") if len(roots) == 1 and all(n.startswith(next(iter(roots)) + "/") for n in names) else ""
-                extracted = 0
-                for member in zf.infolist():
-                    if member.is_dir():
-                        continue
-                    rel = member.filename[len(strip_root):] if (strip_root and member.filename.startswith(strip_root)) else member.filename
-                    if not _is_safe_rel_path(rel):
-                        continue
-                    dst = (BASE_DIR / rel).resolve()
-                    if not str(dst).lower().startswith(str(BASE_DIR.resolve()).lower()):
-                        continue
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    with zf.open(member, "r") as src_f, dst.open("wb") as out_f:
-                        shutil.copyfileobj(src_f, out_f)
-                    extracted += 1
-                if extracted == 0:
-                    raise RuntimeError("更新包内未发现有效程序文件")
+            extracted = _extract_zip_safely(tmp_zip)
+            if extracted == 0:
+                raise RuntimeError("更新包内未发现有效程序文件")
         finally:
             if tmp_zip.exists():
                 try:
@@ -524,8 +723,9 @@ def apply_update(
             raise RuntimeError(f"代码已更新，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
         deps_updated = True
 
-    _UPDATE_CACHE["data"] = None
-    _UPDATE_CACHE["expires"] = 0.0
+    with _UPDATE_CACHE_LOCK:
+        _UPDATE_CACHE["data"] = None
+        _UPDATE_CACHE["expires"] = 0.0
     ver_label = f"v{info['latest_version']}" if info.get("update_kind") == "release" else f"提交 {info.get('latest_commit')}"
     summary = f"已更新至 {ver_label}{'（依赖已同步）' if deps_updated else ''}，点击「重启后台服务」立即生效"
     _rep(100, summary)
@@ -545,6 +745,7 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
     repo = _sanitize_repo(repo_override or str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
     cur = get_version_info()
     cur_ver = str(cur.get("version") or "").lstrip("vV")
+    cur_sem = _parse_semver(cur_ver)
     releases: list[dict[str, Any]] = []
     source_note = ""
 
@@ -562,12 +763,7 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
                     if not tag:
                         continue
                     ver = tag.lstrip("vV")
-                    dl_url = ""
-                    for asset in (rd.get("assets") or []):
-                        if str(asset.get("name") or "").lower().endswith(".zip"):
-                            dl_url = str(asset.get("browser_download_url") or "")
-                            break
-                    dl_url = dl_url or str(rd.get("zipball_url") or "")
+                    dl_url = _pick_release_zip_url(rd)
                     releases.append(
                         {
                             "tag_name": tag,
@@ -578,12 +774,15 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
                             "download_url": dl_url,
                             "html_url": str(rd.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}"),
                             "notes_preview": str(rd.get("body") or "").strip()[:400],
-                            "is_current": (ver == cur_ver and cur_ver != ""),
+                            "is_current": bool(cur_ver and (_parse_semver(ver) == cur_sem)),
                         }
                     )
-                source_note = f"GitHub Releases ({len(releases)} 个稳定版)"
+                source_note = f"GitHub Releases ({len(releases)} 个稳定版)" if releases else "仓库尚未发布正式 Release"
             elif rr.status_code == 404:
                 source_note = "仓库暂未公开或尚未发布正式 Release"
+            else:
+                rl_msg = _github_rate_limit_msg(rr)
+                source_note = rl_msg or f"GitHub Releases 查询返回 HTTP {rr.status_code}"
     except Exception as exc:
         source_note = f"拉取 GitHub Releases 失败：{exc}"
 
@@ -608,7 +807,7 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
                             "download_url": "",
                             "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
                             "notes_preview": "",
-                            "is_current": (ver == cur_ver and cur_ver != ""),
+                            "is_current": bool(cur_ver and (_parse_semver(ver) == cur_sem)),
                         }
                     )
                 if releases:
@@ -625,28 +824,6 @@ def list_stable_releases(repo_override: str = "", include_prerelease: bool = Fal
         "backups": list_db_backups(),
         "source_note": source_note,
     }
-
-
-def _extract_zip_safely(zip_path: Path) -> int:
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        names = zf.namelist()
-        roots = {n.split("/", 1)[0] for n in names if "/" in n}
-        strip_root = (next(iter(roots)) + "/") if len(roots) == 1 and all(n.startswith(next(iter(roots)) + "/") for n in names) else ""
-        extracted = 0
-        for member in zf.infolist():
-            if member.is_dir():
-                continue
-            rel = member.filename[len(strip_root):] if (strip_root and member.filename.startswith(strip_root)) else member.filename
-            if not _is_safe_rel_path(rel):
-                continue
-            dst = (BASE_DIR / rel).resolve()
-            if not str(dst).lower().startswith(str(BASE_DIR.resolve()).lower()):
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(member, "r") as src_f, dst.open("wb") as out_f:
-                shutil.copyfileobj(src_f, out_f)
-            extracted += 1
-        return extracted
 
 
 def rollback_to_version(
@@ -670,7 +847,7 @@ def rollback_to_version(
 
     s = db.get_all_settings()
     repo = _sanitize_repo(repo_override or str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
-    proxy = str(s.get("ai_proxy") or "").strip()
+    proxy = _normalize_proxy(s.get("ai_proxy")) or ""
     cur = get_version_info()
 
     _rep(10, f"切换至 {tag} 前正在自动备份本地数据库快照...")
@@ -705,7 +882,9 @@ def rollback_to_version(
         dl = str(download_url or "").strip()
         if not dl:
             dl = f"https://api.github.com/repos/{repo}/zipball/{tag}"
-        tmp_zip = DATA_DIR / "backups" / "_rollback_pkg.zip"
+        if not _is_allowed_download_url(dl):
+            raise ValueError("仅允许从 GitHub 官方地址下载版本包")
+        tmp_zip = DATA_DIR / "backups" / f"_rollback_pkg_{secrets.token_hex(3)}.zip"
         try:
             _rep(22, f"正在下载版本 {tag} 程序包...")
             with _build_client(timeout=180.0) as client:
@@ -757,8 +936,9 @@ def rollback_to_version(
             raise RuntimeError(f"代码已切换，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
         deps_updated = True
 
-    _UPDATE_CACHE["data"] = None
-    _UPDATE_CACHE["expires"] = 0.0
+    with _UPDATE_CACHE_LOCK:
+        _UPDATE_CACHE["data"] = None
+        _UPDATE_CACHE["expires"] = 0.0
     summary = f"已安全切换至 {tag}（已留存快照 {Path(backup_path).name}），点击「重启后台服务」立即生效"
     _rep(100, summary)
     return {

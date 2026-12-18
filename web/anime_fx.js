@@ -241,7 +241,7 @@
   }
 
   function _currentParticleStyle() {
-    const th = document.documentElement.dataset.theme || "emerald-dark";
+    const th = document.documentElement.dataset.theme || ((window.state && window.state.settings && window.state.settings.ui_theme) || "aizome-ukiyoe");
     const mode = document.documentElement.dataset.themeMode || "dark";
     if (th === "sakura-dark" || th === "sakura-anime" || th === "kyoto-sakura") return "sakura";
     if (th === "winter-atelier") return "snow";

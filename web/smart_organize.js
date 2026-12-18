@@ -9,6 +9,7 @@
     : String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
   const ONBOARD_KEY = "gc_onboard_v1";
   let hadAiPrev = null;
+  let lastTotalGames = null;
   let organizeSubmitting = false;
   let ringTimer = null;
 
@@ -26,6 +27,10 @@
         </div>
         <div class="modal-body so-body">
           <div class="so-stats" id="soStats">统计中...</div>
+          <div class="so-ai-warn" id="soEmptyWarn" style="display:none">
+            <b>游戏库还是空的</b>：请先在「游戏库 → 导入」扫描本机游戏或同步多平台库后再运行智能整理。
+            <button type="button" class="btn btn-sm btn-accent" data-so-goto-import>去导入游戏</button>
+          </div>
           <div class="so-ai-warn" id="soAiWarn" style="display:none">
             <b>未配置 AI</b>：目前只能用平台标签分类，部分游戏会缺标签。配置后分类更准，还能补全评分。
             <button type="button" class="btn btn-sm btn-accent" data-so-goto-ai>去配置</button>
@@ -91,6 +96,12 @@
         pausedForOrganize = false;
         gotoAiSettings();
       }
+      if (e.target.closest("[data-so-goto-import]")) {
+        closeModal("smartOrganizeModal");
+        pausedForOrganize = false;
+        if (typeof switchView === "function") switchView("games");
+        if (typeof openSteamModal === "function") openSteamModal();
+      }
     });
     m.querySelector("#soStart").addEventListener("click", start);
     m.querySelector("#soOpenMerge").addEventListener("click", () => {
@@ -127,6 +138,12 @@
         <div><b>${Number(s.rated || 0)}</b><span>已评分</span></div>
         <div><b>${Number(s.aliased || 0)}</b><span>搜索索引</span></div>
         <div><b>${Number(s.described || 0)}</b><span>游戏简介</span></div>`;
+      const totalGames = Number(s.total || 0);
+      lastTotalGames = totalGames;
+      const emptyWarn = document.getElementById("soEmptyWarn");
+      if (emptyWarn) emptyWarn.style.display = totalGames === 0 ? "" : "none";
+      const startBtn = document.getElementById("soStart");
+      if (startBtn) startBtn.disabled = totalGames === 0;
       const hasAi = Boolean(s.has_ai);
       const warn = document.getElementById("soAiWarn");
       if (warn) warn.style.display = hasAi ? "none" : "";
@@ -154,6 +171,10 @@
 
   async function start() {
     if (organizeSubmitting) return;
+    if (lastTotalGames === 0) {
+      toast("游戏库还是空的，请先在「游戏库 → 导入」扫描或添加游戏", true);
+      return;
+    }
     const platform = Boolean(document.getElementById("soPlatform")?.checked);
     const aiTags = Boolean(document.getElementById("soAiTags")?.checked);
     const aiRatings = Boolean(document.getElementById("soAiRatings")?.checked);

@@ -37,16 +37,28 @@ def run_tray(
     url = f"http://{HOST}:{port}"
 
     def open_ui(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        webbrowser.open(url)
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
 
     def open_update(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        webbrowser.open(f"{url}/#settings-update")
+        try:
+            webbrowser.open(f"{url}/#settings-update")
+        except Exception:
+            pass
 
     def capture_hl(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        tracker.trigger_manual_capture(is_highlight=True)
+        try:
+            tracker.trigger_manual_capture(is_highlight=True)
+        except Exception:
+            pass
 
     def toggle_pause(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        tracker.toggle_pause()
+        try:
+            tracker.toggle_pause()
+        except Exception:
+            pass
 
     def open_data(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         try:
@@ -55,19 +67,34 @@ def run_tray(
             pass
 
     def restart_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        if on_restart:
-            on_restart()
-        else:
-            icon.stop()
+        try:
+            if on_restart:
+                on_restart()
+            else:
+                icon.stop()
+        except Exception:
+            try:
+                icon.stop()
+            except Exception:
+                pass
 
     def quit_app(icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        icon.stop()
+        try:
+            icon.stop()
+        except Exception:
+            pass
         if on_exit:
-            on_exit()
+            try:
+                on_exit()
+            except Exception:
+                pass
 
     def pause_label(_item: pystray.MenuItem) -> str:
-        st = tracker.get_status()
-        return "恢复自动追踪" if st.get("paused") else "暂停自动追踪"
+        try:
+            st = tracker.get_status()
+            return "恢复自动追踪" if st.get("paused") else "暂停自动追踪"
+        except Exception:
+            return "暂停自动追踪"
 
     menu_items = [
         pystray.MenuItem("打开 GameChronicle 面板", open_ui, default=True),

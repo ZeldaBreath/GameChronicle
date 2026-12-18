@@ -265,6 +265,7 @@ def init_db() -> None:
                 save_updated_at TEXT NOT NULL DEFAULT '',
                 progress_note TEXT NOT NULL DEFAULT '',
                 source_label TEXT NOT NULL DEFAULT '',
+                cover_path TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -412,6 +413,7 @@ def init_db() -> None:
             ("games", "platform_last_played", "TEXT NOT NULL DEFAULT ''"),
             ("games", "platform_first_played", "TEXT NOT NULL DEFAULT ''"),
             ("game_editions", "first_played", "TEXT NOT NULL DEFAULT ''"),
+            ("game_editions", "cover_path", "TEXT NOT NULL DEFAULT ''"),
             ("recap_ai_cache", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("recap_ai_cache", "persona_title", "TEXT NOT NULL DEFAULT ''"),
             ("recap_ai_cache", "tone", "TEXT NOT NULL DEFAULT 'warm'"),
@@ -689,12 +691,15 @@ def _compute_platform_breakdown(
 
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _ensure(p: str, sub: str = "", src_lbl: str = "") -> dict[str, Any]:
+    def _ensure(p: str, sub: str = "", src_lbl: str = "", cov: str = "") -> dict[str, Any]:
         k = (p, sub)
         if k not in by_key:
-            by_key[k] = {"platform": p, "sub_platform": sub, "seconds": 0, "source": src_lbl or ""}
-        elif src_lbl and not by_key[k]["source"]:
-            by_key[k]["source"] = src_lbl
+            by_key[k] = {"platform": p, "sub_platform": sub, "seconds": 0, "source": src_lbl or "", "cover_path": cov or ""}
+        else:
+            if src_lbl and not by_key[k]["source"]:
+                by_key[k]["source"] = src_lbl
+            if cov and not by_key[k].get("cover_path"):
+                by_key[k]["cover_path"] = cov
         return by_key[k]
 
     if editions:
@@ -703,7 +708,7 @@ def _compute_platform_breakdown(
             esub = (e.get("sub_platform") or "").strip()
             if not esub and ep == main_p and main_sub and ep not in ("模拟器", "掌机实机"):
                 esub = main_sub
-            entry = _ensure(ep, esub, e.get("source_label") or e.get("edition_label") or "")
+            entry = _ensure(ep, esub, e.get("source_label") or e.get("edition_label") or "", str(e.get("cover_path") or ""))
             entry["seconds"] += max(0, int(e.get("playtime_seconds") or 0))
         for sp, ssec in src_map.items():
             # Match existing platform entry (preferring empty sub_platform or first matching platform)
@@ -772,6 +777,7 @@ def _hydrate_edition(row: sqlite3.Row) -> dict[str, Any]:
     d["save_updated_at"] = str(d.get("save_updated_at") or "")
     d["progress_note"] = str(d.get("progress_note") or "")
     d["source_label"] = str(d.get("source_label") or "")
+    d["cover_path"] = str(d.get("cover_path") or "")
     return d
 
 
@@ -1456,6 +1462,7 @@ def update_game_edition(edition_id: int, patch: dict[str, Any]) -> dict[str, Any
         "save_updated_at",
         "progress_note",
         "source_label",
+        "cover_path",
     ):
         if k in patch:
             fields.append(f"{k} = ?")
@@ -1687,12 +1694,13 @@ def merge_games(
                         )
                 else:
                     dst_lbl = f"{dst.get('sub_platform') or dst.get('platform') or '原版'} 版"
+                    dst_cov = str(dst.get("online_cover_path") or dst.get("cover_path") or "")
                     cur_d = conn.execute(
                         """
                         INSERT INTO game_editions (
                             game_id, edition_label, platform, sub_platform, status,
-                            playtime_seconds, play_count, last_played, progress_note, source_label, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            playtime_seconds, play_count, last_played, progress_note, source_label, cover_path, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             target_game_id,
@@ -1705,6 +1713,7 @@ def merge_games(
                             dst.get("last_played_at") or "",
                             "",
                             dst.get("playtime_source") or dst.get("platform") or "",
+                            dst_cov,
                             ts,
                             ts,
                         ),
@@ -1736,25 +1745,28 @@ def merge_games(
                     new_pt_ed = max(int(same_ed["playtime_seconds"] or 0), src_tot)
                     new_lp_ed = max(str(same_ed["last_played"] or ""), src_lp)
                     new_lbl_ed = src_src_lbl if (src_tot >= int(same_ed["playtime_seconds"] or 0) and src.get("playtime_source")) else (same_ed["source_label"] or src_src_lbl)
+                    src_cov = str(src.get("online_cover_path") or src.get("cover_path") or "")
+                    new_cov_ed = str(same_ed["cover_path"] or "") or src_cov
                     conn.execute(
                         """
                         UPDATE game_editions
-                        SET playtime_seconds = ?, play_count = play_count + ?, last_played = ?, source_label = ?, updated_at = ?
+                        SET playtime_seconds = ?, play_count = play_count + ?, last_played = ?, source_label = ?, cover_path = ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (new_pt_ed, int(src.get("session_count") or 0), new_lp_ed, new_lbl_ed, ts, same_ed["id"]),
+                        (new_pt_ed, int(src.get("session_count") or 0), new_lp_ed, new_lbl_ed, new_cov_ed, ts, same_ed["id"]),
                     )
                     src_ed_id = int(same_ed["id"])
                 else:
                     src_lbl = src.get("name") if (src.get("name") or "").lower() != (dst.get("name") or "").lower() else f"{src_sub or src_plat or '版本'} 版"
                     if (src_sub or src_plat) and (src_sub or src_plat).lower() not in src_lbl.lower():
                         src_lbl = f"{src_sub or src_plat} · {src_lbl}"
+                    src_cov = str(src.get("online_cover_path") or src.get("cover_path") or "")
                     cur_s = conn.execute(
                         """
                         INSERT INTO game_editions (
                             game_id, edition_label, platform, sub_platform, status,
-                            playtime_seconds, play_count, last_played, progress_note, source_label, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            playtime_seconds, play_count, last_played, progress_note, source_label, cover_path, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             target_game_id,
@@ -1767,6 +1779,7 @@ def merge_games(
                             src_lp,
                             "",
                             src_src_lbl,
+                            src_cov,
                             ts,
                             ts,
                         ),
