@@ -486,9 +486,9 @@ function buildTwoLayerLive2DCharacter() {
     textures[k] = loadTex(`/static/mascots/rinne_face_${k}.webp?v=3`);
   }
   const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=5", true);
-  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=6");
-  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=7", true);
-  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=7");
+  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=8");
+  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=8", true);
+  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=8");
   const braidTex = loadTex("/static/mascots/rinne_layer_braid.webp?v=6");
   const mouthAtlasTex = loadTex("/static/mascots/rinne_mouth_atlas.webp?v=5");
   mouthAtlasTex.minFilter = THREE.LinearFilter;
@@ -913,22 +913,19 @@ function buildTwoLayerLive2DCharacter() {
         float effPart  = clamp(uBangsPart, 0.0, 0.95);
         float effLift  = clamp(uBangsLift, -0.18, 0.90);
 
-        // True length-preserving cohesive pendulum curtain sway (ZERO taffy-stretch, ZERO vertical chop, ZERO side-seam wedge!)
-        float edgeTaper = smoothstep(0.374, 0.418, uv.x) * (1.0 - smoothstep(0.508, 0.552, uv.x));
-        float hairBend = bend * edgeTaper;
-        vec2 crownPivot = deformBodyHead(vec3(-0.0833, 0.5760, 0.0), vec2(0.465, 0.742)).xy;
+        // Pure cohesive length-preserving pendulum sway on the naturally isolated center bangs cluster (ZERO break, ZERO stretch!)
+        vec2 crownPivot = deformBodyHead(vec3(-0.1428, 0.5760, 0.0), vec2(0.440, 0.742)).xy;
         vec2 relB = p.xy - crownPivot;
-        float strandWave = 0.85 + 0.15 * cos(dxF * 18.0);
-        float sweepAng = (effSwing * 0.145 + effPart * 0.055 * sin(dxF * 14.0)) * hairBend * locW * strandWave;
+        float sweepAng = (effSwing * 0.145 + effPart * 0.025 * sin(dxF * 12.0)) * bend * locW;
         float cb = cos(sweepAng);
         float sb = sin(sweepAng);
         p.xy = crownPivot + vec2(relB.x * cb - relB.y * sb, relB.x * sb + relB.y * cb);
 
         // Whisper-light 3D forward fluff (+Z) with ZERO vertical length compression!
-        float liftK = clamp(effLift, -0.10, 0.50) * hairBend * locW;
-        p.y += liftK * 0.004;
-        p.x += clamp(uHairSway.x, -1.0, 1.0) * 0.006 * hairBend;
-        p.z += 0.0005 + (max(0.0, liftK) * 0.036 + abs(effPart) * 0.018 * hairBend);
+        float liftK = clamp(effLift, -0.10, 0.45) * bend * locW;
+        p.y += liftK * 0.003;
+        p.x += clamp(uHairSway.x, -1.0, 1.0) * 0.005 * bend;
+        p.z += 0.0005 + (max(0.0, liftK) * 0.032 + abs(effPart) * 0.015 * bend);
         vDepth = p.z;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
