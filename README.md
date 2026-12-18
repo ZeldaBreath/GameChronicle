@@ -43,9 +43,10 @@
 - **Python**：Python 3.10+（推荐 **Python 3.11+**），请前往 [python.org/downloads](https://www.python.org/downloads/) 安装，并在安装向导底部勾选 **`Add python.exe to PATH`**。
 
 ### 方式一：下载 Release 压缩包，双击即用（推荐）
-1. 前往 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新 `v1.0.0` 压缩包，解压至任意本地目录（**完整支持中文路径与空格**，例如 `D:\工具\GameChronicle`）。
+1. 前往 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新 `v1.0.0` 主程序包 `GameChronicle-v1.0.0.zip`，解压至任意本地目录（**完整支持中文路径与空格**，例如 `D:\工具\GameChronicle`）。
+   - **可选语音包免手动解压**：若同时下载了 `GameChronicle-v1.0.0-rinne-voice-pack.zip`，**无需手动解压**——直接留在 `GameChronicle` 同级目录或放入根目录，启动脚本会自动识别并静默解压到正确位置（也可启动后在软件内一键在线下载自动解压）。
 2. 双击目录中的 **`start_gamechronicle.bat`**（或 **`start_silent.vbs`**）：
-   - **首次运行会自动创建本地隔离虚拟环境 `.venv` 并安装全部运行依赖**（约 1~3 分钟；若官方 PyPI 访问缓慢或超时，脚本会自动切换国内镜像源重试）。
+   - **首次运行会自动创建本地隔离虚拟环境 `.venv`、安装全部运行依赖，并自动解压同级/根目录下的凛音语音包**（约 1~3 分钟；若官方 PyPI 访问缓慢或超时，脚本会自动切换国内镜像源重试）。
    - 初始化完成后会自动在系统托盘常驻图标，并自动打开浏览器访问 `http://127.0.0.1:18765`。
    - 之后每次双击都会秒开静默启动，无黑框弹窗。
 3. 如需查看控制台日志或排查问题，双击 **`start_debug.bat`** 即可。

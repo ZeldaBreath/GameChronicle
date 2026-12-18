@@ -30,13 +30,15 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from app import db, rinne_persona
-from app.config import DATA_DIR, WEB_DIR, is_demo_or_trial_game
+from app.config import BASE_DIR, DATA_DIR, WEB_DIR, is_demo_or_trial_game
 
 LOCAL_TTS_DIR = DATA_DIR / "local_tts"
 LOCAL_TTS_VENV_PY = LOCAL_TTS_DIR / "venv" / "Scripts" / "python.exe"
@@ -2972,3 +2974,282 @@ class RinneIdleBaker:
 
 
 baker = RinneIdleBaker()
+
+
+# =============================================================================
+# Automatic Static Voice Pack ZIP Extraction & One-Click Release Installer
+# =============================================================================
+
+_VOICE_PACK_LINE_RE = re.compile(r"^(?:.*/)?(zh|ja)/(line_\d{4}\.(?:ogg|wav))$", re.IGNORECASE)
+_VOICE_PACK_ZIP_LOCK = threading.Lock()
+_ALLOWED_VOICE_PACK_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+
+
+def find_local_voice_pack_zips() -> list[Path]:
+    """Locate downloaded Rinne static voice pack ZIPs in app root, parent folder (e.g. Downloads), or data/."""
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    search_dirs = [BASE_DIR, BASE_DIR.parent, BASE_DIR.parent.parent, DATA_DIR, VOICE_PACK_DIR]
+    for d in search_dirs:
+        if not d or not d.is_dir():
+            continue
+        try:
+            for p in d.iterdir():
+                if not p.is_file():
+                    continue
+                nl = p.name.lower()
+                if not nl.endswith(".zip"):
+                    continue
+                if "rinne" in nl and "voice" in nl:
+                    rp = str(p.resolve())
+                    if rp not in seen:
+                        seen.add(rp)
+                        candidates.append(p)
+        except OSError:
+            continue
+    candidates.sort(key=lambda x: x.stat().st_mtime if x.exists() else 0.0, reverse=True)
+    return candidates
+
+
+def extract_static_voice_pack_zip(
+    zip_path: Path,
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Safely extract validated `line_XXXX.ogg/wav` clips from a voice-pack ZIP into `data/rinne_voice_pack/static/`."""
+    zp = Path(zip_path)
+    if not zp.is_file():
+        raise FileNotFoundError(f"未找到语音包压缩文件：{zp}")
+
+    with _VOICE_PACK_ZIP_LOCK:
+        with zipfile.ZipFile(zp, "r") as zf:
+            matched: list[tuple[zipfile.ZipInfo, str, str]] = []
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                norm = info.filename.replace("\\", "/").lstrip("/")
+                if ".." in norm.split("/"):
+                    continue
+                m = _VOICE_PACK_LINE_RE.match(norm)
+                if not m:
+                    continue
+                lang_k = m.group(1).lower()
+                fname = m.group(2).lower()
+                matched.append((info, lang_k, fname))
+
+            if not matched:
+                raise ValueError("该压缩包内未找到有效的凛音静态语音文件（zh/ja line_XXXX.ogg）")
+
+            total = len(matched)
+            extracted = 0
+            skipped = 0
+            zh_dir = VOICE_PACK_DIR / "static" / "zh"
+            ja_dir = VOICE_PACK_DIR / "static" / "ja"
+            zh_dir.mkdir(parents=True, exist_ok=True)
+            ja_dir.mkdir(parents=True, exist_ok=True)
+
+            if progress_cb:
+                progress_cb(5, f"正在解压凛音语音包（共 {total} 条语音）...")
+
+            for idx, (info, lang_k, fname) in enumerate(matched, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                dst = (zh_dir if lang_k == "zh" else ja_dir) / fname
+                if dst.is_file() and dst.stat().st_size == info.file_size and info.file_size > 256:
+                    skipped += 1
+                else:
+                    tmp = dst.with_suffix(dst.suffix + ".tmp")
+                    with zf.open(info, "r") as src_f, tmp.open("wb") as out_f:
+                        shutil.copyfileobj(src_f, out_f, length=65536)
+                    tmp.replace(dst)
+                    extracted += 1
+                if progress_cb and (idx % 100 == 0 or idx == total):
+                    pct = 5 + int(idx / max(1, total) * 94)
+                    progress_cb(pct, f"正在解压语音包：{idx}/{total}（新解压 {extracted}，跳过已有 {skipped}）")
+
+        invalidate_voice_pack_stats()
+        stats = get_voice_pack_stats(force=True)
+        if progress_cb:
+            progress_cb(
+                100,
+                f"凛音静态语音包就绪：中 {stats['static_zh_baked']}/{stats['static_total']} · 日 {stats['static_ja_baked']}/{stats['static_total']}",
+            )
+        return {
+            "ok": True,
+            "zip_name": zp.name,
+            "matched": total,
+            "extracted": extracted,
+            "skipped": skipped,
+            "static_zh_baked": stats["static_zh_baked"],
+            "static_ja_baked": stats["static_ja_baked"],
+            "static_total": stats["static_total"],
+            "summary_text": f"凛音语音包解压完成（新解压 {extracted} 条，共就绪中 {stats['static_zh_baked']} / 日 {stats['static_ja_baked']} 句）",
+        }
+
+
+def auto_extract_local_voice_pack_if_needed(verbose: bool = False) -> dict[str, Any]:
+    """Fast-path startup hook: if static pack is incomplete and a local voice-pack ZIP exists, auto-extract it."""
+    static_total = len(get_static_lines())
+    zh_dir = VOICE_PACK_DIR / "static" / "zh"
+    ja_dir = VOICE_PACK_DIR / "static" / "ja"
+    # Fast existence check (<1ms when already installed)
+    zh_cnt = sum(1 for _ in zh_dir.glob("line_*.ogg")) if zh_dir.is_dir() else 0
+    ja_cnt = sum(1 for _ in ja_dir.glob("line_*.ogg")) if ja_dir.is_dir() else 0
+    if zh_cnt >= static_total and ja_cnt >= static_total:
+        return {"ok": True, "already_complete": True, "extracted": 0}
+
+    zips = find_local_voice_pack_zips()
+    if not zips:
+        return {"ok": True, "already_complete": False, "found_zip": False, "extracted": 0}
+
+    target_zip = zips[0]
+    if verbose:
+        print(f"[GameChronicle] 检测到凛音语音包 {target_zip.name}，正在自动解压 2,000 句语音...", flush=True)
+    try:
+        res = extract_static_voice_pack_zip(target_zip)
+        if verbose:
+            print(f"[GameChronicle] {res['summary_text']}", flush=True)
+        return res
+    except Exception as exc:
+        if verbose:
+            print(f"[GameChronicle] 语音包自动解压跳过（{exc}）", flush=True)
+        return {"ok": False, "error": str(exc), "zip_name": target_zip.name}
+
+
+def install_static_voice_pack(progress_cb: Any = None, cancel_event: Any = None) -> dict[str, Any]:
+    """Install the 2,000-line static voice pack: auto-extract local ZIP if found, else download from GitHub Releases (dual-route Proxy <-> Direct)."""
+    from app.version import DEFAULT_UPDATE_REPO
+
+    local_zips = find_local_voice_pack_zips()
+    if local_zips:
+        if progress_cb:
+            progress_cb(3, f"发现本地语音压缩包 {local_zips[0].name}，直接解压安装...")
+        return extract_static_voice_pack_zip(local_zips[0], progress_cb=progress_cb, cancel_event=cancel_event)
+
+    settings = db.get_all_settings()
+    proxy = _normalize_proxy_url(settings.get("ai_proxy"))
+    repo = str(settings.get("update_repo") or DEFAULT_UPDATE_REPO).strip() or DEFAULT_UPDATE_REPO
+    repo = re.sub(r"^https?://github\.com/", "", repo, flags=re.IGNORECASE).strip("/").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        repo = DEFAULT_UPDATE_REPO
+
+    sys_has_proxy = False
+    try:
+        import urllib.request as _ur
+        sys_has_proxy = bool(_ur.getproxies())
+    except Exception:
+        sys_has_proxy = False
+
+    route_cfgs: list[tuple[str, dict[str, Any]]] = []
+    if proxy:
+        route_cfgs.append(("代理", {"proxy": proxy, "trust_env": False}))
+    elif sys_has_proxy:
+        route_cfgs.append(("系统代理", {"trust_env": True}))
+    route_cfgs.append(("直连", {"trust_env": False}))
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "GameChronicle-VoicePack/1.0",
+    }
+
+    if progress_cb:
+        progress_cb(2, "正在连接 GitHub Releases 查找凛音语音包...")
+
+    dl_url = ""
+    asset_name = ""
+    asset_size = 0
+    last_err = ""
+    api_url = f"https://api.github.com/repos/{repo}/releases?per_page=8"
+    for r_label, r_cfg in route_cfgs:
+        try:
+            with httpx.Client(timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=True, headers=headers, **r_cfg) as cli:
+                resp = cli.get(api_url)
+                if resp.status_code != 200:
+                    last_err = f"{r_label} HTTP {resp.status_code}"
+                    continue
+                rels = resp.json() or []
+                for rel in rels:
+                    for asset in (rel.get("assets") or []):
+                        an = str(asset.get("name") or "").lower()
+                        au = str(asset.get("browser_download_url") or "").strip()
+                        if an.endswith(".zip") and "rinne" in an and "voice" in an and au:
+                            parsed = urllib.parse.urlparse(au)
+                            host = (parsed.hostname or "").lower()
+                            if parsed.scheme == "https" and (host in _ALLOWED_VOICE_PACK_HOSTS or host.endswith(".githubusercontent.com")):
+                                dl_url = au
+                                asset_name = str(asset.get("name") or "rinne-voice-pack.zip")
+                                asset_size = int(asset.get("size") or 0)
+                                break
+                    if dl_url:
+                        break
+            if dl_url:
+                break
+        except Exception as exc:
+            last_err = f"{r_label}: {exc}"
+
+    if not dl_url:
+        raise RuntimeError(f"未在 GitHub Releases 找到凛音语音包（{last_err or '可能尚未上传附件'}），可手动下载后放进程序目录重启自动解压")
+
+    tmp_dir = DATA_DIR / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_zip = tmp_dir / f"dl_{asset_name}"
+
+    downloaded_ok = False
+    for r_label, r_cfg in route_cfgs:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("任务已取消")
+        if progress_cb:
+            progress_cb(6, f"正在通过{r_label}下载 {asset_name}...")
+        try:
+            with httpx.Client(timeout=httpx.Timeout(60.0, connect=12.0), follow_redirects=True, headers={"User-Agent": "GameChronicle-VoicePack/1.0"}, **r_cfg) as cli:
+                with cli.stream("GET", dl_url) as r:
+                    r.raise_for_status()
+                    total_b = int(r.headers.get("Content-Length") or asset_size or 0)
+                    got = 0
+                    t0 = time.monotonic()
+                    last_tick = 0.0
+                    with tmp_zip.open("wb") as fp:
+                        for chunk in r.iter_bytes(chunk_size=131072):
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise RuntimeError("任务已取消")
+                            fp.write(chunk)
+                            got += len(chunk)
+                            now_t = time.monotonic()
+                            if progress_cb and (now_t - last_tick >= 0.4 or (total_b > 0 and got >= total_b)):
+                                last_tick = now_t
+                                spd = (got / max(0.1, now_t - t0)) / (1024 * 1024)
+                                pct = 6 + (int(got / total_b * 68) if total_b > 0 else 30)
+                                tot_s = f"/{total_b / (1024 * 1024):.1f} MB" if total_b > 0 else ""
+                                progress_cb(min(74, pct), f"{r_label}下载 {asset_name}：{got / (1024 * 1024):.1f}{tot_s} ({spd:.1f} MB/s)")
+            if tmp_zip.is_file() and tmp_zip.stat().st_size > 100000:
+                downloaded_ok = True
+                break
+        except Exception as exc:
+            last_err = f"{r_label}: {exc}"
+            try:
+                if tmp_zip.exists():
+                    tmp_zip.unlink()
+            except OSError:
+                pass
+
+    if not downloaded_ok:
+        raise RuntimeError(f"语音包下载失败（直连与代理均不可用：{last_err}）")
+
+    try:
+        def _ext_cb(p: int, d: str) -> None:
+            if progress_cb:
+                progress_cb(75 + int(max(0, min(100, p)) * 0.25), d)
+
+        res = extract_static_voice_pack_zip(tmp_zip, progress_cb=_ext_cb, cancel_event=cancel_event)
+        return res
+    finally:
+        try:
+            if tmp_zip.exists():
+                tmp_zip.unlink()
+        except OSError:
+            pass

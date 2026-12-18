@@ -2458,9 +2458,23 @@ function renderVoicePackPanel() {
     ? `自动安装独立本地语音环境并从 ModelScope 6 路并发高速下载 ${activeTier} 模型（右下角实时进度条）`
     : `从 ModelScope 6 路并发高速下载 ${activeTier} 本地语音模型（右下角实时进度条）`;
 
+  const staticTot = Number(pk.static_total || 1000);
+  const staticZh = Number(pk.static_zh_baked || 0);
+  const staticJa = Number(pk.static_ja_baked || 0);
+  const staticMissing = staticZh < staticTot || staticJa < staticTot;
+
+  const staticInstallHtml = staticMissing ? `
+    <div class="s3d-vp-ops" style="margin-top:4px;margin-bottom:4px">
+      <button type="button" class="s3d-ico active" id="s3dBtnInstallStaticPack" title="优先自动解压同目录/根目录已下载的语音压缩包，未找到时自动从 GitHub Releases 双通道下载并解压 2,000 句中/日语音">📥 一键下载并解压语音包 (${staticZh + staticJa}/${staticTot * 2})</button>
+      <button type="button" class="s3d-ico" id="s3dBtnImportStaticZip" title="选择本机已下载的 GameChronicle-*-rinne-voice-pack.zip 自动解压安装">📂 导入语音 .zip</button>
+      <input type="file" id="s3dInputStaticZip" accept=".zip" style="display:none" />
+    </div>
+  ` : "";
+
   panel.innerHTML = `
     <div class="s3d-vp-head">${badge}${vramTxt}</div>
     <div class="s3d-vp-stat">${statTxt}</div>
+    ${staticInstallHtml}
     ${canLocal ? `
       ${tierRowHtml}
       <div class="s3d-vp-ops">
@@ -2476,6 +2490,62 @@ function renderVoicePackPanel() {
       </div>
     ` : ""}
   `;
+
+  const btnInstallStatic = document.getElementById("s3dBtnInstallStaticPack");
+  if (btnInstallStatic) {
+    btnInstallStatic.addEventListener("click", async () => {
+      btnInstallStatic.disabled = true;
+      try {
+        const res = await fetch("/api/rinne/voice-pack/install-static", { method: "POST" }).then((r) => r.json());
+        if (res && res.ok) {
+          const attached = (res.task && typeof window.attachSubmittedTask === "function")
+            ? window.attachSubmittedTask(res.task, true)
+            : false;
+          if (typeof window.toast === "function") {
+            window.toast(attached ? "已启动凛音 2,000 句语音包自动安装，可在右下角查看进度" : "已启动凛音 2,000 句语音包自动安装任务");
+          }
+        } else {
+          if (typeof window.toast === "function") window.toast((res && res.detail) || "启动语音包安装失败", true);
+        }
+      } catch (err) {
+        if (typeof window.toast === "function") window.toast("语音包安装失败：" + (err && err.message ? err.message : err), true);
+      } finally {
+        btnInstallStatic.disabled = false;
+      }
+    });
+  }
+  const btnImportZip = document.getElementById("s3dBtnImportStaticZip");
+  const inpImportZip = document.getElementById("s3dInputStaticZip");
+  if (btnImportZip && inpImportZip) {
+    btnImportZip.addEventListener("click", () => inpImportZip.click());
+    inpImportZip.addEventListener("change", async () => {
+      const f = inpImportZip.files && inpImportZip.files[0];
+      inpImportZip.value = "";
+      if (!f) return;
+      btnImportZip.disabled = true;
+      btnImportZip.textContent = "⏳ 解压中...";
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const res = await fetch("/api/rinne/voice-pack/import-zip", { method: "POST", body: fd }).then((r) => r.json());
+        if (res && res.ok) {
+          if (res.voice_pack && voicePresetsMeta) {
+            voicePresetsMeta.voice_pack = res.voice_pack;
+            renderVoicePackPanel();
+          } else {
+            await loadVoicePresetsList();
+          }
+          if (typeof window.toast === "function") window.toast(res.summary_text || "凛音语音包导入解压完成");
+        } else {
+          if (typeof window.toast === "function") window.toast((res && res.detail) || "导入解压失败", true);
+        }
+      } catch (err) {
+        if (typeof window.toast === "function") window.toast("导入失败：" + (err && err.message ? err.message : err), true);
+      } finally {
+        btnImportZip.disabled = false;
+      }
+    });
+  }
 
   panel.querySelectorAll(".s3d-tier-btn").forEach((tierBtn) => {
     tierBtn.addEventListener("click", async () => {

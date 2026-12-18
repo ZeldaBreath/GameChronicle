@@ -877,7 +877,7 @@ function handleTaskCompletion(task) {
   } else if ((task.kind === "ach_batch_sync" || task.kind === "platform_sync") && task.status === "done") {
     const gm = $("#globalAchModal");
     if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
-  } else if (task.kind === "rinne_model_dl" || task.kind === "rinne_voice_bake" || task.kind === "rinne_dynamic_bake") {
+  } else if (task.kind === "rinne_model_dl" || task.kind === "rinne_voice_bake" || task.kind === "rinne_dynamic_bake" || task.kind === "rinne_voice_pack_install") {
     if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
     return;
   } else if ((task.kind === "app_update" || task.kind === "app_rollback") && task.status === "done") {

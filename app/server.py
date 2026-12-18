@@ -100,6 +100,12 @@ tracker = GameTracker(on_session_ended=_auto_summarize_callback)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Background non-blocking check: if user placed a voice-pack ZIP in/next to the app folder, auto-extract on launch!
+    threading.Thread(
+        target=rinne_voice_baker.auto_extract_local_voice_pack_if_needed,
+        name="gc-voicepack-autoextract",
+        daemon=True,
+    ).start()
     yield
     db.close_connection()
 
@@ -3776,6 +3782,56 @@ def api_rinne_download_model(body: RinneDownloadModelReq | None = None) -> dict[
         stall_threshold=60,
     )
     return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-pack/install-static")
+def api_rinne_install_static_pack() -> dict[str, Any]:
+    """Auto-extract a locally placed voice-pack ZIP, or download & extract from GitHub Releases (dual-route Proxy <-> Direct)."""
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return rinne_voice_baker.install_static_voice_pack(
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="rinne_voice_pack_install",
+        title="安装凛音 2,000 句静态语音包",
+        fn=_run,
+        detail="正在检测本地压缩包或从 GitHub Releases 自动下载并解压...",
+        indeterminate=False,
+        refresh_hint="",
+        dedup_key="rinne_static_pack_install",
+        stall_threshold=90,
+    )
+    return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-pack/import-zip")
+async def api_rinne_import_voice_pack_zip(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Accept a user-selected local voice-pack .zip and safely extract all 2,000 static clips."""
+    fname = Path(str(file.filename or "rinne-voice-pack.zip")).name
+    if not fname.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="请选择 .zip 格式的凛音语音压缩包")
+    tmp_dir = DATA_DIR / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_zip = tmp_dir / f"upload_{int(time.time())}_{fname}"
+    try:
+        with tmp_zip.open("wb") as out_f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+        res = rinne_voice_baker.extract_static_voice_pack_zip(tmp_zip)
+        return {**res, "voice_pack": rinne_voice_baker.baker.status()}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        try:
+            if tmp_zip.exists():
+                tmp_zip.unlink()
+        except OSError:
+            pass
 
 
 @app.post("/api/rinne/voice-pack/bake-static")

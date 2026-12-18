@@ -20,7 +20,7 @@ if not exist ".venv\Lib\site-packages\PIL" goto :install_deps
 if not exist ".venv\Lib\site-packages\win32" goto :install_deps
 if not exist ".venv\Lib\site-packages\imageio_ffmpeg" goto :install_deps
 if not exist ".venv\Lib\site-packages\edge_tts" goto :install_deps
-goto :launch
+goto :extract_voice_pack
 
 :bootstrap
 echo ============================================================
@@ -76,7 +76,11 @@ if errorlevel 1 (
         exit /b 1
     )
 )
-echo [GameChronicle] 初始化完成！正在后台启动 GameChronicle...
+echo [GameChronicle] 初始化完成！
+
+:extract_voice_pack
+if exist "data\rinne_voice_pack\static\zh\line_1051.ogg" if exist "data\rinne_voice_pack\static\ja\line_1051.ogg" goto :launch
+".venv\Scripts\python.exe" -c "from app.rinne_voice_baker import auto_extract_local_voice_pack_if_needed; auto_extract_local_voice_pack_if_needed(verbose=True)"
 
 :launch
 if exist ".venv\Scripts\pythonw.exe" (
