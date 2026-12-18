@@ -18,7 +18,7 @@
   const METHOD_TXT = { scrape: "抓取", ai: "AI 检索", manual: "手动" };
   const SRC_ORDER = [
     "mc_critic", "opencritic", "steam", "ign", "gamespot", "famitsu", "edge", "igdb_critic",
-    "mc_user", "backloggd", "bangumi", "douban", "gamersky", "gcores",
+    "mc_user", "backloggd", "bangumi",
     "nintendo", "ps_store", "xbox_store", "launchbox", "igdb_user", "ai_web",
   ];
   const SCALE = {
@@ -32,9 +32,6 @@
     edge: { hint: "Edge 评分（1-10）", min: 1, max: 10, step: 1, cnt: "评测数" },
     mc_user: { hint: "Metacritic 玩家分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
     bangumi: { hint: "Bangumi 评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
-    douban: { hint: "豆瓣评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
-    gamersky: { hint: "游民星空评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
-    gcores: { hint: "机核评分（0.1-10）", min: 0.1, max: 10, step: 0.1, cnt: "评分人数" },
     ps_store: { hint: "PS 商店星级（0.1-5）", min: 0.01, max: 5, step: 0.01, cnt: "评分人数" },
     xbox_store: { hint: "Xbox 商店星级（0.1-5）", min: 0.1, max: 5, step: 0.1, cnt: "评分人数" },
     nintendo: { hint: "Nintendo 玩家星级（0.1-5）", min: 0.1, max: 5, step: 0.1, cnt: "评分人数" },
@@ -143,7 +140,7 @@
     if (plats.has("Xbox / XGP") || plats.has("Xbox 主机")) out.push("xbox_store");
     if (plats.has("Switch / NS2")) out.push("nintendo");
     if (plats.has("模拟器") || plats.has("掌机实机")) out.push("launchbox");
-    out.push("mc_user", "backloggd", "bangumi", "douban");
+    out.push("mc_user", "backloggd", "bangumi");
     const primary = SRC_ORDER.filter((s) => out.includes(s) && !have.has(s));
     const extra = SRC_ORDER.filter((s) => s !== "ai_web" && !have.has(s) && !out.includes(s));
     return { primary, extra };

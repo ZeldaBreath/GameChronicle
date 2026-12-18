@@ -228,6 +228,82 @@ def _sanitize_repo(repo: str) -> str:
     return DEFAULT_UPDATE_REPO
 
 
+def _route_client_configs(timeout: float = 12.0) -> list[tuple[str, dict[str, Any]]]:
+    s = db.get_all_settings()
+    proxy = _normalize_proxy(s.get("ai_proxy"))
+    sys_has_proxy = False
+    try:
+        import urllib.request
+        sys_has_proxy = bool(urllib.request.getproxies())
+    except Exception:
+        sys_has_proxy = False
+    base: dict[str, Any] = {
+        "timeout": httpx.Timeout(timeout, connect=min(12.0, timeout)),
+        "follow_redirects": True,
+        "headers": {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"GameChronicle/{APP_VERSION}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    }
+    routes: list[tuple[str, dict[str, Any]]] = []
+    if proxy:
+        routes.append(("应用代理", {**base, "trust_env": False, "proxy": proxy}))
+    if sys_has_proxy:
+        routes.append(("系统代理", {**base, "trust_env": True}))
+    routes.append(("直连", {**base, "trust_env": False}))
+    return routes
+
+
+def _download_zip_dual_route(
+    url: str,
+    dst_zip: Path,
+    *,
+    label: str,
+    start_pct: int,
+    span_pct: int,
+    rep_cb: Any,
+    cancel_event: Any = None,
+    cancel_msg: str = "更新已撤销",
+) -> None:
+    routes = _route_client_configs(timeout=180.0)
+    last_err: Exception | None = None
+    for idx_r, (r_lbl, r_kw) in enumerate(routes):
+        if cancel_event and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError(cancel_msg)
+        rep_cb(start_pct, f"正在下载{label}（{r_lbl}）..." if idx_r == 0 else f"上一通道失败，自动切换{r_lbl}重试下载{label}...")
+        try:
+            with httpx.Client(**r_kw) as client:
+                with client.stream("GET", url) as resp:
+                    if resp.status_code >= 400:
+                        raise RuntimeError(f"下载{label}失败 (HTTP {resp.status_code})")
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    got = 0
+                    with dst_zip.open("wb") as fp:
+                        for chunk in resp.iter_bytes(65536):
+                            if cancel_event and cancel_event.is_set():
+                                from app.task_manager import TaskCancelledError
+                                raise TaskCancelledError(cancel_msg)
+                            fp.write(chunk)
+                            got += len(chunk)
+                            if total > 0:
+                                pct = start_pct + int(min(1.0, got / total) * span_pct)
+                                rep_cb(pct, f"正在下载{label}（{r_lbl}）... {got / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB")
+            return
+        except Exception as exc:
+            if cancel_event and cancel_event.is_set():
+                raise
+            last_err = exc
+            if dst_zip.exists():
+                try:
+                    dst_zip.unlink()
+                except Exception:
+                    pass
+            continue
+    raise RuntimeError(f"下载{label}失败（已尝试代理与直连）：{last_err}")
+
+
 def _build_client(timeout: float = 12.0) -> httpx.Client:
     s = db.get_all_settings()
     proxy = _normalize_proxy(s.get("ai_proxy"))
@@ -672,23 +748,16 @@ def apply_update(
             raise RuntimeError("未找到受信任的 GitHub 更新包下载地址，请点击「前往 GitHub Releases」手动下载。")
         tmp_zip = DATA_DIR / "backups" / f"_update_pkg_{secrets.token_hex(3)}.zip"
         try:
-            _rep(20, "正在下载更新包...")
-            with _build_client(timeout=180.0) as client:
-                with client.stream("GET", dl_url) as resp:
-                    if resp.status_code >= 400:
-                        raise RuntimeError(f"下载更新包失败 (HTTP {resp.status_code})")
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    got = 0
-                    with tmp_zip.open("wb") as fp:
-                        for chunk in resp.iter_bytes(65536):
-                            if cancel_event and cancel_event.is_set():
-                                from app.task_manager import TaskCancelledError
-                                raise TaskCancelledError("更新已撤销")
-                            fp.write(chunk)
-                            got += len(chunk)
-                            if total > 0:
-                                pct = 20 + int(min(1.0, got / total) * 45)
-                                _rep(pct, f"正在下载更新包... {got / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB")
+            _download_zip_dual_route(
+                dl_url,
+                tmp_zip,
+                label="更新包",
+                start_pct=20,
+                span_pct=45,
+                rep_cb=_rep,
+                cancel_event=cancel_event,
+                cancel_msg="更新已撤销",
+            )
             _rep(68, "正在校验并解压更新文件（严格保留 data/ 用户数据）...")
             extracted = _extract_zip_safely(tmp_zip)
             if extracted == 0:
@@ -886,23 +955,16 @@ def rollback_to_version(
             raise ValueError("仅允许从 GitHub 官方地址下载版本包")
         tmp_zip = DATA_DIR / "backups" / f"_rollback_pkg_{secrets.token_hex(3)}.zip"
         try:
-            _rep(22, f"正在下载版本 {tag} 程序包...")
-            with _build_client(timeout=180.0) as client:
-                with client.stream("GET", dl) as resp:
-                    if resp.status_code >= 400:
-                        raise RuntimeError(f"下载版本 {tag} 失败 (HTTP {resp.status_code})")
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    got = 0
-                    with tmp_zip.open("wb") as fp:
-                        for chunk in resp.iter_bytes(65536):
-                            if cancel_event and cancel_event.is_set():
-                                from app.task_manager import TaskCancelledError
-                                raise TaskCancelledError("版本切换已撤销")
-                            fp.write(chunk)
-                            got += len(chunk)
-                            if total > 0:
-                                pct = 22 + int(min(1.0, got / total) * 44)
-                                _rep(pct, f"正在下载 {tag}... {got / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB")
+            _download_zip_dual_route(
+                dl,
+                tmp_zip,
+                label=f"版本 {tag} 程序包",
+                start_pct=22,
+                span_pct=44,
+                rep_cb=_rep,
+                cancel_event=cancel_event,
+                cancel_msg="版本切换已撤销",
+            )
             _rep(70, "正在覆盖程序文件（严格保留 data/ 数据库、截图与封面）...")
             extracted = _extract_zip_safely(tmp_zip)
             if extracted == 0:

@@ -28,7 +28,7 @@ REVIEW_STYLES = {
     "deep": {
         "label": "深度长评",
         "instruction": (
-            "写一篇 1000~2000 字的深度游戏评测（类似豆瓣高赞长评/知乎/游研社/机核专栏风格）。"
+            "写一篇 1000~2000 字的深度游戏评测（类似高质量独立玩家专栏 / 资深编辑深度评测风格）。"
             "要求：有吸引人的标题、清晰的 Markdown 小标题分层（建议覆盖：初见印象与画面美术表现、操作手感与战斗/核心玩法拆解、关卡节奏与演出配乐、游玩高光与遗憾不足、适合人群与总结），"
             "把「本地截图看到的画面与个人历程」和「手感/战斗系统/业界共识」自然融合，言之有物，避免干巴巴的看图说话或空泛官腔。"
         ),
@@ -75,7 +75,7 @@ def _build_review_synthesis_guidelines(
         if has_dossier:
             src_hint.append("下方【网上专业评测与玩家口碑档案】")
         if using_google_search:
-            src_hint.append("联网检索 IGN / Famitsu / GameSpot / 游研社 / 机核 / Metacritic / Steam 高赞长评等专业评价")
+            src_hint.append("联网检索 IGN / Famitsu / GameSpot / Edge / Metacritic / OpenCritic / Steam 高赞长评等权威评价")
         src_hint.append("你对该作品的可靠专业认知")
         lines.append(
             "2. 补全截图看不到的隐性维度：静态画面无法直接展现「操作手感与打击反馈、按键响应与动作帧节奏、战斗系统深层循环与 Build 构筑、关卡/探索节奏、难度曲线、音效与配乐表现、后期重复度与长线耐玩度」。"
@@ -2297,7 +2297,7 @@ RECAP_TONE_PROMPTS: dict[str, tuple[str, str]] = {
     ),
     "magazine": (
         "编辑部特刊总评风",
-        "语气采用 Fami通 / 游研社年度特刊主笔口吻，专业犀利地剖析本阶段的游戏重心、跨平台口味演化与发行年代纵深，行文凝练高级。",
+        "语气采用 Fami通 / Edge 年度特刊主笔口吻，专业犀利地剖析本阶段的游戏重心、跨平台口味演化与发行年代纵深，行文凝练高级。",
     ),
 }
 

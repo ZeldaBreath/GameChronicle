@@ -3186,7 +3186,7 @@ def api_refresh_game_ratings(game_id: int, use_ai: bool = True) -> dict[str, Any
         got = "、".join(ratings.SOURCE_META[k]["label"] for k in r.get("fetched") or [] if k in ratings.SOURCE_META)
         if comp.get("score") is None:
             return {"ok": True, "summary_text": "未找到可用评分，可手动录入"}
-        return {"ok": True, "summary_text": f"综合 {comp['score']:.0f} 分 · {comp.get('rarity') or '未定级'}" + (f"（{got}）" if got else "")}
+        return {"ok": True, "summary_text": f"综合 {ratings._round_half_up(comp['score'])} 分 · {comp.get('rarity') or '未定级'}" + (f"（{got}）" if got else "")}
 
     task = task_manager.submit(
         kind="ratings_one",
@@ -3224,7 +3224,7 @@ def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> d
         if not 0 < v <= 5:
             raise HTTPException(status_code=400, detail="星级范围 0-5")
         s100, raw, label = round(v * 20, 1), f"★{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
-    elif source in ("bangumi", "mc_user", "douban", "gamersky", "gcores"):
+    elif source in ("bangumi", "mc_user"):
         if not 0 < v <= 10:
             raise HTTPException(status_code=400, detail="评分范围 0-10")
         s100, raw, label = round(v * 10, 1), f"{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"

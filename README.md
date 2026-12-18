@@ -17,7 +17,7 @@
    - 支持 **Steam、PlayStation（自动识别 PS5 / PS4 / PSV）、Nintendo Switch（自动识别 Switch / NS2）、Xbox / XGP（自动区分 XSX / Xbox One / PC XGP）、Epic Games、GOG、Ubisoft Connect、EA App、Battle.net、WeGame** 以及 20+ 复古模拟器机种（FC/SFC/MD/GB/GBA/PS1/PS2/SS/DC/NGC/Wii/3DS/街机等）的游玩时长、成就奖杯与实体盒绘封面聚合；
    - 内置 **「模拟器中心」**（支持本地 ROM/天马目录扫描与主流开源模拟器一键下载安装），支持跨平台多版本智能合并与「从运行中窗口一键选取」接入任意单机/模拟器。
 4. **7 档游戏口碑评分（UR ~ D）与统一「智能整理」**：
-   - 聚合 **20 个权威媒体、商店与社区评分源**（Metacritic、OpenCritic、SteamDB 算法、IGN、GameSpot、Fami通、Edge、IGDB、Bangumi、豆瓣、Backloggd、LaunchBox 及各主机商店等），自动校准并定级 **UR / SSR / SR / R / N / C / D** 七档口碑稀有度。
+   - 聚合 **17 个国际权威媒体、商店与社区评分源**（Metacritic 媒体与玩家、OpenCritic、SteamDB 算法、IGN、GameSpot、Fami通、Edge、IGDB、Backloggd、Bangumi、LaunchBox 及各主机商店等），媒体与玩家社区双校验定级 **UR / SSR / SR / R / N / C / D** 七档口碑稀有度。
    - **「智能整理」一站式并发工作台**：一键并发补全多源评分、社区/AI 分类标签、多语言搜索别名、游戏简介，并自动配置本机 PC / PC XGP / 模拟器直启路径（智能跳过纯主机实机游戏）。
 5. **OBS 采集卡主机游戏专属模式**：
    - 支持绑定 OBS 主窗口或「窗口投影 / 全屏投影」，提供 **后台非焦点窗口持续截屏**（手柄玩 Switch / NS2 / PS5 时切回聊天或看攻略不漏帧）与 **OBS 边缘裁剪可视化预览**。
@@ -66,7 +66,7 @@ python -m venv .venv
 ## 可选配置说明
 
 ### 1. AI API 配置（可选，不配置也可完整使用核心功能）
-- **零 Key 可用**：进程监听、自动截屏去重、全平台时长/成就同步、20 源口碑评分、模拟器中心、冒险者公会与回顾海报导出均**无需任何 AI API Key** 即可 100% 本地使用。
+- **零 Key 可用**：进程监听、自动截屏去重、全平台时长/成就同步、17 源口碑评分、模拟器中心、冒险者公会与回顾海报导出均**无需任何 AI API Key** 即可 100% 本地使用。
 - **启用 AI 功能**：打开网页端右上角 **「设置与 AI」**，填入你自己的 Google Gemini API Key、OpenAI 兼容接口（或本地 Ollama `http://127.0.0.1:11434/v1`），按需填写本地代理（如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:7890`），点击「测试连接」即可开启 AI 历程总结、深度评测写作与智能整理增强。
 
 ### 2. 本地 GPU 离线语音引擎（可选扩展）

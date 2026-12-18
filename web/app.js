@@ -363,11 +363,59 @@ function applyThemeConfig(cfg) {
   try { localStorage.setItem("gc_theme_cache", JSON.stringify(cfg)); } catch { }
 }
 
-// Instant pre-bootstrap theme restore from localStorage to prevent flash on reload
+function _defaultAvatarDataUri() {
+  const cs = getComputedStyle(document.documentElement);
+  const bg = (cs.getPropertyValue("--bg-elev") || "#111c36").trim() || "#111c36";
+  const acc = (cs.getPropertyValue("--accent") || "#dfb867").trim() || "#dfb867";
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='72' height='72'><rect width='72' height='72' fill='${bg}'/><text x='36' y='44' font-size='26' font-weight='800' text-anchor='middle' fill='${acc}' font-family='sans-serif'>GC</text></svg>`;
+  return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+
+function syncBrandAvatar(avatarFile = null) {
+  const av = (avatarFile !== null ? avatarFile : (state.settings && state.settings.user_avatar)) || "";
+  const cleanAv = String(av).trim();
+  const logo = document.querySelector(".brand-logo");
+  if (logo) {
+    if (cleanAv) {
+      const url = coverUrl(cleanAv);
+      const curImg = logo.querySelector("img");
+      if (!curImg || curImg.getAttribute("src") !== url) {
+        logo.classList.add("has-avatar");
+        logo.innerHTML = "";
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = "头像";
+        img.decoding = "async";
+        img.onerror = () => {
+          logo.classList.remove("has-avatar");
+          logo.textContent = "GC";
+        };
+        logo.appendChild(img);
+      }
+    } else {
+      logo.classList.remove("has-avatar");
+      if (logo.textContent !== "GC" || logo.querySelector("img")) logo.textContent = "GC";
+    }
+  }
+  const prev = document.getElementById("setAvatarPreview");
+  if (prev) {
+    prev.src = cleanAv ? coverUrl(cleanAv) : _defaultAvatarDataUri();
+  }
+  try {
+    if (cleanAv) localStorage.setItem("gc_avatar_cache", cleanAv);
+    else localStorage.removeItem("gc_avatar_cache");
+  } catch { }
+}
+
+// Instant pre-bootstrap theme & avatar restore from localStorage to prevent flash on reload
 try {
   const cachedTheme = JSON.parse(localStorage.getItem("gc_theme_cache") || "null");
   if (cachedTheme && cachedTheme.ui_theme) applyThemeConfig(cachedTheme);
   else applyThemeConfig({ ui_theme: "aizome-ukiyoe" });
+} catch { }
+try {
+  const cachedAv = localStorage.getItem("gc_avatar_cache");
+  if (cachedAv) syncBrandAvatar(cachedAv);
 } catch { }
 
 const $ = (sel) => document.querySelector(sel);
@@ -1641,6 +1689,7 @@ function closeModal(id) {
     if (vp) { vp.pause(); vp.removeAttribute("src"); vp.load(); }
   } else if (id === "themeModal") {
     applyThemeConfig(state.settings);
+    syncBrandAvatar(state.settings.user_avatar || "");
   }
 }
 
@@ -6521,7 +6570,7 @@ function fillSettingsForm() {
       ? covPrioStr
       : "local,online,screenshot";
   }
-  $("#setAvatarPreview").src = s.user_avatar ? coverUrl(s.user_avatar) : "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect width='72' height='72' fill='%23183022'/%3E%3Ctext x='36' y='44' font-size='26' text-anchor='middle' fill='%237cf24e' font-family='sans-serif'%3EGC%3C/text%3E%3C/svg%3E";
+  syncBrandAvatar(s.user_avatar || "");
   $("#setDefaultInterval").value = s.default_capture_interval ?? 20;
   $("#setHotkey").value = s.highlight_hotkey || "Ctrl+Alt+S";
   $("#setDedup").value = s.dedup_threshold ?? 6;
@@ -8912,7 +8961,7 @@ function bindEvents() {
     try {
       const res = await api("/api/settings/avatar", { method: "POST", body: fd });
       state.settings.user_avatar = res.user_avatar;
-      $("#setAvatarPreview").src = coverUrl(res.user_avatar);
+      syncBrandAvatar(res.user_avatar);
       toast("头像已更新！");
     } catch (err) { toast(err.message, true); }
   });
@@ -9438,6 +9487,7 @@ function bindEvents() {
 
   function closeThemeModalRevert() {
     applyThemeConfig(state.settings);
+    syncBrandAvatar(state.settings.user_avatar || "");
     closeModal("themeModal");
   }
 
@@ -9572,6 +9622,7 @@ function bindEvents() {
       };
       syncThemeModalControls();
       applyThemeConfig(state.settings);
+    syncBrandAvatar(state.settings.user_avatar || "");
       toast("已恢复默认「蓝染金箔 · 浮世绘」主题与外观设置！");
       if (prevThemeId !== "aizome-ukiyoe" && window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
     } catch (err) { toast(err.message, true); }
@@ -9592,6 +9643,7 @@ function bindEvents() {
         body: JSON.stringify(patch),
       });
       applyThemeConfig(state.settings);
+    syncBrandAvatar(state.settings.user_avatar || "");
       closeModal("themeModal");
       toast("主题与外观设置已保存！");
       if (window.gcRecordEvent) window.gcRecordEvent("theme_switches", 1);
@@ -9605,6 +9657,7 @@ async function init() {
     state.settings = boot.settings || {};
     state.presets = boot.presets || state.presets;
     applyThemeConfig(state.settings);
+    syncBrandAvatar(state.settings.user_avatar || "");
     if (window.applyAnimeFxConfig) window.applyAnimeFxConfig(state.settings);
     if (window.gcHydrateLayoutsFromSettings) window.gcHydrateLayoutsFromSettings(state.settings);
     if ($("#sbAutoSumToggle")) {

@@ -32,7 +32,7 @@ const FACE_KEYS = [
 const OPEN_EYE_WEIGHT = {
   calm_smirk:   1.0,
   gentle_smile: 0.0,
-  wink_tease:   0.52,
+  wink_tease:   0.0,
   shy_avert:    0.72,
   curious_wide: 1.0,
   sleepy_daze:  0.80,
@@ -42,7 +42,7 @@ const OPEN_EYE_WEIGHT = {
   blink_closed: 0.0,
 };
 
-const CLOSED_EYE_FACES = new Set(["gentle_smile", "laugh_bright", "blink_closed"]);
+const CLOSED_EYE_FACES = new Set(["gentle_smile", "laugh_bright", "wink_tease", "blink_closed"]);
 
 /* Per-face base mouth openness mode for real-time formant lip-sync:
    0.0 = closed mouth (full procedural cel-shaded anime open mouth)
@@ -303,6 +303,10 @@ let activeLipTrack = null;
 let isSpeaking = false;
 const ttsBlobCache = new Map();
 const ttsLipTrackCache = new Map();
+let staticLipSyncData = null;
+let staticLipSyncPromise = null;
+let zhCharVisMap = null; // char -> [bilabialBool, visemeId]
+let jaCharVisMap = null; // char -> [bilabialBool, visemeId]
 
 let isLarge = false;
 let isWidgetMode = false;
@@ -414,11 +418,11 @@ function buildTwoLayerLive2DCharacter() {
     textures[k] = loadTex(`/static/mascots/rinne_face_${k}.webp?v=3`);
   }
   const maskTex = loadTex("/static/mascots/rinne_live2d_mask.png?v=5", true);
-  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=4");
-  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=4", true);
-  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=4");
+  const underPatchTex = loadTex("/static/mascots/rinne_underlayer_patch.webp?v=5");
+  const layerMaskTex = loadTex("/static/mascots/rinne_layer_masks.png?v=5", true);
+  const bangsTex = loadTex("/static/mascots/rinne_layer_bangs.webp?v=5");
   const braidTex = loadTex("/static/mascots/rinne_layer_braid.webp?v=4");
-  const mouthAtlasTex = loadTex("/static/mascots/rinne_mouth_atlas.webp?v=4");
+  const mouthAtlasTex = loadTex("/static/mascots/rinne_mouth_atlas.webp?v=5");
   mouthAtlasTex.minFilter = THREE.LinearFilter;
   mouthAtlasTex.generateMipmaps = false;
 
@@ -562,6 +566,7 @@ function buildTwoLayerLive2DCharacter() {
       uniform vec2  uHairSway;
       uniform float uBangsLift;
       uniform float uBangsSwing;
+      uniform float uBangsPart;
       uniform float uBangsFocusX;
       uniform vec2  uCloakUv;
       uniform float uCloakRipple;
@@ -582,7 +587,7 @@ function buildTwoLayerLive2DCharacter() {
         return texture2D(tex, clamp(uv, vec2(0.001), vec2(0.999)));
       }
       vec4 sampleMouthFrame(float idx, vec2 localUv) {
-        float u = (clamp(idx, 0.0, 5.0) + clamp(localUv.x, 0.005, 0.995)) / 6.0;
+        float u = (clamp(idx, 0.0, 7.0) + clamp(localUv.x, 0.005, 0.995)) / 8.0;
         return texture2D(uMouthAtlas, vec2(u, clamp(localUv.y, 0.005, 0.995)));
       }
       void main() {
@@ -615,13 +620,6 @@ function buildTwoLayerLive2DCharacter() {
           uv = mix(uv, eyeUv, clipW);
         }
 
-        // Gentle syllable sync for already wide-open expressions (laugh_bright / wink_tease)
-        float pinchGate = smoothstep(0.65, 0.90, uMouthMode);
-        if (pinchGate > 0.01 && uSpeaking > 0.5 && mouthM > 0.03) {
-          float pinch = (0.42 - clamp(uMouthOpen, 0.0, 1.0)) * 0.28 * pinchGate;
-          uv.y += (vUv.y - 0.487) * pinch * mouthM;
-        }
-
         float eMix = smoothstep(0.0, 1.0, clamp(uExprMix, 0.0, 1.0));
         vec4 colPrev = sampleFace(uTexPrev, uv);
         vec4 colCurr = sampleFace(uTexCurr, uv);
@@ -643,11 +641,13 @@ function buildTwoLayerLive2DCharacter() {
 
         float alpha = mix(colPrev.a, colCurr.a, eMix);
 
-        // Replace baked-in bangs & side braid strictly with spotless hand-drawn under-layer (clean forehead & dark cloak!)
-        float underM = max(bangsErase, braidErase);
+        // Replace baked-in bangs ONLY when bangs are actively lifted/parted (100% spotless native portrait at rest!)
+        float bangsMotion = abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart);
+        float effBangsErase = bangsErase * smoothstep(0.015, 0.13, bangsMotion);
+        float underM = max(effBangsErase, braidErase);
         if (underM > 0.01) {
           vec4 up = texture2D(uUnderPatch, vUv);
-          if (braidErase > bangsErase && isCloakUnder < 0.5) {
+          if (braidErase > effBangsErase && isCloakUnder < 0.5) {
             alpha *= (1.0 - braidErase);
           } else if (up.a > 0.05) {
             col.rgb = mix(col.rgb, up.rgb, underM);
@@ -661,23 +661,19 @@ function buildTwoLayerLive2DCharacter() {
           if (liftMag > 0.02) {
             vec2 shadowUv = vUv + vec2(-uBangsSwing * 0.016, 0.012 - max(0.0, uBangsLift) * 0.016);
             float bShad = texture2D(uBangsTex, clamp(shadowUv, vec2(0.001), vec2(0.999))).a;
-            float onForehead = smoothstep(0.08, 0.60, bangsErase);
+            float onForehead = smoothstep(0.08, 0.60, effBangsErase);
             col.rgb = mix(col.rgb, col.rgb * vec3(0.93, 0.87, 0.89), bShad * 0.22 * liftMag * onForehead);
           }
         }
 
-        // 6-Frame Pixel-Locked Hand-Drawn Cel-Shaded Mouth Atlas (both textures in identical Three.js linear space -> ZERO color seam!)
-        float atlasGate = 1.0 - smoothstep(0.65, 0.90, uMouthMode);
-        if (uMouthActive > 0.005 && atlasGate > 0.01) {
+        // Hand-Drawn Cel-Shaded 8-Viseme Mouth Atlas (unified across ALL 10 base faces — including laugh/wink/curious/sleepy!)
+        if (uMouthActive > 0.005) {
           // Exact UV rect matching rinne_mouth_atlas.webp (144x112 at x=304..448, y_img=344..456 on 768x768)
           vec2 mLocal = vec2((vUv.x - 0.395833) / 0.187500, (vUv.y - 0.406250) / 0.145833);
           if (mLocal.x > 0.0 && mLocal.x < 1.0 && mLocal.y > 0.0 && mLocal.y < 1.0) {
-            vec4 mpPrev = sampleMouthFrame(uMouthIdxPrev, mLocal);
-            vec4 mpCurr = sampleMouthFrame(uMouthIdxCurr, mLocal);
-            float mm = smoothstep(0.0, 1.0, clamp(uMouthMix, 0.0, 1.0));
-            vec4 mp = mix(mpPrev, mpCurr, mm);
+            vec4 mp = sampleMouthFrame(uMouthIdxCurr, mLocal);
             if (mp.a > 0.005) {
-              col.rgb = mix(col.rgb, mp.rgb, mp.a * clamp(uMouthActive, 0.0, 1.0) * atlasGate);
+              col.rgb = mix(col.rgb, mp.rgb, mp.a * clamp(uMouthActive, 0.0, 1.0));
             }
           }
         }
@@ -752,12 +748,18 @@ function buildTwoLayerLive2DCharacter() {
     `,
     fragmentShader: `
       uniform sampler2D uBangsTex;
+      uniform float uBangsLift;
+      uniform float uBangsSwing;
+      uniform float uBangsPart;
       uniform vec2 uLight;
       uniform vec3 uTint;
       varying vec2 vUv;
       varying float vDepth;
       void main() {
+        float bangsActive = smoothstep(0.012, 0.11, abs(uBangsLift) + abs(uBangsSwing) + abs(uBangsPart));
+        if (bangsActive < 0.005) discard;
         vec4 col = texture2D(uBangsTex, vUv);
+        col.a *= bangsActive;
         if (col.a < 0.02) discard;
         float rim = smoothstep(0.02, 0.24, vDepth);
         float glint = clamp((vUv.x - 0.48) * uLight.x * 0.07 + (vUv.y - 0.5) * uLight.y * 0.05, -0.025, 0.045);
@@ -1084,29 +1086,161 @@ function stepSnowField(pts, dt, t, speed) {
 }
 
 /* ============================================================================
-   Audio-Locked 5-Band Female-Formant Lip-Sync Pre-Analyzer (Zero-Lag Lookahead)
-   - Runs < 2ms on decoded OGG/WAV AudioBuffer, cached per utterance
-   - Auto-calibrates per-sentence loudness (92nd-percentile RMS) -> never sticks wide-open
-   - Detects inter-syllable consonant/plosive valleys -> crisp open-close on every syllable
-   - Goertzel 5-band female vocal formant classifier -> accurate 0..5 visemes (closed/slight/ou/ie/a/awide)
+   Scheme C · Forced-Alignment 8-Viseme Anime Lip-Sync Engine (ZH + JA Full)
+   Viseme Atlas (8 cel frames, zero double-mouth ghosting):
+     0: Closed / bilabial (b, p, m) / silence
+     1: Soft narrow crack (apical zh/ch/sh/zi/ci/si, f, soft close transition)
+     2: Round O (o, uo, ong, お段)
+     3: Spread smile I (i, yi, い段)
+     4: Clear open A (a, ai, an, あ段)
+     5: Emphatic open A+ (high-energy stressed A peaks only)
+     6: Tight pursed U (u, ü, wu, う段)
+     7: Calm half-open E (e, er, en, え段)
+   - Static 2,000 lines (zh 1000 + ja 1000): pre-baked GPU MMS_FA millisecond RLE
+   - Dynamic / AI / custom lines (zh + ja): zero-dep Text-Phoneme x Audio Voiced-Island Aligner
    ============================================================================ */
-function _goertzelMag(samples, offset, winLen, sampleRate, targetHz) {
-  const k = (winLen * targetHz) / sampleRate;
-  const omega = (2 * Math.PI * k) / winLen;
-  const coeff = 2 * Math.cos(omega);
-  let q0 = 0, q1 = 0, q2 = 0;
-  for (let n = 0; n < winLen; n++) {
-    // Lightweight Hann-like taper avoids spectral leakage across formant bands
-    const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / (winLen - 1));
-    q0 = coeff * q1 - q2 + samples[offset + n] * w;
-    q2 = q1;
-    q1 = q0;
-  }
-  const p = q1 * q1 + q2 * q2 - q1 * q2 * coeff;
-  return Math.sqrt(Math.max(0, p)) / winLen;
+const _VISEME_OPEN_LEVEL = [0.0, 0.22, 0.54, 0.44, 0.78, 0.95, 0.36, 0.56];
+const _BUCKET_TO_VISEME = { a: 4, o: 2, u: 6, i: 3, e: 7, s: 1 };
+
+// Exact Japanese Hiragana / Katakana -> [bilabial, visemeId]
+const _JA_KANA_ROWS = [
+  ["あかさたなはやらかがざだわぁゃアカサタナハヤラカガザダワァャ", 0, 4],
+  ["まばぱマバパ", 1, 4],
+  ["いきしちにひりぎじぢゐぃイキシチニヒリギジヂヰィ", 0, 3],
+  ["みびぴミビピ", 1, 3],
+  ["うくすつぬふゆるぐずづぅゅウクスツヌフユルグズヅゥュヴ", 0, 6],
+  ["むぶぷムブプ", 1, 6],
+  ["えけせてねへれげぜでゑぇエケセテネヘレゲゼデヱェ", 0, 7],
+  ["めべぺメベペ", 1, 7],
+  ["おこそとのほよろごぞどをぉょオコソトノホヨロゴゾドヲォョ", 0, 2],
+  ["もぼぽモボポ", 1, 2],
+  ["っッ", 1, 0],
+  ["んン", 0, 1],
+];
+const _JA_KANA_MAP = new Map();
+for (const [chars, bilab, vid] of _JA_KANA_ROWS) {
+  for (const ch of chars) _JA_KANA_MAP.set(ch, [bilab, vid]);
 }
 
-async function _buildLipSyncTrackFromArrayBuffer(arrayBuf) {
+function _buildPhonemeLookupMaps(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.zh_map && !zhCharVisMap) {
+    const m = new Map();
+    for (const [k, str] of Object.entries(data.zh_map)) {
+      const bilab = k.startsWith("b") ? 1 : 0;
+      const vid = _BUCKET_TO_VISEME[bilab ? k.slice(1) : k] ?? 7;
+      for (const ch of str) m.set(ch, [bilab, vid]);
+    }
+    zhCharVisMap = m;
+  }
+  if (data.ja_map && !jaCharVisMap) {
+    const m = new Map();
+    for (const [k, str] of Object.entries(data.ja_map)) {
+      const bilab = k.startsWith("b") ? 1 : 0;
+      const vid = _BUCKET_TO_VISEME[bilab ? k.slice(1) : k] ?? 7;
+      for (const ch of str) m.set(ch, [bilab, vid]);
+    }
+    jaCharVisMap = m;
+  }
+}
+
+function ensureStaticLipSyncLoaded() {
+  if (staticLipSyncData) return Promise.resolve(staticLipSyncData);
+  if (staticLipSyncPromise) return staticLipSyncPromise;
+  staticLipSyncPromise = fetch("/static/mascots/rinne_static_lipsync.json?v=2")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      if (j && (j.zh || j.ja)) {
+        staticLipSyncData = j;
+        _buildPhonemeLookupMaps(j);
+      }
+      return staticLipSyncData;
+    })
+    .catch(() => null);
+  return staticLipSyncPromise;
+}
+
+function _lookupStaticLipTrack(lineObj, lang) {
+  if (!staticLipSyncData || !lineObj || lineObj.id == null) return null;
+  if (lineObj.is_dynamic || lineObj.is_ai || lineObj.text_key) return null;
+  const numId = Number(lineObj.id);
+  if (!Number.isInteger(numId) || numId <= 0) return null;
+  const lk = lang === "ja" ? "ja" : "zh";
+  const bucket = staticLipSyncData[lk];
+  if (!bucket) return null;
+  const rle = bucket[String(numId)];
+  if (!Array.isArray(rle) || rle.length < 2) return null;
+  const fps = Number(staticLipSyncData.fps) || 100;
+  return { kind: "rle", fps, rle, duration: (rle[rle.length - 2] || 0) / fps + 0.15 };
+}
+
+function _sampleRleViseme(rle, tCs) {
+  const n = rle.length >> 1;
+  if (n <= 0) return 0;
+  if (tCs < rle[0]) return 0;
+  let lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (rle[mid << 1] <= tCs) lo = mid;
+    else hi = mid - 1;
+  }
+  return rle[(lo << 1) + 1] || 0;
+}
+
+function _textToClauseVisemes(text, lang) {
+  const clauses = String(text || "")
+    .split(/[，。！？、；：…,.!?;:\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out = [];
+  for (const cl of clauses) {
+    const seq = [];
+    let prevVowel = 7;
+    for (let i = 0; i < cl.length; i++) {
+      const ch = cl[i];
+      if (ch === "ー" || ch === "〜" || ch === "~") {
+        if (seq.length) seq.push(prevVowel);
+        continue;
+      }
+      if (lang === "ja") {
+        const km = _JA_KANA_MAP.get(ch);
+        if (km) {
+          if (km[0]) seq.push(0); // crisp b/p/m bilabial closure or sokuon
+          if (km[1] !== 0) { seq.push(km[1]); prevVowel = km[1]; }
+          continue;
+        }
+        const jm = jaCharVisMap && jaCharVisMap.get(ch);
+        if (jm) {
+          if (jm[0]) seq.push(0);
+          seq.push(jm[1]);
+          prevVowel = jm[1];
+          continue;
+        }
+      } else {
+        const zm = zhCharVisMap && zhCharVisMap.get(ch);
+        if (zm) {
+          if (zm[0]) seq.push(0); // crisp b/p/m bilabial closure!
+          seq.push(zm[1]);
+          prevVowel = zm[1];
+          continue;
+        }
+      }
+      // Latin letters / digits fallback (e.g. Steam, RPG, PS5)
+      const lo = ch.toLowerCase();
+      if (lo === "b" || lo === "p" || lo === "m") seq.push(0);
+      else if (lo === "a") { seq.push(4); prevVowel = 4; }
+      else if (lo === "o") { seq.push(2); prevVowel = 2; }
+      else if (lo === "u" || lo === "w") { seq.push(6); prevVowel = 6; }
+      else if (lo === "i" || lo === "y") { seq.push(3); prevVowel = 3; }
+      else if (lo === "e") { seq.push(7); prevVowel = 7; }
+      else if (/[\u4e00-\u9fff]/.test(ch)) { seq.push(7); prevVowel = 7; }
+    }
+    if (seq.length) out.push(seq);
+  }
+  return out;
+}
+
+async function _buildLipSyncTrackFromArrayBuffer(arrayBuf, text = "", lang = "zh") {
   if (!arrayBuf || arrayBuf.byteLength < 256 || !audioCtx) return null;
   try {
     const audioBuf = await audioCtx.decodeAudioData(arrayBuf.slice(0));
@@ -1115,128 +1249,174 @@ async function _buildLipSyncTrackFromArrayBuffer(arrayBuf) {
     const totalLen = ch.length;
     if (totalLen < 256) return null;
 
-    const hopSec = 0.020; // 50 Hz timeline (20ms frame resolution)
-    const hop = Math.max(128, Math.round(sr * hopSec));
-    const winLen = Math.min(512, Math.max(192, Math.round(sr * 0.022)));
-    const nFrames = Math.max(1, Math.floor((totalLen - winLen) / hop) + 1);
+    // 10ms RMS grid (matches static RLE 100fps resolution)
+    const hopSec = 0.010;
+    const hop = Math.max(64, Math.round(sr * hopSec));
+    const winLen = Math.min(1024, Math.max(192, Math.round(sr * 0.025)));
+    const nCs = Math.max(1, Math.floor((totalLen - winLen) / hop) + 1);
 
-    const rmsArr = new Float32Array(nFrames);
-    const zcrArr = new Float32Array(nFrames);
-    const f1LowArr = new Float32Array(nFrames);
-    const f1HiArr = new Float32Array(nFrames);
-    const f2BackArr = new Float32Array(nFrames);
-    const f2FrontArr = new Float32Array(nFrames);
-    const sibArr = new Float32Array(nFrames);
+    const rmsArr = new Float32Array(nCs);
     const voicedRms = [];
-
-    for (let f = 0; f < nFrames; f++) {
+    for (let f = 0; f < nCs; f++) {
       const off = f * hop;
       if (off + winLen > totalLen) break;
       let sumSq = 0;
-      let zc = 0;
-      let prev = ch[off];
       for (let i = 0; i < winLen; i++) {
         const s = ch[off + i];
         sumSq += s * s;
-        if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) zc++;
-        prev = s;
       }
       const rms = Math.sqrt(sumSq / winLen);
       rmsArr[f] = rms;
-      zcrArr[f] = zc / winLen;
-      if (rms > 0.012) {
-        voicedRms.push(rms);
-        // Female anime voice formants (f0 ~220-340Hz):
-        // f1Low (340/470Hz: i,u) | f1Hi (740/980Hz: a,o,e)
-        // f2Back (1180/1440Hz: o,u) | f2Front (2350/2850Hz: i,e) | sib (4800/6400Hz: s,sh,ch,ts)
-        f1LowArr[f]   = (_goertzelMag(ch, off, winLen, sr, 340)  + _goertzelMag(ch, off, winLen, sr, 470))  * 0.5;
-        f1HiArr[f]    = (_goertzelMag(ch, off, winLen, sr, 740)  + _goertzelMag(ch, off, winLen, sr, 980))  * 0.5;
-        f2BackArr[f]  = (_goertzelMag(ch, off, winLen, sr, 1180) + _goertzelMag(ch, off, winLen, sr, 1440)) * 0.5;
-        f2FrontArr[f] = (_goertzelMag(ch, off, winLen, sr, 2350) + _goertzelMag(ch, off, winLen, sr, 2850)) * 0.5;
-        sibArr[f]     = (_goertzelMag(ch, off, winLen, sr, 4800) + _goertzelMag(ch, off, winLen, sr, 6400)) * 0.5;
-      }
+      if (rms > 0.010) voicedRms.push(rms);
     }
 
-    // Per-utterance auto-calibration (92nd percentile of voiced frames)
-    let peakRef = 0.14;
-    if (voicedRms.length >= 4) {
+    let p90 = 0.12, p95 = 0.14;
+    if (voicedRms.length >= 5) {
       voicedRms.sort((a, b) => a - b);
-      peakRef = Math.max(0.038, voicedRms[Math.min(voicedRms.length - 1, Math.floor(voicedRms.length * 0.92))]);
+      p90 = Math.max(0.035, voicedRms[Math.min(voicedRms.length - 1, Math.floor(voicedRms.length * 0.90))]);
+      p95 = Math.max(p90, voicedRms[Math.min(voicedRms.length - 1, Math.floor(voicedRms.length * 0.95))]);
     } else if (voicedRms.length > 0) {
-      peakRef = Math.max(0.038, voicedRms[voicedRms.length - 1]);
+      p90 = p95 = Math.max(0.035, voicedRms[voicedRms.length - 1]);
     }
-    const noiseFloor = Math.max(0.008, peakRef * 0.085);
+    const noiseFloor = Math.max(0.009, p90 * 0.13);
 
-    const openArr = new Float32Array(nFrames);
-    const visArr = new Uint8Array(nFrames);
+    // Smooth 3-frame RMS
+    const smRms = new Float32Array(nCs);
+    for (let f = 0; f < nCs; f++) {
+      smRms[f] = rmsArr[Math.max(0, f - 1)] * 0.25 + rmsArr[f] * 0.50 + rmsArr[Math.min(nCs - 1, f + 1)] * 0.25;
+    }
 
-    // Local 180ms moving-average RMS to sharpen inter-syllable consonant dips
-    const halfWin = 4; // +-80ms
-    for (let f = 0; f < nFrames; f++) {
-      const r = rmsArr[f];
-      if (r <= noiseFloor) {
-        openArr[f] = 0;
-        visArr[f] = 0;
-        continue;
+    // Extract voiced speech islands (bridging tiny < 80ms consonant dips)
+    const rawIslands = [];
+    let inV = false, stV = 0;
+    for (let f = 0; f < nCs; f++) {
+      if (smRms[f] > noiseFloor) {
+        if (!inV) { inV = true; stV = f; }
+      } else if (inV) {
+        rawIslands.push([stV, f]);
+        inV = false;
       }
-      let locSum = 0, locCnt = 0;
-      const a0 = Math.max(0, f - halfWin), a1 = Math.min(nFrames - 1, f + halfWin);
-      for (let k = a0; k <= a1; k++) { locSum += rmsArr[k]; locCnt++; }
-      const locAvg = locCnt ? (locSum / locCnt) : r;
+    }
+    if (inV) rawIslands.push([stV, nCs]);
 
-      // Normalized loudness [0..1] + syllable valley attenuation (makes every syllable open/close crisply!)
-      let norm = Math.max(0, Math.min(1.0, (r - noiseFloor) / (peakRef - noiseFloor + 1e-5)));
-      if (locAvg > noiseFloor * 1.6 && r < locAvg * 0.62) {
-        norm *= Math.max(0.18, r / (locAvg * 0.62));
-      }
-
-      const zcr = zcrArr[f];
-      const f1L = f1LowArr[f], f1H = f1HiArr[f], f2B = f2BackArr[f], f2F = f2FrontArr[f], sb = sibArr[f];
-      const isFricative = (zcr > 0.18 && sb > f1H * 0.52) || (sb > (f1L + f1H) * 0.72);
-
-      // Weight vertical openness by true vowel openness (high F1 opens jaw; close vowels i/u & sibilants keep it tighter)
-      const f1OpenBias = (f1H + 1e-5) / (f1H + f1L + 1e-5);
-      let open = norm * (0.64 + 0.44 * f1OpenBias);
-      if (isFricative) open *= 0.42;
-      open = Math.max(0, Math.min(1.0, open));
-      openArr[f] = open;
-
-      // Classify exact cel mouth frame 0..5 matching rinne_mouth_atlas.webp
-      if (open < 0.09) {
-        visArr[f] = 0; // 0_closed
-      } else if (open < 0.21 || isFricative) {
-        visArr[f] = 1; // 1_slight (consonants, sibilants, soft onset/release)
-      } else if (open > 0.78 && f1H >= f1L * 0.80) {
-        visArr[f] = 5; // 5_awide (emphatic stressed open 'a')
-      } else if (f2F > f2B * 1.24 && f2F > f1H * 0.32 && open < 0.68) {
-        visArr[f] = 3; // 3_ie (spread front vowels i / e)
-      } else if ((f2B > f2F * 1.16 || f1L > f1H * 1.28) && open < 0.64) {
-        visArr[f] = 2; // 2_ou (rounded back vowels o / u)
-      } else {
-        visArr[f] = 4; // 4_a (natural open vowel a)
+    const islands = [];
+    for (const isl of rawIslands) {
+      if (islands.length && isl[0] - islands[islands.length - 1][1] < 8) {
+        islands[islands.length - 1][1] = isl[1];
+      } else if (isl[1] - isl[0] >= 4) {
+        islands.push(isl);
       }
     }
 
-    // 1-pass single-frame (20ms) jitter suppression while preserving crisp closures
-    const cleanVis = new Uint8Array(visArr);
-    for (let f = 1; f < nFrames - 1; f++) {
-      if (visArr[f - 1] === visArr[f + 1] && visArr[f] !== visArr[f - 1] && visArr[f] !== 0) {
-        cleanVis[f] = visArr[f - 1];
+    const clauses = _textToClauseVisemes(text, lang);
+    const flatPhonemes = clauses.flat();
+    const grid = new Uint8Array(nCs); // defaults to 0 (closed)
+
+    if (islands.length && flatPhonemes.length) {
+      // Distribute clause phonemes proportionally across detected voiced speech islands
+      const totalVoicedTicks = islands.reduce((acc, x) => acc + (x[1] - x[0]), 0);
+      // Weight bilabials (0) shorter (0.42x) than vowels (1.0x) for natural speech rhythm
+      const weights = flatPhonemes.map((v) => (v === 0 ? 0.42 : 1.0));
+      const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+      let cumW = 0;
+      const pBounds = weights.map((w) => {
+        const s = cumW / totalW;
+        cumW += w;
+        return [s, cumW / totalW];
+      });
+
+      let voicedCursor = 0;
+      let pIdx = 0;
+      for (const [ist, ien] of islands) {
+        for (let t = ist; t < ien; t++) {
+          const frac = voicedCursor / Math.max(1, totalVoicedTicks);
+          while (pIdx + 1 < pBounds.length && frac >= pBounds[pIdx][1]) pIdx++;
+          let v = flatPhonemes[pIdx] || 7;
+          const e = smRms[t];
+          if (e <= noiseFloor) {
+            v = 0;
+          } else {
+            const normE = (e - noiseFloor) / (p90 - noiseFloor + 1e-5);
+            if (v === 4 && e >= p95 * 0.92 && normE >= 0.90) v = 5;
+            else if ((v === 4 || v === 5) && normE < 0.22) v = 7;
+            else if ((v === 2 || v === 3 || v === 7) && normE < 0.14) v = 1;
+          }
+          grid[t] = v;
+          voicedCursor++;
+        }
       }
-    }
-    // Natural anime closing in-between: wide open (4/5) -> slight (1) -> closed (0)
-    for (let f = 1; f < nFrames - 1; f++) {
-      if (cleanVis[f] === 0 && cleanVis[f - 1] >= 4 && cleanVis[f + 1] === 0) {
-        cleanVis[f] = 1;
+    } else {
+      // Pure RMS fallback if text has no recognizable symbols
+      for (let t = 0; t < nCs; t++) {
+        const e = smRms[t];
+        if (e <= noiseFloor) grid[t] = 0;
+        else {
+          const op = Math.min(1.0, (e - noiseFloor) / (p90 - noiseFloor + 1e-5));
+          grid[t] = op < 0.28 ? 1 : (op < 0.64 ? 7 : 4);
+        }
       }
     }
 
-    return {
-      hopSec,
-      duration: audioBuf.duration || (nFrames * hopSec),
-      open: openArr,
-      viseme: cleanVis,
+    // Anime anti-flicker cleanup (>= 60ms vowel hold, >= 40ms bilabial closure) + graceful close step-down
+    let segs = [];
+    let cur = grid[0], segSt = 0;
+    for (let t = 1; t < nCs; t++) {
+      if (grid[t] !== cur) {
+        segs.push([segSt, t, cur]);
+        segSt = t;
+        cur = grid[t];
+      }
+    }
+    segs.push([segSt, nCs, cur]);
+
+    const mergeAdj = (arr) => {
+      const m = [];
+      for (const s of arr) {
+        if (m.length && m[m.length - 1][2] === s[2]) m[m.length - 1][1] = s[1];
+        else m.push([s[0], s[1], s[2]]);
+      }
+      return m;
     };
+
+    for (const minV of [4, 6]) {
+      let changed = true;
+      while (changed && segs.length > 1) {
+        changed = false;
+        for (let i = 0; i < segs.length; i++) {
+          const [st, en, v] = segs[i];
+          const req = v === 0 ? 4 : minV;
+          if (en - st < req) {
+            const p = i > 0 ? segs[i - 1] : null;
+            const nx = i + 1 < segs.length ? segs[i + 1] : null;
+            if (p && nx) {
+              if ((p[1] - p[0]) >= (nx[1] - nx[0])) p[1] = en;
+              else nx[0] = st;
+            } else if (p) p[1] = en;
+            else if (nx) nx[0] = st;
+            segs.splice(i, 1);
+            changed = true;
+            break;
+          }
+        }
+        segs = mergeAdj(segs);
+      }
+    }
+
+    const polished = [];
+    for (const [st, en, v] of segs) {
+      if (polished.length && (polished[polished.length - 1][2] === 4 || polished[polished.length - 1][2] === 5) && v === 0 && (en - st) >= 10) {
+        polished.push([st, st + 4, 1], [st + 4, en, 0]);
+      } else {
+        polished.push([st, en, v]);
+      }
+    }
+    const finalSegs = mergeAdj(polished);
+    if (finalSegs.length && finalSegs[finalSegs.length - 1][2] !== 0) {
+      finalSegs.push([nCs, nCs + 1, 0]);
+    }
+    const rle = [];
+    for (const [st, _en, v] of finalSegs) rle.push(st, v);
+    return { kind: "rle", fps: 100, rle, duration: audioBuf.duration || (nCs * hopSec) };
   } catch {
     return null;
   }
@@ -1246,61 +1426,58 @@ function updateAudioAmplitude(dt) {
   const playingNow = Boolean(
     isSpeaking && currentAudio && !currentAudio.paused && !currentAudio.ended
   );
+  const openBaseFace = (FACE_MOUTH_MODE[currFaceKey] || 0) > 0.2 || (FACE_MOUTH_MODE[prevFaceKey] || 0) > 0.2;
 
   if (!playingNow && (!isSpeaking || !audioAnalyser || !audioDataArr)) {
-    const kDecay = 1 - Math.exp(-dt * 20.0);
+    const kDecay = 1 - Math.exp(-dt * 14.0);
     voiceEnergy += (0 - voiceEnergy) * kDecay;
     mouthOpen   += (0 - mouthOpen)   * kDecay;
     mouthWide   += (0 - mouthWide)   * kDecay;
     mouthRound  += (0 - mouthRound)  * kDecay;
     mouthSib    += (0 - mouthSib)    * kDecay;
-    mouthActive += (0 - mouthActive) * Math.min(1, dt * 20.0);
-    if (mouthActive < 0.015) {
-      mouthIdxPrev = 0;
-      mouthIdxCurr = 0;
-      mouthFrameMix = 1.0;
-    }
+    mouthIdxPrev = 0;
+    mouthIdxCurr = 0;
+    mouthFrameMix = 1.0;
+    // After finishing a spoken line on an open-mouth base face (laugh/wink/curious/sleepy),
+    // keep her mouth gently closed (Frame 0) until the expression relaxes back to idle!
+    const holdClosed = openBaseFace && lastSpeechEndedAt > 0 && (performance.now() - lastSpeechEndedAt) < 18500 && (speechTimer > 0 || exprIdleTimer > 0);
+    const idleTargetActive = holdClosed ? 1.0 : 0.0;
+    mouthActive += (idleTargetActive - mouthActive) * Math.min(1, dt * 16.0);
     return;
   }
 
-  // Fast crisp cel-frame crossfade (~24ms) so mouth hits consonants cleanly without blur or lag
-  mouthFrameMix = Math.min(1.0, mouthFrameMix + dt * 42.0);
+  // Crisp anime cel hard-cut (ZERO double-mouth ghosting!)
+  mouthFrameMix = 1.0;
 
-  // Path 1 (Preferred): Exact audio-locked pre-analyzed 5-band formant timeline with 38ms lookahead!
-  if (activeLipTrack && currentAudio) {
-    const tLook = (Number(currentAudio.currentTime) || 0) + 0.038;
+  // Path 1 (Preferred): Forced-Aligned / Text-Aligned 8-Viseme RLE synced to currentAudio.currentTime (+30ms anticipation)
+  if (activeLipTrack && activeLipTrack.kind === "rle" && currentAudio) {
+    const tLook = (Number(currentAudio.currentTime) || 0) + 0.030;
     const tr = activeLipTrack;
-    let targetOpen = 0;
     let nextIdx = 0;
-    if (playingNow && tLook >= 0 && tLook <= tr.duration + 0.02) {
-      const fIdx = Math.min(tr.viseme.length - 1, Math.max(0, Math.floor(tLook / tr.hopSec)));
-      targetOpen = tr.open[fIdx] || 0;
-      nextIdx = tr.viseme[fIdx] || 0;
+    if (playingNow && tLook >= 0 && tLook <= tr.duration + 0.05) {
+      nextIdx = _sampleRleViseme(tr.rle, Math.round(tLook * (tr.fps || 100)));
     }
-
-    const kEnv = 1 - Math.exp(-dt * (targetOpen > mouthOpen ? 34.0 : 26.0));
+    const targetOpen = _VISEME_OPEN_LEVEL[nextIdx] ?? 0;
+    const kEnv = 1 - Math.exp(-dt * 18.0);
     mouthOpen   += (targetOpen - mouthOpen) * kEnv;
     voiceEnergy += (targetOpen - voiceEnergy) * kEnv;
-    mouthWide   += ((nextIdx === 3 ? 0.85 : 0) - mouthWide) * kEnv;
-    mouthRound  += ((nextIdx === 2 ? 0.85 : 0) - mouthRound) * kEnv;
-    mouthSib    += ((nextIdx === 1 ? 0.7 : 0) - mouthSib) * kEnv;
+    // Also populate formant-style channels so VRM BlendShapes stay synced
+    const tWide  = (nextIdx === 3 ? 0.92 : (nextIdx === 7 ? 0.55 : 0.08));
+    const tRound = (nextIdx === 2 ? 0.90 : (nextIdx === 6 ? 0.85 : 0.05));
+    mouthWide  += (tWide  - mouthWide)  * kEnv;
+    mouthRound += (tRound - mouthRound) * kEnv;
 
-    // Responsive 40ms minimum hold only for mid-vowel transitions; closures & onsets snap immediately!
-    lipStepAccum += dt;
-    const isUrgent = (nextIdx === 0 && mouthIdxCurr !== 0) || (mouthIdxCurr === 0 && nextIdx !== 0);
-    if (nextIdx !== mouthIdxCurr && (isUrgent || lipStepAccum >= 0.038)) {
-      lipStepAccum = 0;
+    if (nextIdx !== mouthIdxCurr) {
       mouthIdxPrev = mouthIdxCurr;
       mouthIdxCurr = nextIdx;
-      mouthFrameMix = 0.0;
     }
-    const targetActive = (mouthIdxCurr > 0 || (mouthIdxPrev > 0 && mouthFrameMix < 0.92)) ? 1.0 : 0.0;
-    mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 32.0);
+    // Keep mouth atlas 100% active during speech EVEN on frame 0 (closed/bilabial) so open-mouth base faces close cleanly!
+    const targetActive = playingNow ? 1.0 : (openBaseFace ? 1.0 : 0.0);
+    mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 28.0);
     return;
   }
 
-  // Path 2 (Real-time fallback when decodeAudioData hasn't finished yet):
-  // Dynamic rolling-peak auto-gain + 5-band female formant FFT (1024-pt)
+  // Path 2 (Real-time fallback if RLE track isn't ready yet): Calm 110ms cadence over 0 -> 1 -> 7 -> 4
   if (!audioAnalyser || !audioDataArr) return;
   audioAnalyser.getByteTimeDomainData(audioDataArr);
   let sum = 0;
@@ -1309,65 +1486,29 @@ function updateAudioAmplitude(dt) {
     sum += v * v;
   }
   const rms = Math.sqrt(sum / audioDataArr.length);
-  if (rms > rollingPeakRms) rollingPeakRms += (rms - rollingPeakRms) * 0.35;
-  else rollingPeakRms = Math.max(0.065, rollingPeakRms * (1 - dt * 0.25));
-  const floor = Math.max(0.012, rollingPeakRms * 0.11);
-  const gatedRms = rms <= floor ? 0 : Math.min(1.0, (rms - floor) / (rollingPeakRms - floor + 1e-4));
-
-  let eF1L = 0, eF1H = 0, eF2B = 0, eF2F = 0, eSib = 0;
-  if (audioFreqArr && audioCtx) {
-    audioAnalyser.getByteFrequencyData(audioFreqArr);
-    const binHz = (audioCtx.sampleRate || 48000) / audioAnalyser.fftSize;
-    let c1L = 0, c1H = 0, c2B = 0, c2F = 0, cS = 0;
-    for (let i = 1; i < audioFreqArr.length; i++) {
-      const hz = i * binHz;
-      const val = audioFreqArr[i] / 255.0;
-      if (hz >= 260 && hz < 560)       { eF1L += val; c1L++; }
-      else if (hz >= 560 && hz < 1100) { eF1H += val; c1H++; }
-      else if (hz >= 1100 && hz < 1750){ eF2B += val; c2B++; }
-      else if (hz >= 1950 && hz < 3400){ eF2F += val; c2F++; }
-      else if (hz >= 4200 && hz < 7800){ eSib += val; cS++; }
-    }
-    if (c1L) eF1L /= c1L;
-    if (c1H) eF1H /= c1H;
-    if (c2B) eF2B /= c2B;
-    if (c2F) eF2F /= c2F;
-    if (cS)  eSib /= cS;
-  }
-
-  const sibRatio = Math.min(1.0, eSib / (eF1L + eF1H + 0.05));
-  const f1Bias = (eF1H + 0.01) / (eF1H + eF1L + 0.02);
-  const targetOpen = Math.max(0, Math.min(1.0, gatedRms * (0.65 + 0.45 * f1Bias) * (1.0 - Math.min(0.55, sibRatio * 0.45))));
-  const kOpen = 1 - Math.exp(-dt * (targetOpen > mouthOpen ? 30.0 : 22.0));
+  if (rms > rollingPeakRms) rollingPeakRms += (rms - rollingPeakRms) * 0.25;
+  else rollingPeakRms = Math.max(0.075, rollingPeakRms * (1 - dt * 0.20));
+  const floor = Math.max(0.014, rollingPeakRms * 0.14);
+  const targetOpen = rms <= floor ? 0 : Math.min(1.0, (rms - floor) / (rollingPeakRms - floor + 1e-4));
+  const kOpen = 1 - Math.exp(-dt * 14.0);
   mouthOpen   += (targetOpen - mouthOpen) * kOpen;
-  voiceEnergy += (Math.max(gatedRms, targetOpen) - voiceEnergy) * kOpen;
-  mouthSib    += (sibRatio - mouthSib) * kOpen;
+  voiceEnergy += (targetOpen - voiceEnergy) * kOpen;
 
   lipStepAccum += dt;
-  if (lipStepAccum >= 0.042) {
+  if (lipStepAccum >= 0.110) {
     lipStepAccum = 0;
-    let nextIdx = mouthIdxCurr;
-    if (mouthOpen < 0.08) {
-      nextIdx = mouthIdxCurr >= 4 ? 1 : 0;
-    } else if (mouthOpen < 0.20 || mouthSib > 0.65) {
-      nextIdx = 1;
-    } else if (mouthOpen > 0.78 && eF1H >= eF1L * 0.85) {
-      nextIdx = 5;
-    } else if (eF2F > eF2B * 1.25 && mouthOpen < 0.68) {
-      nextIdx = 3;
-    } else if ((eF2B > eF2F * 1.15 || eF1L > eF1H * 1.25) && mouthOpen < 0.64) {
-      nextIdx = 2;
-    } else {
-      nextIdx = 4;
-    }
+    let nextIdx = 0;
+    if (mouthOpen < 0.10) nextIdx = (mouthIdxCurr === 4 || mouthIdxCurr === 5) ? 1 : 0;
+    else if (mouthOpen < 0.34) nextIdx = 1;
+    else if (mouthOpen < 0.68) nextIdx = 7;
+    else nextIdx = 4;
     if (nextIdx !== mouthIdxCurr) {
       mouthIdxPrev = mouthIdxCurr;
       mouthIdxCurr = nextIdx;
-      mouthFrameMix = 0.0;
     }
   }
-  const targetActive = (mouthIdxCurr > 0 || (mouthIdxPrev > 0 && mouthFrameMix < 0.92)) ? 1.0 : 0.0;
-  mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 28.0);
+  const targetActive = playingNow ? 1.0 : (openBaseFace ? 1.0 : 0.0);
+  mouthActive += (targetActive - mouthActive) * Math.min(1, dt * 24.0);
 }
 
 function shouldRunLoop() {
@@ -1961,21 +2102,34 @@ async function speakLineVoice(lineObj, presetOverride = "", forcePlay = false, i
     await ensureAudioElementAndAnalyser();
     if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
 
-    // Pre-analyze exact audio formant/syllable timeline (<2ms) with 60ms ceiling so playback never stalls
-    let lipTrack = ttsLipTrackCache.get(cacheKey) || null;
+    // Priority 0: Pre-baked GPU MMS_FA millisecond forced-alignment timeline (all 2,000 zh+ja static lines!)
+    if (!staticLipSyncData) {
+      const staticProm = ensureStaticLipSyncLoaded();
+      await Promise.race([staticProm, new Promise((r) => setTimeout(r, 250))]);
+      if (!staticLipSyncData) {
+        staticProm.then(() => {
+          if (mySeq === voicePlaySeq && isSpeaking && !isAudition) {
+            const lateTr = _lookupStaticLipTrack(lineObj, lang);
+            if (lateTr) activeLipTrack = lateTr;
+          }
+        });
+      }
+    }
+    let lipTrack = (!isAudition ? _lookupStaticLipTrack(lineObj, lang) : null) || ttsLipTrackCache.get(cacheKey) || null;
+    // Priority 1: Dynamic / AI / Audition lines -> exact Text-Phoneme x Audio Voiced-Island Alignment (<2ms)
     if (!lipTrack) {
       if (!rawArrayBuf && blobUrl) {
         try { rawArrayBuf = await fetch(blobUrl).then((r) => r.arrayBuffer()); } catch { rawArrayBuf = null; }
       }
       if (rawArrayBuf) {
-        const trackProm = _buildLipSyncTrackFromArrayBuffer(rawArrayBuf).then((tr) => {
+        const trackProm = _buildLipSyncTrackFromArrayBuffer(rawArrayBuf, text, lang).then((tr) => {
           if (tr) {
             ttsLipTrackCache.set(cacheKey, tr);
             if (mySeq === voicePlaySeq && isSpeaking) activeLipTrack = tr;
           }
           return tr;
         });
-        lipTrack = await Promise.race([trackProm, new Promise((r) => setTimeout(() => r(null), 65))]);
+        lipTrack = await Promise.race([trackProm, new Promise((r) => setTimeout(() => r(null), 70))]);
       }
     }
     if (mySeq !== voicePlaySeq || ctrl.signal.aborted) return;
@@ -2155,6 +2309,7 @@ async function ensurePersonaDataLoaded() {
       if (res && Array.isArray(res.lines) && res.lines.length) {
         allLines = res.lines;
         linesLoaded = true;
+        ensureStaticLipSyncLoaded();
       }
     } catch { }
   }

@@ -45,7 +45,7 @@
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiRatings" checked />
-            <div><b>AI 补全评分</b><span>补全 Metacritic / OpenCritic / IGN / Fami通 / Edge / 商店与社区等 20 源口碑并评定 UR~D 7 档</span></div>
+            <div><b>AI 补全评分</b><span>与游戏详情页一致：补全 Metacritic / OpenCritic / IGN / GameSpot / Fami通 / Edge / 商店与社区等 17 源国际口碑并评定 UR~D 7 档</span></div>
           </label>
           <label class="so-opt so-ai">
             <input type="checkbox" id="soAiAliases" checked />
@@ -267,7 +267,7 @@
           <div class="gco-chips">
             <div class="gco-chip"><b>⏱ 自动 / 手动双模式追踪</b>PC / 主机 / 模拟器全平台汇总，纯窗口免注入定时截屏 + 热键抓高光</div>
             <div class="gco-chip"><b>🧠 多模型 AI 历程与长评</b>支持 13 家主流大模型与在线拉取选型，自动写冒险日志、深度长评与 LOL 复盘</div>
-            <div class="gco-chip"><b>🗂 智能整理 & 实体盒绘</b>多路并发补全 20 源 UR~D 七档口碑、AI 标签、简介、搜索别名与同世代盒绘</div>
+            <div class="gco-chip"><b>🗂 智能整理 & 实体盒绘</b>多路并发补全 17 源 UR~D 七档口碑、AI 标签、简介、搜索别名与同世代盒绘</div>
             <div class="gco-chip"><b>✨ 阶段回顾 & 博物绘卷主题</b>年度热力图、3×3 神作殿堂、RPG 公会卡、命运扭蛋与 4 套原创手绘博物主题</div>
           </div>`,
       },
@@ -302,7 +302,7 @@
               : `请在上方选择 AI 厂商、填入 API Key 并用 <b>「↻ 拉取列表」</b> 挑选模型（本地 Ollama 免 Key），再点底部 <b>「保存全部设置」</b>；配好后点「下一步」继续！`)
           : `支持 Gemini / OpenAI / Claude / DeepSeek / 通义千问 / Kimi / 硅基流动 / OpenRouter / 本地 Ollama 等 13 家厂商，内置搜索式在线模型选择器，可自由混搭「视觉识图模型」与「旗舰写作模型」：
             <div class="gco-chips">
-              <div class="gco-chip"><b>⭐ 20 源口碑 & UR~D 评级</b>聚合 MC / OpenCritic / IGN / Fami通 / Edge / Steam / 豆瓣等 20 源，精确评定 UR~D 七档</div>
+              <div class="gco-chip"><b>⭐ 17 源口碑 & UR~D 评级</b>聚合 MC / OpenCritic / IGN / GameSpot / Fami通 / Edge / Steam / Backloggd / Bangumi 等 17 源，严格双校验评定 UR~D 七档</div>
               <div class="gco-chip"><b>📖 官方简介 & 跨语言搜索</b>自动拉取官方商店介绍并生成导读，补全中/英/日别名，搜简称也能秒出</div>
             </div>`,
         strong: true,
@@ -322,7 +322,7 @@
             openSmartOrganize();
           },
         },
-        body: `在「整理」菜单里点击 <b>「✨ 智能整理」</b>，支持多路并发一次性全量执行：20 源 UR~D 权威口碑补全、AI 精修分类、官方商店介绍 + 中文简介、中/英/日搜索索引、自动匹配 PC/模拟器启动路径，以及多平台合并（自动区分移植复刻与完全重制版）。
+        body: `在「整理」菜单里点击 <b>「✨ 智能整理」</b>，支持多路并发一次性全量执行：17 源 UR~D 权威口碑补全、AI 精修分类、官方商店介绍 + 中文简介、中/英/日搜索索引、自动匹配 PC/模拟器启动路径，以及多平台合并（自动区分移植复刻与完全重制版）。
           <div class="gco-sub">🖼 同菜单的 <b>「🖼 补全 / 刷新封面」</b> 支持为全库按当前世代批量补全或全量刷新高清实体盒绘，并自动保留你的手动封面。</div>`,
       },
       {

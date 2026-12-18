@@ -679,18 +679,33 @@ def ensure_local_tts_env(
         pip_env["TMP"] = str(tmp_dir)
         pip_env["TEMP"] = str(tmp_dir)
         proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
+        pip_env_proxy = dict(pip_env)
         if proxy:
-            pip_env["HTTP_PROXY"] = proxy
-            pip_env["HTTPS_PROXY"] = proxy
-            pip_env["http_proxy"] = proxy
-            pip_env["https_proxy"] = proxy
+            pip_env_proxy["HTTP_PROXY"] = proxy
+            pip_env_proxy["HTTPS_PROXY"] = proxy
+            pip_env_proxy["http_proxy"] = proxy
+            pip_env_proxy["https_proxy"] = proxy
+        pip_env_direct = dict(pip_env)
+        for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            pip_env_direct.pop(_pk, None)
+        pip_env_direct["NO_PROXY"] = "*"
+        pip_env_direct["no_proxy"] = "*"
+
+        def _has_any_proxy() -> bool:
+            if proxy:
+                return True
+            try:
+                import urllib.request
+                return bool(urllib.request.getproxies())
+            except Exception:
+                return False
 
         if not LOCAL_TTS_VENV_PY.is_file():
             if progress_cb:
                 progress_cb(8, "正在创建独立本地语音推理环境...")
             rc, tail = _run_cancelable_subprocess(
                 [str(base_py), "-m", "venv", str(venv_dir)],
-                env=pip_env,
+                env=pip_env_direct,
                 cancel_event=cancel_event,
                 progress_cb=progress_cb,
                 start_pct=8,
@@ -708,7 +723,7 @@ def ensure_local_tts_env(
         cu_tag, cuda_ver = _detect_cuda_wheel_tag()
         cu_desc = f"{cu_tag} (驱动 CUDA {cuda_ver})" if cuda_ver else cu_tag
 
-        # Step 4: Install PyTorch CUDA (torch, torchaudio) if not already ready with CUDA
+        # Step 4: Install PyTorch CUDA (torch, torchaudio) — auto-tries both proxy & direct routes!
         torch_ready = False
         try:
             chk = subprocess.run(
@@ -724,8 +739,6 @@ def ensure_local_tts_env(
             torch_ready = False
 
         if not torch_ready:
-            if progress_cb:
-                progress_cb(20, f"正在安装 PyTorch CUDA {cu_desc}...")
             torch_cmd = [
                 str(LOCAL_TTS_VENV_PY),
                 "-m",
@@ -738,28 +751,45 @@ def ensure_local_tts_env(
                 "--index-url",
                 f"https://download.pytorch.org/whl/{cu_tag}",
             ]
-            rc, tail = _run_cancelable_subprocess(
-                torch_cmd,
-                env=pip_env,
-                cancel_event=cancel_event,
-                progress_cb=progress_cb,
-                start_pct=20,
-                end_pct=65,
-                status_prefix=f"正在安装 PyTorch CUDA ({cu_tag})",
-                timeout_sec=1800.0,
+            # Try proxy route first if proxy exists (PyTorch CDN is overseas), then fall back to strict direct (NO_PROXY=*)
+            torch_attempts = (
+                [("代理", pip_env_proxy), ("直连", pip_env_direct)]
+                if _has_any_proxy()
+                else [("直连", pip_env_direct)]
             )
+            rc, tail = -1, ""
+            for idx_a, (route_lbl, env_a) in enumerate(torch_attempts):
+                if cancel_event and cancel_event.is_set():
+                    raise RuntimeError("已取消安装本地语音推理环境")
+                if progress_cb:
+                    prefix_msg = (
+                        f"正在安装 PyTorch CUDA {cu_desc}（{route_lbl}）..."
+                        if idx_a == 0
+                        else f"上一通道失败，自动切换{route_lbl}重试安装 PyTorch CUDA {cu_desc}..."
+                    )
+                    progress_cb(20 + idx_a * 4, prefix_msg)
+                rc, tail = _run_cancelable_subprocess(
+                    torch_cmd,
+                    env=env_a,
+                    cancel_event=cancel_event,
+                    progress_cb=progress_cb,
+                    start_pct=20 + idx_a * 4,
+                    end_pct=65,
+                    status_prefix=f"正在安装 PyTorch CUDA ({cu_tag} · {route_lbl})",
+                    timeout_sec=1800.0,
+                )
+                if rc == 0:
+                    break
             if rc != 0:
-                raise RuntimeError(f"安装 PyTorch CUDA ({cu_tag}) 失败：{tail[-320:]}")
+                raise RuntimeError(f"安装 PyTorch CUDA ({cu_tag}) 失败（已尝试代理与直连）：{tail[-320:]}")
         elif progress_cb:
             progress_cb(65, f"已检测到 PyTorch CUDA ({cu_tag})，继续校验语音依赖...")
 
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("已取消安装本地语音推理环境")
 
-        # Step 5: Install qwen-tts, soundfile, fastapi, uvicorn, httpx (with TUNA mirror fallback)
+        # Step 5: Install qwen-tts, soundfile, fastapi, uvicorn, httpx — tries TUNA direct -> PyPI proxy/direct -> TUNA proxy
         deps = ["qwen-tts", "soundfile", "fastapi", "uvicorn", "httpx"]
-        if progress_cb:
-            progress_cb(70, "正在安装 Qwen3-TTS 与本地推理服务依赖...")
         deps_cmd = [
             str(LOCAL_TTS_VENV_PY),
             "-m",
@@ -769,46 +799,52 @@ def ensure_local_tts_env(
             "--prefer-binary",
             *deps,
         ]
-        rc, tail = _run_cancelable_subprocess(
-            deps_cmd,
-            env=pip_env,
-            cancel_event=cancel_event,
-            progress_cb=progress_cb,
-            start_pct=70,
-            end_pct=92,
-            status_prefix="正在安装 Qwen3-TTS 与推理依赖",
-            timeout_sec=1200.0,
-        )
-        if rc != 0:
+        tuna_cmd = [
+            str(LOCAL_TTS_VENV_PY),
+            "-m",
+            "pip",
+            "install",
+            "--no-cache-dir",
+            "--prefer-binary",
+            "-i",
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--trusted-host",
+            "pypi.tuna.tsinghua.edu.cn",
+            *deps,
+        ]
+        dep_attempts: list[tuple[str, list[str], dict[str, str]]] = [
+            ("清华镜像·直连", tuna_cmd, pip_env_direct),
+        ]
+        if _has_any_proxy():
+            dep_attempts.append(("PyPI 官方·代理", deps_cmd, pip_env_proxy))
+            dep_attempts.append(("清华镜像·代理", tuna_cmd, pip_env_proxy))
+        dep_attempts.append(("PyPI 官方·直连", deps_cmd, pip_env_direct))
+
+        rc, tail = -1, ""
+        for idx_d, (lbl_d, cmd_d, env_d) in enumerate(dep_attempts):
             if cancel_event and cancel_event.is_set():
                 raise RuntimeError("已取消安装本地语音推理环境")
             if progress_cb:
-                progress_cb(76, "PyPI 默认源超时或失败，自动切换清华 TUNA 镜像重试...")
-            tuna_cmd = [
-                str(LOCAL_TTS_VENV_PY),
-                "-m",
-                "pip",
-                "install",
-                "--no-cache-dir",
-                "--prefer-binary",
-                "-i",
-                "https://pypi.tuna.tsinghua.edu.cn/simple",
-                "--trusted-host",
-                "pypi.tuna.tsinghua.edu.cn",
-                *deps,
-            ]
-            rc2, tail2 = _run_cancelable_subprocess(
-                tuna_cmd,
-                env=pip_env,
+                msg_d = (
+                    f"正在安装 Qwen3-TTS 依赖（{lbl_d}）..."
+                    if idx_d == 0
+                    else f"上一源失败，自动切换 {lbl_d} 重试安装依赖..."
+                )
+                progress_cb(min(84, 70 + idx_d * 4), msg_d)
+            rc, tail = _run_cancelable_subprocess(
+                cmd_d,
+                env=env_d,
                 cancel_event=cancel_event,
                 progress_cb=progress_cb,
-                start_pct=76,
+                start_pct=min(84, 70 + idx_d * 4),
                 end_pct=92,
-                status_prefix="正在通过清华 TUNA 镜像安装 Qwen3-TTS 依赖",
+                status_prefix=f"正在安装 Qwen3-TTS 依赖（{lbl_d}）",
                 timeout_sec=1200.0,
             )
-            if rc2 != 0:
-                raise RuntimeError(f"安装 Qwen3-TTS 语音推理依赖失败：{tail2[-320:]}")
+            if rc == 0:
+                break
+        if rc != 0:
+            raise RuntimeError(f"安装 Qwen3-TTS 语音推理依赖失败（已尝试直连/代理及镜像）：{tail[-320:]}")
 
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("已取消安装本地语音推理环境")
@@ -880,39 +916,142 @@ def download_local_model(
     dst = LOCAL_TTS_MODELS_DIR / short_name
     dst.mkdir(parents=True, exist_ok=True)
 
+    # Build deduplicated dual-route candidates: strict direct (trust_env=False) + configured ai_proxy + system proxy!
     proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
-    client_kwargs: dict[str, Any] = {
-        "follow_redirects": True,
-        "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
-    }
-    if proxy:
-        client_kwargs["proxy"] = proxy
+    sys_has_proxy = False
+    try:
+        import urllib.request
+        sys_has_proxy = bool(urllib.request.getproxies())
+    except Exception:
+        sys_has_proxy = False
 
-    _emit_dl(1, f"正在连接 ModelScope 获取 {short_name} 文件清单...")
-    with httpx.Client(**client_kwargs) as client:
+    def _make_route_configs(prefer_direct: bool) -> list[tuple[str, dict[str, Any]]]:
+        direct_cfg = (
+            "直连",
+            {
+                "trust_env": False,
+                "follow_redirects": True,
+                "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+            },
+        )
+        proxy_cfgs: list[tuple[str, dict[str, Any]]] = []
+        if proxy:
+            proxy_cfgs.append(
+                (
+                    "应用代理",
+                    {
+                        "trust_env": False,
+                        "proxy": proxy,
+                        "follow_redirects": True,
+                        "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+                    },
+                )
+            )
+        if sys_has_proxy:
+            proxy_cfgs.append(
+                (
+                    "系统代理",
+                    {
+                        "trust_env": True,
+                        "follow_redirects": True,
+                        "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+                    },
+                )
+            )
+        return ([direct_cfg] + proxy_cfgs) if prefer_direct else (proxy_cfgs + [direct_cfg])
+
+    def _list_modelscope_files(client: httpx.Client) -> list[tuple[str, int, str]]:
         r = client.get(
             f"https://www.modelscope.cn/api/v1/models/{repo}/repo/files",
             params={"Recursive": "True"},
-            timeout=20.0,
+            timeout=httpx.Timeout(18.0, connect=9.0),
         )
         r.raise_for_status()
-        files = [f for f in (r.json().get("Data", {}).get("Files") or []) if f.get("Type") == "blob"]
-        total_bytes = max(1, sum(int(f.get("Size") or 0) for f in files))
-        done_bytes = 0
-        t_start = time.perf_counter()
+        raw_files = [f for f in (r.json().get("Data", {}).get("Files") or []) if f.get("Type") == "blob"]
+        return [
+            (
+                str(f["Path"]),
+                int(f.get("Size") or 0),
+                f"https://www.modelscope.cn/models/{repo}/resolve/master/{f['Path']}",
+            )
+            for f in raw_files
+        ]
 
-        for f in files:
+    def _list_hf_files(base_host: str, client: httpx.Client) -> list[tuple[str, int, str]]:
+        r = client.get(
+            f"{base_host}/api/models/{repo}/tree/main",
+            params={"recursive": "true"},
+            timeout=httpx.Timeout(18.0, connect=9.0),
+        )
+        r.raise_for_status()
+        items = r.json()
+        if not isinstance(items, list):
+            return []
+        out_f: list[tuple[str, int, str]] = []
+        for it in items:
+            if not isinstance(it, dict) or it.get("type") != "file":
+                continue
+            p = str(it.get("path") or "").strip()
+            if not p:
+                continue
+            sz = int((it.get("lfs") or {}).get("size") or it.get("size") or 0)
+            out_f.append((p, sz, f"{base_host}/{repo}/resolve/main/{p}"))
+        return out_f
+
+    # Multi-mirror x dual-route probe order:
+    # 1. ModelScope (direct -> proxy)  2. HF-Mirror (direct -> proxy)  3. HuggingFace (proxy -> direct)
+    mirror_specs = [
+        ("ModelScope", True, _list_modelscope_files),
+        ("HF-Mirror", True, lambda c: _list_hf_files("https://hf-mirror.com", c)),
+        ("HuggingFace", False, lambda c: _list_hf_files("https://huggingface.co", c)),
+    ]
+
+    files: list[tuple[str, int, str]] = []
+    chosen_mirror = ""
+    chosen_routes: list[tuple[str, dict[str, Any]]] = []
+    last_probe_err: Exception | None = None
+
+    for mirror_name, pref_direct, list_fn in mirror_specs:
+        routes = _make_route_configs(prefer_direct=pref_direct)
+        for r_idx, (r_lbl, r_kw) in enumerate(routes):
             if cancel_event and cancel_event.is_set():
                 raise RuntimeError("已取消下载")
-            rel_path = str(f["Path"])
-            size = int(f.get("Size") or 0)
+            _emit_dl(1, f"正在连接 {mirror_name}（{r_lbl}）获取 {short_name} 文件清单...")
+            try:
+                with httpx.Client(**r_kw) as probe_cli:
+                    got_files = list_fn(probe_cli)
+                if got_files:
+                    files = got_files
+                    chosen_mirror = mirror_name
+                    # Put winning route first, keep alternate route(s) for automatic chunk failover!
+                    chosen_routes = [routes[r_idx]] + [x for j, x in enumerate(routes) if j != r_idx]
+                    break
+            except Exception as exc:
+                last_probe_err = exc
+                continue
+        if files:
+            break
+
+    if not files:
+        raise RuntimeError(f"连接模型下载源失败（已尝试 ModelScope / HF-Mirror / HuggingFace 的直连与代理模式）：{last_probe_err}")
+
+    total_bytes = max(1, sum(sz for _, sz, _ in files))
+    done_bytes = 0
+    t_start = time.perf_counter()
+    active_route_lbl = chosen_routes[0][0]
+    route_clients = [(lbl, httpx.Client(**kw)) for lbl, kw in chosen_routes]
+    stream_timeout = httpx.Timeout(60.0, connect=12.0, read=60.0)
+
+    try:
+        for rel_path, size, url in files:
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("已取消下载")
             target = dst / rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.is_file() and size > 0 and target.stat().st_size == size:
                 done_bytes += size
                 continue
 
-            url = f"https://www.modelscope.cn/models/{repo}/resolve/master/{rel_path}"
             tmp = target.with_suffix(target.suffix + ".part")
             if size >= 64 * 1024 * 1024:
                 n_parts = 6
@@ -921,24 +1060,46 @@ def download_local_model(
                 part_done = [0] * n_parts
 
                 def _dl_part(i: int) -> None:
+                    nonlocal active_route_lbl
                     s = i * chunk
                     e = min(size - 1, (i + 1) * chunk - 1)
                     if s > e:
                         return
                     pf = part_files[i]
-                    cur = pf.stat().st_size if pf.is_file() else 0
-                    part_done[i] = cur
-                    if s + cur > e:
-                        return
-                    headers = {"Range": f"bytes={s + cur}-{e}"}
-                    with client.stream("GET", url, headers=headers, timeout=60.0) as resp:
-                        resp.raise_for_status()
-                        with open(pf, "ab") as fp:
-                            for b in resp.iter_bytes(262144):
-                                if cancel_event and cancel_event.is_set():
-                                    return
-                                fp.write(b)
-                                part_done[i] += len(b)
+                    last_exc: Exception | None = None
+                    for attempt in range(max(3, len(route_clients) * 2)):
+                        if cancel_event and cancel_event.is_set():
+                            return
+                        cur = pf.stat().st_size if pf.is_file() else 0
+                        part_done[i] = cur
+                        if s + cur > e:
+                            return
+                        r_lbl, cli = route_clients[attempt % len(route_clients)]
+                        headers = {"Range": f"bytes={s + cur}-{e}"}
+                        try:
+                            with cli.stream("GET", url, headers=headers, timeout=stream_timeout) as resp:
+                                resp.raise_for_status()
+                                active_route_lbl = r_lbl
+                                # Guard against servers ignoring Range and returning 200 full body
+                                if resp.status_code == 200 and cur > 0:
+                                    mode = "wb"
+                                    part_done[i] = 0
+                                else:
+                                    mode = "ab"
+                                with open(pf, mode) as fp:
+                                    for b in resp.iter_bytes(262144):
+                                        if cancel_event and cancel_event.is_set():
+                                            return
+                                        fp.write(b)
+                                        part_done[i] += len(b)
+                            if (pf.stat().st_size if pf.is_file() else 0) >= (e - s + 1):
+                                return
+                        except Exception as exc:
+                            last_exc = exc
+                            time.sleep(min(2.0, 0.4 * (attempt + 1)))
+                            continue
+                    if last_exc:
+                        raise last_exc
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=n_parts) as ex:
                     futs = [ex.submit(_dl_part, i) for i in range(n_parts)]
@@ -954,7 +1115,7 @@ def download_local_model(
                         eta = max(0, int((total_bytes - cur_tot) / max(1.0, bps)))
                         _emit_dl(
                             pct,
-                            f"ModelScope 6路并发下载 {short_name} · {cur_tot/1048576:.0f}/{total_bytes/1048576:.0f} MB · {spd_mb:.1f} MB/s · 预计剩余 {eta}s",
+                            f"{chosen_mirror}（{active_route_lbl}）6路并发下载 {short_name} · {cur_tot/1048576:.0f}/{total_bytes/1048576:.0f} MB · {spd_mb:.1f} MB/s · 预计剩余 {eta}s",
                         )
                     for fut in futs:
                         fut.result()
@@ -974,19 +1135,39 @@ def download_local_model(
                 tmp.replace(target)
                 done_bytes += size
             else:
-                try:
-                    with client.stream("GET", url, timeout=30.0) as resp:
-                        resp.raise_for_status()
-                        with open(tmp, "wb") as fp:
-                            for b in resp.iter_bytes(65536):
-                                if cancel_event and cancel_event.is_set():
-                                    raise RuntimeError("已取消下载")
-                                fp.write(b)
-                    tmp.replace(target)
-                    done_bytes += size
-                except Exception:
-                    tmp.unlink(missing_ok=True)
-                    raise
+                last_s_exc: Exception | None = None
+                ok_small = False
+                for attempt in range(max(2, len(route_clients) * 2)):
+                    if cancel_event and cancel_event.is_set():
+                        raise RuntimeError("已取消下载")
+                    r_lbl, cli = route_clients[attempt % len(route_clients)]
+                    try:
+                        with cli.stream("GET", url, timeout=httpx.Timeout(30.0, connect=10.0)) as resp:
+                            resp.raise_for_status()
+                            active_route_lbl = r_lbl
+                            with open(tmp, "wb") as fp:
+                                for b in resp.iter_bytes(65536):
+                                    if cancel_event and cancel_event.is_set():
+                                        raise RuntimeError("已取消下载")
+                                    fp.write(b)
+                        tmp.replace(target)
+                        done_bytes += size
+                        ok_small = True
+                        break
+                    except Exception as exc:
+                        tmp.unlink(missing_ok=True)
+                        last_s_exc = exc
+                        if cancel_event and cancel_event.is_set():
+                            raise
+                        time.sleep(0.35)
+                if not ok_small and last_s_exc:
+                    raise last_s_exc
+    finally:
+        for _, cli in route_clients:
+            try:
+                cli.close()
+            except Exception:
+                pass
 
     invalidate_hardware_cache(reset_gpu=False)
     detect_hardware_tier(force=False)

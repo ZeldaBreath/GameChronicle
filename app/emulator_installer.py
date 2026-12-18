@@ -434,12 +434,37 @@ EMULATOR_CATALOG: list[dict[str, Any]] = [
 _CATALOG_BY_ID: dict[str, dict[str, Any]] = {e["id"]: e for e in EMULATOR_CATALOG}
 
 
-def _http_client(timeout: float = 15.0) -> httpx.Client:
+def _route_client_configs(timeout: float = 15.0) -> list[tuple[str, dict[str, Any]]]:
+    """Return deduplicated proxy + strict-direct (trust_env=False) httpx client configs."""
     raw_proxy = str(db.get_all_settings().get("ai_proxy") or "").strip()
     proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
-    kw: dict[str, Any] = {
-        "timeout": timeout,
+    sys_has_proxy = False
+    try:
+        import urllib.request
+        sys_has_proxy = bool(urllib.request.getproxies())
+    except Exception:
+        sys_has_proxy = False
+    base: dict[str, Any] = {
+        "timeout": httpx.Timeout(timeout, connect=min(12.0, timeout)),
         "follow_redirects": True,
+        "headers": {"User-Agent": _UA, "Accept": "application/vnd.github+json"},
+    }
+    routes: list[tuple[str, dict[str, Any]]] = []
+    if proxy:
+        routes.append(("应用代理", {**base, "trust_env": False, "proxy": proxy}))
+    if sys_has_proxy:
+        routes.append(("系统代理", {**base, "trust_env": True}))
+    routes.append(("直连", {**base, "trust_env": False}))
+    return routes
+
+
+def _http_client(timeout: float = 15.0, *, trust_env: bool = True, proxy_override: str | None = None) -> httpx.Client:
+    raw_proxy = str(db.get_all_settings().get("ai_proxy") or "").strip() if proxy_override is None else proxy_override
+    proxy = (raw_proxy if "://" in raw_proxy else f"http://{raw_proxy}") if raw_proxy else None
+    kw: dict[str, Any] = {
+        "timeout": httpx.Timeout(timeout, connect=min(12.0, timeout)),
+        "follow_redirects": True,
+        "trust_env": trust_env if not proxy else False,
         "headers": {"User-Agent": _UA, "Accept": "application/vnd.github+json"},
     }
     if proxy:
@@ -1041,55 +1066,96 @@ def install_emulator(
             progress_cb(pct, msg)
 
     _rep(4, f"正在从官方源解析 {emu['name']} 最新 Windows x64 版本...")
-    with _http_client(timeout=30.0) as cli:
-        rel = resolve_latest_release(emu_id, client=cli)
+    routes = _route_client_configs(timeout=30.0)
+    rel: dict[str, Any] | None = None
+    win_route_idx = 0
+    last_rel_err: Exception | None = None
+    for idx_r, (r_lbl, r_kw) in enumerate(routes):
+        if cancel_check and cancel_check():
+            raise RuntimeError("安装已撤销")
+        if idx_r > 0:
+            _rep(5, f"上一通道超时，自动切换{r_lbl}解析 {emu['name']} 官方版本...")
+        try:
+            with httpx.Client(**r_kw) as cli_r:
+                rel = resolve_latest_release(emu_id, client=cli_r)
+                win_route_idx = idx_r
+                break
+        except Exception as exc:
+            last_rel_err = exc
+            continue
+    if not rel:
+        raise RuntimeError(f"解析 {emu['name']} 下载源失败（已尝试代理与直连）：{last_rel_err}")
+
+    if cancel_check and cancel_check():
+        raise RuntimeError("安装已撤销")
+
+    url = rel["url"]
+    ver = rel["version"]
+    fname = rel["filename"]
+    total_bytes = int(rel.get("size") or 0)
+    tmp_archive = target_dir / f".gc_dl_{fname}"
+
+    dl_routes = [routes[win_route_idx]] + [x for j, x in enumerate(routes) if j != win_route_idx]
+    try:
+        last_dl_err: Exception | None = None
+        dl_ok = False
+        for idx_d, (r_lbl, r_kw) in enumerate(dl_routes):
+            if cancel_check and cancel_check():
+                raise RuntimeError("安装已撤销")
+            _rep(10, f"开始下载 {emu['name']} ({ver} · {r_lbl})..." if idx_d == 0 else f"上一通道失败，自动切换{r_lbl}重试下载 {emu['name']} ({ver})...")
+            downloaded = 0
+            last_ui_ts = 0.0
+            try:
+                dl_kw = {**r_kw, "timeout": httpx.Timeout(120.0, connect=15.0)}
+                with httpx.Client(**dl_kw) as cli:
+                    with cli.stream("GET", url, headers={"User-Agent": _BROWSER_UA}) as resp:
+                        resp.raise_for_status()
+                        if not total_bytes:
+                            total_bytes = int(resp.headers.get("content-length") or 0)
+                        with open(tmp_archive, "wb") as f:
+                            for chunk in resp.iter_bytes(chunk_size=131072):
+                                if cancel_check and cancel_check():
+                                    raise RuntimeError("安装已撤销")
+                                if not chunk:
+                                    continue
+                                f.write(chunk)
+                                downloaded += len(chunk)
+                                now = time.monotonic()
+                                if now - last_ui_ts >= 0.25:
+                                    last_ui_ts = now
+                                    mb_done = downloaded / (1024 * 1024)
+                                    if total_bytes > 0:
+                                        mb_tot = total_bytes / (1024 * 1024)
+                                        pct = 10 + int(min(1.0, downloaded / total_bytes) * 65)
+                                        _rep(pct, f"下载 {emu['name']} {ver}（{r_lbl}）：{mb_done:.1f} / {mb_tot:.1f} MB")
+                                    else:
+                                        _rep(45, f"下载 {emu['name']} {ver}（{r_lbl}）：已接收 {mb_done:.1f} MB...")
+                dl_ok = True
+                break
+            except Exception as exc:
+                if cancel_check and cancel_check():
+                    raise
+                last_dl_err = exc
+                if tmp_archive.exists():
+                    try:
+                        tmp_archive.unlink()
+                    except Exception:
+                        pass
+                continue
+        if not dl_ok:
+            raise RuntimeError(f"下载 {emu['name']} 失败（已尝试代理与直连）：{last_dl_err}")
+
         if cancel_check and cancel_check():
             raise RuntimeError("安装已撤销")
 
-        url = rel["url"]
-        ver = rel["version"]
-        fname = rel["filename"]
-        total_bytes = int(rel.get("size") or 0)
-        tmp_archive = target_dir / f".gc_dl_{fname}"
-
-        _rep(10, f"开始下载 {emu['name']} ({ver})...")
-        downloaded = 0
-        last_ui_ts = 0.0
-        try:
-            with cli.stream("GET", url, headers={"User-Agent": _BROWSER_UA}, timeout=120.0) as resp:
-                resp.raise_for_status()
-                if not total_bytes:
-                    total_bytes = int(resp.headers.get("content-length") or 0)
-                with open(tmp_archive, "wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=131072):
-                        if cancel_check and cancel_check():
-                            raise RuntimeError("安装已撤销")
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        now = time.monotonic()
-                        if now - last_ui_ts >= 0.25:
-                            last_ui_ts = now
-                            mb_done = downloaded / (1024 * 1024)
-                            if total_bytes > 0:
-                                mb_tot = total_bytes / (1024 * 1024)
-                                pct = 10 + int(min(1.0, downloaded / total_bytes) * 65)
-                                _rep(pct, f"下载 {emu['name']} {ver}：{mb_done:.1f} / {mb_tot:.1f} MB")
-                            else:
-                                _rep(45, f"下载 {emu['name']} {ver}：已接收 {mb_done:.1f} MB...")
-
-            if cancel_check and cancel_check():
-                raise RuntimeError("安装已撤销")
-
-            _rep(78, f"正在解压 {fname} 到 {target_dir}...")
-            _safe_extract_archive(tmp_archive, target_dir)
-        finally:
-            if tmp_archive.exists():
-                try:
-                    tmp_archive.unlink()
-                except Exception:
-                    pass
+        _rep(78, f"正在解压 {fname} 到 {target_dir}...")
+        _safe_extract_archive(tmp_archive, target_dir)
+    finally:
+        if tmp_archive.exists():
+            try:
+                tmp_archive.unlink()
+            except Exception:
+                pass
 
     # Enable portable mode when supported so configs live cleanly inside the user's chosen directory
     pm = str(emu.get("portable_marker") or "").strip()
