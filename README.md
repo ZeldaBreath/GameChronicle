@@ -1,4 +1,4 @@
-# GameChronicle · Windows 游戏历程记录与 AI 评测 (`v1.0.0`)
+# GameChronicle · Windows 游戏历程记录与 AI 评测 (`v1.0.1`)
 
 > **⚖ 开源协议与严禁商用声明**：本项目源代码采用 [PolyForm Noncommercial 1.0.0](./LICENSE) 协议，原创文档、主题插画与视觉/音频素材采用 **CC BY-NC-SA 4.0** 协议开放。欢迎个人学习、自用与非商业二创，**严禁任何形式的商业用途**（含付费打包倒卖、商业 SaaS、去署名转卖或集成至商业软件）。第三方组件归属与免责声明请见 [NOTICE.md](./NOTICE.md)。
 
@@ -37,7 +37,7 @@
 
 ---
 
-## 快速开始（`v1.0.0`）
+## 快速开始（`v1.0.1`）
 
 ### 环境要求
 - **操作系统**：Windows 10 / 11（64 位）
@@ -45,8 +45,8 @@
 - **Python**：Python 3.10+（推荐 **Python 3.11+**），请前往 [python.org/downloads](https://www.python.org/downloads/) 安装，并在安装向导底部勾选 **`Add python.exe to PATH`**。
 
 ### 方式一：下载 Release 压缩包，双击即用（推荐）
-1. 前往 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新 `v1.0.0` 主程序包（`GameChronicle-v1.0.0.zip` 或 `Source code (zip)`），解压至任意本地目录（**完整支持中文路径与空格**，例如 `D:\工具\GameChronicle`）。
-   - **可选离线语音资源包免手动解压**：若同时下载了 `GameChronicle-v1.0.0-rinne-voice-pack.zip`，**无需手动解压**——直接留在主程序同级目录或放入根目录，启动脚本会自动识别并静默解压到正确位置（也可启动后在软件内一键在线下载并自动解压）。
+1. 前往 [GitHub Releases](https://github.com/ZeldaBreath/GameChronicle/releases) 下载最新主程序包（`GameChronicle-v1.0.1.zip` 或 `Source code (zip)`），解压至任意本地目录（**完整支持中文路径与空格**，例如 `D:\工具\GameChronicle`）。
+   - **可选离线语音资源包免手动解压**：若同时下载了离线语音包（`*-rinne-voice-pack.zip`，位于 `v1.0.0` Release 附件，全版本通用），**无需手动解压**——直接留在主程序同级目录或放入根目录，启动脚本会自动识别并静默解压到正确位置（也可启动后在软件内一键在线下载并自动解压）。
 2. 双击目录中的 **`start_gamechronicle.bat`**（或 **`start_silent.vbs`**）：
    - **首次运行会自动创建本地隔离虚拟环境 `.venv`、安装全部运行依赖，并自动解压同级/根目录下的离线语音资源包**（约 1~3 分钟；若官方 PyPI 访问缓慢或超时，脚本会自动切换国内镜像源重试）。
    - 初始化完成后会自动在系统托盘常驻图标，并自动打开浏览器访问 `http://127.0.0.1:18765`。
