@@ -13,14 +13,19 @@ Provides:
 """
 from __future__ import annotations
 
+import base64
 import datetime
+import json
 import random
 import re
 import sys
 import threading
 import time
+import urllib.request
 from collections import defaultdict
 from typing import Any
+
+import httpx
 
 from app import ai_service, db
 from app.config import is_demo_or_trial_game
@@ -132,10 +137,12 @@ def get_library_context(force: bool = False) -> dict[str, Any]:
             if _LIB_CTX_CACHE is not None and (now - _LIB_CTX_TS) < _LIB_CTX_TTL:
                 return dict(_LIB_CTX_CACHE)
 
+    db_ok = True
     try:
         all_games = db.list_games()
         settings = db.get_all_settings()
     except Exception:
+        db_ok = False
         all_games = []
         settings = {}
 
@@ -215,9 +222,10 @@ def get_library_context(force: bool = False) -> dict[str, Any]:
         "platforms": top_platforms or ["Steam", "Switch / NS2", "PlayStation"],
         "top_genres": top_genres or ["角色扮演", "动作冒险"],
     }
-    with _LIB_CTX_LOCK:
-        _LIB_CTX_CACHE = result
-        _LIB_CTX_TS = time.monotonic()
+    if db_ok:
+        with _LIB_CTX_LOCK:
+            _LIB_CTX_CACHE = result
+            _LIB_CTX_TS = time.monotonic()
     return dict(result)
 
 
@@ -235,6 +243,8 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
             return []
 
         cfg = ai_service._resolve_provider(settings, tier="vision")
+        if cfg.get("requires_key", True) and not cfg.get("api_key"):
+            cfg = ai_service._resolve_provider(settings, tier="chat")
         if cfg.get("requires_key", True) and not cfg.get("api_key"):
             return []
 
@@ -279,7 +289,7 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
             "【严格语言与朗读规范】\n"
             "1. 每条中文 `zh` 控制在 25~72 字，必须是自然松弛的日常口语（像动漫里亲近又带点小调侃的大姐姐在旁边聊天），好读顺口，绝不能像写散文、写评测、客服话术或百科词条。\n"
             "2. 严禁任何半文半白、文艺范或端着的书面语！绝对禁止使用「片刻」「方才」「若是」「便是」「罢了」「着实」「颇为」「悄然」「未免」「静待」「许久」「岂不是」「不妨」「宛如」「细细」「委实」「尚未」「倾注」「启程」「藏书」「佳作」「垂青」「余章」「终章」「心绪」「娓娓」这类文绉绉的字眼。\n"
-            "3. 同时严禁油腻或吵闹的网络热梗与低幼口癖：禁止出现「绝绝子」「yyds」「家人们」「绝了」「拉满」「暴击」「神作」「安利」「吃灰」「开坑」「上头」「踩雷」「摸鱼」「吊打」「翻牌」「妥妥」「满血复活」「避坑」「啦！」「喂」「哇」「嘿嘿」「哈哈」「人家」等词，也不要滥用感叹号。\n"
+            "3. 同时严禁油腻或吵闹的网络热梗、低幼口癖以及日系翻译腔拟声词：中文 `zh` 必须符合地道中文日常语境，绝对禁止出现「呼啊」「啊哈」「哼哼」「唔」「欸」「呜哇」「诶嘿」「哈哈」「嘿嘿」「绝绝子」「yyds」「家人们」「绝了」「拉满」「暴击」「神作」「安利」「吃灰」「开坑」「上头」「踩雷」「摸鱼」「吊打」「翻牌」「妥妥」「满血复活」「避坑」「啦！」「喂」「哇」「人家」等生硬词，靠自然口语和标点停顿传递情绪，不要滥用感叹号。\n"
             "4. 严禁打破第四面墙或出戏的词汇：不得提及「AI」「大模型」「搜索结果」「软件」「插件」「设置」「静音」「配音」「字幕」「表情」「窗口」「鼠标」「标签页」「GameChronicle」等。\n"
             "5. 必须方便语音合成朗读：禁止括号注释（如「（）」「()」）、禁止 emoji 表情符号、禁止夹杂英文缩写或生硬符号（如 RPG、Boss、SSR、HP、AR、wink、h、%、0.8x 等，须改写成自然中文或日文读法，游戏原名本身含英文的除外）。\n"
             "6. 每条同时给出地道自然的日常口语日语版 `ja`（亲近放松的タメ口，像动漫里就在身边聊天的大姐姐一样自然随口，如「〜だよ」「〜だね」「〜してみない？」「〜でしょ？」；严禁书面语、翻訳調、过度文艺的詩的表現如「扉を開く」「身を委ねる」「旅立つ」「見届ける」、也严禁吵闹口癖、括号注释与英文缩写）。\n"
@@ -288,13 +298,14 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
             '{"lines": [{"zh": "...", "ja": "...", "mood": "warm", "cat": "live_ai"}]}'
         )
 
-        use_search = (fast_cfg.get("protocol") == "gemini")
+        use_search = bool(fast_cfg.get("web_search_enabled", True))
         res = ai_service._call_llm(
             fast_cfg,
             [{"type": "text", "text": prompt}],
-            expect_json=not use_search,
+            expect_json=not (use_search and fast_cfg.get("protocol") == "gemini"),
             temperature=0.82,
             use_google_search=use_search,
+            search_query="近期 单机游戏 新游 发售 新闻 动画" if use_search else "",
         )
         raw_text = str(res.get("text") or "").strip()
         data = ai_service._extract_json(raw_text)
@@ -339,3 +350,647 @@ def fetch_ephemeral_ai_lines(count: int = 6) -> list[dict[str, Any]]:
         return out
     except Exception:
         return []
+
+
+_CHAT_TRIVIAL_ONLY_RE = re.compile(
+    r"^(你好|嗨|哈喽|早安|早上好|午安|晚上好|晚安|谢谢|辛苦了|在吗|干嘛呢|想你了|摸摸头|亲亲|拜拜|再见|嗯|好的|ok|hi|hello|hey|おはよう|こんにちは|こんばんは|ありがとう|おやすみ)[!！?？。.~～\s]*$",
+    re.I,
+)
+_CHAT_PURE_LIBRARY_RE = re.compile(
+    r"^(我(的)?游戏库|我库里|点评(一)?下我的游戏库|今晚(随便)?(给我)?推荐(一款|个)?(玩的|玩什么)|我(库里)?(有|买了)?(几|多少)款游戏|我玩了多久)[?？!！。\s]*$"
+)
+
+
+def _should_fetch_external_web(user_msg: str) -> bool:
+    """Decide whether Layer-2 external RSS/Wiki retrieval should run for non-native-search models.
+
+    Always returns True for news, guides, release info, scores, comparisons, external facts, or
+    any substantive question; skips only tiny greetings and pure local-library-count prompts.
+    """
+    m = (user_msg or "").strip()
+    if len(m) < 4:
+        return False
+    if _CHAT_TRIVIAL_ONLY_RE.match(m):
+        return False
+    if _CHAT_PURE_LIBRARY_RE.match(m):
+        return False
+    return True
+
+
+_EN_MATCH_STOPWORDS: set[str] = {
+    "the", "and", "for", "new", "one", "two", "war", "day", "red", "dlc", "game", "games",
+    "pro", "max", "art", "edition", "remake", "remastered", "part", "vol", "all", "get",
+    "play", "with", "from", "that", "this", "into", "over", "out", "not", "but", "you",
+    "are", "was", "has", "have", "can", "will", "just", "like", "more", "best", "full",
+    "pack", "mode", "plus", "zero", "gold", "deluxe", "complete", "definitive", "ultimate",
+    "special", "collection", "anthology", "series", "story", "world", "life", "time",
+    "dark", "star", "super", "mini", "mega", "ultra", "free", "demo", "beta", "trial",
+    "online", "offline", "coop", "solo", "open", "test", "version", "update", "season",
+    "pass", "bundle", "soundtrack", "ost", "book", "guide", "hd",
+}
+
+
+def _ascii_word_in_msg(token: str, msg: str) -> bool:
+    if token not in msg:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", msg) is not None
+
+
+def _match_mentioned_games(user_msg: str, limit: int = 4) -> list[str]:
+    """Find specific games from the user's real DB mentioned in their chat message for grounded answers."""
+    msg = (user_msg or "").strip().lower()
+    if len(msg) < 2:
+        return []
+    try:
+        games = db.list_games(slim=True)
+    except Exception:
+        return []
+
+    hits: list[tuple[int, dict[str, Any]]] = []
+    for g in games:
+        name = str(g.get("name") or "").strip()
+        if len(name) < 2:
+            continue
+        nl = name.lower()
+        score = 0
+        if nl.isascii():
+            if nl not in _EN_MATCH_STOPWORDS and _ascii_word_in_msg(nl, msg):
+                score = len(nl) + 50
+        elif nl in msg:
+            score = len(nl) + 50
+
+        if score == 0:
+            # Match subtitle parts: ASCII requires len >= 4, non-stopword, and word boundaries; CJK requires len >= 3
+            for part in re.split(r"[\s()（）《》\[\]：:·\-/]+", nl):
+                if not part:
+                    continue
+                if part.isascii():
+                    if len(part) >= 4 and part not in _EN_MATCH_STOPWORDS and _ascii_word_in_msg(part, msg):
+                        score = max(score, len(part) + 10)
+                elif len(part) >= 3 and part in msg:
+                    score = max(score, len(part) + 10)
+            for al in (g.get("aliases") or []):
+                al_l = str(al or "").strip().lower()
+                if not al_l:
+                    continue
+                if al_l.isascii():
+                    if len(al_l) >= 3 and al_l not in _EN_MATCH_STOPWORDS and _ascii_word_in_msg(al_l, msg):
+                        score = max(score, len(al_l) + 35)
+                elif len(al_l) >= 2 and al_l in msg:
+                    score = max(score, len(al_l) + 35)
+        if score > 0:
+            hits.append((score, g))
+
+    hits.sort(key=lambda pair: (pair[0], float(pair[1].get("total_seconds") or 0)), reverse=True)
+    out: list[str] = []
+    seen_ids: set[int] = set()
+    status_zh = {
+        "playing": "游玩中",
+        "completed": "已通关",
+        "perfect": "全成就/白金",
+        "paused": "搁置中",
+        "dropped": "已弃坑",
+        "wishlist": "想玩/待玩",
+        "backlog": "待玩",
+    }
+    for _, g in hits:
+        gid = int(g.get("id") or 0)
+        if gid in seen_ids:
+            continue
+        seen_ids.add(gid)
+        hrs = round(float(g.get("total_seconds") or 0.0) / 3600.0, 1)
+        plat = str(g.get("sub_platform") or g.get("platform") or "PC")
+        st_lbl = status_zh.get(str(g.get("status") or "").lower(), "已入库")
+        sc = int(round(float(g.get("gc_score") or 0)))
+        ach_u = int(g.get("achievements_unlocked") or 0)
+        ach_t = int(g.get("achievements_total") or 0)
+        yr = g.get("release_year") or ""
+        bits = [plat, st_lbl, f"{hrs}小时"]
+        if sc > 0:
+            bits.append(f"口碑{sc}分")
+        if ach_t > 0:
+            bits.append(f"成就{ach_u}/{ach_t}")
+        if yr:
+            bits.append(f"{yr}年")
+        if g.get("genres"):
+            bits.append("/".join(str(x) for x in (g.get("genres") or [])[:3]))
+        out.append(f"《{g['name']}》（{'，'.join(bits)}）")
+        if len(out) >= limit:
+            break
+    return out
+
+
+_SILENCE_TRANSCRIPT_RE = re.compile(
+    r"^(?:[\s\.,!?;:。，！？；：…~\-—_()（）\[\]【】]*|"
+    r"[\(\[（【]?\s*(?:silence|silent|no\s*speech|no\s*audio|inaudible|unintelligible|noise|background\s*noise|music|"
+    r"无声|静音|无人说话|没有语音|没有声音|听不清|无法听清|杂音|背景音|空白)\s*[\)\]）】]?)$",
+    re.IGNORECASE,
+)
+_SCRUB_KEY_RE = re.compile(r"(?i)(key=)[^&\s\"']+")
+_SCRUB_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
+_SCRUB_GOOG_HDR_RE = re.compile(r"(?i)(x-goog-api-key[\"'=:\s]+)[^\s\"',}]+")
+
+
+def _scrub_persona_error(text: str, secret: str = "") -> str:
+    s = str(text or "")
+    if secret:
+        s = s.replace(secret, "***")
+    s = _SCRUB_KEY_RE.sub(r"\1***", s)
+    s = _SCRUB_BEARER_RE.sub(r"\1***", s)
+    s = _SCRUB_GOOG_HDR_RE.sub(r"\1***", s)
+    return s
+
+
+def _clean_gemini_audio_mime(mime_type: str) -> str:
+    clean = str(mime_type or "audio/webm").split(";", 1)[0].strip().lower()
+    if clean in ("audio/x-wav", "audio/wave"):
+        return "audio/wav"
+    if clean in ("audio/m4a", "audio/x-m4a"):
+        return "audio/mp4"
+    if clean == "audio/mp3":
+        return "audio/mpeg"
+    if clean == "audio/opus":
+        return "audio/ogg"
+    if not clean.startswith("audio/"):
+        return "audio/webm"
+    return clean
+
+
+def _format_chat_history(history: list[dict[str, str]] | None, max_turns: int = 12) -> str:
+    hist_lines: list[str] = []
+    for turn in (history or [])[-max_turns:]:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role") or "").strip().lower()
+        txt = str(turn.get("text") or "").strip()[:600]
+        if not txt:
+            continue
+        speaker = "玩家" if role == "user" else "凛音"
+        hist_lines.append(f"{speaker}：{txt}")
+    return ("\n".join(hist_lines) + "\n") if hist_lines else "（刚刚开始这段对话）\n"
+
+
+def _normalize_detail_mode(detail_mode: str | None) -> str:
+    dm = str(detail_mode or "auto").strip().lower()
+    if dm in ("detailed", "detail", "long", "deep"):
+        return "detailed"
+    if dm in ("brief", "short", "concise"):
+        return "brief"
+    return "auto"
+
+
+def _build_chat_length_and_lang_rules(
+    detail_mode: str,
+    pref_lang: str,
+    is_voice: bool = False,
+) -> tuple[str, str, str]:
+    """Return `(length_rule, lang_rule, json_hint)` tuned to depth mode, channel, and active voice language."""
+    dm = _normalize_detail_mode(detail_mode)
+    if dm == "brief":
+        length_rule = (
+            "3. 篇幅控制（简聊模式）：保持轻快简短的当面闲聊感，控制在 **30~95 字**（2~3 句自然口语，短句为主），不要长篇大论，严禁使用 `*` `#` `-` 序号列表等 Markdown 符号。"
+        )
+    elif dm == "detailed":
+        length_rule = (
+            "3. 篇幅与信息深度（详聊模式）：请给出**充实、有干货、有层次**的认真回复，建议 **180~450 字**（可自然分成 2~3 个短段落，段落间用换行分隔）。"
+            "聊到游戏推荐、机制攻略、剧情/世界观、对比分析、新游情报或游戏库点评时，把核心亮点、关键细节、优缺点和可落地建议讲透讲扎实；"
+            "同时保持朋友聊天般松弛自然的口语语气，不要写成冰冷的百科说明书，也严禁使用 `*` `#` `-` 序号列表等 Markdown 符号。"
+        )
+    elif is_voice:
+        length_rule = (
+            "3. 自适应篇幅（实时语音对话）：\n"
+            "   - 如果玩家只是随口打招呼、闲聊、撒娇或一句吐槽：轻快自然地接话，控制在 **30~95 字**（2~3 句），开口快、节奏活；\n"
+            "   - 如果玩家问到具体问题（攻略技巧、游戏推荐/对比、新游发售与新闻、剧情/机制、游戏库分析或追问细节）：不要一笔带过，请展开讲清楚关键要点与理由，控制在 **100~230 字**（自然口语，可分 2 段）；\n"
+            "   - 全程严禁使用 `*` `#` `-` 序号列表等 Markdown 符号。"
+        )
+    else:
+        length_rule = (
+            "3. 自适应篇幅（智能匹配话题深度）：\n"
+            "   - 如果玩家只是随口打招呼、闲聊、玩笑或简短互动：轻快自然地接话，控制在 **35~100 字**（2~3 句），不要小题大做；\n"
+            "   - 如果玩家问到任何实质性问题（如游戏推荐与对比、开荒/配装/打法攻略、剧情/世界观分析、新游情报/发售/评分、游戏库点评、追问细节或讨论看法）：请**充分展开回答**，建议 **140~340 字**（可自然分成 2~3 个短段落），把具体理由、干货细节和个人见解讲透，绝不敷衍或一句话带过；\n"
+            "   - 全程保持自然流畅的口语聊天感，严禁使用 `*` `#` `-` 序号列表等 Markdown 符号。"
+        )
+
+    if pref_lang == "ja":
+        lang_rule = (
+            "6. 语言输出：请重点用**地道自然的日常口语日语**（亲近放松的タメ口）写出高质量回复填入 `ja`，并同步给出对应的自然中文翻译填入 `zh`（方便字幕对照）。"
+        )
+        json_hint = '{"zh": "...", "ja": "...", "mood": "smile"}'
+    else:
+        lang_rule = (
+            "6. 语言输出：本次只需专注把中文 `zh` 写得自然、充实、顺口，无需额外翻译日语（`ja` 可省略或留空字符串）。"
+        )
+        json_hint = '{"zh": "...", "mood": "smile"}'
+
+    return length_rule, lang_rule, json_hint
+
+
+def _build_chat_library_block(
+    ctx: dict[str, Any],
+    matched_games: list[str],
+    include_asr_roster: bool = False,
+) -> str:
+    favs = [f"《{g['name']}》({g['hours']}小时)" for g in (ctx.get("favorites") or [])[:4]]
+    recents = [f"《{g['name']}》({g['hours']}小时)" for g in (ctx.get("recent_games") or [])[:4]]
+    backlogs = [f"《{g['name']}》({g['platform']},{g['score']}分)" for g in (ctx.get("backlog_gems") or [])[:5]]
+    unfins = [f"《{g['name']}》({g['hours']}小时)" for g in (ctx.get("unfinished") or [])[:4]]
+    matched_block = (
+        f"- 玩家对话涉及的库内具体游戏档案：{'; '.join(matched_games)}\n"
+        if matched_games
+        else ""
+    )
+    roster_block = ""
+    if include_asr_roster:
+        seen_names: set[str] = set()
+        roster: list[str] = []
+        for pool_key in ("recent_games", "favorites", "unfinished", "backlog_gems"):
+            for g in (ctx.get(pool_key) or []):
+                nm = str(g.get("name") or "").strip()
+                if nm and nm not in seen_names:
+                    seen_names.add(nm)
+                    roster.append(nm)
+                if len(roster) >= 18:
+                    break
+            if len(roster) >= 18:
+                break
+        if roster:
+            roster_block = f"- 玩家库中常见游戏名参考（帮助准确听写中英日文游戏名）：{' / '.join(roster)}\n"
+
+    return (
+        f"玩家游戏库概况：共 {ctx.get('count', 0)} 款游戏、总时长约 {ctx.get('hours', 0)} 小时，常玩类型：{', '.join(ctx.get('top_genres') or [])}。\n"
+        f"- 最爱常玩：{', '.join(favs) or '各类单机游戏'}\n"
+        f"- 最近在玩：{', '.join(recents) or '暂无'}\n"
+        f"- 高分待玩：{', '.join(backlogs) or '暂无'}\n"
+        f"- 玩到一半未通关：{', '.join(unfins) or '暂无'}\n"
+        f"{matched_block}"
+        f"{roster_block}"
+    )
+
+
+def _is_empty_or_silence_transcript(text: str) -> bool:
+    t = str(text or "").strip()
+    if not t:
+        return True
+    return _SILENCE_TRANSCRIPT_RE.match(t) is not None
+
+
+def chat_with_rinne(
+    message: str,
+    history: list[dict[str, str]] | None = None,
+    lang: str = "zh",
+    web_search: bool | None = None,
+    detail_mode: str = "auto",
+    is_voice: bool = False,
+) -> dict[str, Any]:
+    """Interactive multi-turn AI chat with Rinne grounded in the user's real GameChronicle library
+    and universal live web search across ALL AI providers.
+
+    Adapts reply depth to topic & `detail_mode` (`auto` | `detailed` | `brief`) and focuses output
+    on the active language for higher answer richness and lower latency.
+    """
+    user_msg = (message or "").strip()
+    if not user_msg:
+        raise ValueError("请输入想对凛音说的话")
+    if len(user_msg) > 1200:
+        user_msg = user_msg[:1200]
+
+    settings = db.get_all_settings()
+    cfg = ai_service._resolve_provider(settings, tier="chat")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        raise ValueError("尚未配置实时聊天 AI 的 API Key，请先前往「设置与 AI」页面配置后就能和我聊天啦。")
+
+    fast_cfg = dict(cfg)
+    fast_cfg["timeout"] = min(float(cfg.get("timeout") or 45.0), 45.0)
+
+    ctx = get_library_context()
+    matched_games = _match_mentioned_games(user_msg, limit=5)
+    hist_block = _format_chat_history(history, max_turns=12)
+    lib_block = _build_chat_library_block(ctx, matched_games, include_asr_roster=False)
+    today_str = datetime.datetime.now().strftime("%Y年%m月%d日 %H:%M")
+    pref_lang = "ja" if str(lang or "").lower().startswith("ja") else "zh"
+    dm = _normalize_detail_mode(detail_mode)
+    length_rule, lang_rule, json_hint = _build_chat_length_and_lang_rules(dm, pref_lang, is_voice=is_voice)
+
+    prompt = (
+        "你是坐在雪窗边的银灰侧辫大姐姐「凛音」(Rinne)，正在和关系很好的玩家朋友面对面实时聊天。\n"
+        "【核心人设与语气】温柔放松、聪明懂游戏、见解独到、偶尔带点坏笑和轻声调侃；像真朋友坐在身边端着热茶随口聊天一样自然活络，有松弛的口语节奏和自然停顿（可轻巧地带一点「说起来」「嗯……」「倒也是」「真假的」「不过话说回来」这类顺口的日常衔接），绝不端着、不写官话套话、不像客服也不像百科。\n"
+        f"现在现实时间：{today_str}。\n"
+        f"{lib_block}\n"
+        f"【最近几轮对话】\n{hist_block}\n"
+        f"【玩家刚刚对你说】\n{user_msg}\n\n"
+        "【严格回复与实时朗读规范】\n"
+        "1. 直接、认真回应玩家的话（如果问到具体游戏数据，严格按上面的游戏库档案回答，不要瞎编时长或状态；问近期新游、发售日、价格、新闻、攻略、评分、现实动态等时效问题时，请结合联网检索到的最新事实直接回答，绝不胡编）。\n"
+        "2. 这是成年人之间的私人单机游戏与日常闲聊场景，正常讨论各类成人向、动作、暴力、恐怖、犯罪、暗黑奇幻题材的游戏剧情与玩法，绝不说教、不敷衍、不无端拒答。\n"
+        f"{length_rule}\n"
+        "4. 严禁书面语/文言腔（禁止「片刻」「方才」「若是」「便是」「罢了」「着实」「颇为」「不妨」「佳作」「终章」等），中文 `zh` 必须完全符合地道中文口语语境——严禁日系翻译腔拟声语气词（禁止「呼啊」「啊哈」「哼哼」「唔」「欸」「呜哇」「诶嘿」「哈哈」「嘿嘿」等，靠自然口语措辞和逗号停顿表达笑意、害羞、调侃或困倦），也严禁油腻网络热梗、低幼口癖和打破第四面墙（禁止提「AI」「大模型」「数据库」「软件」「语音合成」「GameChronicle」等）。\n"
+        "5. 方便语音合成直接朗读：禁止括号注释、禁止 emoji 表情、尽量不要夹杂生硬英文缩写（如 RPG/Boss/HP/h/% 改写成自然口语，游戏原名除外）。\n"
+        f"{lang_rule}\n"
+        "7. `mood` 从以下选一个：smirk, tease, smile, warm, wink, laugh, shy, curious, surprised, sleepy, pout, cool。\n"
+        f"8. 只输出严格 JSON 对象：{json_hint}"
+    )
+
+    allow_web = bool(settings.get("ai_web_search_enabled", True)) and (
+        bool(web_search) if web_search is not None else bool(settings.get("ai_chat_web_search", True))
+    )
+    has_native_search = ai_service.provider_supports_native_search(fast_cfg)
+    # Native-search models (Gemini/Claude/Qwen/Zhipu/xAI/OpenRouter) decide autonomously on every turn;
+    # Layer-2 models (DeepSeek/OpenAI/Kimi/Doubao/SiliconFlow/Ollama/Relays) fetch live snippets on all non-trivial external queries.
+    use_search = allow_web and (has_native_search or _should_fetch_external_web(user_msg))
+    # Always honor explicit per-chat toggle even when global setting is True
+    fast_cfg["web_search_enabled"] = bool(allow_web)
+
+    res = ai_service._call_llm(
+        fast_cfg,
+        [{"type": "text", "text": prompt}],
+        expect_json=not (use_search and fast_cfg.get("protocol") == "gemini"),
+        temperature=0.78,
+        use_google_search=use_search,
+        search_query=user_msg if use_search else "",
+    )
+    raw_text = str(res.get("text") or "").strip()
+    data = ai_service._extract_json(raw_text)
+
+    zh = ""
+    ja = ""
+    mood = "warm"
+    if isinstance(data, dict):
+        zh = str(data.get("zh") or "").strip()
+        ja = str(data.get("ja") or "").strip()
+        mood = str(data.get("mood") or "warm").strip().lower()
+    if not zh and not ja and raw_text:
+        # Graceful fallback if a smaller OpenAI-compatible model returned plain prose
+        cleaned = re.sub(r"```[a-zA-Z]*|```", "", raw_text).strip()
+        cleaned = re.sub(r"[*_#`]+", "", cleaned).strip()
+        zh = cleaned[:650]
+    if not zh and ja:
+        zh = ja
+    if not zh:
+        raise RuntimeError("AI 模型暂未返回有效回复，请稍后再试。")
+    if mood not in _VALID_MOODS:
+        mood = "warm"
+
+    sources = [str(x).strip() for x in (res.get("grounding_sources") or []) if str(x).strip()][:6]
+    now_ts = time.time()
+    return {
+        "id": f"chat_{int(now_ts * 1000)}_{random.randint(100, 999)}",
+        "zh": zh,
+        "ja": ja if pref_lang == "ja" else (ja or ""),
+        "mood": mood,
+        "cat": "chat",
+        "is_chat": True,
+        "detail_mode": dm,
+        "model": fast_cfg.get("model") or "",
+        "provider": fast_cfg.get("provider") or "",
+        "web_search_used": bool(res.get("search_used") or sources),
+        "grounding_sources": sources,
+        "created_at": round(now_ts, 1),
+    }
+
+
+def chat_with_rinne_audio(
+    audio_bytes: bytes,
+    mime_type: str = "audio/webm",
+    history: list[dict[str, str]] | None = None,
+    lang: str = "zh",
+    web_search: bool = True,
+    detail_mode: str = "auto",
+) -> tuple[str, dict[str, Any]]:
+    """Single-hop native Gemini audio multimodal chat: transcribes user speech AND replies as Rinne in one call.
+
+    Returns `(transcript, reply_dict)`. Returns `("", {})` when audio is silence or unintelligible.
+    """
+    if not audio_bytes or len(audio_bytes) < 100:
+        return "", {}
+
+    settings = db.get_all_settings()
+    cfg = ai_service._resolve_provider(settings, tier="chat")
+    api_key = str(cfg.get("api_key") or "").strip()
+    if cfg.get("protocol") != "gemini" or not api_key:
+        raise ValueError("当前聊天模型不是已配置 API Key 的 Google Gemini，无法启用原生直听语音对话。")
+
+    clean_mime = _clean_gemini_audio_mime(mime_type)
+    model = str(cfg.get("model") or "gemini-2.5-flash").strip()
+    model_path = model if model.startswith("models/") else f"models/{model}"
+    base = str(cfg.get("base_url") or "https://generativelanguage.googleapis.com").rstrip("/")
+    if base.endswith("/v1beta") or base.endswith("/v1"):
+        endpoint = f"{base}/{model_path}:generateContent"
+    else:
+        endpoint = f"{base}/v1beta/{model_path}:generateContent"
+
+    ctx = get_library_context()
+    # Ground follow-up references by matching game titles mentioned in recent conversation turns
+    hist_text_for_match = " ".join(
+        str(t.get("text") or "") for t in (history or [])[-6:] if isinstance(t, dict)
+    )
+    matched_games = _match_mentioned_games(hist_text_for_match, limit=5) if hist_text_for_match.strip() else []
+    hist_block = _format_chat_history(history, max_turns=12)
+    lib_block = _build_chat_library_block(ctx, matched_games, include_asr_roster=True)
+    today_str = datetime.datetime.now().strftime("%Y年%m月%d日 %H:%M")
+    pref_lang = "ja" if str(lang or "").lower().startswith("ja") else "zh"
+    dm = _normalize_detail_mode(detail_mode)
+    length_rule, lang_rule, _ = _build_chat_length_and_lang_rules(dm, pref_lang, is_voice=True)
+    audio_json_hint = (
+        '{"transcript": "...", "zh": "...", "ja": "...", "mood": "smile"}'
+        if pref_lang == "ja"
+        else '{"transcript": "...", "zh": "...", "mood": "smile"}'
+    )
+
+    prompt = (
+        "你是坐在雪窗边的银灰侧辫大姐姐「凛音」(Rinne)，正在和关系很好的玩家朋友面对面实时语音聊天。\n"
+        "【核心人设与语气】温柔放松、聪明懂游戏、见解独到、偶尔带点坏笑和轻声调侃；像真朋友坐在身边端着热茶随口聊天一样自然活络，有松弛的口语节奏和自然停顿（可轻巧地带一点「说起来」「嗯……」「倒也是」「真假的」「不过话说回来」这类顺口的日常衔接），绝不端着、不写官话套话、不像客服也不像百科。\n"
+        f"现在现实时间：{today_str}。\n"
+        f"{lib_block}\n"
+        f"【最近几轮对话】\n{hist_block}\n"
+        "【本次语音任务（请一次性完成以下两件事）】\n"
+        "一、准确听写上面这段玩家语音的内容写入 JSON 字段 `transcript`：\n"
+        "- 请忠实转写玩家说的话（特别注意准确拼写中、英、日文游戏名、平台名和数字，参考上面游戏库名录纠正同音游戏名），不要添油加醋。\n"
+        "- 如果音频里完全是静音、呼吸/键盘杂音或含糊到听不清任何有效话语，请把 `transcript` 和 `zh` 都留空字符串 `\"\"`。\n"
+        "二、以凛音的身份直接口语回复玩家刚才说的话：\n"
+        "1. 直接、认真回应玩家说的内容（涉及具体游戏数据时严格按上面的游戏库档案回答，绝不瞎编时长或状态；涉及近期新游、发售日、价格、新闻、攻略、评分、现实动态等时效问题时，请结合联网检索到的最新事实直接回答）。\n"
+        "2. 这是成年人之间的私人单机游戏与日常闲聊场景，正常讨论各类成人向、动作、暴力、恐怖、犯罪、暗黑奇幻题材的游戏剧情与玩法，绝不说教、不敷衍、不无端拒答。\n"
+        f"{length_rule}\n"
+        "4. 严禁书面语/文言腔（禁止「片刻」「方才」「若是」「便是」「罢了」「着实」「颇为」「不妨」「佳作」「终章」等），中文 `zh` 必须完全符合地道中文口语语境——严禁日系翻译腔拟声语气词（禁止「呼啊」「啊哈」「哼哼」「唔」「欸」「呜哇」「诶嘿」「哈哈」「嘿嘿」等，靠自然口语措辞和逗号停顿表达笑意、害羞、调侃或困倦），也严禁油腻网络热梗、低幼口癖和打破第四面墙（禁止提「AI」「大模型」「录音」「转写」「数据库」「软件」「语音合成」「GameChronicle」等）。\n"
+        "5. 方便语音合成直接朗读：禁止括号注释、禁止 emoji 表情、尽量不要夹杂生硬英文缩写（如 RPG/Boss/HP/h/% 改写成自然口语，游戏原名除外）。\n"
+        f"{lang_rule}\n"
+        "7. `mood` 从以下选一个：smirk, tease, smile, warm, wink, laugh, shy, curious, surprised, sleepy, pout, cool。\n"
+        f"8. 只输出严格 JSON 对象，不要附加解释：{audio_json_hint}"
+    )
+
+    allow_web = bool(settings.get("ai_web_search_enabled", True)) and (
+        bool(web_search) if web_search is not None else bool(settings.get("ai_chat_web_search", True))
+    )
+
+    payload: dict[str, Any] = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "inlineData": {
+                            "mimeType": clean_mime,
+                            "data": base64.b64encode(audio_bytes).decode("ascii"),
+                        }
+                    },
+                    {"text": prompt},
+                ],
+            }
+        ],
+        "generationConfig": {"temperature": 0.78},
+        "safetySettings": list(ai_service._GEMINI_SAFETY_OFF),
+    }
+    if allow_web:
+        payload["tools"] = [{"google_search": {}}]
+    else:
+        payload["generationConfig"]["responseMimeType"] = "application/json"
+
+    t_lvl = (cfg.get("thinking_level") or "").strip().upper()
+    if t_lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
+        if "2.5" in model.lower():
+            bmap = {"MINIMAL": 0, "LOW": 1024, "MEDIUM": 4096, "HIGH": 12288, "XHIGH": 24576}
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": bmap[t_lvl]}
+        else:
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": t_lvl}
+
+    timeout_val = min(float(cfg.get("timeout") or 45.0), 42.0)
+    http_timeout = httpx.Timeout(connect=18.0, read=timeout_val, write=30.0, pool=18.0)
+    proxy = cfg.get("proxy")
+    sys_has_proxy = False
+    try:
+        sys_has_proxy = bool(urllib.request.getproxies())
+    except Exception:
+        sys_has_proxy = False
+
+    route_opts: list[dict[str, Any]] = []
+    if proxy:
+        route_opts.append({"proxy": proxy, "trust_env": False})
+    elif sys_has_proxy:
+        route_opts.append({"trust_env": True})
+    route_opts.append({"trust_env": False})
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    resp: httpx.Response | None = None
+    last_net_err: Exception | None = None
+    for r_idx, r_kw in enumerate(route_opts):
+        try:
+            with httpx.Client(timeout=http_timeout, follow_redirects=True, **r_kw) as client:
+                cur_resp = client.post(endpoint, headers=headers, json=payload)
+                for attempt_g in range(4):
+                    if cur_resp.status_code in (429, 500, 502, 503, 504) and attempt_g < 2:
+                        time.sleep(ai_service._retry_after_seconds(cur_resp, 1.4 * (attempt_g + 1)))
+                        cur_resp = client.post(endpoint, headers=headers, json=payload)
+                        continue
+                    if cur_resp.status_code != 400:
+                        break
+                    err_l = cur_resp.text.lower()
+                    retried = False
+                    if any(k in err_l for k in ("safety", "harm_category", "civic_integrity", "threshold")):
+                        if payload.get("safetySettings") != ai_service._GEMINI_SAFETY_BLOCK_NONE and "safetySettings" in payload:
+                            payload["safetySettings"] = list(ai_service._GEMINI_SAFETY_BLOCK_NONE)
+                            retried = True
+                        elif "safetySettings" in payload:
+                            payload.pop("safetySettings", None)
+                            retried = True
+                    if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
+                        payload["generationConfig"].pop("thinkingConfig", None)
+                        retried = True
+                    if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
+                        payload.pop("tools", None)
+                        payload["generationConfig"]["responseMimeType"] = "application/json"
+                        retried = True
+                    if not retried:
+                        break
+                    cur_resp = client.post(endpoint, headers=headers, json=payload)
+                resp = cur_resp
+                break
+        except (httpx.TransportError, httpx.TimeoutException) as exc:
+            last_net_err = exc
+            if r_idx + 1 < len(route_opts):
+                continue
+            raise RuntimeError(f"连接 Gemini 语音服务失败：{_scrub_persona_error(str(exc), secret=api_key)}") from None
+        except Exception as exc:
+            raise RuntimeError(f"Gemini 语音请求异常：{_scrub_persona_error(str(exc), secret=api_key)}") from None
+
+    if resp is None:
+        raise RuntimeError(
+            f"连接 Gemini 语音服务失败：{_scrub_persona_error(str(last_net_err or '网络不可达'), secret=api_key)}"
+        )
+
+    if resp.status_code >= 400:
+        safe_body = _scrub_persona_error(resp.text[:400], secret=api_key)
+        ai_service._raise_http_error("Gemini 语音 API", resp.status_code, safe_body)
+
+    try:
+        data_raw = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Gemini 语音响应解析失败：{_scrub_persona_error(str(exc), secret=api_key)}") from None
+
+    cands = data_raw.get("candidates") or []
+    if not cands:
+        fb = data_raw.get("promptFeedback") or {}
+        raise RuntimeError(
+            f"Gemini 未返回候选结果（可能触发风控 {fb.get('blockReason', '')}）："
+            f"{_scrub_persona_error(json.dumps(data_raw, ensure_ascii=False)[:260], secret=api_key)}"
+        )
+
+    text_chunks = [
+        part.get("text", "")
+        for part in (cands[0].get("content", {}).get("parts") or [])
+        if "text" in part and not part.get("thought")
+    ]
+    out_text = "\n".join(text_chunks).strip()
+    if not out_text:
+        fr = cands[0].get("finishReason", "UNKNOWN")
+        raise RuntimeError(f"Gemini 语音回复为空（finishReason={fr}）")
+
+    parsed = ai_service._extract_json(out_text)
+    if not isinstance(parsed, dict):
+        if _is_empty_or_silence_transcript(out_text):
+            return "", {}
+        raise RuntimeError("Gemini 语音回复格式异常，请靠近麦克风再试一次。")
+
+    transcript = str(parsed.get("transcript") or "").strip()
+    if _is_empty_or_silence_transcript(transcript):
+        return "", {}
+
+    zh = str(parsed.get("zh") or "").strip()
+    ja = str(parsed.get("ja") or "").strip()
+    mood = str(parsed.get("mood") or "warm").strip().lower()
+    if not zh and ja:
+        zh = ja
+    if not zh:
+        raise RuntimeError("AI 模型暂未返回有效回复，请稍后再试。")
+    if mood not in _VALID_MOODS:
+        mood = "warm"
+
+    grounding_sources: list[str] = []
+    gm = cands[0].get("groundingMetadata") or {}
+    search_queries_g = [str(q).strip() for q in (gm.get("webSearchQueries") or []) if str(q).strip()]
+    for ch in (gm.get("groundingChunks") or [])[:8]:
+        web_c = ch.get("web") if isinstance(ch, dict) else None
+        if isinstance(web_c, dict) and web_c.get("title"):
+            t_str = str(web_c["title"]).strip()
+            if t_str and t_str not in grounding_sources:
+                grounding_sources.append(t_str)
+    if not grounding_sources and search_queries_g:
+        grounding_sources.extend(f"Google: {q[:38]}" for q in search_queries_g[:4])
+
+    now_ts = time.time()
+    reply: dict[str, Any] = {
+        "id": f"chat_{int(now_ts * 1000)}_{random.randint(100, 999)}",
+        "zh": zh,
+        "ja": ja if pref_lang == "ja" else (ja or ""),
+        "mood": mood,
+        "cat": "chat",
+        "is_chat": True,
+        "detail_mode": dm,
+        "model": model,
+        "provider": cfg.get("provider") or "gemini",
+        "web_search_used": bool(grounding_sources or search_queries_g),
+        "grounding_sources": grounding_sources[:6],
+        "created_at": round(now_ts, 1),
+    }
+    return transcript, reply

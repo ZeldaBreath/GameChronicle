@@ -15,6 +15,9 @@
     backups: [],
     loadingReleases: false,
     releasesLoadedOnce: false,
+    voicePack: null,
+    vpBusy: false,
+    vpImporting: false,
   };
 
   function _safeHttpUrl(u, fallback) {
@@ -121,6 +124,7 @@
   }
 
   function _renderCard() {
+    _renderVoicePackCard();
     const verEl = document.getElementById("updCurrentBadge");
     const statusEl = document.getElementById("updStatusBox");
     const notesEl = document.getElementById("updNotesBox");
@@ -153,7 +157,7 @@
 
     if (!chk) {
       statusEl.className = "gc-upd-status";
-      statusEl.textContent = "点击右侧「🔍 检查更新」获取 GitHub 最新发布版或主分支更新（更新前会自动备份本地数据库，绝不覆盖 data/ 数据）。";
+      statusEl.textContent = "点击右侧「🔍 检查更新」获取 GitHub 最新发布版（更新前会自动备份本地数据库，绝不覆盖 data/ 数据）。";
       if (applyBtn) applyBtn.style.display = "none";
       if (notesEl) notesEl.style.display = "none";
       return;
@@ -178,7 +182,8 @@
     if (chk.has_update) {
       statusEl.className = "gc-upd-status is-new";
       const pub = chk.published_at ? ` · 发布于 ${chk.published_at}` : "";
-      statusEl.innerHTML = `<strong>🎉 ${_e(chk.message)}</strong><span class="muted" style="margin-left:6px;font-size:12px">${_e(pub)}</span>`;
+      const vpNote = (up.voicePack && up.voicePack.installed) ? " · 将同步校验更新本地语音包" : "";
+      statusEl.innerHTML = `<strong>🎉 ${_e(chk.message)}</strong><span class="muted" style="margin-left:6px;font-size:12px">${_e(pub)}${_e(vpNote)}</span>`;
       if (applyBtn) {
         applyBtn.style.display = "";
         applyBtn.textContent = `⬇ 一键更新至 v${chk.latest_version}`;
@@ -199,11 +204,176 @@
     }
   }
 
+  function _mergeVoicePackState(nextVp) {
+    if (!nextVp || typeof nextVp !== "object") return;
+    const prevRemote = up.voicePack && up.voicePack.remote ? up.voicePack.remote : null;
+    const hasRemoteField = Object.prototype.hasOwnProperty.call(nextVp, "remote") && nextVp.remote;
+    up.voicePack = {
+      ...(up.voicePack || {}),
+      ...nextVp,
+      remote: hasRemoteField ? nextVp.remote : (nextVp.remote === null && nextVp.can_download === false && prevRemote ? prevRemote : (nextVp.remote || prevRemote)),
+    };
+  }
+
+  function _renderVoicePackCard() {
+    const badgeEl = document.getElementById("setVpStatusBadge");
+    const descEl = document.getElementById("setVpStatusDesc");
+    const dlBtn = document.getElementById("btnSettingsDownloadVoicePack");
+    const impBtn = document.getElementById("btnSettingsImportVoicePack");
+    if (!badgeEl || !descEl || !dlBtn) return;
+
+    const vp = up.voicePack;
+    if (!vp) {
+      badgeEl.className = "badge";
+      badgeEl.textContent = "检测中...";
+      descEl.textContent = "正在检测本地语音包状态...";
+      return;
+    }
+
+    const installed = Boolean(vp.installed);
+    const complete = Boolean(vp.complete);
+    const zh = Number(vp.static_zh_baked || 0);
+    const ja = Number(vp.static_ja_baked || 0);
+    const tot = Number(vp.static_total || 1000);
+    const clips = Number(vp.installed_clips ?? (zh + ja));
+    const totalClips = Number(vp.total_clips || (tot * 2));
+    const localVer = String(vp.installed_version || "").trim();
+    const remote = vp.remote || null;
+    const remoteTag = remote && remote.release_tag ? String(remote.release_tag) : "";
+    const remoteSize = remote && Number(remote.size_mb || 0) > 0 ? `${Number(remote.size_mb).toFixed(1)} MB` : "约 74 MB";
+    const hasVpUpdate = Boolean(installed && vp.has_update && remote);
+
+    if (!installed) {
+      badgeEl.className = "badge";
+      badgeEl.textContent = "未安装";
+      if (vp.local_zip_available && vp.local_zip_name) {
+        descEl.textContent = `检测到本地目录已有语音压缩包「${vp.local_zip_name}」，点击右侧按钮可直接秒速解压安装（2,000 句中/日双语离线语音）。`;
+        dlBtn.textContent = "📥 解压本地语音包";
+      } else {
+        descEl.textContent = `尚未下载离线语音包（${remoteTag ? `${remoteTag} · ` : ""}${remoteSize}，含 2,000 句中/日双语静态语音，免显卡即装即用）。`;
+        dlBtn.textContent = "📥 一键下载语音包";
+      }
+      dlBtn.classList.add("btn-accent");
+      dlBtn.classList.remove("btn-outline");
+    } else if (!complete) {
+      badgeEl.className = "badge badge-gold";
+      badgeEl.textContent = `待补全 (${clips}/${totalClips})`;
+      descEl.textContent = `当前已就绪 中 ${zh}/${tot} · 日 ${ja}/${tot} 句${localVer ? `（${localVer}）` : ""}，点击右侧一键补全缺失语音。`;
+      dlBtn.textContent = "📥 一键补全语音包";
+      dlBtn.classList.add("btn-accent");
+      dlBtn.classList.remove("btn-outline");
+    } else if (hasVpUpdate) {
+      badgeEl.className = "badge badge-green";
+      badgeEl.textContent = `有新版 ${remoteTag}`;
+      descEl.textContent = `本地已就绪 ${clips.toLocaleString()}/${totalClips.toLocaleString()} 句${localVer ? `（当前 ${localVer}）` : ""} · 发现新版语音包 ${remoteTag}（${remoteSize}），支持增量仅更新变更句。`;
+      dlBtn.textContent = `⬇ 一键更新语音包 (${remoteTag})`;
+      dlBtn.classList.add("btn-accent");
+      dlBtn.classList.remove("btn-outline");
+    } else {
+      badgeEl.className = "badge badge-green";
+      badgeEl.textContent = `✓ 已就绪${localVer ? ` · ${localVer}` : ""}`;
+      const remoteHint = remoteTag ? ` · 远程最新 ${remoteTag}` : "";
+      descEl.textContent = `本地已就绪 ${clips.toLocaleString()} / ${totalClips.toLocaleString()} 句（中 ${zh} · 日 ${ja}）${remoteHint}，后续更新应用时将自动同步新版语音包。`;
+      dlBtn.textContent = "↻ 检查 / 更新语音包";
+      dlBtn.classList.remove("btn-accent");
+      dlBtn.classList.add("btn-outline");
+    }
+
+    dlBtn.disabled = Boolean(up.vpBusy || up.vpImporting);
+    if (impBtn) {
+      impBtn.disabled = Boolean(up.vpBusy || up.vpImporting);
+      if (up.vpImporting) impBtn.textContent = "⏳ 解压中...";
+      else impBtn.textContent = "📂 导入本地 ZIP";
+    }
+  }
+
+  window.refreshSettingsVoicePackCard = async (checkRemote = false) => {
+    try {
+      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      const qs = new URLSearchParams();
+      if (checkRemote) qs.set("check_remote", "true");
+      if (repo) qs.set("repo", repo);
+      const res = await api(`/api/system/voice-pack${qs.toString() ? `?${qs.toString()}` : ""}`);
+      if (res && res.ok) {
+        _mergeVoicePackState(res);
+        _renderVoicePackCard();
+      }
+    } catch { }
+  };
+
+  window.downloadOrUpdateVoicePackFromSettings = async () => {
+    if (up.vpBusy || up.vpImporting) return;
+    up.vpBusy = true;
+    _renderVoicePackCard();
+    try {
+      const repo = (document.getElementById("setUpdateRepo")?.value || "").trim();
+      const vp = up.voicePack || {};
+      const isCompleteInstalled = Boolean(vp.installed && vp.complete);
+      const payload = {
+        prefer_local: !isCompleteInstalled,
+        force_remote: isCompleteInstalled,
+        skip_if_up_to_date: isCompleteInstalled,
+        repo,
+      };
+      const res = await api("/api/rinne/voice-pack/install-static", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res && res.task && typeof attachSubmittedTask === "function") {
+        const attached = attachSubmittedTask(res.task, true);
+        if (typeof toast === "function") {
+          toast(
+            isCompleteInstalled
+              ? (attached ? "已开始后台检查并同步最新离线语音包，可在右下角查看进度" : "离线语音包更新任务已在后台运行中")
+              : (attached ? "已开始一键下载并安装 2,000 句离线语音包，可在右下角查看进度" : "离线语音包下载任务已在后台运行中")
+          );
+        }
+      } else if (typeof toast === "function") {
+        toast("已提交离线语音包处理任务");
+      }
+    } catch (e) {
+      if (typeof toast === "function") toast("启动语音包下载失败：" + e.message, true);
+    } finally {
+      up.vpBusy = false;
+      _renderVoicePackCard();
+    }
+  };
+
+  window.importVoicePackZipFromSettings = async (file) => {
+    if (!file || up.vpImporting) return;
+    up.vpImporting = true;
+    _renderVoicePackCard();
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch("/api/rinne/voice-pack/import-zip", { method: "POST", body: fd });
+      const res = await r.json().catch(() => ({}));
+      if (r.ok && res && res.ok) {
+        if (res.voice_pack_summary) _mergeVoicePackState(res.voice_pack_summary);
+        else await window.refreshSettingsVoicePackCard(false);
+        if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
+        if (typeof toast === "function") toast(res.summary_text || "离线语音包导入解压完成");
+      } else {
+        throw new Error((res && res.detail) || `导入解压失败 (HTTP ${r.status})`);
+      }
+    } catch (e) {
+      if (typeof toast === "function") toast("导入语音包失败：" + e.message, true);
+    } finally {
+      up.vpImporting = false;
+      _renderVoicePackCard();
+    }
+  };
+
   window.loadUpdateCard = async (silentAutoCheck = false) => {
     try {
       const meta = await api("/api/system/version");
       up.meta = meta;
-      if (meta && meta.cached_check) up.latestCheck = meta.cached_check;
+      if (meta && meta.voice_pack) _mergeVoicePackState(meta.voice_pack);
+      if (meta && meta.cached_check) {
+        up.latestCheck = meta.cached_check;
+        if (meta.cached_check.voice_pack) _mergeVoicePackState(meta.cached_check.voice_pack);
+      }
       const autoChk = document.getElementById("setUpdateAutoCheck");
       const repoInp = document.getElementById("setUpdateRepo");
       const chanSel = document.getElementById("setUpdateChannel");
@@ -239,6 +409,7 @@
         body: JSON.stringify({ force, repo, channel }),
       });
       up.latestCheck = (silent && res && !res.ok) ? { ...res, _silentOffline: true } : res;
+      if (res && res.voice_pack) _mergeVoicePackState(res.voice_pack);
       const hasUpd = Boolean(res && res.ok && res.has_update);
       _setSidebarBadge(hasUpd);
       if (hasUpd) _showUpdateBanner(res, !silent);
@@ -266,7 +437,12 @@
       const res = await api("/api/system/apply-update", { method: "POST" });
       if (res && res.task && typeof attachSubmittedTask === "function") {
         if (attachSubmittedTask(res.task, true) && typeof toast === "function") {
-          toast("已开始后台安全更新（自动备份数据库），完成后点击「重启后台服务」即可生效");
+          const withVp = Boolean(up.voicePack && up.voicePack.installed);
+          toast(
+            withVp
+              ? "已开始后台安全更新（自动备份数据库，并同步更新本地语音包），完成后点击「重启后台服务」即可生效"
+              : "已开始后台安全更新（自动备份数据库），完成后点击「重启后台服务」即可生效"
+          );
         }
       }
     } catch (e) {
@@ -284,19 +460,33 @@
     const oldTxt = btn ? btn.textContent : "";
     if (btn) { btn.disabled = true; btn.textContent = "正在重启..."; }
     try {
+      let prevBootId = "";
+      try {
+        const curSt = await fetch("/api/status", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null));
+        if (curSt && curSt.boot_id) prevBootId = String(curSt.boot_id);
+      } catch { }
       await api("/api/system/restart", { method: "POST" });
       if (typeof toast === "function") toast("后台服务正在重启，等待自动重连...");
-      // Wait for old server to drop & new server to come online, then reload UI cleanly
+      // Wait for old server to drop OR new server boot_id to appear, then reload UI cleanly
       const start = Date.now();
-      await new Promise((r) => setTimeout(r, 1400));
-      while (Date.now() - start < 22000) {
+      let sawDrop = false;
+      await new Promise((r) => setTimeout(r, 1200));
+      while (Date.now() - start < 24000) {
         try {
           const r = await fetch("/api/status", { cache: "no-store" });
           if (r.ok) {
-            location.reload();
-            return;
+            const st = await r.json().catch(() => null);
+            const newBootId = st && st.boot_id ? String(st.boot_id) : "";
+            if (sawDrop || (prevBootId && newBootId && newBootId !== prevBootId) || (!prevBootId && Date.now() - start > 3500)) {
+              location.reload();
+              return;
+            }
+          } else {
+            sawDrop = true;
           }
-        } catch { }
+        } catch {
+          sawDrop = true;
+        }
         await new Promise((r) => setTimeout(r, 600));
       }
       if (typeof toast === "function") toast("服务重启耗时较长，请稍后手动刷新页面", true);
@@ -415,8 +605,9 @@
     const idx = sel && sel.value !== "" ? Number(sel.value) : -1;
     const item = up.releases[idx];
     if (!item || item.is_current) return;
+    const vpHint = (up.voicePack && up.voicePack.installed) ? "\n本地已安装离线语音包，切换时也将自动同步对应版本语音包。" : "";
     const ok = await _confirmDialog(
-      `确认将程序安全切换至版本 ${item.tag_name}？\n\n切换前会自动备份当前数据库快照，不会删除你的游戏记录、截图与封面。`,
+      `确认将程序安全切换至版本 ${item.tag_name}？\n\n切换前会自动备份当前数据库快照，不会删除你的游戏记录、截图与封面。${vpHint}`,
       { title: "切换 / 回退软件版本", okText: `切换至 ${item.tag_name}`, danger: false }
     );
     if (!ok) return;
@@ -486,6 +677,18 @@
     if (bRb) bRb.addEventListener("click", () => window.rollbackToSelectedVersion());
     const bRefBk = document.getElementById("btnRefreshBackups");
     if (bRefBk) bRefBk.addEventListener("click", () => window.refreshDbBackups());
+    const bVpDl = document.getElementById("btnSettingsDownloadVoicePack");
+    if (bVpDl) bVpDl.addEventListener("click", () => window.downloadOrUpdateVoicePackFromSettings());
+    const bVpImp = document.getElementById("btnSettingsImportVoicePack");
+    const inpVpZip = document.getElementById("setVoicePackZipInput");
+    if (bVpImp && inpVpZip) {
+      bVpImp.addEventListener("click", () => inpVpZip.click());
+      inpVpZip.addEventListener("change", () => {
+        const f = inpVpZip.files && inpVpZip.files[0];
+        inpVpZip.value = "";
+        if (f) window.importVoicePackZipFromSettings(f);
+      });
+    }
     const autoChk = document.getElementById("setUpdateAutoCheck");
     if (autoChk) {
       autoChk.addEventListener("change", () => {
@@ -515,10 +718,11 @@
 
     // Handle tray link /#settings-update
     if (location.hash === "#settings-update") {
-      setTimeout(() => {
+      setTimeout(async () => {
         if (typeof switchView === "function") switchView("settings");
         const panel = document.getElementById("settingsUpdatePanel");
         if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+        await window.loadUpdateCard(false);
         window.checkAppUpdates(true, false);
       }, 450);
     } else {

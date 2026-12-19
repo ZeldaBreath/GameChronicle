@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import secrets
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -21,12 +24,13 @@ from typing import Any
 
 import httpx
 
-from app import cover_fetcher, db
+from app import ai_service, cover_fetcher, db
 from app.config import DATA_DIR
 
 _UA = "GameChronicle/1.0 (https://github.com/ZeldaBreath/GameChronicle)"
 _CACHE_FILE = DATA_DIR / "review_research_cache.json"
 _CACHE_TTL_SEC = 7 * 86400
+_CACHE_LOCK = threading.Lock()
 
 _WIKI_GAMEPLAY_KEYS = (
     "gameplay", "combat", "mechanics", "battle", "system",
@@ -39,29 +43,41 @@ _WIKI_RECEPTION_KEYS = (
 
 
 def _load_cache() -> dict[str, Any]:
-    if not _CACHE_FILE.exists():
-        return {}
-    try:
-        data = json.loads(_CACHE_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    with _CACHE_LOCK:
+        if not _CACHE_FILE.exists():
+            return {}
+        try:
+            data = json.loads(_CACHE_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
 
 def _save_cache(cache: dict[str, Any]) -> None:
-    try:
-        _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        # Keep most recent 120 entries so the file stays compact
-        if len(cache) > 120:
-            ordered = sorted(cache.items(), key=lambda kv: float((kv[1] or {}).get("fetched_at") or 0), reverse=True)
-            cache = dict(ordered[:120])
-        _CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    with _CACHE_LOCK:
+        tmp_p: Path | None = None
+        try:
+            _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            # Keep most recent 120 entries so the file stays compact
+            if len(cache) > 120:
+                ordered = sorted(cache.items(), key=lambda kv: float((kv[1] or {}).get("fetched_at") or 0), reverse=True)
+                cache = dict(ordered[:120])
+            tmp_p = _CACHE_FILE.parent / f".{_CACHE_FILE.name}.{secrets.token_hex(4)}.tmp"
+            tmp_p.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_p, _CACHE_FILE)
+            tmp_p = None
+        except Exception:
+            pass
+        finally:
+            if tmp_p is not None:
+                try:
+                    tmp_p.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
 
 def _build_client(timeout: float = 7.5) -> httpx.Client:
-    proxy = str(db.get_all_settings().get("ai_proxy") or "").strip() or None
+    proxy = ai_service._normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
     kw: dict[str, Any] = {
         "timeout": timeout,
         "follow_redirects": True,

@@ -16,10 +16,12 @@ import atexit
 import contextlib
 import html as _html
 import io
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -114,6 +116,7 @@ _THEGAMESDB_PLATFORMS: dict[str, tuple[str, ...]] = {
     "PSV": ("39",),
     # Modern Xbox / XGP defaults strictly to Series X/S + Xbox One + PC — NEVER bleed Xbox 360 / OG Xbox unless calibrated!
     "Xbox / XGP": ("4981", "4920", "1"),
+    "Xbox 主机": ("4981", "4920"),
     "XSX": ("4981",),
     "Xbox One": ("4920",),
     "Xbox 360": ("15",),
@@ -124,6 +127,8 @@ _THEGAMESDB_PLATFORMS: dict[str, tuple[str, ...]] = {
     "Epic Games": ("1",),
     "Ubisoft": ("1",),
     "EA App": ("1",),
+    "Battle.net": ("1",),
+    "WeGame": ("1",),
     "Windows": ("1",),
     "其它": ("1",),
     "3DS": ("4912",),
@@ -174,6 +179,10 @@ _LAUNCHBOX_PLATFORMS: dict[str, tuple[str, ...]] = {
         "Microsoft Xbox One",
         "Windows",
     ),
+    "Xbox 主机": (
+        "Microsoft Xbox Series X/S",
+        "Microsoft Xbox One",
+    ),
     "XSX": ("Microsoft Xbox Series X/S",),
     "Xbox One": ("Microsoft Xbox One",),
     "Xbox 360": ("Microsoft Xbox 360",),
@@ -205,6 +214,8 @@ _LAUNCHBOX_PLATFORMS: dict[str, tuple[str, ...]] = {
     "Epic Games": ("Windows",),
     "Ubisoft": ("Windows",),
     "EA App": ("Windows",),
+    "Battle.net": ("Windows",),
+    "WeGame": ("Windows",),
     "Windows": ("Windows",),
     "其它": ("Windows",),
 }
@@ -342,6 +353,7 @@ _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
     "PS5": ["PS5"],
     "PS4": ["PS4"],
     "Xbox / XGP": ["XSX", "Xbox Series X/S", "XboxOne", "Xbox One", "PC"],
+    "Xbox 主机": ["XSX", "Xbox Series X/S", "XboxOne", "Xbox One"],
     "XSX": ["XSX", "Xbox Series X/S", "Xbox"],
     "Xbox One": ["XboxOne", "Xbox One", "Xbox"],
     "Xbox 360": ["Xbox360", "X360"],
@@ -351,6 +363,8 @@ _BANGUMI_PLATFORM_TAGS: dict[str, list[str]] = {
     "Epic Games": ["PC", "Windows"],
     "Ubisoft": ["PC", "Windows"],
     "EA App": ["PC", "Windows"],
+    "Battle.net": ["PC", "Windows"],
+    "WeGame": ["PC", "Windows"],
     "Windows": ["PC", "Windows"],
     "其它": ["PC", "Windows"],
     "掌机实机": ["3DS", "NDS", "PSP", "PSV", "GBA", "GBC", "GB", "NS"],
@@ -372,6 +386,7 @@ _MODERN_LEGACY_CUTOFF: dict[str, str] = {
     "PS5": "2020-11-12",
     "PS4": "2013-11-15",
     "Xbox / XGP": "2013-11-22",
+    "Xbox 主机": "2013-11-22",
     "XSX": "2020-11-10",
     "Xbox One": "2013-11-22",
     "PC XGP": "2013-01-01",
@@ -380,13 +395,15 @@ _MODERN_LEGACY_CUTOFF: dict[str, str] = {
     "Epic Games": "2018-01-01",
     "Ubisoft": "2010-01-01",
     "EA App": "2010-01-01",
+    "Battle.net": "2010-01-01",
+    "WeGame": "2010-01-01",
     "Windows": "2010-01-01",
     "其它": "2010-01-01",
 }
 
 _XBOX_OR_PC_PLATFORMS_LOWER: set[str] = {
-    "xbox / xgp", "xsx", "xbox one", "xbox 360", "pc xgp",
-    "steam", "gog", "epic games", "ubisoft", "ea app", "windows",
+    "xbox / xgp", "xbox 主机", "xsx", "xbox one", "xbox 360", "pc xgp",
+    "steam", "gog", "epic games", "ubisoft", "ea app", "battle.net", "wegame", "windows",
 }
 _RIVAL_CONSOLE_TAGS_LOWER: set[str] = {
     "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
@@ -1420,9 +1437,11 @@ def _resolve_retro_english_aliases_ai(
 
         settings = db.get_all_settings()
         cfg = ai_service._resolve_provider(settings, tier="vision")
-        if not cfg.get("api_key"):
+        if cfg.get("requires_key", True) and not cfg.get("api_key"):
+            cfg = ai_service._resolve_provider(settings, tier="writer")
+        if cfg.get("requires_key", True) and not cfg.get("api_key"):
             return result
-        use_search = cfg.get("provider") == "gemini"
+        use_search = ai_service.provider_supports_native_search(cfg)
 
         dirty = False
         for off in range(0, len(missing), 25):
@@ -1737,7 +1756,7 @@ def _resolve_exact_boxart_platform(
             return "PSV", "sony playstation vita"
         return "PlayStation", "ps_modern"
 
-    if norm_pk == "Xbox / XGP":
+    if norm_pk in ("Xbox / XGP", "Xbox 主机"):
         if sub in ("XSX", "Xbox One", "Xbox 360", "PC XGP"):
             xmap = {
                 "XSX": "microsoft xbox series x/s",
@@ -1748,7 +1767,7 @@ def _resolve_exact_boxart_platform(
             return sub, xmap[sub]
         if ext_u.startswith("XBOXONE_"):
             return "Xbox One", "microsoft xbox one"
-        return "Xbox / XGP", "xbox_modern"
+        return norm_pk, "xbox_modern"
 
     return norm_pk, ""
 
@@ -1772,7 +1791,7 @@ def _platform_gen_rank(norm_pk: str, plat_lower: str, pref_key: str) -> tuple[in
             if pl == "sony playstation 4":
                 return 2, False
         return 1, False
-    if norm_pk in ("Xbox / XGP", "XSX", "Xbox One", "Xbox 360", "PC XGP"):
+    if norm_pk in ("Xbox / XGP", "Xbox 主机", "XSX", "Xbox One", "Xbox 360", "PC XGP"):
         if pl in ("windows", "pc"):
             if pref_key == "windows":
                 return 3, False
@@ -2981,7 +3000,7 @@ def search_online_covers(
 
     is_retro = (platform in ("模拟器", "掌机实机")) and not is_switch
     is_ps = platform == "PlayStation"
-    is_xbox = platform == "Xbox / XGP"
+    is_xbox = platform in ("Xbox / XGP", "Xbox 主机")
     eff_plat = "Switch / NS2" if is_switch else (sub_platform if is_retro and sub_platform else (platform or "Windows"))
 
     results: list[dict[str, Any]] = []
@@ -3727,108 +3746,87 @@ def _save_cover_from_local_file(game_id: int, src_path: Path, as_manual: bool = 
     return {"ok": True, "filename": fname, "game": updated}
 
 
-def _save_edition_cover_bytes(game_id: int, edition_id: int, raw: bytes, old_cover: str = "") -> str:
-    COVERS_DIR.mkdir(parents=True, exist_ok=True)
-    with Image.open(io.BytesIO(raw)) as im:
-        if im.mode in ("P", "LA", "RGBA"):
-            im = im.convert("RGBA").convert("RGB")
-        else:
-            im = im.convert("RGB")
-        if im.width < 80 or im.height < 60:
-            raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
-        im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
-        fname = f"ed_{game_id}_{edition_id}_{secrets.token_hex(3)}.webp"
-        im.save(COVERS_DIR / fname, format="WEBP", quality=90)
-    db.update_game_edition(edition_id, {"cover_path": fname})
-    if old_cover and old_cover != fname and old_cover.startswith("ed_"):
-        try:
-            old_p = COVERS_DIR / old_cover
-            if old_p.exists() and old_p.is_file():
-                old_p.unlink()
-        except Exception:
-            pass
-    return fname
+_MAX_COVER_DOWNLOAD_BYTES = 25 * 1024 * 1024
+_CATALOG_COVER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
 
 
-def fetch_edition_cover(
-    g: dict[str, Any],
-    ed: dict[str, Any],
-    *,
-    client: httpx.Client | None = None,
-    force: bool = False,
-) -> str:
-    """Fetch and persist a platform-authentic boxart for a specific merged game edition."""
-    ed_id = int(ed.get("id") or 0)
-    if not ed_id:
-        return ""
-    cur_cov = str(ed.get("cover_path") or "").strip()
-    if cur_cov and not force and (COVERS_DIR / cur_cov).is_file():
-        return cur_cov
-    ed_plat = str(ed.get("platform") or g.get("platform") or "").strip()
-    ed_sub = str(ed.get("sub_platform") or "").strip()
-    if not ed_plat:
-        return ""
-    own_cli = client is None
-    cli = client or _build_client(timeout=10.0)
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _validate_public_cover_url(url: str, *, has_proxy: bool = False) -> urllib.parse.ParseResult:
+    """Reject non-HTTP(S) schemes and loopback/private/link-local targets (SSRF guard)."""
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("无效的封面图片链接")
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("出于安全限制，不允许从本机或内网地址下载封面")
     try:
-        aliases: list[str] = []
-        en = str(g.get("en_name") or "").strip()
-        if en:
-            aliases.append(en)
-        raw_al = g.get("aliases")
-        if isinstance(raw_al, list):
-            for x in raw_al[:4]:
-                sx = str(x or "").strip()
-                if sx and len(sx) >= 3 and sx not in aliases:
-                    aliases.append(sx)
-        cands = search_online_covers(
-            query=str(g.get("name") or ""),
-            steam_appid=str(g.get("steam_appid") or "") if ed_plat in ("Steam", "Windows", "") else "",
-            platform=ed_plat,
-            sub_platform=ed_sub,
-            editions=[ed],
-            limit=6,
-            batch_mode=True,
-            client=cli,
-            extra_aliases=aliases,
-        )
-        min_score = 0.72
-        valid = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
-        bounds = _portrait_aspect_bounds(ed_plat, ed_sub)
-        fb_raw: bytes | None = None
-        for cand in valid[:6]:
+        ip_lit = ipaddress.ip_address(host)
+        if _is_disallowed_ip(ip_lit):
+            raise ValueError("出于安全限制，不允许从本机或内网 IP 下载封面")
+        return parsed
+    except ValueError as exc:
+        if "不允许" in str(exc):
+            raise
+    if not has_proxy:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except OSError:
+            infos = []
+        for info in infos:
+            addr = info[4][0]
             try:
-                if cand.get("local_path"):
-                    raw = Path(cand["local_path"]).read_bytes()
-                else:
-                    raw = _download_cover_image_bytes(cand["url"], client=cli)
-                with Image.open(io.BytesIO(raw)) as im_chk:
-                    w_chk, h_chk = im_chk.size
-                if w_chk < 80 or h_chk < 60 or (w_chk <= 240 and h_chk <= 120):
-                    continue
-                aspect = w_chk / float(h_chk)
-                if bounds is None or (bounds[0] <= aspect <= bounds[1] and max(w_chk, h_chk) >= 320):
-                    return _save_edition_cover_bytes(int(g["id"]), ed_id, raw, old_cover=cur_cov)
-                if fb_raw is None:
-                    fb_raw = raw
-            except Exception:
-                continue
-        if fb_raw is not None:
-            return _save_edition_cover_bytes(int(g["id"]), ed_id, fb_raw, old_cover=cur_cov)
-        return ""
-    finally:
-        if own_cli:
-            cli.close()
+                ip_obj = ipaddress.ip_address(addr.split("%", 1)[0])
+                if _is_disallowed_ip(ip_obj):
+                    raise ValueError("出于安全限制，目标域名解析到内网或本机地址，已拒绝下载")
+            except ValueError as exc:
+                if "已拒绝" in str(exc):
+                    raise
+    return parsed
+
+
+def _validate_catalog_cover_path(raw_path: str) -> Path:
+    """Ensure local catalog-cover paths stay strictly inside configured emulator roots (blocks traversal & UNC)."""
+    s = str(raw_path or "").strip()
+    if not s or s.startswith(("\\\\", "//")):
+        raise ValueError("非法的本地封面路径")
+    p = Path(s).resolve()
+    if p.suffix.lower() not in _CATALOG_COVER_EXTS or not p.is_file():
+        raise ValueError("本地封面文件不存在或格式不受支持")
+    from app import emulator_scanner
+
+    roots = emulator_scanner.get_configured_emulator_roots()
+    allowed_roots: list[Path] = []
+    for r in roots:
+        try:
+            rp = Path(r).resolve()
+            if rp.exists():
+                allowed_roots.append(rp)
+        except OSError:
+            continue
+    if not any(p.is_relative_to(ar) for ar in allowed_roots):
+        raise ValueError("不允许读取已配置模拟器目录之外的本地文件")
+    return p
 
 
 def _download_cover_image_bytes(
     image_url: str,
     client: httpx.Client | None = None,
 ) -> bytes:
-    """Download raw image bytes for a cover URL (supports Libretro symlinks, LaunchBox/TGDB/GameTDB UA & TGDB size fallback)."""
+    """Download raw image bytes for a cover URL (SSRF-safe, 25MB streaming cap, Libretro symlinks & TGDB fallback)."""
     url = str(image_url or "").strip()
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("无效的封面图片链接")
+    proxy_url = _get_proxy()
+    has_proxy = bool(proxy_url)
+    _validate_public_cover_url(url, has_proxy=has_proxy)
 
     raw = b""
     last_err: Exception | None = None
@@ -3837,27 +3835,68 @@ def _download_cover_image_bytes(
     with ctx_dl as cli:
         for attempt in range(3):
             try:
-                need_browser_ua = any(
-                    host in cur_url for host in ("launchbox-app.com", "thegamesdb.net", "gametdb.com")
-                )
-                req_hdrs = {"User-Agent": _BROWSER_UA} if need_browser_ua else None
-                resp = cli.get(cur_url, headers=req_hdrs)
-                if resp.status_code == 200 and resp.content:
-                    ct = (resp.headers.get("content-type") or "").lower()
-                    # Follow GitHub raw Git-symlink pointers used by libretro-thumbnails (e.g. Disc 1 -> base .png)
-                    if "text" in ct and len(resp.content) < 320:
-                        target_rel = resp.text.strip().splitlines()[0].strip()
-                        if target_rel.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and "://" not in target_rel:
-                            base_dir = cur_url.rsplit("/", 1)[0]
-                            cur_url = f"{base_dir}/{urllib.parse.quote(target_rel)}"
+                hop_url = cur_url
+                status_code = 0
+                ct = ""
+                body = b""
+                for _hop in range(6):
+                    parsed_hop = _validate_public_cover_url(hop_url, has_proxy=has_proxy)
+                    need_browser_ua = any(
+                        host in (parsed_hop.hostname or "") for host in ("launchbox-app.com", "thegamesdb.net", "gametdb.com")
+                    )
+                    req_hdrs = {"User-Agent": _BROWSER_UA} if need_browser_ua else None
+                    with cli.stream("GET", hop_url, headers=req_hdrs, follow_redirects=False) as resp:
+                        status_code = resp.status_code
+                        if status_code in (301, 302, 303, 307, 308):
+                            loc = (resp.headers.get("location") or "").strip()
+                            if not loc:
+                                break
+                            hop_url = urllib.parse.urljoin(hop_url, loc)
                             continue
-                    raw = resp.content
+                        ct = (resp.headers.get("content-type") or "").lower()
+                        clen = resp.headers.get("content-length")
+                        if clen and clen.isdigit() and int(clen) > _MAX_COVER_DOWNLOAD_BYTES:
+                            raise RuntimeError("封面图片体积超过 25MB 上限")
+                        if status_code == 200:
+                            chunks: list[bytes] = []
+                            total_b = 0
+                            for ch in resp.iter_bytes(65536):
+                                total_b += len(ch)
+                                if total_b > _MAX_COVER_DOWNLOAD_BYTES:
+                                    raise RuntimeError("封面图片体积超过 25MB 上限")
+                                chunks.append(ch)
+                            body = b"".join(chunks)
+                        break
+
+                if status_code == 200 and body:
+                    # Follow GitHub raw Git-symlink pointers used by libretro-thumbnails ONLY on raw.githubusercontent.com
+                    parsed_final = urllib.parse.urlparse(hop_url)
+                    if (
+                        (parsed_final.hostname or "").lower() == "raw.githubusercontent.com"
+                        and "text" in ct
+                        and len(body) < 320
+                    ):
+                        target_rel = body.decode("utf-8", errors="ignore").strip().splitlines()[0].strip()
+                        rel_parts = [seg for seg in target_rel.replace("\\", "/").split("/") if seg]
+                        if (
+                            target_rel
+                            and not target_rel.startswith(("/", "\\"))
+                            and ".." not in rel_parts
+                            and "://" not in target_rel
+                            and target_rel.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+                        ):
+                            base_dir = hop_url.rsplit("/", 1)[0]
+                            cur_url = f"{base_dir}/{urllib.parse.quote('/'.join(rel_parts), safe='/')}"
+                            continue
+                    raw = body
                     break
                 # Fallback from TheGamesDB /medium/ -> /original/ if a newly uploaded boxart lacks medium cache
-                if resp.status_code == 404 and "cdn.thegamesdb.net/images/medium/" in cur_url:
-                    cur_url = cur_url.replace("/images/medium/", "/images/original/", 1)
+                if status_code == 404 and "cdn.thegamesdb.net/images/medium/" in hop_url:
+                    cur_url = hop_url.replace("/images/medium/", "/images/original/", 1)
                     continue
-                last_err = RuntimeError(f"下载封面失败 (HTTP {resp.status_code})")
+                last_err = RuntimeError(f"下载封面失败 (HTTP {status_code})")
+            except ValueError:
+                raise
             except Exception as exc:
                 last_err = exc
             if attempt < 2:
@@ -3904,7 +3943,7 @@ def _portrait_aspect_bounds(platform: str, sub_platform: str) -> tuple[float, fl
         return None
     if _is_switch_platform(pl, sp):
         return (0.48, 0.82)
-    if pl in ("PlayStation", "Xbox / XGP", "Steam", "GOG", "Epic Games", "Ubisoft", "EA App", "Windows", "其它", ""):
+    if pl in ("PlayStation", "Xbox / XGP", "Xbox 主机", "Steam", "GOG", "Epic Games", "Ubisoft", "EA App", "Battle.net", "WeGame", "Windows", "其它", ""):
         return (0.48, 0.89)
     if sp in ("PS5", "PS4", "PS3", "PS2", "PSP", "PSV", "XSX", "Xbox One", "Xbox 360", "PC XGP", "Xbox / 360", "Wii", "Wii U", "NGC", "MD", "FC", "SFC"):
         return (0.48, 0.89)
@@ -3960,100 +3999,6 @@ def _save_cover_bytes(
     return {"ok": True, "filename": fname, "game": updated}
 
 
-def _save_edition_cover_bytes(game_id: int, edition_id: int, raw: bytes, old_cover: str = "") -> str:
-    COVERS_DIR.mkdir(parents=True, exist_ok=True)
-    with Image.open(io.BytesIO(raw)) as im:
-        if im.mode in ("P", "LA", "RGBA"):
-            im = im.convert("RGBA").convert("RGB")
-        else:
-            im = im.convert("RGB")
-        if im.width < 80 or im.height < 60:
-            raise RuntimeError("下载的图片尺寸过小，不是有效游戏封面")
-        im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
-        fname = f"ed_{game_id}_{edition_id}_{secrets.token_hex(3)}.webp"
-        im.save(COVERS_DIR / fname, format="WEBP", quality=90)
-    db.update_game_edition(edition_id, {"cover_path": fname})
-    if old_cover and old_cover != fname and old_cover.startswith("ed_"):
-        try:
-            old_p = COVERS_DIR / old_cover
-            if old_p.exists() and old_p.is_file():
-                old_p.unlink()
-        except Exception:
-            pass
-    return fname
-
-
-def fetch_edition_cover(
-    g: dict[str, Any],
-    ed: dict[str, Any],
-    *,
-    client: httpx.Client | None = None,
-    force: bool = False,
-) -> str:
-    """Fetch and persist a platform-authentic boxart for a specific merged game edition."""
-    ed_id = int(ed.get("id") or 0)
-    if not ed_id:
-        return ""
-    cur_cov = str(ed.get("cover_path") or "").strip()
-    if cur_cov and not force and (COVERS_DIR / cur_cov).is_file():
-        return cur_cov
-    ed_plat = str(ed.get("platform") or g.get("platform") or "").strip()
-    ed_sub = str(ed.get("sub_platform") or "").strip()
-    if not ed_plat:
-        return ""
-    own_cli = client is None
-    cli = client or _build_client(timeout=10.0)
-    try:
-        aliases: list[str] = []
-        en = str(g.get("en_name") or "").strip()
-        if en:
-            aliases.append(en)
-        raw_al = g.get("aliases")
-        if isinstance(raw_al, list):
-            for x in raw_al[:4]:
-                sx = str(x or "").strip()
-                if sx and len(sx) >= 3 and sx not in aliases:
-                    aliases.append(sx)
-        cands = search_online_covers(
-            query=str(g.get("name") or ""),
-            steam_appid=str(g.get("steam_appid") or "") if ed_plat in ("Steam", "Windows", "") else "",
-            platform=ed_plat,
-            sub_platform=ed_sub,
-            editions=[ed],
-            limit=6,
-            batch_mode=True,
-            client=cli,
-            extra_aliases=aliases,
-        )
-        min_score = 0.72
-        valid = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
-        bounds = _portrait_aspect_bounds(ed_plat, ed_sub)
-        fb_raw: bytes | None = None
-        for cand in valid[:6]:
-            try:
-                if cand.get("local_path"):
-                    raw = Path(cand["local_path"]).read_bytes()
-                else:
-                    raw = _download_cover_image_bytes(cand["url"], client=cli)
-                with Image.open(io.BytesIO(raw)) as im_chk:
-                    w_chk, h_chk = im_chk.size
-                if w_chk < 80 or h_chk < 60 or (w_chk <= 240 and h_chk <= 120):
-                    continue
-                aspect = w_chk / float(h_chk)
-                if bounds is None or (bounds[0] <= aspect <= bounds[1] and max(w_chk, h_chk) >= 320):
-                    return _save_edition_cover_bytes(int(g["id"]), ed_id, raw, old_cover=cur_cov)
-                if fb_raw is None:
-                    fb_raw = raw
-            except Exception:
-                continue
-        if fb_raw is not None:
-            return _save_edition_cover_bytes(int(g["id"]), ed_id, fb_raw, old_cover=cur_cov)
-        return ""
-    finally:
-        if own_cli:
-            cli.close()
-
-
 def download_and_save_cover(
     game_id: int,
     image_url: str,
@@ -4067,12 +4012,12 @@ def download_and_save_cover(
         raise ValueError("未找到该游戏")
     url = str(image_url or "").strip()
 
-    # Handle local Pegasus catalog cover selected in Cover Picker modal
+    # Handle local Pegasus catalog cover selected in Cover Picker modal (strict emulator-root containment!)
     if url.startswith("/api/emulators/catalog-cover?"):
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         lp = (qs.get("path") or [""])[0]
-        if lp and Path(lp).exists():
-            return _save_cover_from_local_file(game_id, Path(lp), as_manual=as_manual)
+        safe_p = _validate_catalog_cover_path(lp)
+        return _save_cover_from_local_file(game_id, safe_p, as_manual=as_manual)
 
     raw = _download_cover_image_bytes(url, client=client)
     return _save_cover_bytes(game_id, g, raw, as_manual=as_manual, steam_appid=steam_appid)
@@ -4224,10 +4169,23 @@ def batch_fetch_missing_covers(
             continue
         if has_online and not overwrite_online and not lowres_local:
             continue
-        # When refreshing covers in bulk (overwrite_online=True), skip Steam games that ALREADY have
-        # an official verified steam_appid AND a crisp vertical portrait online_cover_path (600x900).
-        # Never skip horizontal 460x215 header.jpg Steam covers so they can upgrade to vertical PC boxart!
-        if has_online and overwrite_online and not wanted_ids and not lowres_local and g.get("platform") == "Steam" and str(g.get("steam_appid") or "").isdigit():
+        # When refreshing covers in bulk (overwrite_online=True), skip pure Steam games whose latest played
+        # platform is still Steam, have no uncovered secondary editions, and ALREADY have a crisp vertical cover.
+        eff_p0, _eff_s0 = resolve_latest_played_platform(g)
+        has_uncovered_ed = any(
+            (e.get("platform") or "") not in ("", eff_p0) and not str(e.get("cover_path") or "").strip()
+            for e in (g.get("editions") or [])
+        )
+        if (
+            has_online
+            and overwrite_online
+            and not wanted_ids
+            and not lowres_local
+            and not has_uncovered_ed
+            and eff_p0 == "Steam"
+            and g.get("platform") == "Steam"
+            and str(g.get("steam_appid") or "").isdigit()
+        ):
             p_old = COVERS_DIR / str(g.get("online_cover_path") or "")
             if p_old.exists() and p_old.stat().st_size > 2048:
                 try:
@@ -4323,8 +4281,12 @@ def batch_fetch_missing_covers(
         bounds = _portrait_aspect_bounds(eff_plat_t, eff_sub_t)
         fallback_pick: tuple[int, int, bytes, str] | None = None  # (rank, max_dim, raw_bytes, steam_appid)
         for cand in valid_cands[:6]:
+            if cancel_check and cancel_check():
+                return False, False
             try:
                 if cand.get("local_path"):
+                    if cancel_check and cancel_check():
+                        return False, False
                     _save_cover_from_local_file(g["id"], Path(cand["local_path"]), as_manual=False)
                     return True, True
                 raw = _download_cover_image_bytes(cand["url"], client=cli)
@@ -4339,6 +4301,8 @@ def batch_fetch_missing_covers(
                 max_dim = max(w_chk, h_chk)
                 if bounds is None or (bounds[0] <= aspect <= bounds[1]):
                     if bounds is None or max_dim >= 350:
+                        if cancel_check and cancel_check():
+                            return False, False
                         _save_cover_bytes(g["id"], g, raw, as_manual=False, steam_appid=cand.get("steam_appid") or "")
                         return True, False
                     # Low-res portrait (<350px): keep as high-priority fallback (rank 4) while checking if an HD portrait follows
@@ -4355,6 +4319,8 @@ def batch_fetch_missing_covers(
             except Exception:
                 continue
         if fallback_pick is not None:
+            if cancel_check and cancel_check():
+                return False, False
             _save_cover_bytes(g["id"], g, fallback_pick[2], as_manual=False, steam_appid=fallback_pick[3])
             return True, False
         return False, False
@@ -4365,6 +4331,7 @@ def batch_fetch_missing_covers(
         cli = _thread_client()
         try:
             eff_plat_t, eff_sub_t = resolve_latest_played_platform(g)
+            scoped_ext_id = str(g.get("external_id") or "") if eff_plat_t == (g.get("platform") or "") else ""
             cands = search_online_covers(
                 query=g["name"],
                 steam_appid=str(g.get("steam_appid") or "") if eff_plat_t in ("Steam", "Windows", "") else "",
@@ -4375,9 +4342,9 @@ def batch_fetch_missing_covers(
                 batch_mode=True,
                 client=cli,
                 extra_aliases=_game_aliases_list(g),
-                external_id=str(g.get("external_id") or ""),
+                external_id=scoped_ext_id,
             )
-            min_score = 0.74 if (_is_switch_platform(eff_plat_t, eff_sub_t) or eff_plat_t in ("模拟器", "PlayStation", "Xbox / XGP") or eff_sub_t) else 0.72
+            min_score = 0.74 if (_is_switch_platform(eff_plat_t, eff_sub_t) or eff_plat_t in ("模拟器", "PlayStation", "Xbox / XGP", "Xbox 主机") or eff_sub_t) else 0.72
             valid_cands = [c for c in cands if c.get("score", 0) >= min_score and not c.get("legacy_boxart")]
             if not valid_cands:
                 if not _is_ambiguous_title(g["name"]):
@@ -4394,14 +4361,16 @@ def batch_fetch_missing_covers(
                 eds = g.get("editions") or []
                 if len(eds) > 1 and not (cancel_check and cancel_check()):
                     for ed in eds:
+                        if cancel_check and cancel_check():
+                            break
                         ep = str(ed.get("platform") or "").strip()
                         esub = str(ed.get("sub_platform") or "").strip()
                         if not ep or (ep == eff_plat_t and esub == eff_sub_t):
                             continue
-                        if str(ed.get("cover_path") or "").strip():
+                        if str(ed.get("cover_path") or "").strip() and not overwrite_online:
                             continue
                         try:
-                            fetch_edition_cover(g, ed, client=cli, force=False)
+                            fetch_edition_cover(g, ed, client=cli, force=overwrite_online)
                         except Exception:
                             pass
                 return "fetched", g, was_loc
@@ -4456,11 +4425,12 @@ def batch_fetch_missing_covers(
                 progress_cb(87, f"正在解析 {len(unmatched_for_ai)} 款剩余游戏的官方原名并并发补全...")
             ai_req_items = []
             for g in unmatched_for_ai:
+                eff_p2, eff_sub2 = resolve_latest_played_platform(g)
                 ser = _extract_disc_serial(g.get("editions") or [])
                 ai_req_items.append(
                     {
-                        "platform": str(g.get("platform") or ""),
-                        "sub_platform": str(g.get("sub_platform") or ""),
+                        "platform": eff_p2,
+                        "sub_platform": eff_sub2,
                         "name": g["name"],
                         "serial": ser,
                     }
@@ -4584,13 +4554,12 @@ def batch_fetch_missing_covers(
                     pool2.shutdown(wait=not p2_aborted, cancel_futures=p2_aborted)
     finally:
         flush_disk_caches(force=True)
-        if not cancelled_early:
-            with clients_lock:
-                for c in all_clients:
-                    try:
-                        c.close()
-                    except Exception:
-                        pass
+        with clients_lock:
+            for c in all_clients:
+                try:
+                    c.close()
+                except Exception:
+                    pass
 
     extra = f"（含 {local_hits} 款本地原版盒绘）" if local_hits else ""
     summary = f"封面补全完成：成功匹配 {fetched}/{total} 款{extra}，宁缺毋滥跳过 {failed} 款"

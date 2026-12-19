@@ -401,7 +401,7 @@ def _infer_game_name_and_appid(
             continue
         if pl.isdigit() and pl in existing_by_appid:
             return existing_by_appid[pl], pl
-        if pl.isdigit() and len(pl) >= 4 and root.name.lower() == "remote":
+        if pl.isdigit() and len(pl) >= 1 and root.name.lower() == "remote":
             return f"Steam App {pl}", pl
         if _DATE_FOLDER_RE.match(pl) or pl.lower() in _GENERIC_FOLDERS:
             continue
@@ -578,8 +578,8 @@ def discover_platform_screenshot_dirs() -> list[dict[str, Any]]:
         seen_paths.add(rkey)
 
         imgs, vids = _iter_media(folder, recursive=True, include_videos=True)
-        # Skip non-game browser captures in count preview for Xbox Captures
-        if platform == "Xbox / XGP" and folder.name.lower() == "captures":
+        # Skip non-game browser captures in count preview for Windows Game Bar / Xbox Captures
+        if platform in ("Xbox / XGP", "其它") and folder.name.lower() == "captures":
             imgs = [p for p in imgs if not _is_non_game_capture(p.stem)]
             vids = [p for p in vids if not _is_non_game_capture(p.stem)]
 
@@ -797,18 +797,50 @@ def _scan_screenshot_source_locked(
 
     _report(4, f"正在扫描目录「{src['label']}」中的文件...")
 
-    # Preserve existing AI summaries for this source before rebuilding clusters
+    # Preserve existing AI summaries, notes & screenshot highlights/captions before rebuilding clusters
     preserved_ai: dict[tuple[int, str], dict[str, Any]] = {}
+    preserved_ai_by_file: dict[str, dict[str, Any]] = {}
+    preserved_shots: dict[str, dict[str, Any]] = {}
     with db.get_db() as conn:
         old_rows = conn.execute(
             """
-            SELECT game_id, started_at, user_note, ai_title, ai_summary, ai_events, ai_status, ai_model, ai_tokens_in, ai_tokens_out
+            SELECT id, game_id, started_at, user_note, ai_title, ai_summary, ai_events, ai_status, ai_model, ai_tokens_in, ai_tokens_out, video_path, videos_json
             FROM sessions WHERE source_id = ? AND (ai_status = 'done' OR user_note != '')
             """,
             (source_id,),
         ).fetchall()
+        old_sess_by_id: dict[int, dict[str, Any]] = {}
         for r in old_rows:
-            preserved_ai[(r["game_id"], r["started_at"])] = dict(r)
+            rd = dict(r)
+            old_sess_by_id[int(rd["id"])] = rd
+            preserved_ai[(rd["game_id"], rd["started_at"])] = rd
+            if rd.get("video_path"):
+                preserved_ai_by_file.setdefault(_norm_path_key(rd["video_path"]), rd)
+            try:
+                for vc in json.loads(rd.get("videos_json") or "[]"):
+                    if isinstance(vc, dict) and vc.get("path"):
+                        preserved_ai_by_file.setdefault(_norm_path_key(vc["path"]), rd)
+            except Exception:
+                pass
+        for sr in conn.execute(
+            """
+            SELECT session_id, external_path, is_highlight, is_ai_picked, caption
+            FROM screenshots WHERE source_id = ? AND external_path != ''
+            """,
+            (source_id,),
+        ).fetchall():
+            ep_key = _norm_path_key(sr["external_path"])
+            if not ep_key:
+                continue
+            if sr["is_highlight"] or sr["is_ai_picked"] or (sr["caption"] or "").strip():
+                preserved_shots[ep_key] = {
+                    "is_highlight": bool(sr["is_highlight"]),
+                    "is_ai_picked": bool(sr["is_ai_picked"]),
+                    "caption": str(sr["caption"] or ""),
+                }
+            sid_old = sr["session_id"]
+            if sid_old is not None and int(sid_old) in old_sess_by_id:
+                preserved_ai_by_file.setdefault(ep_key, old_sess_by_id[int(sid_old)])
 
     include_videos = bool(src.get("include_videos", True))
     time_mode = str(src.get("time_mode") or "auto")
@@ -1080,6 +1112,13 @@ def _scan_screenshot_source_locked(
                 videos=[],
             )
             prev = preserved_ai.get((gid, start_iso))
+            if not prev:
+                # Fallback: match by overlapping file path (handles sessions whose started_at was manually calibrated)
+                for cl_it in cl:
+                    cand_p = preserved_ai_by_file.get(_norm_path_key(cl_it["path"]))
+                    if cand_p and int(cand_p.get("game_id") or 0) == int(gid):
+                        prev = cand_p
+                        break
             if prev:
                 ev_val = prev.get("ai_events")
                 while isinstance(ev_val, str):
@@ -1104,13 +1143,16 @@ def _scan_screenshot_source_locked(
             total_sessions += 1
 
             for item in cl_imgs:
+                shot_meta = preserved_shots.get(_norm_path_key(item["path"])) or {}
                 bulk_shots.append(
                     {
                         "game_id": gid,
                         "session_id": sess["id"],
                         "file_path": "",
                         "capture_type": "folder",
-                        "is_highlight": False,
+                        "is_highlight": bool(shot_meta.get("is_highlight", False)),
+                        "is_ai_picked": bool(shot_meta.get("is_ai_picked", False)),
+                        "caption": str(shot_meta.get("caption") or ""),
                         "width": item["width"],
                         "height": item["height"],
                         "file_size": item["file_size"],

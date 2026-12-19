@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import zipfile
@@ -24,7 +25,6 @@ MANAGED_MODS_ROOT = DATA_DIR / "mods"
 
 _COMMON_MOD_REL_DIRS = (
     "Mods",
-    "mods",
     "BepInEx/plugins",
     "MelonLoader/Mods",
     "UE4SS/Mods",
@@ -97,23 +97,31 @@ def _find_steam_workshop_dir(appid: str) -> Path | None:
 
 def _find_game_mod_dirs(install_dir: str, game_id: int) -> list[Path]:
     found: list[Path] = []
+    seen_norm: set[str] = set()
+
+    def _add_dir(p: Path) -> None:
+        if not (p.exists() and p.is_dir()):
+            return
+        try:
+            key = os.path.normcase(os.path.normpath(str(p.resolve())))
+        except Exception:
+            key = os.path.normcase(os.path.normpath(str(p)))
+        if key not in seen_norm:
+            seen_norm.add(key)
+            found.append(p)
+
     if install_dir:
         root = Path(install_dir)
         if root.exists() and root.is_dir():
             for rel in _COMMON_MOD_REL_DIRS:
-                cand = root / rel
-                if cand.exists() and cand.is_dir():
-                    found.append(cand)
+                _add_dir(root / rel)
             # Also scan Unreal Engine `<GameName>/Content/Paks/~mods`
             try:
                 for paks in root.glob("*/Content/Paks/~mods"):
-                    if paks.is_dir() and paks not in found:
-                        found.append(paks)
+                    _add_dir(paks)
             except Exception:
                 pass
-    managed = MANAGED_MODS_ROOT / f"game_{game_id}"
-    if managed.exists() and managed.is_dir():
-        found.append(managed)
+    _add_dir(MANAGED_MODS_ROOT / f"game_{game_id}")
     return found
 
 
@@ -258,8 +266,14 @@ def import_mod_file(
 
     linfo = game_launcher.resolve_launch_info(game_id)
     install_dir = linfo.get("install_dir") or ""
+    allowed_roots: list[Path] = [MANAGED_MODS_ROOT.resolve()]
+    if install_dir and Path(install_dir).exists():
+        allowed_roots.append(Path(install_dir).resolve())
     if target_dir.strip():
-        base_dir = Path(target_dir.strip())
+        cand_dir = Path(target_dir.strip()).resolve()
+        if not any(cand_dir == r or cand_dir.is_relative_to(r) for r in allowed_roots):
+            raise ValueError("目标 MOD 目录必须位于当前游戏安装目录或 GameChronicle 托管 MOD 目录内")
+        base_dir = cand_dir
     else:
         existing_dirs = _find_game_mod_dirs(install_dir, game_id)
         if existing_dirs:
@@ -296,7 +310,14 @@ def import_mod_file(
             },
         )
     else:
+        ext_low = Path(safe_fname).suffix.lower()
+        if ext_low not in _MOD_FILE_EXTS:
+            raise ValueError(f"不支持的单文件 MOD 格式（{ext_low or '无扩展名'}），请打包为 .zip 或上传常见 MOD 文件")
         dest = base_dir / safe_fname
+        idx = 2
+        while dest.exists():
+            dest = base_dir / f"{Path(safe_fname).stem}_{idx}{ext_low}"
+            idx += 1
         dest.write_bytes(raw_bytes)
         saved = db.upsert_game_mod(
             game_id,
@@ -328,6 +349,8 @@ def toggle_mod(mod_id: int, enabled: bool) -> dict[str, Any]:
     dis_p = Path(m["disabled_path"]) if m.get("disabled_path") else (dis_dir / active_p.name)
 
     if enabled:
+        if active_p.exists() and dis_p.exists():
+            raise RuntimeError(f"启用目录已存在同名 MOD（{active_p.name}），请先手动处理冲突文件再启用")
         if not active_p.exists() and dis_p.exists():
             shutil.move(str(dis_p), str(active_p))
         updated = db.update_game_mod(mod_id, {"enabled": True, "disabled_path": ""})
@@ -336,7 +359,7 @@ def toggle_mod(mod_id: int, enabled: bool) -> dict[str, Any]:
             dis_dir.mkdir(parents=True, exist_ok=True)
             target_dis = dis_dir / active_p.name
             if target_dis.exists():
-                target_dis = dis_dir / f"{active_p.stem}_{mod_id}{active_p.suffix}"
+                raise RuntimeError(f"禁用暂存目录已存在同名文件（{target_dis.name}），为防覆盖已中止操作")
             shutil.move(str(active_p), str(target_dis))
             dis_p = target_dis
         updated = db.update_game_mod(mod_id, {"enabled": False, "disabled_path": str(dis_p)})

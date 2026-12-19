@@ -198,13 +198,40 @@ def _pick_release_zip_url(rd: dict[str, Any]) -> str:
     return preferred or fallback_asset or str(rd.get("zipball_url") or "").strip()
 
 
-def _is_allowed_download_url(url: str) -> bool:
+_SAFE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$")
+
+
+def _is_valid_tag(tag: str) -> bool:
+    t = str(tag or "").strip()
+    return bool(t and _SAFE_TAG_RE.fullmatch(t) and ".." not in t and not t.startswith("/"))
+
+
+def _is_allowed_download_url(url: str, expected_repo: str = "") -> bool:
     try:
         parsed = urllib.parse.urlparse(url)
         host = (parsed.hostname or "").lower()
-        return parsed.scheme == "https" and (
-            host in _ALLOWED_GITHUB_DOWNLOAD_HOSTS or host.endswith(".githubusercontent.com")
-        )
+        if parsed.scheme != "https":
+            return False
+        if not (host in _ALLOWED_GITHUB_DOWNLOAD_HOSTS or host.endswith(".githubusercontent.com")):
+            return False
+        if expected_repo:
+            repo_low = _sanitize_repo(expected_repo).lower()
+            path_low = (parsed.path or "").lower()
+            if host == "github.com":
+                if not path_low.startswith(f"/{repo_low}/"):
+                    return False
+            elif host == "api.github.com":
+                if not path_low.startswith(f"/repos/{repo_low}/"):
+                    return False
+            elif host == "codeload.github.com":
+                if not path_low.startswith(f"/{repo_low}/"):
+                    return False
+            elif host in ("objects.githubusercontent.com", "release-assets.githubusercontent.com"):
+                # GitHub release asset CDN URLs don't contain owner/repo in path; only trust when server-resolved
+                return True
+            else:
+                return False
+        return True
     except Exception:
         return False
 
@@ -319,17 +346,116 @@ def _build_client(timeout: float = 12.0) -> httpx.Client:
     )
 
 
+def _get_voice_pack_local_summary() -> dict[str, Any]:
+    try:
+        from app import rinne_voice_baker
+        return rinne_voice_baker.get_static_voice_pack_summary()
+    except Exception:
+        return {
+            "installed": False,
+            "complete": False,
+            "static_zh_baked": 0,
+            "static_ja_baked": 0,
+            "static_total": 1000,
+            "installed_clips": 0,
+            "total_clips": 2000,
+            "local_zip_available": False,
+            "local_zip_name": "",
+            "installed_version": "",
+            "manifest": {},
+        }
+
+
+def _sync_voice_pack_if_installed(
+    *,
+    repo: str,
+    target_tag: str,
+    remote_asset: dict[str, Any] | None = None,
+    start_pct: int = 86,
+    end_pct: int = 99,
+    rep_cb: Callable[[int, str], None],
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """If the user already has a local voice pack installed, sync/update it to match `target_tag`."""
+    try:
+        from app import rinne_voice_baker
+        if not rinne_voice_baker.has_local_voice_pack():
+            return {"installed": False, "updated": False, "already_up_to_date": False, "warning": "", "note": "", "release_tag": ""}
+    except Exception:
+        return {"installed": False, "updated": False, "already_up_to_date": False, "warning": "", "note": "", "release_tag": ""}
+
+    rep_cb(start_pct, "检测到本地已安装离线语音包，正在检查并同步最新语音包...")
+    span = max(1, end_pct - start_pct)
+
+    def _vp_cb(p: int, detail: str) -> None:
+        mapped = start_pct + int(max(0, min(100, p)) * span / 100)
+        rep_cb(min(end_pct, mapped), f"语音包同步：{detail}")
+
+    try:
+        vp_res = rinne_voice_baker.install_static_voice_pack(
+            progress_cb=_vp_cb,
+            cancel_event=cancel_event,
+            prefer_local=False,
+            repo_override=repo,
+            target_tag=target_tag,
+            remote_asset=remote_asset,
+            skip_if_up_to_date=True,
+        )
+        r_tag = str(vp_res.get("release_tag") or "").strip()
+        if vp_res.get("already_up_to_date"):
+            note = f"离线语音包已是最新{f' ({r_tag})' if r_tag else ''}"
+            return {"installed": True, "updated": False, "already_up_to_date": True, "warning": "", "note": note, "release_tag": r_tag}
+        added = int(vp_res.get("added") or 0)
+        upd = int(vp_res.get("updated_clips") or 0)
+        if added > 0 or upd > 0:
+            note = f"已同步更新离线语音包{f' {r_tag}' if r_tag else ''}（新增 {added} / 更新 {upd} 条）"
+        else:
+            note = f"已校验离线语音包{f' {r_tag}' if r_tag else ''}（全部语音均为最新）"
+        return {"installed": True, "updated": bool(added or upd), "already_up_to_date": False, "warning": "", "note": note, "release_tag": r_tag}
+    except Exception as exc:
+        from app.task_manager import TaskCancelledError
+        if isinstance(exc, TaskCancelledError):
+            raise
+        warn = str(exc)
+        return {
+            "installed": True,
+            "updated": False,
+            "already_up_to_date": False,
+            "warning": warn,
+            "note": f"离线语音包未能自动同步（{warn}，可在设置中手动点击更新）",
+            "release_tag": "",
+        }
+
+
 def get_cached_update_status() -> dict[str, Any]:
     v = get_version_info()
     s = db.get_all_settings()
     repo = _sanitize_repo(str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
     channel = "release"
+    vp_local = _get_voice_pack_local_summary()
     with _UPDATE_CACHE_LOCK:
         cached = (
             dict(_UPDATE_CACHE["data"])
             if (_UPDATE_CACHE["repo"] == repo and _UPDATE_CACHE["channel"] == channel and _UPDATE_CACHE["data"])
             else None
         )
+    if cached and isinstance(cached.get("voice_pack"), dict):
+        # Always refresh local counts & update flag against latest disk state
+        remote_vp = cached["voice_pack"].get("remote")
+        try:
+            from app import rinne_voice_baker
+            vp_need, vp_reason = rinne_voice_baker.needs_voice_pack_update(
+                remote_vp, vp_local, strict_untracked=False, current_app_version=v["version"]
+            )
+        except Exception:
+            vp_need, vp_reason = False, ""
+        cached["voice_pack"] = {
+            **vp_local,
+            "remote": remote_vp,
+            "has_update": bool(vp_local.get("installed") and vp_need),
+            "can_download": bool(remote_vp),
+            "status_reason": vp_reason,
+        }
     return {
         "ok": True,
         "current": v,
@@ -338,6 +464,7 @@ def get_cached_update_status() -> dict[str, Any]:
         "releases_url": f"https://github.com/{repo}/releases",
         "auto_check": bool(s.get("update_auto_check", True)),
         "channel": channel,
+        "voice_pack": vp_local,
         "cached_check": cached,
     }
 
@@ -368,6 +495,7 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
             return dict(_UPDATE_CACHE["data"])
 
     cur = get_version_info()
+    vp_local = _get_voice_pack_local_summary()
     result: dict[str, Any] = {
         "ok": True,
         "checked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -389,6 +517,13 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
         "release_url": f"https://github.com/{repo}/releases",
         "download_url": "",
         "published_at": "",
+        "voice_pack": {
+            **vp_local,
+            "remote": None,
+            "has_update": False,
+            "can_download": False,
+            "status_reason": "",
+        },
         "message": f"当前已是最新稳定发行版（v{cur['version']}）",
     }
 
@@ -413,6 +548,27 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
                     result["message"] = f"发现新稳定发行版 v{rel_ver}（当前 v{cur['version']}）"
                 else:
                     result["message"] = f"当前已是最新稳定发行版（v{cur['version']}）"
+
+                # Resolve latest remote voice pack (reuse `rd` directly if it carries one, else scan recent releases)
+                try:
+                    from app import rinne_voice_baker
+                    vp_remote = rinne_voice_baker.pick_voice_pack_from_releases([rd], repo, target_tag=tag)
+                    if not vp_remote:
+                        vp_remote = rinne_voice_baker.find_remote_voice_pack_asset(
+                            repo_override=repo, target_tag=tag, client=client
+                        )
+                    vp_need, vp_reason = rinne_voice_baker.needs_voice_pack_update(
+                        vp_remote, vp_local, strict_untracked=False, current_app_version=cur["version"]
+                    )
+                    result["voice_pack"] = {
+                        **vp_local,
+                        "remote": vp_remote,
+                        "has_update": bool(vp_local.get("installed") and vp_need),
+                        "can_download": bool(vp_remote),
+                        "status_reason": vp_reason,
+                    }
+                except Exception:
+                    pass
             elif rr.status_code == 404:
                 result["message"] = f"仓库 {repo} 暂无已发布的正式 Release"
             else:
@@ -434,7 +590,7 @@ def check_for_updates(force: bool = False, repo_override: str = "", channel_over
     return result
 
 
-def backup_database(tag_label: str = "pre_update") -> str:
+def backup_database(tag_label: str = "pre_update", preserve_paths: set[Path] | None = None) -> str:
     """Create a WAL-safe online SQLite backup before updating/rolling back (retains latest 12 backups)."""
     backups_dir = DATA_DIR / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -455,10 +611,14 @@ def backup_database(tag_label: str = "pre_update") -> str:
                 dst_conn.close()
             if src_conn is not None:
                 src_conn.close()
-    # Keep latest 12 snapshots across updates & rollbacks
+    # Keep latest 12 snapshots across updates & rollbacks (never prune explicitly preserved paths)
+    keep_resolved = {p.resolve() for p in (preserve_paths or set())}
+    keep_resolved.add(dest.resolve())
     old = sorted(backups_dir.glob("chronicle_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
     for extra in old[12:]:
         try:
+            if extra.resolve() in keep_resolved:
+                continue
             extra.unlink()
         except Exception:
             pass
@@ -501,10 +661,11 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
     if not src.is_file():
         raise FileNotFoundError(f"未找到数据库快照：{fname}")
 
-    # Validate snapshot integrity & schema before touching live DB
+    # Validate snapshot integrity & schema strictly read-only before touching live DB
+    src_ro_uri = f"{src.as_uri()}?mode=ro"
     chk_conn: sqlite3.Connection | None = None
     try:
-        chk_conn = sqlite3.connect(str(src), timeout=10.0)
+        chk_conn = sqlite3.connect(src_ro_uri, uri=True, timeout=10.0)
         qc = chk_conn.execute("PRAGMA quick_check").fetchone()
         if not qc or str(qc[0]).lower() != "ok":
             raise ValueError("数据库快照校验失败（文件可能已损坏）")
@@ -517,12 +678,22 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
         if chk_conn is not None:
             chk_conn.close()
 
+    # Stop any active tracker session cleanly so it does not write stale IDs into restored DB
+    try:
+        from app.tracker import tracker
+        if tracker.is_game_running():
+            tracker.force_stop_session(trigger_ai=False, discard=True)
+    except Exception:
+        pass
+
     with db.suspended_connection():
-        safety_path = backup_database("pre_restore")
+        safety_path = backup_database("pre_restore", preserve_paths={src})
+        if not src.is_file():
+            raise FileNotFoundError(f"数据库快照已不存在：{fname}")
         src_conn: sqlite3.Connection | None = None
         dst_conn: sqlite3.Connection | None = None
         try:
-            src_conn = sqlite3.connect(str(src), timeout=30.0)
+            src_conn = sqlite3.connect(src_ro_uri, uri=True, timeout=30.0)
             dst_conn = sqlite3.connect(str(DB_PATH), timeout=30.0)
             src_conn.backup(dst_conn)
         finally:
@@ -530,6 +701,17 @@ def restore_database_backup(filename: str) -> dict[str, Any]:
                 dst_conn.close()
             if src_conn is not None:
                 src_conn.close()
+    # Immediately apply forward schema migrations and flush caches so live queries never hit missing columns
+    try:
+        db.init_db()
+        db.invalidate_installed_cache()
+    except Exception:
+        pass
+    try:
+        from app.tracker import tracker
+        tracker.invalidate_games_cache()
+    except Exception:
+        pass
     return {
         "ok": True,
         "restored": fname,
@@ -668,6 +850,8 @@ def apply_update(
     if info.get("install_mode") == "git" and (BASE_DIR / ".git").exists():
         # Git install: strictly switch to the exact official Release tag (never pull unreleased main commits)
         target_tag = str(info.get("release_tag") or "").strip() or f"v{info.get('latest_version')}"
+        if not _is_valid_tag(target_tag):
+            raise ValueError(f"无效的发行版标签名：{target_tag}")
         _rep(22, "正在检查本地工作区状态...")
         st = _run_git(["status", "--porcelain"], timeout=10.0)
         if st.stdout.strip():
@@ -677,13 +861,13 @@ def apply_update(
         if r_fetch.returncode != 0:
             raise RuntimeError(f"git fetch tags 失败：{r_fetch.stderr.strip()[:300]}")
         _rep(65, f"正在切换至正式发行版 {target_tag}...")
-        r_co = _run_git(["checkout", f"tags/{target_tag}"], timeout=30.0)
+        r_co = _run_git(["checkout", "--detach", f"refs/tags/{target_tag}"], timeout=30.0)
         if r_co.returncode != 0:
             raise RuntimeError(f"切换发行版标签 {target_tag} 失败：{r_co.stderr.strip()[:300]}")
     else:
         # Release / Zipball download & safe staged overwrite (never touches data/ or .venv/)
         dl_url = str(info.get("download_url") or "").strip()
-        if not dl_url or not _is_allowed_download_url(dl_url):
+        if not dl_url or not _is_allowed_download_url(dl_url, expected_repo=str(info.get("repo") or DEFAULT_UPDATE_REPO)):
             raise RuntimeError("未找到受信任的 GitHub 更新包下载地址，请点击「前往 GitHub Releases」手动下载。")
         tmp_zip = DATA_DIR / "backups" / f"_update_pkg_{secrets.token_hex(3)}.zip"
         try:
@@ -712,7 +896,7 @@ def apply_update(
     req_after = _file_sha256(BASE_DIR / "requirements.txt")
     deps_updated = False
     if req_after and req_after != req_before:
-        _rep(82, "检测到依赖变更，正在自动同步 Python 依赖...")
+        _rep(78, "检测到依赖变更，正在自动同步 Python 依赖...")
         pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
         if proxy:
             pip_cmd.extend(["--proxy", proxy])
@@ -731,11 +915,28 @@ def apply_update(
             raise RuntimeError(f"代码已更新，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
         deps_updated = True
 
+    # If the user already has a local voice pack installed, automatically sync/update it too
+    vp_sync = _sync_voice_pack_if_installed(
+        repo=str(info.get("repo") or DEFAULT_UPDATE_REPO),
+        target_tag=str(info.get("release_tag") or "").strip(),
+        remote_asset=(info.get("voice_pack") or {}).get("remote"),
+        start_pct=86,
+        end_pct=99,
+        rep_cb=_rep,
+        cancel_event=cancel_event,
+    )
+
     with _UPDATE_CACHE_LOCK:
         _UPDATE_CACHE["data"] = None
         _UPDATE_CACHE["expires"] = 0.0
     ver_label = f"v{info['latest_version']}" if info.get("update_kind") == "release" else f"提交 {info.get('latest_commit')}"
-    summary = f"已更新至 {ver_label}{'（依赖已同步）' if deps_updated else ''}，点击「重启后台服务」立即生效"
+    extra_parts: list[str] = []
+    if deps_updated:
+        extra_parts.append("依赖已同步")
+    if vp_sync.get("note"):
+        extra_parts.append(str(vp_sync["note"]))
+    extra_txt = f"（{'；'.join(extra_parts)}）" if extra_parts else ""
+    summary = f"已更新至 {ver_label}{extra_txt}，点击「重启后台服务」立即生效"
     _rep(100, summary)
     return {
         "ok": True,
@@ -743,6 +944,11 @@ def apply_update(
         "restart_required": True,
         "backup_path": backup_path,
         "deps_updated": deps_updated,
+        "voice_pack_installed": bool(vp_sync.get("installed")),
+        "voice_pack_updated": bool(vp_sync.get("updated")),
+        "voice_pack_version": str(vp_sync.get("release_tag") or ""),
+        "voice_pack_warning": str(vp_sync.get("warning") or ""),
+        "voice_pack_note": str(vp_sync.get("note") or ""),
         "summary_text": summary,
     }
 
@@ -850,11 +1056,12 @@ def rollback_to_version(
                 pass
 
     tag = str(target_tag or "").strip()
-    if not tag or not re.fullmatch(r"[A-Za-z0-9._/-]{1,64}", tag) or ".." in tag:
+    if not _is_valid_tag(tag):
         raise ValueError("无效的目标版本号 / 标签名")
 
     s = db.get_all_settings()
-    repo = _sanitize_repo(repo_override or str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
+    # Always pin rollback repository to configured/default repo (ignore untrusted arbitrary repo overrides)
+    repo = _sanitize_repo(str(s.get("update_repo") or DEFAULT_UPDATE_REPO))
     proxy = _normalize_proxy(s.get("ai_proxy")) or ""
     cur = get_version_info()
 
@@ -872,7 +1079,9 @@ def rollback_to_version(
         if st.stdout.strip():
             raise RuntimeError("检测到本地源码有未提交改动，为避免覆盖已中止切换；请先提交或暂存本地修改。")
         _rep(40, "正在同步远端版本标签...")
-        _run_git(["fetch", "origin", "--tags"], proxy=proxy, timeout=90.0)
+        r_fetch = _run_git(["fetch", "origin", "--tags"], proxy=proxy, timeout=90.0)
+        if r_fetch.returncode != 0:
+            raise RuntimeError(f"同步远端标签失败：{r_fetch.stderr.strip()[:260]}")
         if tag == DEFAULT_UPDATE_BRANCH:
             _rep(65, f"正在切回主分支 {DEFAULT_UPDATE_BRANCH} 并拉取最新提交...")
             r1 = _run_git(["checkout", DEFAULT_UPDATE_BRANCH], timeout=30.0)
@@ -883,15 +1092,25 @@ def rollback_to_version(
                 raise RuntimeError(f"拉取主分支失败：{r2.stderr.strip()[:260]}")
         else:
             _rep(65, f"正在切换代码至稳定版本 {tag}...")
-            r_co = _run_git(["checkout", "--detach", tag], timeout=30.0)
+            r_co = _run_git(["checkout", "--detach", f"refs/tags/{tag}"], timeout=30.0)
+            if r_co.returncode != 0:
+                r_co = _run_git(["checkout", "--detach", tag], timeout=30.0)
             if r_co.returncode != 0:
                 raise RuntimeError(f"未找到或无法切换至标签 {tag}：{r_co.stderr.strip()[:260]}")
     else:
-        dl = str(download_url or "").strip()
+        # Resolve official release asset URL server-side for the trusted repo (never execute arbitrary client URLs)
+        dl = ""
+        try:
+            with _build_client(timeout=14.0) as client:
+                rr = client.get(f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}")
+                if rr.status_code == 200:
+                    dl = _pick_release_zip_url(rr.json() or {})
+        except Exception:
+            dl = ""
         if not dl:
-            dl = f"https://api.github.com/repos/{repo}/zipball/{tag}"
-        if not _is_allowed_download_url(dl):
-            raise ValueError("仅允许从 GitHub 官方地址下载版本包")
+            dl = f"https://api.github.com/repos/{repo}/zipball/{urllib.parse.quote(tag, safe='')}"
+        if not _is_allowed_download_url(dl, expected_repo=repo):
+            raise ValueError("仅允许从受信任官方 GitHub 仓库下载版本包")
         tmp_zip = DATA_DIR / "backups" / f"_rollback_pkg_{secrets.token_hex(3)}.zip"
         try:
             _download_zip_dual_route(
@@ -918,7 +1137,7 @@ def rollback_to_version(
     req_after = _file_sha256(BASE_DIR / "requirements.txt")
     deps_updated = False
     if req_after and req_after != req_before:
-        _rep(84, "正在同步目标版本 Python 依赖...")
+        _rep(80, "正在同步目标版本 Python 依赖...")
         pip_cmd = [_console_python_exe(), "-m", "pip", "install", "-r", str(BASE_DIR / "requirements.txt"), "--disable-pip-version-check", "-q"]
         if proxy:
             pip_cmd.extend(["--proxy", proxy])
@@ -937,16 +1156,35 @@ def rollback_to_version(
             raise RuntimeError(f"代码已切换，但依赖同步失败：{r_pip.stderr.strip()[:260]}")
         deps_updated = True
 
+    # If the user already has a local voice pack installed, sync it to the matching release tag too
+    vp_sync = _sync_voice_pack_if_installed(
+        repo=repo,
+        target_tag=tag,
+        remote_asset=None,
+        start_pct=87,
+        end_pct=99,
+        rep_cb=_rep,
+        cancel_event=cancel_event,
+    )
+
     with _UPDATE_CACHE_LOCK:
         _UPDATE_CACHE["data"] = None
         _UPDATE_CACHE["expires"] = 0.0
-    summary = f"已安全切换至 {tag}（已留存快照 {Path(backup_path).name}），点击「重启后台服务」立即生效"
+    extra_parts: list[str] = [f"已留存快照 {Path(backup_path).name}"]
+    if vp_sync.get("note"):
+        extra_parts.append(str(vp_sync["note"]))
+    summary = f"已安全切换至 {tag}（{'；'.join(extra_parts)}），点击「重启后台服务」立即生效"
     _rep(100, summary)
     return {
         "ok": True,
         "target_tag": tag,
         "backup_path": backup_path,
         "deps_updated": deps_updated,
+        "voice_pack_installed": bool(vp_sync.get("installed")),
+        "voice_pack_updated": bool(vp_sync.get("updated")),
+        "voice_pack_version": str(vp_sync.get("release_tag") or ""),
+        "voice_pack_warning": str(vp_sync.get("warning") or ""),
+        "voice_pack_note": str(vp_sync.get("note") or ""),
         "restart_required": True,
         "summary_text": summary,
     }

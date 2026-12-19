@@ -1,0 +1,1215 @@
+/* ==========================================================================
+   GameChronicle vNext Features Stylesheet
+   1. Ticket / 35mm Film Postcard Studio
+   2. Physical Case / Cartridge Collector Shelf View
+   3. Rinne Passive Companion Floating Whisper & Snow-Foil Celebration
+   4. Backlog Rescue & Weekly Flag Card / Stamp Wall
+   5. Cross-Decades Game Galaxy & SVG Taste Evolution
+   ========================================================================== */
+
+/* ---------- 1. Commemorative Ticket / Film Postcard Studio ---------- */
+.vnext-ticket-modal {
+  max-width: 1080px !important;
+  width: min(96vw, 1080px);
+}
+
+.vnext-ticket-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.15fr) minmax(300px, 0.85fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .vnext-ticket-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.vnext-ticket-preview-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 440px;
+  padding: 20px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--accent, #c8a45c) 14%, transparent), transparent 55%),
+    radial-gradient(circle at 80% 85%, rgba(56, 189, 248, 0.12), transparent 55%),
+    rgba(6, 12, 24, 0.55);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.vnext-ticket-preview-stage canvas {
+  max-width: 100%;
+  max-height: 560px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: transform 0.28s ease;
+}
+
+.vnext-ticket-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.vnext-ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.vnext-ctrl-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted, #9aa4b8);
+  letter-spacing: 0.02em;
+}
+
+.vnext-style-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.vnext-style-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--bg-card-2, rgba(255, 255, 255, 0.04));
+  color: var(--text, #eef2ff);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.18s, background 0.18s, transform 0.18s;
+}
+
+.vnext-style-btn:hover {
+  border-color: var(--accent, #c8a45c);
+  transform: translateY(-1px);
+}
+
+.vnext-style-btn.active {
+  border-color: var(--accent, #c8a45c);
+  background: color-mix(in srgb, var(--accent, #c8a45c) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #c8a45c) 45%, transparent);
+}
+
+.vnext-style-btn .s-name {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.vnext-style-btn .s-sub {
+  font-size: 11px;
+  color: var(--text-muted, #9aa4b8);
+}
+
+.vnext-toggle-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.vnext-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: var(--bg-card-2, rgba(255, 255, 255, 0.04));
+  color: var(--text, #eef2ff);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s;
+}
+
+.vnext-toggle-chip.active {
+  border-color: var(--accent, #c8a45c);
+  background: color-mix(in srgb, var(--accent, #c8a45c) 18%, transparent);
+  color: var(--accent, #e5c67a);
+  font-weight: 600;
+}
+
+.vnext-shot-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 6px;
+}
+
+.vnext-shot-thumb {
+  position: relative;
+  flex: 0 0 88px;
+  height: 54px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-muted, #9aa4b8);
+  transition: border-color 0.16s, transform 0.16s;
+}
+
+.vnext-shot-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vnext-shot-thumb.active {
+  border-color: var(--accent, #c8a45c);
+  transform: translateY(-2px);
+}
+
+.vnext-shot-thumb .hl-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  background: rgba(234, 179, 8, 0.92);
+  color: #111;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+
+/* ---------- 2. Physical Collector Shelf View ---------- */
+.game-grid.vnext-shelf-active {
+  display: block !important;
+}
+
+.vnext-shelf-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--bg-card, rgba(16, 24, 42, 0.72));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+}
+
+.vnext-shelf-root {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 100%;
+  grid-column: 1 / -1;
+}
+
+.vnext-shelf-group {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  content-visibility: auto;
+  contain-intrinsic-size: 320px;
+}
+
+/* 3 Shelf Materials */
+.vnext-shelf-root.mat-indigo .vnext-shelf-group {
+  background: linear-gradient(180deg, rgba(13, 25, 48, 0.88) 0%, rgba(9, 17, 34, 0.94) 100%);
+  border-color: rgba(200, 164, 92, 0.22);
+}
+
+.vnext-shelf-root.mat-indigo .vnext-shelf-plank {
+  background: linear-gradient(180deg, #1b2d4e 0%, #111e38 45%, #0a1224 100%);
+  border-top: 2px solid rgba(212, 177, 106, 0.45);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.vnext-shelf-root.mat-cedar .vnext-shelf-group {
+  background: linear-gradient(180deg, rgba(46, 30, 20, 0.9) 0%, rgba(30, 19, 13, 0.96) 100%);
+  border-color: rgba(217, 165, 108, 0.28);
+}
+
+.vnext-shelf-root.mat-cedar .vnext-shelf-plank {
+  background: linear-gradient(180deg, #7c4f2d 0%, #59361d 48%, #3c2210 100%);
+  border-top: 2px solid rgba(244, 199, 142, 0.4);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 232, 200, 0.18);
+}
+
+.vnext-shelf-root.mat-washi .vnext-shelf-group {
+  background: linear-gradient(180deg, rgba(244, 239, 229, 0.94) 0%, rgba(232, 224, 210, 0.96) 100%);
+  border-color: rgba(120, 102, 74, 0.26);
+  color: #241e18;
+}
+
+.vnext-shelf-root.mat-washi .vnext-shelf-head {
+  border-bottom-color: rgba(120, 102, 74, 0.18);
+}
+
+.vnext-shelf-root.mat-washi .vnext-shelf-head .sh-meta {
+  color: #6b5e4e;
+}
+
+.vnext-shelf-root.mat-washi .vnext-shelf-plank {
+  background: linear-gradient(180deg, #d7cab4 0%, #bfb097 50%, #9f8f75 100%);
+  border-top: 2px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 8px 20px rgba(60, 48, 30, 0.22);
+}
+
+.vnext-shelf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+  user-select: none;
+}
+
+.vnext-shelf-head .sh-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #fff;
+  letter-spacing: 0.02em;
+}
+
+.vnext-shelf-head .sh-meta {
+  font-size: 12px;
+  color: var(--text-muted, #9aa4b8);
+}
+
+.vnext-shelf-head .sh-chev {
+  margin-left: auto;
+  font-size: 12px;
+  opacity: 0.7;
+  transition: transform 0.2s;
+}
+
+.vnext-shelf-group.collapsed .sh-chev {
+  transform: rotate(-90deg);
+}
+
+.vnext-shelf-group.collapsed .vnext-shelf-body {
+  display: none;
+}
+
+.vnext-shelf-row-wrap {
+  padding: 20px 18px 0;
+}
+
+.vnext-shelf-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 18px 16px;
+  padding: 0 4px 10px;
+}
+
+.vnext-shelf-plank {
+  height: 15px;
+  border-radius: 0 0 6px 6px;
+  margin-bottom: 4px;
+}
+
+/* Individual Physical Case Card */
+.vnext-case {
+  position: relative;
+  width: 132px;
+  max-width: 132px;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
+  transform-origin: bottom center;
+  flex-shrink: 0;
+}
+
+.vnext-case:hover {
+  transform: translateY(-10px) scale(1.035);
+  z-index: 4;
+}
+
+.vnext-case-shell {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 0.73;
+  border-radius: 6px 8px 6px 6px;
+  overflow: hidden;
+  background: #101726;
+  box-shadow:
+    -4px 6px 14px rgba(0, 0, 0, 0.55),
+    inset 3px 0 6px rgba(255, 255, 255, 0.16),
+    inset -2px 0 4px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Platform-authentic case proportions & top bands */
+.vnext-case.case-switch { width: 112px; max-width: 112px; }
+.vnext-case.case-switch .vnext-case-shell { aspect-ratio: 0.62; border-radius: 5px 7px 5px 5px; }
+.vnext-case.case-switch .vnext-case-band { background: linear-gradient(90deg, #e11d48, #be123c); color: #fff; }
+
+.vnext-case.case-ns2 { width: 114px; max-width: 114px; }
+.vnext-case.case-ns2 .vnext-case-shell { aspect-ratio: 0.63; }
+.vnext-case.case-ns2 .vnext-case-band { background: linear-gradient(90deg, #18181b 0%, #dc2626 70%); color: #fff; }
+
+.vnext-case.case-ps5 .vnext-case-band { background: linear-gradient(90deg, #f8fafc 0%, #e2e8f0 70%, #2563eb 100%); color: #0f172a; }
+.vnext-case.case-ps4 .vnext-case-band { background: linear-gradient(90deg, #1d4ed8, #1e3a8a); color: #fff; }
+.vnext-case.case-xbox .vnext-case-band { background: linear-gradient(90deg, #16a34a, #15803d); color: #fff; }
+.vnext-case.case-pc .vnext-case-band { background: linear-gradient(90deg, #1e293b, #334155); color: #e2e8f0; }
+
+.vnext-case.case-jewel { width: 140px; max-width: 140px; }
+.vnext-case.case-jewel .vnext-case-shell {
+  aspect-ratio: 0.96;
+  border-radius: 4px;
+  border-left: 8px solid rgba(255, 255, 255, 0.22);
+}
+.vnext-case.case-jewel .vnext-case-band { background: linear-gradient(90deg, #475569, #1e293b); color: #f8fafc; }
+
+.vnext-case.case-handheld { width: 124px; max-width: 124px; }
+.vnext-case.case-handheld .vnext-case-shell { aspect-ratio: 0.88; border-radius: 8px; }
+.vnext-case.case-handheld .vnext-case-band { background: linear-gradient(90deg, #d97706, #92400e); color: #fff; }
+.vnext-case.case-handheld .vnext-case-art img,
+.vnext-case.case-jewel .vnext-case-art img {
+  object-fit: contain;
+  background: radial-gradient(circle at center, rgba(30, 41, 59, 0.85), #090e1a);
+}
+
+.vnext-case-band {
+  height: 17px;
+  padding: 0 7px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.vnext-case-art {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: #0b1120;
+}
+
+.vnext-case-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vnext-case-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(125deg, rgba(255, 255, 255, 0.22) 0%, transparent 32%, transparent 72%, rgba(0, 0, 0, 0.35) 100%);
+  pointer-events: none;
+}
+
+.vnext-case-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+  background: linear-gradient(135deg, #1e293b, #0f172a);
+}
+
+/* Silver Clear Seal & Gold Platinum Foil Seal */
+.vnext-foil-seal {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+  z-index: 2;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.vnext-foil-seal.seal-silver {
+  background: radial-gradient(circle at 30% 30%, #ffffff 0%, #cbd5e1 48%, #64748b 100%);
+  color: #0f172a;
+  border: 1.5px solid #f8fafc;
+}
+
+.vnext-foil-seal.seal-gold {
+  background: radial-gradient(circle at 30% 30%, #fef9c3 0%, #eab308 52%, #a16207 100%);
+  color: #291802;
+  border: 1.5px solid #fef08a;
+  box-shadow: 0 0 12px rgba(234, 179, 8, 0.55), 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.vnext-case-caption {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin-top: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.vnext-case-sub {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  font-size: 10.5px;
+  opacity: 0.72;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Spine Rack Mode (书脊侧列) */
+.vnext-shelf-items.mode-spine {
+  gap: 5px 4px;
+  align-items: flex-end;
+}
+
+.vnext-spine {
+  position: relative;
+  width: 34px;
+  height: 178px;
+  border-radius: 4px 4px 2px 2px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: -2px 4px 10px rgba(0, 0, 0, 0.45), inset 2px 0 4px rgba(255, 255, 255, 0.16);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), width 0.2s ease;
+  flex-shrink: 0;
+}
+
+.vnext-spine:hover {
+  transform: translateY(-14px);
+  z-index: 5;
+}
+
+.vnext-spine.case-switch { height: 182px; width: 28px; background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%); color: #fff; }
+.vnext-spine.case-ns2 { height: 184px; width: 29px; background: linear-gradient(180deg, #18181b 0%, #b91c1c 100%); color: #fff; }
+.vnext-spine.case-ps5 { height: 186px; background: linear-gradient(180deg, #f8fafc 0 26px, #1e3a8a 26px, #0f172a 100%); color: #f8fafc; }
+.vnext-spine.case-ps4 { height: 184px; background: linear-gradient(180deg, #2563eb 0 24px, #172554 24px, #0b132b 100%); color: #f8fafc; }
+.vnext-spine.case-xbox { height: 182px; background: linear-gradient(180deg, #16a34a 0 24px, #14532d 24px, #052e16 100%); color: #f0fdf4; }
+.vnext-spine.case-jewel { height: 152px; width: 30px; background: linear-gradient(180deg, #475569 0%, #1e293b 100%); color: #f8fafc; }
+.vnext-spine.case-handheld { height: 158px; width: 32px; background: linear-gradient(180deg, #d97706 0 20px, #451a03 20px, #1c1917 100%); color: #fef3c7; }
+.vnext-spine.case-pc { height: 176px; background: linear-gradient(180deg, #334155 0 22px, #0f172a 22px, #020617 100%); color: #e2e8f0; }
+
+.vnext-spine-tag {
+  font-size: 8px;
+  font-weight: 800;
+  padding: 4px 2px 2px;
+  letter-spacing: 0.02em;
+  opacity: 0.9;
+  text-align: center;
+}
+
+.vnext-spine.case-ps5 .vnext-spine-tag {
+  color: #0f172a;
+}
+
+.vnext-spine-title {
+  flex: 1;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.04em;
+}
+
+.vnext-spine-pip {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  margin-bottom: 5px;
+  font-size: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vnext-spine-pip.seal-gold {
+  background: #eab308;
+  color: #1c1002;
+  box-shadow: 0 0 8px rgba(234, 179, 8, 0.75);
+}
+
+.vnext-spine-pip.seal-silver {
+  background: #cbd5e1;
+  color: #0f172a;
+}
+
+
+/* ---------- 3. Rinne Passive Companion Floating Whisper ---------- */
+.vnext-rinne-whisper {
+  position: fixed;
+  right: 22px;
+  bottom: 24px;
+  z-index: 9500;
+  width: min(360px, calc(100vw - 32px));
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(13, 25, 48, 0.94), rgba(20, 34, 62, 0.94));
+  border: 1px solid rgba(200, 164, 92, 0.42);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), 0 0 24px rgba(147, 197, 253, 0.14);
+  backdrop-filter: blur(14px);
+  color: #eef4ff;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  animation: vnextWhisperIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes vnextWhisperIn {
+  from { opacity: 0; transform: translateY(18px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.vnext-rinne-whisper.leaving {
+  opacity: 0;
+  transform: translateY(10px) scale(0.97);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.vnext-rw-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: radial-gradient(circle at 35% 30%, #e0f2fe 0%, #64748b 55%, #1e293b 100%);
+  border: 1.5px solid rgba(212, 177, 106, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  box-shadow: 0 0 14px rgba(186, 230, 253, 0.3);
+}
+
+.vnext-rw-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.vnext-rw-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.vnext-rw-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #f3d79b;
+}
+
+.vnext-rw-tag {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(147, 197, 253, 0.16);
+  color: #bae6fd;
+}
+
+.vnext-rw-text {
+  font-size: 13px;
+  line-height: 1.52;
+  color: #e2e8f0;
+}
+
+.vnext-rw-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.vnext-rw-close {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 4px;
+}
+
+.vnext-rw-close:hover {
+  color: #fff;
+}
+
+.vnext-snow-burst {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9600;
+  overflow: hidden;
+}
+
+.vnext-snow-flake {
+  position: absolute;
+  top: -20px;
+  font-size: 16px;
+  opacity: 0.9;
+  animation: vnextFlakeFall var(--dur, 3.2s) linear var(--delay, 0s) forwards;
+}
+
+@keyframes vnextFlakeFall {
+  0% { transform: translate3d(0, -10px, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 0.95; }
+  85% { opacity: 0.85; }
+  100% { transform: translate3d(var(--drift, 40px), 102vh, 0) rotate(320deg); opacity: 0; }
+}
+
+
+/* ---------- 4. Backlog Rescue & Weekly Flag ---------- */
+.vnext-flag-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 15px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent, #c8a45c) 14%, var(--bg-card, #10182b)), var(--bg-card-2, rgba(14, 28, 52, 0.72)));
+  border: 1px solid color-mix(in srgb, var(--accent, #c8a45c) 38%, transparent);
+}
+
+.vnext-flag-cover {
+  width: 48px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0f172a;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.vnext-flag-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vnext-flag-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.vnext-flag-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vnext-flag-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(147, 197, 253, 0.18);
+  color: #bae6fd;
+  border: 1px solid rgba(147, 197, 253, 0.32);
+}
+
+.vnext-flag-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin: 7px 0 4px;
+}
+
+.vnext-flag-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #60a5fa, #f3d79b);
+  transition: width 0.4s ease;
+}
+
+.vnext-rescue-modal {
+  max-width: 980px !important;
+  width: min(96vw, 980px);
+}
+
+.vnext-rescue-moods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.vnext-mood-pill {
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--bg-card-2, rgba(255, 255, 255, 0.04));
+  color: var(--text, #eef2ff);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.vnext-mood-pill.active {
+  border-color: var(--accent, #c8a45c);
+  background: color-mix(in srgb, var(--accent, #c8a45c) 20%, transparent);
+  color: var(--accent, #f3d79b);
+}
+
+.vnext-rescue-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 820px) {
+  .vnext-rescue-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.vnext-rescue-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-card-2, rgba(16, 24, 42, 0.72));
+  transition: transform 0.2s, border-color 0.2s;
+}
+
+.vnext-rescue-card:hover {
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--accent, #c8a45c) 55%, transparent);
+}
+
+.vnext-rc-head {
+  display: flex;
+  gap: 12px;
+  padding: 13px;
+}
+
+.vnext-rc-cov {
+  width: 72px;
+  height: 96px;
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0b1222;
+  cursor: pointer;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vnext-rc-cov img {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vnext-rc-pitch {
+  margin: 0 13px 12px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(147, 197, 253, 0.08);
+  border-left: 3px solid rgba(186, 230, 253, 0.55);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text, #e2e8f0);
+}
+
+.vnext-rc-foot {
+  margin-top: auto;
+  padding: 10px 13px 13px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vnext-medal-wall {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+}
+
+.vnext-medal-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.vnext-medal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 12px;
+  background: rgba(200, 164, 92, 0.12);
+  border: 1px solid rgba(200, 164, 92, 0.34);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.vnext-medal-stamp {
+  font-size: 16px;
+  filter: drop-shadow(0 0 6px rgba(186, 230, 253, 0.65));
+}
+
+
+/* ---------- 5. Cross-Decades Game Galaxy ---------- */
+.vnext-galaxy-modal {
+  max-width: 1180px !important;
+  width: min(97vw, 1180px);
+}
+
+.vnext-galaxy-hero {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 15% 25%, rgba(200, 164, 92, 0.16), transparent 45%),
+    radial-gradient(circle at 85% 30%, rgba(139, 92, 246, 0.18), transparent 48%),
+    linear-gradient(135deg, rgba(9, 17, 36, 0.95), rgba(16, 26, 52, 0.92));
+  border: 1px solid rgba(200, 164, 92, 0.28);
+  margin-bottom: 18px;
+}
+
+@media (max-width: 780px) {
+  .vnext-galaxy-hero {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.vnext-gh-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.vnext-gh-val {
+  font-size: 22px;
+  font-weight: 800;
+  color: #f6dfaa;
+  letter-spacing: -0.02em;
+}
+
+.vnext-gh-lbl {
+  font-size: 11.5px;
+  color: #9fb0cc;
+}
+
+.vnext-galaxy-timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-left: 24px;
+}
+
+.vnext-galaxy-timeline::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  background: linear-gradient(180deg, #f59e0b, #ec4899, #06b6d4, #8b5cf6, #c8a45c);
+  opacity: 0.55;
+}
+
+.vnext-era-chapter {
+  position: relative;
+  padding: 15px 16px;
+  border-radius: 14px;
+  background: var(--bg-card-2, rgba(16, 24, 42, 0.72));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.vnext-era-dot {
+  position: absolute;
+  left: -21px;
+  top: 20px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #0b1222;
+  box-shadow: 0 0 12px currentColor;
+}
+
+.vnext-era-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.vnext-era-title {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.vnext-era-covers {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 4px 2px 8px;
+}
+
+.vnext-era-card {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 112px;
+  width: 112px;
+  max-width: 112px;
+  min-width: 0;
+  cursor: pointer;
+  transition: transform 0.18s;
+}
+
+.vnext-era-card:hover {
+  transform: translateY(-4px);
+}
+
+.vnext-era-card-img {
+  width: 112px;
+  height: 146px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: #0b1222;
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vnext-era-card-bg {
+  position: absolute;
+  inset: -10px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(12px) brightness(0.45) saturate(1.2);
+  transform: scale(1.12);
+  pointer-events: none;
+}
+
+.vnext-era-card-img img {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vnext-era-yr {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  z-index: 2;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(6, 12, 24, 0.84);
+  color: #f3d79b;
+  backdrop-filter: blur(4px);
+}
+
+.vnext-tt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 11px;
+  margin-top: 10px;
+}
+
+.vnext-tt-card {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.12), rgba(15, 23, 42, 0.72));
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  cursor: pointer;
+  transition: transform 0.18s, border-color 0.18s;
+}
+
+.vnext-tt-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(212, 177, 106, 0.65);
+}
+
+.vnext-tt-cov {
+  width: 54px;
+  height: 70px;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0b1222;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vnext-tt-cov img {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.vnext-tt-span {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(212, 177, 106, 0.22);
+  color: #f6dfaa;
+  margin-bottom: 4px;
+}
+
+.vnext-evo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+@media (max-width: 820px) {
+  .vnext-evo-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.vnext-evo-card {
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--bg-card-2, rgba(16, 24, 42, 0.72));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.vnext-evo-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-muted, #9aa4b8);
+}
+
+.vnext-evo-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+/* Light-theme readability overrides for vNext panels, flags & galaxy cards */
+html[data-theme-mode="light"] .vnext-ticket-preview-stage {
+  background:
+    radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--accent, #c8a45c) 12%, transparent), transparent 55%),
+    rgba(241, 245, 252, 0.92);
+}
+html[data-theme-mode="light"] .vnext-flag-strip {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent, #c8a45c) 12%, #ffffff), rgba(244, 248, 255, 0.96));
+}
+html[data-theme-mode="light"] .vnext-flag-badge {
+  background: rgba(var(--accent-rgb, 14, 116, 144), 0.12);
+  color: var(--accent-dim, #0f4c81);
+  border-color: rgba(var(--accent-rgb, 14, 116, 144), 0.28);
+}
+html[data-theme-mode="light"] .vnext-flag-bar-track {
+  background: rgba(15, 23, 42, 0.1);
+}
+html[data-theme-mode="light"] .vnext-rc-pitch {
+  background: rgba(var(--accent-rgb, 56, 189, 248), 0.08);
+  border-left-color: var(--accent, #0ea5e9);
+  color: var(--text, #1e293b);
+}
+html[data-theme-mode="light"] .vnext-rc-foot {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+html[data-theme-mode="light"] .vnext-tt-card {
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.09), rgba(255, 255, 255, 0.92));
+  border-color: rgba(124, 58, 237, 0.24);
+}
+html[data-theme-mode="light"] .vnext-tt-span {
+  background: rgba(180, 130, 40, 0.16);
+  color: #855200;
+}
+html[data-theme-mode="light"] .vnext-era-dot {
+  border-color: #ffffff;
+}
+html[data-theme-mode="light"] .vnext-galaxy-hero {
+  background:
+    radial-gradient(circle at 15% 25%, rgba(200, 164, 92, 0.14), transparent 45%),
+    radial-gradient(circle at 85% 30%, rgba(139, 92, 246, 0.12), transparent 48%),
+    linear-gradient(135deg, rgba(248, 250, 255, 0.98), rgba(238, 243, 252, 0.96));
+  border-color: rgba(180, 136, 62, 0.3);
+}
+html[data-theme-mode="light"] .vnext-gh-val {
+  color: var(--accent-dim, #9a6510);
+}
+html[data-theme-mode="light"] .vnext-gh-lbl {
+  color: #475569;
+}

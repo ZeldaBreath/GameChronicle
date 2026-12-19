@@ -159,8 +159,10 @@
       btnL.classList.toggle("btn-accent", canLaunch);
       btnL.classList.toggle("btn-outline", !canLaunch);
       btnL.textContent = canLaunch ? (info.launch_label || "🚀 启动游戏") : "⚙ 配置启动";
+      const actOpt = info.active_option || {};
+      const viaHint = actOpt.server ? ` [${actOpt.server}]` : "";
       btnL.title = canLaunch
-        ? `启动方式：${info.launch_target}${opts.length > 1 ? `（共 ${opts.length} 个分服/平台启动项，点右侧 ▾ 切换）` : ""}`
+        ? `启动方式：${info.launch_target}${viaHint}${opts.length > 1 ? `（共 ${opts.length} 个启动项，点右侧 ▾ 切换）` : ""}`
         : "尚未配置可用的本机启动路径，点击可管理启动项或用「智能整理」自动匹配";
     }
     if (btnP && launchablePlat) {
@@ -230,14 +232,43 @@
       : `<div class="gc-lp-empty">未自动检测到本机启动项，可在下方手动添加平台 / 分服配置</div>`;
     const activeGame = _getGameObjById(window.state && window.state.activeGameId);
     const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.platform === "掌机实机" || (activeGame.editions || []).some((e) => e.platform === "模拟器" || e.platform === "掌机实机")));
+    const hasPegasusInstalled = Boolean((info.installed_launchers || []).some((l) => l.id === "pegasus"));
     pop.innerHTML = `
       <div class="gc-lp-head">选择区服 / 平台启动</div>
       <div class="gc-lp-list">${rowsHtml}</div>
       <div class="gc-lp-foot" style="display:flex;flex-direction:column;gap:5px">
+        ${(isEmuGame || hasPegasusInstalled) ? `<button type="button" class="gc-lp-manage" onclick="pfLinkPegasusLauncher()">🐴 扫描并关联天马启动器</button>` : ""}
         ${isEmuGame ? `<button type="button" class="gc-lp-manage" onclick="pfOpenEmuCenterForActiveGame()">🤖 AI 推荐 / 安装或更换模拟器</button>` : ""}
         <button type="button" class="gc-lp-manage" onclick="openLaunchProfileManager()">⚙ 管理分服 / 平台启动项</button>
       </div>`;
     pop.style.display = "block";
+  };
+
+  window.pfLinkPegasusLauncher = async () => {
+    _closeLaunchPop();
+    const gid = window.state && window.state.activeGameId;
+    if (pf.busy.pegasusLink) return;
+    pf.busy.pegasusLink = true;
+    try {
+      const res = await api("/api/emulators/link-pegasus", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prefer_pegasus_default: false }),
+      });
+      toast(res.summary_text || `已完成天马启动器关联（共 ${res.total_pegasus_ready || 0} 款就绪）`);
+      if (gid) {
+        await window.refreshDetailLaunchButtons(gid);
+        if (document.getElementById("launchProfileModal")?.classList.contains("open")) {
+          _lpmDefaultId = (pf.launchInfo && pf.launchInfo.active_option_id) || "";
+          _renderLaunchProfileModal();
+        }
+      }
+      if (typeof loadGames === "function") loadGames();
+    } catch (e) {
+      toast("关联天马启动器失败：" + e.message, true);
+    } finally {
+      pf.busy.pegasusLink = false;
+    }
   };
 
   window.pfOpenEmuCenterForActiveGame = () => {
@@ -394,8 +425,11 @@
     const isEmuGame = Boolean(activeGame && (activeGame.platform === "模拟器" || activeGame.platform === "掌机实机" || (activeGame.editions || []).some((e) => e.platform === "模拟器" || e.platform === "掌机实机")));
     const emuBanner = isEmuGame
       ? `<div class="gc-lpm-sec" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(var(--accent-rgb),0.09);border:1px solid rgba(var(--accent-rgb),0.28);margin-bottom:12px">
-          <div style="font-size:12.5px"><strong>🕹 没装模拟器或想换更好的？</strong><div class="muted" style="font-size:11.5px">AI 可按此游戏与平台推荐最佳模拟器，自选目录一键安装并自动绑定启动</div></div>
-          <button type="button" class="btn btn-sm btn-accent" onclick="pfOpenEmuCenterForActiveGame()">🤖 AI 推荐 / 安装模拟器</button>
+          <div style="font-size:12.5px"><strong>🕹 天马启动器 & 独立模拟器管理</strong><div class="muted" style="font-size:11.5px">自动读取天马 G (Pegasus) 启动配置，或让 AI 按平台推荐并一键安装新模拟器</div></div>
+          <div class="row-inline" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" onclick="pfLinkPegasusLauncher()">🐴 扫描关联天马启动器</button>
+            <button type="button" class="btn btn-sm btn-accent" onclick="pfOpenEmuCenterForActiveGame()">🤖 AI 推荐 / 安装模拟器</button>
+          </div>
         </div>`
       : "";
 
@@ -747,7 +781,7 @@
                   <span class="badge ${gp >= 100 ? "badge-gold" : ""}">${gp}%</span>
                 </div>
               `;
-            }).join("") : `<div class="empty-state" style="grid-column:1/-1">暂无已同步成就或奖杯的游戏。在「游戏库 → 导入 → 数据校准」中绑定 Steam / PlayStation / Xbox / GOG，或点上方「一键同步全部成就/奖杯」即可自动汇总！</div>`}
+            }).join("") : `<div class="empty-state" style="grid-column:1/-1">暂无已同步成就或奖杯的游戏。在「游戏库 → 导入 → 数据校准」中绑定 Steam / PlayStation / Xbox / GOG 并运行校准即可自动汇总！</div>`}
           </div>
         </div>
       `;
@@ -871,12 +905,13 @@
     try {
       const res = await api(`/api/games/${gameId}/mods?scan=${scan ? "true" : "false"}`);
       if (reqSeq !== pf.modsReqSeq || pf.modsState.gameId !== gameId) return;
+      const prevDirs = pf.modsState.gameId === gameId ? pf.modsState : {};
       pf.modsState = {
         gameId,
         mods: res.mods || [],
-        modDirs: res.mod_dirs || [],
-        installDir: res.install_dir || "",
-        workshopDir: res.workshop_dir || "",
+        modDirs: (scan || (Array.isArray(res.mod_dirs) && res.mod_dirs.length)) ? (res.mod_dirs || []) : (prevDirs.modDirs || []),
+        installDir: res.install_dir || prevDirs.installDir || "",
+        workshopDir: res.workshop_dir || prevDirs.workshopDir || "",
       };
       renderGameModsUI();
     } catch (e) {
@@ -1162,7 +1197,11 @@
     const pv = document.getElementById("colRulePreview");
     if (!pv) return;
     const rules = _collectModalRules();
-    const games = (window.state && window.state.games) || [];
+    const hideDemos = typeof window.shouldHideDemoGames === "function" && window.shouldHideDemoGames();
+    const isDemoFn = typeof window.isDemoOrTrialGame === "function"
+      ? window.isDemoOrTrialGame
+      : (nm) => /demo|trial|体验版|试玩/i.test(String(nm || ""));
+    const games = ((window.state && window.state.games) || []).filter((g) => !hideDemos || !isDemoFn(g.name));
     const hits = games.filter((g) => _gameMatchesRules(g, { kind: "dynamic", rules }));
     const sample = hits.slice(0, 4).map((g) => `《${g.name}》`).join("、");
     pv.textContent = `实时匹配：共 ${hits.length} 款游戏${sample ? `（含 ${sample}${hits.length > 4 ? " 等" : ""}）` : ""}`;

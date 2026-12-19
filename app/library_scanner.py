@@ -78,6 +78,23 @@ SKIP_UNINSTALL_KEYWORDS = (
     "runtime",
     "overlay",
     "plugin",
+    "wechat",
+    "微信",
+    "qq音乐",
+    "qq浏览器",
+    "qq影音",
+    "qq输入法",
+    "腾讯会议",
+    "tencent meeting",
+    "腾讯视频",
+    "腾讯文档",
+    "企业微信",
+    "wecom",
+    "网易云音乐",
+    "netease cloud music",
+    "网易有道",
+    "网易邮箱",
+    "yy语音",
 )
 
 
@@ -400,7 +417,7 @@ def _scan_ea_and_publishers() -> list[dict[str, Any]]:
                                 continue
                             dl = dname.lower()
                             pl = pub.lower()
-                            if any(bad in dl for bad in SKIP_UNINSTALL_KEYWORDS):
+                            if any(bad in dl for bad in SKIP_UNINSTALL_KEYWORDS) or dl in ("qq", "tim", "foxmail"):
                                 continue
                             if not any(kp in pl or kp in dl for kp in KNOWN_GAME_PUBLISHERS):
                                 continue
@@ -634,15 +651,27 @@ def ai_scan_custom_folder(
         exes: list[tuple[int, str]] = []
         total_bytes = 0
         try:
-            for pat in ("*.exe", "*/*.exe", "*/*/*.exe"):
-                for fp in d.glob(pat):
-                    if not fp.is_file():
+            root_depth = len(d.parts)
+            for cur_root, dirs, files in os.walk(d):
+                cur_p = Path(cur_root)
+                depth = len(cur_p.parts) - root_depth
+                # Prune skipped/hidden directories and stop descending beyond depth 2
+                if depth >= 2:
+                    dirs[:] = []
+                else:
+                    dirs[:] = [
+                        dn for dn in dirs
+                        if not dn.startswith(".") and dn.lower() not in _AI_SCAN_SKIP_DIRS
+                    ]
+                for fn in files:
+                    if not fn.lower().endswith(".exe"):
                         continue
+                    fp = cur_p / fn
                     try:
                         sz = fp.stat().st_size
                     except OSError:
                         sz = 0
-                    exes.append((sz, fp.name))
+                    exes.append((sz, fn))
                     total_bytes += sz
                     if len(exes) >= 24:
                         break

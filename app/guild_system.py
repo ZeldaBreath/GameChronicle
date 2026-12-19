@@ -1,4 +1,4 @@
-"""GameChronicle Guild System: 200 Built-in Titles, 72 Software Achievements & AI Exclusive Title Generator."""
+"""GameChronicle Guild System: 200 Built-in Titles, 75 Software Achievements & AI Exclusive Title Generator."""
 from __future__ import annotations
 
 import json
@@ -268,7 +268,7 @@ _RAW_BUILTIN_TITLES: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = [
     ("t_fun_gacha10", "🌟 扭蛋机十连欧皇", "互动彩蛋", "SR", "累计拉动命运扭蛋机 ≥ 10 次", ("interaction", "gacha_pulls", 10)),
     ("t_fun_hof9", "🖼 九宫格神作策展人", "互动彩蛋", "SSR", "填满「人生必玩 3×3 生涯九宫格」全部 9 格", ("hof_filled", 9)),
     ("t_fun_export", "📸 社交名片设计师", "互动彩蛋", "R", "导出过冒险者公会卡、3×3 分享图或回顾海报", ("interaction", "exports", 1)),
-    ("t_fun_mascot", "🐾 看板娘头号挚友", "互动彩蛋", "R", "与二次元看板娘互动 ≥ 5 次", ("interaction", "mascot_pokes", 5)),
+    ("t_fun_mascot", "✨ 互动彩蛋收藏家", "互动彩蛋", "R", "累计体验扭蛋、主题换装、名片导出等站内互动 ≥ 5 次", ("interaction_sum", ("rinne_talks", "gacha_pulls", "theme_switches", "exports", "arcade_plays", "mascot_pokes"), 5)),
     ("t_fun_theme", "🎨 二次元换装达人", "互动彩蛋", "R", "自定义或切换过主题皮肤", ("interaction", "theme_switches", 1)),
     ("t_fun_aititle", "✨ AI冠名天选之人", "互动彩蛋", "SR", "通过 AI 专属称号生成器生成过称号", ("interaction", "ai_title_gens", 1)),
     ("t_fun_hl10", "⭐ 高光时刻定格者", "互动彩蛋", "R", "标记精选高光截图 ≥ 10 张", ("highlights", 10)),
@@ -284,7 +284,7 @@ assert len(BUILTIN_TITLE_CORES) == 200, "Built-in titles contain duplicate norma
 
 
 # =========================================================================
-# 72 PERSISTENT GAMECHRONICLE SOFTWARE ACHIEVEMENTS
+# 75 PERSISTENT GAMECHRONICLE SOFTWARE ACHIEVEMENTS
 # Each item: (id, icon, name, desc, category, rarity, exp_reward, rule)
 # =========================================================================
 _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]]] = [
@@ -329,7 +329,7 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_gacha10", "🎲", "十连老手", "累计使用命运扭蛋机达到 10 次", "二次元互动", "SR", 220, ("interaction", "gacha_pulls", 10)),
     ("ach_hof9", "🖼", "九宫格策展人", "填满「人生必玩 3×3 生涯九宫格」全部 9 个格位", "二次元互动", "SSR", 300, ("hof_filled", 9)),
     ("ach_export1", "📸", "名片印制师", "首次导出冒险者公会卡、3×3 分享图或回顾海报 PNG", "二次元互动", "R", 100, ("interaction", "exports", 1)),
-    ("ach_mascot5", "🐾", "星璃的好朋友", "点击角落二次元看板娘互动达到 5 次", "二次元互动", "R", 90, ("interaction", "mascot_pokes", 5)),
+    ("ach_mascot5", "✨", "气氛组常客", "累计体验扭蛋、主题换装、名片导出等站内互动达到 5 次", "二次元互动", "R", 90, ("interaction_sum", ("rinne_talks", "gacha_pulls", "theme_switches", "exports", "arcade_plays", "mascot_pokes"), 5)),
     ("ach_aititle1", "✨", "专属冠名", "使用 AI 专属称号生成器定制个人称号", "二次元互动", "SR", 180, ("interaction", "ai_title_gens", 1)),
     ("ach_theme1", "🎨", "百变外观", "切换或自定义过二次元主题皮肤", "二次元互动", "R", 80, ("interaction", "theme_switches", 1)),
     ("ach_night", "🌙", "深夜修仙党", "在凌晨 0:00–5:00 留下过游玩记录", "二次元互动", "SR", 150, ("late_night", 1)),
@@ -367,9 +367,13 @@ _RAW_ACHIEVEMENTS: list[tuple[str, str, str, str, str, str, int, tuple[Any, ...]
     ("ach_rinne_zones", "💫", "心有灵犀", "探索触发凛音身上至少 7 种不同部位的专属互动", "凛音雪窗", "SSR", 360, ("interaction", "rinne_zones_count", 7)),
     ("ach_rinne_bond50", "💎", "冬窗知己", "与凛音累计互动达到 50 次", "凛音雪窗", "SSR", 420, ("interaction", "rinne_talks", 50)),
     ("ach_rinne_all_zones", "👑", "霜月全默契", "探索触发凛音全部 10 处部位的专属互动（头顶/刘海/麻花辫/脸颊/耳朵/眼睛/嘴角/胸针/手部/斗篷）", "凛音雪窗", "UR", 680, ("interaction", "rinne_zones_count", 10)),
+    # vNext 轻通关与留念成就 (3)
+    ("ach_weekly_flag1", "❄️", "雪窗之约", "认领并完成第 1 次「周末轻通关 · 本周 Flag」并盖上凛音雪花印章", "二次元互动", "SR", 150, ("interaction", "weekly_flags_done", 1)),
+    ("ach_weekly_flag5", "🎯", "反电子阳痿斗士", "累计完成 5 次「本周 Flag」轻通关计划，彻底击退吃灰焦虑", "二次元互动", "SSR", 360, ("interaction", "weekly_flags_done", 5)),
+    ("ach_ticket_card", "🎟️", "光影留念票根", "使用「通关纪念票根 / 胶片明信片」导出 1 张专属纪念分享卡", "二次元互动", "R", 100, ("interaction", "ticket_exports", 1)),
 ]
 
-assert len(_RAW_ACHIEVEMENTS) == 72
+assert len(_RAW_ACHIEVEMENTS) == 75
 BUILTIN_ACHIEVEMENTS: list[dict[str, Any]] = [
     {"id": aid, "icon": ico, "name": nm, "desc": desc, "category": cat, "rarity": rar, "exp": exp, "rule": rule}
     for aid, ico, nm, desc, cat, rar, exp, rule in _RAW_ACHIEVEMENTS
@@ -403,10 +407,10 @@ def _infer_era_decade(g: dict[str, Any]) -> int:
 
 
 def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Compute real live library & interactive metrics for evaluating all 200 titles and 72 achievements."""
+    """Compute real live library & interactive metrics for evaluating all 200 titles and 75 achievements."""
     settings = db.get_all_settings()
     hide_demos = bool(settings.get("hide_demo_games", True))
-    all_games = db.list_games()
+    all_games = db.list_games(slim=True)
     vis_games = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
 
     total_sec = 0
@@ -488,14 +492,27 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         if dec:
             era_games[dec] += 1
 
-    # Sessions / videos / late-night / streak stats
-    with db.get_db() as conn:
-        vid_cnt = int(conn.execute("SELECT COUNT(*) FROM sessions WHERE video_path != '' OR (videos_json != '' AND videos_json != '[]')").fetchone()[0] or 0)
-        late_cnt = int(conn.execute("SELECT COUNT(*) FROM sessions WHERE CAST(substr(started_at, 12, 2) AS INTEGER) BETWEEN 0 AND 4").fetchone()[0] or 0)
-        day_rows = conn.execute("SELECT DISTINCT substr(started_at, 1, 10) AS d FROM sessions WHERE duration_seconds > 0 ORDER BY d ASC").fetchall()
-        pdp_days = conn.execute("SELECT DISTINCT play_date AS d FROM platform_daily_plays WHERE seconds > 0 ORDER BY d ASC").fetchall()
+    valid_ids = {int(g["id"]) for g in vis_games}
 
-    all_days = sorted({r["d"] for r in day_rows if r["d"] and len(r["d"]) == 10} | {r["d"] for r in pdp_days if r["d"] and len(r["d"]) == 10})
+    # Sessions / videos / late-night / streak stats (honoring hide_demo_games consistently)
+    with db.get_db() as conn:
+        vid_rows = conn.execute("SELECT game_id FROM sessions WHERE video_path != '' OR (videos_json != '' AND videos_json != '[]')").fetchall()
+        late_rows = conn.execute("SELECT game_id FROM sessions WHERE CAST(substr(started_at, 12, 2) AS INTEGER) BETWEEN 0 AND 4").fetchall()
+        day_rows = conn.execute("SELECT DISTINCT game_id, substr(started_at, 1, 10) AS d FROM sessions WHERE duration_seconds > 0 ORDER BY d ASC").fetchall()
+        pdp_days = conn.execute("SELECT DISTINCT game_id, play_date AS d FROM platform_daily_plays WHERE seconds > 0 ORDER BY d ASC").fetchall()
+        s26_rows = conn.execute(
+            "SELECT game_id, substr(started_at, 1, 10) AS d, COALESCE(SUM(duration_seconds), 0) AS sec FROM sessions WHERE started_at >= '2026-01-01 00:00:00' AND started_at <= '2026-12-31 23:59:59' GROUP BY game_id, d"
+        ).fetchall()
+        p26_rows = conn.execute(
+            "SELECT game_id, play_date AS d, COALESCE(SUM(seconds), 0) AS sec FROM platform_daily_plays WHERE play_date >= '2026-01-01' AND play_date <= '2026-12-31' GROUP BY game_id, play_date"
+        ).fetchall()
+
+    vid_cnt = sum(1 for r in vid_rows if int(r["game_id"]) in valid_ids)
+    late_cnt = sum(1 for r in late_rows if int(r["game_id"]) in valid_ids)
+    all_days = sorted(
+        {r["d"] for r in day_rows if int(r["game_id"]) in valid_ids and r["d"] and len(r["d"]) == 10}
+        | {r["d"] for r in pdp_days if int(r["game_id"]) in valid_ids and r["d"] and len(r["d"]) == 10}
+    )
     max_streak = 0
     cur_streak = 0
     prev_d: date | None = None
@@ -512,21 +529,38 @@ def _collect_metrics() -> tuple[dict[str, Any], list[dict[str, Any]]]:
             max_streak = cur_streak
         prev_d = cur_d
 
-    # 2026 quick metrics
-    y26_games = 0
-    y26_sec = 0
+    # 2026 exact metrics (deduplicating sessions + platform_daily_plays per (game_id, day) without pre-2026 bleed)
+    y26_by_game: dict[int, int] = defaultdict(int)
+    y26_local_gd: dict[tuple[int, str], int] = defaultdict(int)
+    for r in s26_rows:
+        gid = int(r["game_id"])
+        if gid not in valid_ids:
+            continue
+        sec = int(r["sec"] or 0)
+        y26_by_game[gid] += sec
+        y26_local_gd[(gid, str(r["d"] or ""))] += sec
+    for r in p26_rows:
+        gid = int(r["game_id"])
+        if gid not in valid_ids:
+            continue
+        extra = max(0, int(r["sec"] or 0) - y26_local_gd.get((gid, str(r["d"] or "")), 0))
+        if extra > 0:
+            y26_by_game[gid] += extra
+
+    y26_games_set: set[int] = {gid for gid, sec in y26_by_game.items() if sec >= 60}
     for g in vis_games:
+        gid = int(g["id"])
         lp = str(g.get("last_played_at") or "")
         fp = str(g.get("platform_first_played") or "")
-        if lp.startswith("2026-") and int(g.get("total_seconds") or 0) >= 60:
-            y26_games += 1
+        tot_g = int(g.get("total_seconds") or 0)
+        if lp.startswith("2026-") and tot_g >= 60:
+            y26_games_set.add(gid)
             if fp.startswith("2026-") or int(g.get("release_year") or 0) >= 2026:
-                y26_sec += int(g.get("total_seconds") or 0)
-            else:
-                y26_sec += int(g.get("recorded_seconds") or 0)
+                y26_by_game[gid] = max(y26_by_game[gid], tot_g)
+    y26_games = len(y26_games_set)
+    y26_sec = sum(y26_by_game.values())
 
     hof = settings.get("hall_of_fame_ids") or []
-    valid_ids = {int(g["id"]) for g in vis_games}
     hof_seen: set[int] = set()
     for x in (hof if isinstance(hof, list) else []):
         if x is None or isinstance(x, bool):
@@ -633,6 +667,11 @@ def _eval_rule(rule: tuple[Any, ...], m: dict[str, Any]) -> tuple[bool, float, f
         cur = float((m["interactions"] or {}).get(rule[1], 0) or 0)
         tgt = float(rule[2])
         return cur >= tgt, cur, tgt
+    if kind == "interaction_sum":
+        inter_map = m["interactions"] or {}
+        cur = float(sum(float(inter_map.get(k, 0) or 0) for k in rule[1]))
+        tgt = float(rule[2])
+        return cur >= tgt, cur, tgt
     return False, 0, 1
 
 
@@ -709,7 +748,7 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
                 "id": a["id"],
                 "icon": a["icon"] if not hide_meta else "🔒",
                 "name": a["name"] if not hide_meta else "？？？",
-                "desc": a["desc"] if not hide_meta else "隐藏传说试炼 · 推开霜月雪窗后揭晓",
+                "desc": a["desc"] if not hide_meta else "隐藏传说试炼 · 达成神秘条件后揭晓",
                 "category": a["category"],
                 "rarity": a["rarity"],
                 "exp": a["exp"],
@@ -744,7 +783,13 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         )
         and int(metrics.get("hof_filled") or 0) >= 9
         and ach_unlocked_other >= 15
-        and int(inter.get("mascot_pokes") or 0) >= 9
+        and (
+            int(inter.get("gacha_pulls") or 0)
+            + int(inter.get("theme_switches") or 0)
+            + int(inter.get("exports") or 0)
+            + int(inter.get("arcade_plays") or 0)
+            + int(inter.get("mascot_pokes") or 0)
+        ) >= 9
     )
     rinne_trial_met = bool(path_a or path_b)
     rinne_unlocked = bool(settings.get("rinne_unlocked", False)) or bool(saved_ach.get("ach_rinne_window"))
@@ -756,6 +801,9 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
     if not isinstance(custom_titles, list):
         custom_titles = []
 
+    wf_hist = settings.get("gc_weekly_flag_history") or []
+    weekly_flag_exp = sum(int(h.get("exp_reward") or 120) for h in wf_hist if isinstance(h, dict)) if isinstance(wf_hist, list) else 0
+
     return {
         "ok": True,
         "builtin_total": len(BUILTIN_TITLES),
@@ -766,7 +814,8 @@ def _evaluate_guild_state_locked(silent_init: bool = False) -> dict[str, Any]:
         "active_title": str(settings.get("guild_title") or ""),
         "achievements_total": len(BUILTIN_ACHIEVEMENTS),
         "achievements_unlocked": sum(1 for a in ach_out if a["unlocked"]),
-        "achievements_exp": ach_exp_total,
+        "achievements_exp": ach_exp_total + weekly_flag_exp,
+        "weekly_flag_exp": weekly_flag_exp,
         "achievements": ach_out,
         "newly_unlocked": newly_unlocked,
         "rinne_unlocked": rinne_unlocked,
@@ -784,6 +833,7 @@ def record_interaction_event(event_key: str, inc: int = 1) -> dict[str, Any]:
         "rhythm_hard_clears", "rhythm_hard_s", "rhythm_hard_hispeed", "rhythm_hard_ss",
         "rinne_unlocked",
         "rinne_talks", "rinne_headpats", "rinne_hair_touches", "rinne_shy_touches", "rinne_clasp_touches",
+        "weekly_flags_done", "ticket_exports",
     }
     max_keys = {
         "arcade_best_score", "quiz_best_streak",

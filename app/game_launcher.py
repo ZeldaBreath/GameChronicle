@@ -14,8 +14,10 @@ Supports:
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import os
+import re
 import shlex
 import string
 import subprocess
@@ -30,7 +32,8 @@ from app import db, emulator_scanner, library_scanner, platform_sync, steam_impo
 _CACHE_LOCK = threading.Lock()
 _SCAN_CACHE: dict[str, Any] = {"items": [], "steam_installed": set(), "expires": 0.0}
 _LAUNCHER_CACHE: dict[str, Any] = {"data": {}, "expires": 0.0}
-_EMU_CACHE: dict[str, Any] = {"by_sub": {}, "retroarch": "", "ra_cores": {}, "expires": 0.0}
+_EMU_CACHE: dict[str, Any] = {"by_sub": {}, "retroarch": "", "ra_cores": {}, "ra_installs": [], "expires": 0.0}
+_PEGASUS_CACHE: dict[str, Any] = {"installs": [], "index": None, "expires": 0.0}
 
 # Platforms that CANNOT be launched natively on Windows PC (unless merged with a PC/Emulator edition)
 _NON_PC_CONSOLE_PLATFORMS: set[str] = {
@@ -48,6 +51,7 @@ _NON_PC_CONSOLE_PLATFORMS: set[str] = {
     "Xbox Series",
     "XSX",
     "Xbox",
+    "Xbox 主机",
     "NS2",
     "掌机实机",
     "3DS",
@@ -115,10 +119,10 @@ _EMU_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] 
     "PSV": (("vita3k",), ("psv", "vita", "vita3k"), ()),
     "3DS": (("azahar", "lime3ds", "citra"), ("3ds", "citra", "azahar"), ("citra_libretro",)),
     "NDS": (("melonds", "desmume"), ("nds", "desmume", "melonds"), ("melonds_libretro", "desmume_libretro")),
-    "GBA": (("mgba", "mesen", "visualboyadvance"), ("gba", "mgba"), ("mgba_libretro", "vbam_libretro")),
-    "GB / GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb", "mgba"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
-    "GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
-    "GB": (("sameboy", "bgb", "mgba", "mesen"), ("gb", "sameboy", "bgb"), ("sameboy_libretro", "gambatte_libretro", "mgba_libretro")),
+    "GBA": (("mgba", "mesen", "visualboyadvance"), ("gba", "mgba"), ("vbam_libretro", "mgba_libretro", "gpsp_libretro")),
+    "GB / GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb", "mgba"), ("gambatte_libretro", "sameboy_libretro", "mgba_libretro")),
+    "GBC": (("sameboy", "mgba", "mesen", "bgb"), ("gbc", "gb", "sameboy", "bgb"), ("gambatte_libretro", "sameboy_libretro", "mgba_libretro")),
+    "GB": (("sameboy", "bgb", "mgba", "mesen"), ("gb", "sameboy", "bgb"), ("gambatte_libretro", "sameboy_libretro", "mgba_libretro")),
     "NGC": (("dolphin",), ("ngc", "gc", "dolphin"), ("dolphin_libretro",)),
     "Wii": (("dolphin",), ("wii", "dolphin"), ("dolphin_libretro",)),
     "Wii U": (("cemu",), ("wiiu", "wii u", "cemu"), ()),
@@ -130,13 +134,378 @@ _EMU_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] 
     "FC": (("mesen", "fceux", "nestopia", "punes", "ares"), ("fc", "nes", "mesen", "fceux"), ("nestopia_libretro", "fceumm_libretro", "mesen_libretro")),
     "PCE": (("mesen", "mednafen", "ares"), ("pce", "pcengine"), ("mednafen_pce_fast_libretro", "mednafen_pce_libretro")),
     "Xbox / 360": (("xenia", "xemu"), ("xbox", "360", "xenia", "xemu"), ()),
-    "街机 ARCADE": (("fbneo", "flycast", "mame", "hbmame", "demul", "model2"), ("街机", "arcade", "fbneo", "mame", "hbmame"), ("fbneo_libretro", "mame2003_plus_libretro", "mame_libretro")),
+    "街机 Arcade": (("fbneo", "mame", "hbmame", "demul", "model2"), ("街机", "arcade", "fbneo", "mame", "hbmame"), ("fbneo_libretro", "fbneo_plus_libretro", "mame_libretro", "mame2003_plus_libretro", "fbalpha_libretro")),
+    "Atari / 其它": (("stella", "ares"), ("atari", "lynx", "stella"), ("stella_libretro", "a5200_libretro", "prosystem_libretro", "handy_libretro")),
     "Switch / NS2": (("ryujinx", "eden", "citron", "sudachi", "yuzu"), ("switch", "ryujinx", "yuzu", "eden"), ()),
+    "Switch 模拟": (("ryujinx", "eden", "citron", "sudachi", "yuzu"), ("switch", "ryujinx", "yuzu", "eden"), ()),
 }
+
+_EMU_SUB_KEY_MAP: dict[str, str] = {k.lower(): k for k in _EMU_SPECS}
 
 
 def _existing_drives() -> list[str]:
     return [f"{c}:" for c in string.ascii_uppercase if Path(f"{c}:\\").exists()]
+
+
+def invalidate_pegasus_cache() -> None:
+    """Clear cached Pegasus / emulator / launcher discovery state (called after root changes or scans)."""
+    with _CACHE_LOCK:
+        _PEGASUS_CACHE["expires"] = 0.0
+        _PEGASUS_CACHE["installs"] = []
+        _PEGASUS_CACHE["index"] = None
+        _EMU_CACHE["expires"] = 0.0
+        _LAUNCHER_CACHE["expires"] = 0.0
+
+
+def detect_pegasus_installations(force: bool = False) -> list[dict[str, str]]:
+    """Detect installed Pegasus Frontend G (天马启动器) roots and executables on this PC."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if not force and _PEGASUS_CACHE["expires"] > now and _PEGASUS_CACHE["installs"]:
+            return [dict(x) for x in _PEGASUS_CACHE["installs"]]
+
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def _add_cand(p: Path) -> None:
+        try:
+            if not p.is_dir():
+                return
+            norm = os.path.normpath(str(p))
+            k = os.path.normcase(norm)
+            if k in seen:
+                return
+            if emulator_scanner.is_pegasus_root(p):
+                seen.add(k)
+                candidates.append(Path(norm))
+        except OSError:
+            pass
+
+    # 1. Configured emulator scan roots (and immediate child folders in case user added parent wrapper)
+    for r_str in emulator_scanner.get_configured_emulator_roots():
+        rp = Path(str(r_str).strip().strip('"'))
+        _add_cand(rp)
+        if rp.is_dir() and os.path.normcase(os.path.normpath(str(rp))) not in seen:
+            try:
+                for sub in rp.iterdir():
+                    if sub.is_dir() and any(k in sub.name.lower() for k in ("pegasus", "天马")):
+                        _add_cand(sub)
+            except OSError:
+                pass
+
+    # 2. Pegasus catalog meta root if already indexed previously
+    try:
+        cat_root = str((emulator_scanner.load_pegasus_catalog().get("meta") or {}).get("pegasus_root") or "").strip()
+        if cat_root:
+            _add_cand(Path(cat_root))
+    except Exception:
+        pass
+
+    # 3. Desktop & Public Desktop shortcuts referencing 天马 / Pegasus
+    shortcut_dirs = [
+        Path.home() / "Desktop",
+        Path(os.environ.get("PUBLIC") or r"C:\Users\Public") / "Desktop",
+    ]
+    for sdir in shortcut_dirs:
+        if not sdir.is_dir():
+            continue
+        try:
+            for it in emulator_scanner._resolve_lnk_targets(sdir):
+                lname = str(it.get("Name") or "")
+                tgt = str(it.get("Target") or "").strip()
+                if not tgt:
+                    continue
+                if any(k in f"{lname} {tgt}".lower() for k in ("pegasus", "天马")):
+                    tp = Path(tgt)
+                    _add_cand(tp.parent if tp.is_file() else tp)
+        except Exception:
+            pass
+
+    # 4. Shallow scan on common drive folders (only if still nothing found)
+    if not candidates:
+        for d in _existing_drives():
+            for base_rel in ("", "Games", "games", "Game", "游戏", "Emulators"):
+                bp = Path(f"{d}\\{base_rel}") if base_rel else Path(f"{d}\\")
+                if not bp.is_dir():
+                    continue
+                try:
+                    for sub in bp.iterdir():
+                        if not sub.is_dir():
+                            continue
+                        if any(k in sub.name.lower() for k in ("pegasus", "天马")):
+                            _add_cand(sub)
+                            try:
+                                for sub2 in sub.iterdir():
+                                    if sub2.is_dir():
+                                        _add_cand(sub2)
+                            except OSError:
+                                pass
+                except OSError:
+                    continue
+
+    installs: list[dict[str, str]] = []
+    for root_p in candidates:
+        exe = emulator_scanner.find_pegasus_frontend_exe(root_p)
+        installs.append({
+            "root": os.path.normpath(str(root_p)),
+            "exe": exe,
+            "label": f"天马启动器 ({root_p.name})" if root_p.name else "天马启动器 (Pegasus G)",
+        })
+
+    with _CACHE_LOCK:
+        _PEGASUS_CACHE["installs"] = [dict(x) for x in installs]
+        if _PEGASUS_CACHE["expires"] <= now:
+            _PEGASUS_CACHE["expires"] = now + 120.0
+    return installs
+
+
+def _get_pegasus_launch_index(force: bool = False) -> dict[str, Any]:
+    """Build and cache an in-memory index of all Pegasus Frontend G `metadata.pegasus.txt` launch recipes."""
+    now = time.time()
+    with _CACHE_LOCK:
+        if not force and _PEGASUS_CACHE["index"] is not None and _PEGASUS_CACHE["expires"] > now:
+            return _PEGASUS_CACHE["index"]
+
+    installs = detect_pegasus_installations(force=force)
+    by_rom_path: dict[str, dict[str, Any]] = {}
+    by_dir_default: dict[str, dict[str, Any]] = {}
+    by_sub_canon: dict[tuple[str, str], dict[str, Any]] = {}
+    roots_norm: list[str] = []
+    collections_scanned = 0
+
+    for inst in installs:
+        peg_root = Path(inst["root"])
+        peg_exe = inst.get("exe") or ""
+        roots_norm.append(inst["root"])
+
+        rom_dirs: list[Path] = []
+        seen_rdirs: set[str] = set()
+        gd = peg_root / "config" / "game_dirs.txt"
+        if gd.is_file():
+            for ln in gd.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                p = Path(s)
+                if p.is_dir():
+                    rk = os.path.normcase(os.path.normpath(str(p)))
+                    if rk not in seen_rdirs:
+                        seen_rdirs.add(rk)
+                        rom_dirs.append(p)
+        roms_dir = peg_root / "Roms"
+        if not rom_dirs and roms_dir.is_dir():
+            try:
+                for e in os.scandir(roms_dir):
+                    if e.is_dir():
+                        rk = os.path.normcase(os.path.normpath(e.path))
+                        if rk not in seen_rdirs:
+                            seen_rdirs.add(rk)
+                            rom_dirs.append(Path(e.path))
+            except OSError:
+                pass
+
+        for rdir in rom_dirs:
+            meta_path = rdir / "metadata.pegasus.txt"
+            if not meta_path.is_file():
+                continue
+            collections_scanned += 1
+            sub_plat, folder_var, _emu = emulator_scanner.classify_pegasus_folder(rdir.name)
+            is_hack = ("hack" in folder_var.lower()) or ("hack" in rdir.name.lower())
+            col_name, col_launch, entries = emulator_scanner.parse_pegasus_metadata_with_launch(meta_path)
+
+            col_parsed = (
+                emulator_scanner.parse_pegasus_launch_template(col_launch, peg_root, None)
+                if col_launch
+                else None
+            )
+            if col_parsed and col_parsed.get("append_rom"):
+                dir_key = os.path.normcase(os.path.normpath(str(rdir)))
+                by_dir_default[dir_key] = {
+                    "pegasus_root": inst["root"],
+                    "pegasus_exe": peg_exe,
+                    "collection": col_name or rdir.name,
+                    "dir_name": rdir.name,
+                    "sub_platform": sub_plat,
+                    "folder_variant": folder_var,
+                    "is_hack": is_hack,
+                    "exe": col_parsed["exe"],
+                    "exe_name": col_parsed["exe_name"],
+                    "args": list(col_parsed["args"]),
+                    "append_rom": True,
+                    "core_stem": col_parsed["core_stem"],
+                    "engine_label": col_parsed["engine_label"],
+                    "launch_template": col_launch,
+                }
+
+            try:
+                existing_entries = {e.name.lower(): e.name for e in os.scandir(rdir)}
+            except OSError:
+                continue
+
+            for ent in entries:
+                fn = (ent.get("file") or "").strip().rstrip("\\/")
+                if not fn:
+                    continue
+                real_name = existing_entries.get(fn.lower())
+                rom_fp = (rdir / real_name) if real_name else (rdir / fn)
+                if not real_name and not rom_fp.exists():
+                    continue
+
+                ent_launch = (ent.get("launch") or col_launch or "").strip()
+                if not ent_launch:
+                    continue
+
+                # Fast path: reuse parsed collection-level template when identical & standard append_rom
+                if ent_launch == col_launch and col_parsed and col_parsed.get("append_rom"):
+                    parsed = col_parsed
+                else:
+                    parsed = emulator_scanner.parse_pegasus_launch_template(ent_launch, peg_root, rom_fp)
+                if not parsed:
+                    continue
+
+                rom_norm = os.path.normpath(str(rom_fp))
+                title_raw = (ent.get("game") or Path(fn).stem).strip()
+                ident = emulator_scanner.parse_rom_identity(title_raw, sub_platform=sub_plat, folder_variant=folder_var)
+                fn_ident = emulator_scanner.parse_rom_identity(fn, sub_platform=sub_plat, folder_variant=folder_var)
+
+                rec = {
+                    "pegasus_root": inst["root"],
+                    "pegasus_exe": peg_exe,
+                    "collection": col_name or rdir.name,
+                    "dir_name": rdir.name,
+                    "sub_platform": sub_plat,
+                    "folder_variant": folder_var,
+                    "is_hack": is_hack,
+                    "title": ident["display_title"],
+                    "raw_title": title_raw,
+                    "edition_label": ident["edition_label"],
+                    "rom_path": rom_norm,
+                    "exe": parsed["exe"],
+                    "exe_name": parsed["exe_name"],
+                    "args": list(parsed["args"]),
+                    "append_rom": bool(parsed["append_rom"]),
+                    "core_stem": parsed["core_stem"],
+                    "engine_label": parsed["engine_label"],
+                    "launch_template": ent_launch,
+                }
+                rom_key = os.path.normcase(rom_norm)
+                if rom_key not in by_rom_path:
+                    by_rom_path[rom_key] = rec
+
+                # Index by (sub_platform, canonical title) — prefer non-hack & canonical entries
+                for ck in (ident["canon_key"], fn_ident["canon_key"], emulator_scanner._canon_key(title_raw)):
+                    if not ck:
+                        continue
+                    sk = (sub_plat.lower(), ck)
+                    prev = by_sub_canon.get(sk)
+                    if prev is None:
+                        by_sub_canon[sk] = rec
+                    else:
+                        new_rank = (0 if not is_hack else 1, 0 if not folder_var else 1, len(title_raw))
+                        old_rank = (0 if not prev["is_hack"] else 1, 0 if not prev["folder_variant"] else 1, len(prev["raw_title"]))
+                        if new_rank < old_rank:
+                            by_sub_canon[sk] = rec
+
+    index = {
+        "installs": installs,
+        "roots": roots_norm,
+        "collections_scanned": collections_scanned,
+        "indexed_roms": len(by_rom_path),
+        "by_rom_path": by_rom_path,
+        "by_dir_default": by_dir_default,
+        "by_sub_canon": by_sub_canon,
+    }
+    with _CACHE_LOCK:
+        _PEGASUS_CACHE["installs"] = [dict(x) for x in installs]
+        _PEGASUS_CACHE["index"] = index
+        _PEGASUS_CACHE["expires"] = now + 120.0
+    return index
+
+
+def _lookup_pegasus_recipe_for_rom(rom_path: str, peg_idx: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Look up the exact Pegasus Frontend launch recipe for an on-disk ROM path."""
+    if not rom_path:
+        return None
+    idx = peg_idx if peg_idx is not None else _get_pegasus_launch_index()
+    rom_norm = os.path.normpath(str(rom_path)).rstrip("\\/")
+    rom_key = os.path.normcase(rom_norm)
+    hit = (idx.get("by_rom_path") or {}).get(rom_key)
+    if hit:
+        return hit
+    p = Path(rom_norm)
+    dir_key = os.path.normcase(os.path.normpath(str(p.parent)))
+    dir_hit = (idx.get("by_dir_default") or {}).get(dir_key)
+    if dir_hit:
+        rec = dict(dir_hit)
+        rec["rom_path"] = rom_norm
+        return rec
+    return None
+
+
+def _game_title_match_keys(g: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Return `(strict_canon_keys, alias_canon_keys)` for matching a library game against Pegasus catalog."""
+    strict_keys: list[str] = []
+    seen_s: set[str] = set()
+
+    def _add_s(raw: str) -> None:
+        s = str(raw or "").strip()
+        if not s:
+            return
+        ck = emulator_scanner._canon_key(s)
+        if ck and ck not in seen_s:
+            seen_s.add(ck)
+            strict_keys.append(ck)
+        if len(s) >= 3 and s[0].isalpha() and s[1] == " ":
+            ck2 = emulator_scanner._canon_key(s[2:].strip(" ★☆"))
+            if ck2 and ck2 not in seen_s:
+                seen_s.add(ck2)
+                strict_keys.append(ck2)
+        if s.lower().startswith("wiiware "):
+            ck3 = emulator_scanner._canon_key(s[8:].strip())
+            if ck3 and ck3 not in seen_s:
+                seen_s.add(ck3)
+                strict_keys.append(ck3)
+
+    _add_s(g.get("name") or "")
+    _add_s(g.get("en_name") or "")
+
+    alias_keys: list[str] = []
+    seen_a = set(seen_s)
+    for a in (g.get("aliases") or []):
+        ck = emulator_scanner._canon_key(str(a or ""))
+        if ck and ck not in seen_a:
+            seen_a.add(ck)
+            alias_keys.append(ck)
+    return strict_keys, alias_keys
+
+
+def _find_pegasus_match_for_game(g: dict[str, Any], peg_idx: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Find an exact same-platform Pegasus G ROM match for a library game (strict title first, then alias)."""
+    idx = peg_idx if peg_idx is not None else _get_pegasus_launch_index()
+    by_sc = idx.get("by_sub_canon") or {}
+    if not by_sc:
+        return None
+    subs: list[str] = []
+    for sp in [g.get("sub_platform"), *(e.get("sub_platform") for e in (g.get("editions") or []))]:
+        s = str(sp or "").strip()
+        if s and s.lower() not in [x.lower() for x in subs]:
+            subs.append(s)
+    if not subs:
+        return None
+    strict_keys, alias_keys = _game_title_match_keys(g)
+    for sp in subs:
+        spl = sp.lower()
+        for k in strict_keys:
+            hit = by_sc.get((spl, k))
+            if hit:
+                return hit
+    for sp in subs:
+        spl = sp.lower()
+        for k in alias_keys:
+            hit = by_sc.get((spl, k))
+            if hit:
+                return hit
+    return None
 
 
 def _clean_reg_exe(raw: str) -> str:
@@ -302,6 +671,17 @@ def detect_installed_launchers(force: bool = False) -> dict[str, dict[str, str]]
     if ea_exe:
         found["ea"] = {"id": "ea", "label": "EA App", "exe": ea_exe}
 
+    peg_installs = detect_pegasus_installations(force=force)
+    for pi in peg_installs:
+        if pi.get("exe") and Path(pi["exe"]).is_file():
+            found["pegasus"] = {
+                "id": "pegasus",
+                "label": "天马启动器 (Pegasus G)",
+                "exe": pi["exe"],
+                "root": pi["root"],
+            }
+            break
+
     with _CACHE_LOCK:
         _LAUNCHER_CACHE["data"] = found
         _LAUNCHER_CACHE["expires"] = now + 120.0
@@ -357,7 +737,7 @@ def _find_pc_scan_match(game: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
-    """Resolve standalone emulator .exe files (including .lnk shortcuts!) & RetroArch cores across emulator_roots."""
+    """Resolve standalone emulator .exe files (including .lnk shortcuts!) & ALL RetroArch installs/cores across emulator_roots."""
     now = time.time()
     with _CACHE_LOCK:
         if not force and _EMU_CACHE["expires"] > now:
@@ -365,6 +745,7 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
                 "by_sub": dict(_EMU_CACHE["by_sub"]),
                 "retroarch": _EMU_CACHE["retroarch"],
                 "ra_cores": dict(_EMU_CACHE["ra_cores"]),
+                "ra_installs": list(_EMU_CACHE.get("ra_installs") or []),
                 "expires": _EMU_CACHE["expires"],
             }
 
@@ -372,10 +753,21 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
     inst_dir = str(db.get_all_settings().get("emulator_install_dir") or "").strip()
     if inst_dir and not any(os.path.normcase(r) == os.path.normcase(inst_dir) for r in roots):
         roots.append(inst_dir)
+    for pi in detect_pegasus_installations(force=force):
+        pr = pi.get("root") or ""
+        if pr and not any(os.path.normcase(r) == os.path.normcase(pr) for r in roots):
+            roots.append(pr)
+
     # Discovered items: list of (exe_path_norm, exe_stem_low, shortcut_name_low)
     discovered: list[tuple[str, str, str]] = []
-    retroarch_exe = ""
-    ra_cores: dict[str, str] = {}
+    retroarch_exes: list[str] = []
+    seen_ra: set[str] = set()
+
+    def _add_ra(norm_exe: str) -> None:
+        k = os.path.normcase(norm_exe)
+        if k not in seen_ra and Path(norm_exe).is_file():
+            seen_ra.add(k)
+            retroarch_exes.append(norm_exe)
 
     for r_str in roots:
         rp = Path(str(r_str).strip().strip('"'))
@@ -390,8 +782,8 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
                     norm = os.path.normpath(tgt)
                     stem = Path(norm).stem.lower()
                     discovered.append((norm, stem, lname))
-                    if stem == "retroarch" and not retroarch_exe:
-                        retroarch_exe = norm
+                    if stem == "retroarch":
+                        _add_ra(norm)
         except Exception:
             pass
         # 2. Scan direct & nested .exe files (up to depth 3)
@@ -401,17 +793,26 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
                     continue
                 norm = os.path.normpath(str(fp))
                 stem = fp.stem.lower()
-                if stem == "retroarch" and not retroarch_exe:
-                    retroarch_exe = norm
+                if stem == "retroarch":
+                    _add_ra(norm)
                 if any(stem.startswith(pref) for spec in _EMU_SPECS.values() for pref in spec[0]):
                     discovered.append((norm, stem, ""))
 
-    # Index available RetroArch libretro cores
-    if retroarch_exe:
-        cores_dir = Path(retroarch_exe).parent / "cores"
+    # Index available RetroArch libretro cores across ALL RetroArch installs (preferring richest install, e.g. Pegasus G!)
+    ra_installs: list[tuple[str, dict[str, str]]] = []
+    for ra_exe in retroarch_exes:
+        cores_dir = Path(ra_exe).parent / "cores"
+        cmap: dict[str, str] = {}
         if cores_dir.is_dir():
             for dll in cores_dir.glob("*_libretro.dll"):
-                ra_cores[dll.stem.lower()] = os.path.normpath(str(dll))
+                cmap[dll.stem.lower()] = os.path.normpath(str(dll))
+        ra_installs.append((ra_exe, cmap))
+    ra_installs.sort(key=lambda pair: (len(pair[1]), 1 if "pegasus" in pair[0].lower() else 0), reverse=True)
+
+    retroarch_exe = ra_installs[0][0] if ra_installs else ""
+    ra_cores: dict[str, str] = {}
+    for _exe, cmap in reversed(ra_installs):
+        ra_cores.update(cmap)
 
     by_sub: dict[str, list[tuple[str, list[str], str]]] = {}
     for sub, (exe_prefs, lnk_kws, core_stems) in _EMU_SPECS.items():
@@ -432,11 +833,17 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
             if any(kw in lname for kw in lnk_kws):
                 seen_exes.add(norm.lower())
                 hits.append((norm, [], Path(norm).stem))
-        # Priority 3: RetroArch with verified matching libretro core DLL
-        if retroarch_exe and core_stems:
+        # Priority 3: RetroArch with verified matching libretro core DLL (checking all RetroArch installs!)
+        if ra_installs and core_stems:
+            ra_added = False
             for cs in core_stems:
-                if cs.lower() in ra_cores:
-                    hits.append((retroarch_exe, ["-L", ra_cores[cs.lower()]], f"RetroArch ({cs.replace('_libretro', '')})"))
+                csl = cs.lower()
+                for ra_exe_i, cmap_i in ra_installs:
+                    if csl in cmap_i:
+                        hits.append((ra_exe_i, ["-L", cmap_i[csl]], f"RetroArch ({csl.removesuffix('_libretro')})"))
+                        ra_added = True
+                        break
+                if ra_added:
                     break
         if hits:
             by_sub[sub] = hits
@@ -445,29 +852,49 @@ def _discover_emulator_exes(force: bool = False) -> dict[str, Any]:
         _EMU_CACHE["by_sub"] = by_sub
         _EMU_CACHE["retroarch"] = retroarch_exe
         _EMU_CACHE["ra_cores"] = ra_cores
+        _EMU_CACHE["ra_installs"] = ra_installs
         _EMU_CACHE["expires"] = now + 120.0
         return {
             "by_sub": dict(by_sub),
             "retroarch": retroarch_exe,
             "ra_cores": dict(ra_cores),
+            "ra_installs": list(ra_installs),
             "expires": _EMU_CACHE["expires"],
         }
 
 
-def _find_emulator_launch(sub_platform: str, emulator_name: str = "") -> tuple[str, list[str], str] | None:
+def _find_emulator_launch(
+    sub_platform: str,
+    emulator_name: str = "",
+    *,
+    exclude_exe: str = "",
+) -> tuple[str, list[str], str] | None:
     """Find best verified emulator exe + args for a sub_platform / emulator_name."""
     cache = _discover_emulator_exes()
-    hits = cache["by_sub"].get(sub_platform) or []
+    canon_sub = _EMU_SUB_KEY_MAP.get((sub_platform or "").strip().lower(), sub_platform)
+    hits = cache["by_sub"].get(canon_sub) or []
+    if exclude_exe:
+        ex_k = os.path.normcase(os.path.normpath(exclude_exe))
+        hits = [h for h in hits if os.path.normcase(os.path.normpath(h[0])) != ex_k]
     if not hits:
         return None
     if emulator_name:
         em_low = emulator_name.strip().lower().removesuffix(".exe")
-        if em_low == "retroarch":
+        if em_low.startswith("retroarch"):
+            m_core = re.search(r"\(([^)]+)\)", em_low)
+            core_hint = m_core.group(1).strip() if m_core else ""
+            if core_hint:
+                for ra_exe_i, cmap_i in (cache.get("ra_installs") or []):
+                    for ck, cpath in cmap_i.items():
+                        if ck.removesuffix("_libretro") == core_hint:
+                            if not exclude_exe or os.path.normcase(ra_exe_i) != os.path.normcase(exclude_exe):
+                                return ra_exe_i, ["-L", cpath], f"RetroArch ({core_hint})"
             for exe, args, lbl in hits:
                 if Path(exe).stem.lower() == "retroarch":
                     return exe, args, lbl
         for exe, args, lbl in hits:
-            if em_low and em_low in Path(exe).stem.lower():
+            stem_l = Path(exe).stem.lower()
+            if em_low and (em_low in stem_l or stem_l in em_low):
                 return exe, args, lbl
     return hits[0]
 
@@ -736,6 +1163,72 @@ def _build_platform_game_options(
     return opts, suppress_direct
 
 
+_SAFE_LAUNCH_URI_SCHEMES: set[str] = {
+    "steam",
+    "com.epicgames.launcher",
+    "uplay",
+    "ubisoft",
+    "origin",
+    "origin2",
+    "eadm",
+    "ea",
+    "battlenet",
+    "xbox",
+    "ms-xbl",
+    "goggalaxy",
+    "wegame",
+    "riotclient",
+    "hoyoplay",
+    "playnite",
+    "heroic",
+    "minecraft",
+    "roblox-player",
+    "http",
+    "https",
+}
+
+
+def _is_safe_launch_uri(uri: str) -> bool:
+    s = (uri or "").strip()
+    if "://" not in s:
+        return False
+    scheme = s.split("://", 1)[0].strip().lower()
+    return bool(scheme) and scheme in _SAFE_LAUNCH_URI_SCHEMES
+
+
+def _split_win_cmdline(cmd: str) -> list[str]:
+    """Split a Windows command line using double-quote rules only (preserves apostrophes like Baldur's Gate 3)."""
+    s = (cmd or "").strip()
+    if not s:
+        return []
+    tokens: list[str] = []
+    cur: list[str] = []
+    in_quotes = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == '"':
+            cur.append('"')
+            i += 2
+            continue
+        if ch == '"':
+            in_quotes = not in_quotes
+            i += 1
+            continue
+        if ch.isspace() and not in_quotes:
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        tokens.append("".join(cur))
+    return [t for t in tokens if t]
+
+
 def _normalize_profile(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -753,7 +1246,7 @@ def _normalize_profile(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
         kind = "uri" if "://" in target else "custom"
     raw_args = raw.get("args")
     if isinstance(raw_args, str):
-        args = shlex.split(raw_args, posix=False) if raw_args.strip() else []
+        args = _split_win_cmdline(raw_args) if raw_args.strip() else []
     elif isinstance(raw_args, list):
         args = [str(a) for a in raw_args if str(a).strip()]
     else:
@@ -773,6 +1266,8 @@ def _normalize_profile(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
         out["emulator_exe"] = str(raw["emulator_exe"]).strip()
     if raw.get("rom_path"):
         out["rom_path"] = str(raw["rom_path"]).strip()
+    if "append_rom" in raw:
+        out["append_rom"] = bool(raw["append_rom"])
     return out
 
 
@@ -783,16 +1278,24 @@ def _profile_target_valid(opt: dict[str, Any]) -> bool:
     if not target:
         return False
     if kind == "uri":
-        return "://" in target
+        if target.lower().endswith((".lnk", ".url")):
+            return Path(target.strip('"')).is_file()
+        return _is_safe_launch_uri(target)
     if kind == "emulator":
         emu = str(opt.get("emulator_exe") or "").strip()
-        return bool(emu and Path(emu).is_file() and Path(target).is_file())
+        if not (emu and Path(emu).is_file()):
+            return False
+        if opt.get("append_rom") is False:
+            return True
+        return Path(target).exists()
     if kind in ("launcher", "exe"):
         return Path(target.strip('"')).is_file()
     if kind == "custom":
+        if target.lower().endswith((".lnk", ".url")):
+            return Path(target.strip('"')).is_file()
         if "://" in target:
-            return True
-        parts = shlex.split(target, posix=False)
+            return _is_safe_launch_uri(target)
+        parts = _split_win_cmdline(target)
         return bool(parts and Path(parts[0].strip('"')).exists())
     return False
 
@@ -895,36 +1398,39 @@ def _resolve_for_game_obj(g: dict[str, Any], persist_dir: bool = True) -> dict[s
             "auto": True,
         })
 
-    # 5. Epic Games URI — only if installed locally
-    ext_id = str(g.get("external_id") or "")
-    if ext_id.startswith("epic:") and install_dir:
-        app_name = ext_id.split("epic:", 1)[1]
-        _add_opt({
-            "id": f"auto:epic_{app_name}",
-            "label": "Epic Games 启动",
-            "server": "",
-            "platform": "Epic Games",
-            "kind": "uri",
-            "target": f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true",
-            "args": [],
-            "install_dir": install_dir,
-            "auto": True,
-        })
+    # 5. Epic Games URI — only if installed locally (accept both epic: and epic_ external_id formats)
+    ext_id = str(g.get("external_id") or "").strip()
+    ext_l = ext_id.lower()
+    if (ext_l.startswith("epic:") or ext_l.startswith("epic_")) and install_dir:
+        app_name = ext_id[5:].strip()
+        if app_name:
+            _add_opt({
+                "id": f"auto:epic_{app_name}",
+                "label": "Epic Games 启动",
+                "server": "",
+                "platform": "Epic Games",
+                "kind": "uri",
+                "target": f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true",
+                "args": [],
+                "install_dir": install_dir,
+                "auto": True,
+            })
 
-    # 6. GOG Galaxy — only if installed locally
-    if ext_id.startswith("gog:") and install_dir and "gog" in launchers:
-        gid_gog = ext_id.split("gog:", 1)[1]
-        _add_opt({
-            "id": f"auto:gog_{gid_gog}",
-            "label": "GOG Galaxy 启动",
-            "server": "",
-            "platform": "GOG",
-            "kind": "launcher",
-            "target": launchers["gog"]["exe"],
-            "args": ["/command=runGame", f"/gameId={gid_gog}"],
-            "install_dir": install_dir,
-            "auto": True,
-        })
+    # 6. GOG Galaxy — only if installed locally (accept both gog: and gog_ external_id formats)
+    if (ext_l.startswith("gog:") or ext_l.startswith("gog_")) and install_dir and "gog" in launchers:
+        gid_gog = ext_id[4:].strip()
+        if gid_gog:
+            _add_opt({
+                "id": f"auto:gog_{gid_gog}",
+                "label": "GOG Galaxy 启动",
+                "server": "",
+                "platform": "GOG",
+                "kind": "launcher",
+                "target": launchers["gog"]["exe"],
+                "args": ["/command=runGame", f"/gameId={gid_gog}"],
+                "install_dir": install_dir,
+                "auto": True,
+            })
 
     # 7. Direct EXE (when locally installed & not a launcher-mandatory game)
     if install_dir and not suppress_direct_exe:
@@ -942,28 +1448,142 @@ def _resolve_for_game_obj(g: dict[str, Any], persist_dir: bool = True) -> dict[s
                 "auto": True,
             })
 
-    # 8. Emulator ROM editions (with .lnk resolution + RetroArch libretro core auto-args!)
+    # 8. Emulator ROM editions (Pegasus G exact launch recipes + .lnk resolution + RetroArch libretro cores!)
+    peg_idx = _get_pegasus_launch_index()
     rom_eds = [e for e in (g.get("editions") or []) if e.get("rom_path") and Path(str(e["rom_path"])).exists()]
     rom_path = str(rom_eds[0]["rom_path"]) if rom_eds else ""
+    has_pegasus_opt = False
+
+    def _resolve_dir_rom(rp_str: str, sub_p: str) -> str:
+        p = Path(rp_str)
+        if p.is_file():
+            return os.path.normpath(str(p))
+        if p.is_dir() and sub_p.lower() == "wii u":
+            for rpx in (p / "code").glob("*.rpx") if (p / "code").is_dir() else []:
+                return os.path.normpath(str(rpx))
+            for rpx in p.glob("*/*.rpx"):
+                return os.path.normpath(str(rpx))
+        return os.path.normpath(str(p))
+
     for ed in rom_eds:
         sub_p = str(ed.get("sub_platform") or g.get("sub_platform") or "")
+        ed_rom_raw = str(ed["rom_path"])
+        ed_rom = _resolve_dir_rom(ed_rom_raw, sub_p)
+        lbl_extra = str(ed.get("edition_label") or sub_p or "原版")
+
+        peg_rec = _lookup_pegasus_recipe_for_rom(ed_rom_raw, peg_idx)
+        if peg_rec:
+            peg_opt = {
+                "id": f"auto:pegasus_{ed['id']}",
+                "label": f"天马启动器 · {lbl_extra}",
+                "server": peg_rec["engine_label"],
+                "platform": "天马启动器",
+                "kind": "emulator",
+                "target": os.path.normpath(ed_rom_raw),
+                "emulator_exe": peg_rec["exe"],
+                "args": list(peg_rec["args"]),
+                "append_rom": bool(peg_rec["append_rom"]),
+                "install_dir": os.path.normpath(
+                    str(Path(ed_rom_raw).parent if Path(ed_rom_raw).is_file() else Path(ed_rom_raw))
+                ),
+                "rom_path": os.path.normpath(ed_rom_raw),
+                "pegasus_root": peg_rec["pegasus_root"],
+                "edition_id": int(ed["id"]),
+                "auto": True,
+            }
+            before_n = len(options)
+            _add_opt(peg_opt)
+            if len(options) > before_n:
+                has_pegasus_opt = True
+            # Also expose a standalone emulator alternative in dropdown when the ROM is a real playable file
+            if peg_rec.get("append_rom") and Path(ed_rom).is_file():
+                alt_emu = _find_emulator_launch(sub_p, "", exclude_exe=peg_rec["exe"])
+                peg_stem_l = Path(peg_rec["exe"]).stem.lower()
+                if alt_emu and Path(alt_emu[0]).stem.lower() != peg_stem_l:
+                    emu_exe, emu_args, emu_lbl = alt_emu
+                    _add_opt({
+                        "id": f"auto:emu_{ed['id']}",
+                        "label": f"{emu_lbl} · {lbl_extra}",
+                        "server": sub_p,
+                        "platform": "模拟器",
+                        "kind": "emulator",
+                        "target": ed_rom,
+                        "emulator_exe": emu_exe,
+                        "args": emu_args,
+                        "append_rom": True,
+                        "install_dir": os.path.normpath(str(Path(ed_rom).parent)),
+                        "rom_path": ed_rom,
+                        "edition_id": int(ed["id"]),
+                        "auto": True,
+                    })
+            continue
+
         found_emu = _find_emulator_launch(sub_p, str(ed.get("emulator_name") or ""))
-        if found_emu:
+        if found_emu and Path(ed_rom).is_file():
             emu_exe, emu_args, emu_lbl = found_emu
-            lbl_extra = str(ed.get("edition_label") or sub_p or emu_lbl)
             _add_opt({
                 "id": f"auto:emu_{ed['id']}",
                 "label": f"{emu_lbl} · {lbl_extra}",
                 "server": sub_p,
                 "platform": "模拟器",
                 "kind": "emulator",
-                "target": os.path.normpath(str(ed["rom_path"])),
+                "target": ed_rom,
                 "emulator_exe": emu_exe,
                 "args": emu_args,
-                "install_dir": os.path.normpath(str(Path(str(ed["rom_path"])).parent)),
-                "rom_path": os.path.normpath(str(ed["rom_path"])),
+                "append_rom": True,
+                "install_dir": os.path.normpath(str(Path(ed_rom).parent)),
+                "rom_path": ed_rom,
+                "edition_id": int(ed["id"]),
                 "auto": True,
             })
+
+    # 8b. Same-platform Pegasus G catalog match for emulator games without a Pegasus ROM edition yet
+    is_emu_related = (
+        str(g.get("platform") or "") == "模拟器"
+        or any(str(e.get("platform") or "") == "模拟器" for e in (g.get("editions") or []))
+    )
+    if is_emu_related and not has_pegasus_opt and peg_idx.get("by_sub_canon"):
+        peg_match = _find_pegasus_match_for_game(g, peg_idx)
+        if peg_match and Path(peg_match["rom_path"]).exists():
+            mh = hashlib.sha1(peg_match["rom_path"].lower().encode("utf-8")).hexdigest()[:8]
+            m_lbl = peg_match.get("edition_label") or peg_match.get("sub_platform") or "天马版"
+            peg_m_opt = {
+                "id": f"auto:pegasus_match_{mh}",
+                "label": f"天马启动器 · {m_lbl}",
+                "server": peg_match["engine_label"],
+                "platform": "天马启动器",
+                "kind": "emulator",
+                "target": peg_match["rom_path"],
+                "emulator_exe": peg_match["exe"],
+                "args": list(peg_match["args"]),
+                "append_rom": bool(peg_match["append_rom"]),
+                "install_dir": os.path.normpath(
+                    str(Path(peg_match["rom_path"]).parent if Path(peg_match["rom_path"]).is_file() else Path(peg_match["rom_path"]))
+                ),
+                "rom_path": peg_match["rom_path"],
+                "pegasus_root": peg_match["pegasus_root"],
+                "auto": True,
+            }
+            before_n = len(options)
+            _add_opt(peg_m_opt)
+            if len(options) > before_n:
+                has_pegasus_opt = True
+                if not rom_path:
+                    rom_path = peg_match["rom_path"]
+
+    # 8c. Convenient dropdown entry to open Pegasus Frontend G GUI directly for Pegasus-linked games
+    if has_pegasus_opt and "pegasus" in launchers and Path(launchers["pegasus"]["exe"]).is_file():
+        _add_opt({
+            "id": "auto:pegasus_gui",
+            "label": "打开天马 G 启动器界面",
+            "server": "天马 G 前端",
+            "platform": "天马启动器",
+            "kind": "launcher",
+            "target": launchers["pegasus"]["exe"],
+            "args": [],
+            "install_dir": launchers["pegasus"].get("root") or str(Path(launchers["pegasus"]["exe"]).parent),
+            "auto": True,
+        })
 
     def_id = str(g.get("default_launch_id") or "").strip()
     active = next((o for o in options if o["id"] == def_id), None) or (options[0] if options else None)
@@ -1053,6 +1673,27 @@ def resolve_ascii_rom_alias(path_str: str) -> str:
     if not s:
         return ""
     return _ASCII_ROM_ALIAS_MAP.get(s.lower(), s)
+
+
+_ANSI_ONLY_EMULATOR_PREFIXES: tuple[str, ...] = (
+    "pcsx2",
+    "epsxe",
+    "project64",
+    "bgb",
+    "medsat",
+    "ssf",
+    "fusion",
+    "model2",
+    "demul",
+)
+
+
+def _needs_ascii_rom_bridge(emu_p: Path) -> bool:
+    """Only legacy ANSI-argv emulators should receive ASCII hardlink bridges; modern UTF-8 emulators
+    (RetroArch, Dolphin, DuckStation, Cemu, PPSSPP, mGBA, SameBoy, etc.) MUST get the real Unicode path
+    so Chinese-named saves/states and Arcade ROMset shortnames work identically to Pegasus G!"""
+    stem_l = emu_p.stem.lower()
+    return any(stem_l.startswith(pref) for pref in _ANSI_ONLY_EMULATOR_PREFIXES)
 
 
 def _prepare_emulator_rom_path(rom_path: str) -> str:
@@ -1177,6 +1818,9 @@ def _build_emulator_launch_cmd(emu_p: Path, launch_rom: str, extra_args: list[st
     if exe_l.startswith("xemu"):
         if "-dvd_path" not in args_l:
             return [str(emu_p), "-dvd_path", launch_rom, *args]
+        idx_dvd = args_l.index("-dvd_path")
+        if idx_dvd == len(args) - 1 or args[idx_dvd + 1].startswith("-"):
+            return [str(emu_p), *args[: idx_dvd + 1], launch_rom, *args[idx_dvd + 1 :]]
         return [str(emu_p), *args]
 
     # 8. All other standalone emulators (PPSSPP, Citra/Azahar, yuzu/Ryujinx/Eden, Flycast, Redream, Xenia, mGBA, melonDS, Mesen, Snes9x, Ares, Project64, RMG, SameBoy, BGB, BizHawk, MedSat, etc.)
@@ -1236,15 +1880,26 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
     proc: subprocess.Popen | None = None
     try:
         if kind == "uri":
-            os.startfile(target)  # type: ignore[attr-defined]
+            if target.lower().endswith((".lnk", ".url")):
+                lnk_p = Path(target.strip('"'))
+                if not lnk_p.is_file():
+                    raise RuntimeError(f"快捷方式文件不存在：{lnk_p}")
+                os.startfile(str(lnk_p))  # type: ignore[attr-defined]
+            else:
+                if not _is_safe_launch_uri(target):
+                    raise RuntimeError(f"出于安全限制，不允许通过此协议直接启动：{target.split('://', 1)[0]}")
+                os.startfile(target)  # type: ignore[attr-defined]
         elif kind == "emulator":
             emu_p = Path(opt.get("emulator_exe") or info.get("emulator_exe") or "")
             if not emu_p.is_file():
                 raise RuntimeError(f"模拟器可执行文件不存在：{emu_p}")
-            if not Path(target).is_file():
-                raise RuntimeError(f"ROM 文件不存在：{target}")
-            launch_rom = _prepare_emulator_rom_path(target)
-            cmd = _build_emulator_launch_cmd(emu_p, launch_rom, args)
+            if opt.get("append_rom") is False:
+                cmd = [str(emu_p), *args]
+            else:
+                if not Path(target).exists():
+                    raise RuntimeError(f"ROM 文件不存在：{target}")
+                launch_rom = _prepare_emulator_rom_path(target) if _needs_ascii_rom_bridge(emu_p) else target
+                cmd = _build_emulator_launch_cmd(emu_p, launch_rom, args)
             proc = _spawn_exe_with_uac_fallback(cmd, cwd=str(emu_p.parent), flags=flags)
         elif kind in ("launcher", "exe"):
             exe_p = Path(target.strip('"'))
@@ -1252,10 +1907,17 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
                 raise RuntimeError(f"启动程序不存在：{exe_p}")
             proc = _spawn_exe_with_uac_fallback([str(exe_p), *args], cwd=str(exe_p.parent), flags=flags)
         elif kind == "custom":
-            if "://" in target or target.lower().endswith((".lnk", ".url")):
+            if target.lower().endswith((".lnk", ".url")):
+                lnk_p = Path(target.strip('"'))
+                if not lnk_p.is_file():
+                    raise RuntimeError(f"快捷方式文件不存在：{lnk_p}")
+                os.startfile(str(lnk_p))  # type: ignore[attr-defined]
+            elif "://" in target:
+                if not _is_safe_launch_uri(target):
+                    raise RuntimeError(f"出于安全限制，不允许通过此协议直接启动：{target.split('://', 1)[0]}")
                 os.startfile(target)  # type: ignore[attr-defined]
             else:
-                parts = shlex.split(target, posix=False)
+                parts = _split_win_cmdline(target)
                 if not parts:
                     raise RuntimeError("自定义启动命令为空")
                 exe_str = parts[0].strip('"')
@@ -1280,13 +1942,22 @@ def launch_game(game_id: int, profile_id: str = "") -> dict[str, Any]:
     # The background auto-tracker automatically detects the game / emulator window once it actually starts.
     if kind in ("launcher", "uri"):
         msg = f"已唤起「{opt['label']}」，进入游戏后自动追踪将自动接管记录"
+    elif opt.get("pegasus_root"):
+        msg = f"已通过「{opt['label']}」启动游戏（自动追踪监测中，结束后同步时长回天马 G）"
     else:
         msg = f"已通过「{opt['label']}」启动游戏（自动追踪监测中）"
 
+    spawned_pid = int(proc.pid) if proc is not None and getattr(proc, "pid", None) else 0
+    spawned_exe = Path(str(opt.get("emulator_exe") or (target if kind == "exe" else "") or "")).name
     return {
         "ok": True,
         "message": msg,
         "option": opt,
+        "spawned_pid": spawned_pid,
+        "spawned_exe": spawned_exe,
+        "rom_path": str(opt.get("rom_path") or (target if kind == "emulator" else "") or ""),
+        "pegasus_root": str(opt.get("pegasus_root") or ""),
+        "edition_id": opt.get("edition_id"),
         "should_manual_track": False,
         "info": resolve_launch_info(game_id),
     }
@@ -1373,6 +2044,272 @@ def _collect_local_shortcuts_and_folders(exclude_dirs: set[str]) -> list[dict[st
     return out
 
 
+def scan_and_link_pegasus_launcher(
+    pegasus_root: str = "",
+    prefer_pegasus_default: bool = False,
+    progress_cb: Callable[[int, str], None] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
+    """Scan installed Pegasus Frontend G (天马启动器) launch configs and associate all matching library games.
+
+    - Auto-registers discovered Pegasus G root into `emulator_scan_roots` if not yet present.
+    - Parses every `metadata.pegasus.txt` collection/per-game `launch:` command (RetroArch cores, Dolphin, TeknoParrot, etc.).
+    - Links all existing Pegasus-ROM games directly to their exact Pegasus launch recipe (fixing stale/wrong standalone
+      defaults such as `ares`/`bgb64` and unlaunchable Arcade/GBA/TeknoParrot titles).
+    - Restores Pegasus editions whose ROM path was previously overwritten by a standalone scan.
+    - Links matching same-platform library games so Pegasus launch is immediately available in their launch picker.
+    """
+    def _rep(p: int, msg: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(p, msg)
+            except Exception:
+                pass
+
+    _rep(5, "正在检测本机天马启动器 (Pegasus G) 目录与前端程序...")
+    if pegasus_root and pegasus_root.strip():
+        rp = Path(pegasus_root.strip().strip('"'))
+        if not emulator_scanner.is_pegasus_root(rp):
+            raise ValueError(f"所选目录不是有效的天马启动器 (Pegasus G) 根目录：{rp}")
+        cur_roots = emulator_scanner.get_configured_emulator_roots()
+        norm_rp = os.path.normpath(str(rp))
+        if not any(os.path.normcase(r) == os.path.normcase(norm_rp) for r in cur_roots):
+            emulator_scanner.set_configured_emulator_roots([*cur_roots, norm_rp])
+
+    invalidate_pegasus_cache()
+    installs = detect_pegasus_installations(force=True)
+    if not installs:
+        raise RuntimeError("未检测到本机天马启动器 (Pegasus G)，请先在「扫描模拟器库」中添加天马 G 根目录。")
+
+    # Ensure detected Pegasus root(s) are saved into emulator_scan_roots
+    cur_roots = emulator_scanner.get_configured_emulator_roots()
+    updated_roots = list(cur_roots)
+    for inst in installs:
+        nr = inst["root"]
+        if not any(os.path.normcase(r) == os.path.normcase(nr) for r in updated_roots):
+            updated_roots.append(nr)
+    if len(updated_roots) != len(cur_roots):
+        emulator_scanner.set_configured_emulator_roots(updated_roots)
+
+    _rep(18, "正在解析天马启动器全部平台与单游戏 launch 启动规则...")
+    peg_idx = _get_pegasus_launch_index(force=True)
+    _discover_emulator_exes(force=True)
+    detect_installed_launchers(force=True)
+
+    # Fast lightweight Pegasus activity check (stats.db / favorites / saves) so previously-clobbered Pegasus editions can be restored
+    peg_activities: dict[str, dict[str, Any]] = {}
+    for inst in installs:
+        try:
+            peg_activities[os.path.normcase(inst["root"])] = emulator_scanner._load_pegasus_activity(Path(inst["root"]))
+        except Exception:
+            pass
+
+    def _lookup_peg_activity(rec: dict[str, Any]) -> dict[str, Any] | None:
+        act = peg_activities.get(os.path.normcase(rec["pegasus_root"]))
+        if not act:
+            return None
+        try:
+            rel_key = Path(rec["rom_path"]).resolve().relative_to((Path(rec["pegasus_root"]) / "Roms").resolve()).as_posix().lower()
+        except Exception:
+            rel_key = f"{rec['dir_name']}/{Path(rec['rom_path']).name}".lower()
+        fn_low = Path(rec["rom_path"]).name.lower()
+        stem_low = Path(rec["rom_path"]).stem.lower()
+        sub_p = rec["sub_platform"]
+        fvar_l = (rec.get("folder_variant") or "").lower()
+        is_hack = bool(rec.get("is_hack"))
+        st_rec = act["stats_by_rel"].get(rel_key) or (None if is_hack else act["stats_by_plat_fn"].get((sub_p, fvar_l, fn_low)))
+        is_fav = (rel_key in act["fav_rel_keys"]) or (not is_hack and (sub_p, fvar_l, fn_low) in act["fav_plat_fn"])
+        sv = None if is_hack else act["saves_by_plat_stem"].get((sub_p, stem_low))
+        if not (st_rec or is_fav or sv):
+            return None
+        return {
+            "playtime_seconds": int(st_rec["playtime_seconds"]) if st_rec else 0,
+            "play_count": int(st_rec["play_count"]) if st_rec else 0,
+            "last_played": str(st_rec["last_played"]) if st_rec else (sv[1] if sv else ""),
+            "save_path": sv[0] if sv else "",
+            "save_updated_at": sv[1] if sv else "",
+        }
+
+    all_games = db.list_games()
+    total = max(1, len(all_games))
+    direct_pegasus_linked = 0
+    restored_pegasus_editions = 0
+    matched_existing_games = 0
+    fixed_unlaunchable = 0
+    fixed_wrong_default = 0
+    linked_samples: list[dict[str, Any]] = []
+
+    for i, g in enumerate(all_games):
+        if cancel_event and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("任务已被用户撤销")
+        if i % 80 == 0:
+            _rep(35 + int(i / total * 60), f"正在关联游戏库与天马启动器 [{i + 1}/{total}]...")
+
+        gid = int(g["id"])
+        eds = g.get("editions") or []
+        cur_def = str(g.get("default_launch_id") or "").strip()
+        is_custom_def = bool(cur_def and not cur_def.startswith("auto:"))
+
+        # 1. Check editions already pointing to a Pegasus ROM
+        peg_ed_hits: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        had_peg_src_clobbered = False
+        for ed in eds:
+            rp = str(ed.get("rom_path") or "").strip()
+            rec = _lookup_pegasus_recipe_for_rom(rp, peg_idx) if rp else None
+            if rec:
+                peg_ed_hits.append((ed, rec))
+            elif "天马" in str(ed.get("source_label") or ""):
+                had_peg_src_clobbered = True
+
+        # 2. If this game was originally a Pegasus game whose ROM path got clobbered by a standalone scan
+        #    (e.g. `source_label` says `天马 G`, OR it exists in Pegasus `stats.db`/saves/favorites!), restore its Pegasus edition cleanly!
+        if not peg_ed_hits:
+            m_rec = _find_pegasus_match_for_game(g, peg_idx)
+            if m_rec:
+                act_it = _lookup_peg_activity(m_rec)
+                if had_peg_src_clobbered or act_it is not None:
+                    ed_lbl = m_rec.get("edition_label") or f"{m_rec['sub_platform']} · 天马G"
+                    new_ed = db.upsert_game_edition(
+                        gid,
+                        {
+                            "edition_label": ed_lbl,
+                            "platform": "模拟器",
+                            "sub_platform": m_rec["sub_platform"],
+                            "emulator_name": m_rec["engine_label"],
+                            "rom_path": m_rec["rom_path"],
+                            "status": "playing" if act_it else (g.get("status") or "playing"),
+                            "playtime_seconds": int((act_it or {}).get("playtime_seconds") or 0),
+                            "play_count": int((act_it or {}).get("play_count") or 0),
+                            "last_played": str((act_it or {}).get("last_played") or ""),
+                            "save_path": str((act_it or {}).get("save_path") or ""),
+                            "save_updated_at": str((act_it or {}).get("save_updated_at") or ""),
+                            "source_label": f"天马 G · {m_rec['dir_name']}",
+                        },
+                    )
+                    peg_ed_hits.append((new_ed, m_rec))
+                    restored_pegasus_editions += 1
+                    g = db.get_game(gid) or g
+
+        if peg_ed_hits:
+            direct_pegasus_linked += 1
+            first_ed, first_rec = peg_ed_hits[0]
+            target_def = f"auto:pegasus_{first_ed['id']}"
+
+            # Sync accurate emulator_name on Pegasus edition(s)
+            for ed, rec in peg_ed_hits:
+                if str(ed.get("emulator_name") or "").strip() != rec["engine_label"]:
+                    try:
+                        db.update_game_edition(int(ed["id"]), {"emulator_name": rec["engine_label"]})
+                    except Exception:
+                        pass
+
+            # Ensure process_names includes the real Pegasus launcher executable (retroarch.exe / dolphin.exe / teknoparrotui.exe)
+            cur_procs = list(g.get("process_names") or [])
+            cur_procs_l = {str(p).lower() for p in cur_procs}
+            proc_changed = False
+            for _ed, rec in peg_ed_hits:
+                if rec["exe_name"] and rec["exe_name"] not in cur_procs_l:
+                    cur_procs.append(rec["exe_name"])
+                    cur_procs_l.add(rec["exe_name"])
+                    proc_changed = True
+            if proc_changed:
+                try:
+                    db.update_game(gid, {"process_names": cur_procs})
+                except Exception:
+                    pass
+
+            if not is_custom_def and cur_def != target_def:
+                if cur_def.startswith("auto:emu_"):
+                    fixed_wrong_default += 1
+                try:
+                    db.update_game_launch_prefs(gid, default_launch_id=target_def)
+                except Exception:
+                    pass
+
+            if len(linked_samples) < 30:
+                linked_samples.append({
+                    "game_id": gid,
+                    "name": g.get("name") or "",
+                    "sub_platform": first_rec["sub_platform"],
+                    "engine": first_rec["engine_label"],
+                    "mode": "direct",
+                })
+            continue
+
+        # 3. Other same-platform emulator games that ALSO exist in Pegasus G
+        is_emu_related = (
+            str(g.get("platform") or "") == "模拟器"
+            or any(str(e.get("platform") or "") == "模拟器" for e in eds)
+        )
+        if not is_emu_related:
+            continue
+
+        m_rec = _find_pegasus_match_for_game(g, peg_idx)
+        if not m_rec or not Path(m_rec["rom_path"]).exists():
+            continue
+
+        matched_existing_games += 1
+        has_non_peg_launch = any(
+            e.get("rom_path")
+            and Path(str(e["rom_path"])).is_file()
+            and _find_emulator_launch(str(e.get("sub_platform") or g.get("sub_platform") or ""), str(e.get("emulator_name") or "")) is not None
+            for e in eds
+        )
+        mh = hashlib.sha1(m_rec["rom_path"].lower().encode("utf-8")).hexdigest()[:8]
+        match_opt_id = f"auto:pegasus_match_{mh}"
+
+        # Ensure auto-tracker recognizes the Pegasus exe when launched from dropdown
+        cur_procs = list(g.get("process_names") or [])
+        if m_rec["exe_name"] and m_rec["exe_name"] not in [str(p).lower() for p in cur_procs]:
+            cur_procs.append(m_rec["exe_name"])
+            try:
+                db.update_game(gid, {"process_names": cur_procs})
+            except Exception:
+                pass
+
+        if not is_custom_def and (prefer_pegasus_default or not has_non_peg_launch):
+            if not has_non_peg_launch:
+                fixed_unlaunchable += 1
+            try:
+                db.update_game_launch_prefs(gid, default_launch_id=match_opt_id)
+            except Exception:
+                pass
+
+        if len(linked_samples) < 30:
+            linked_samples.append({
+                "game_id": gid,
+                "name": g.get("name") or "",
+                "sub_platform": m_rec["sub_platform"],
+                "engine": m_rec["engine_label"],
+                "mode": "matched",
+            })
+
+    total_peg_ready = direct_pegasus_linked + matched_existing_games
+    summary = (
+        f"天马启动器扫描关联完成：索引 {peg_idx['collections_scanned']} 个平台目录 / {peg_idx['indexed_roms']} 款 ROM · "
+        f"直连天马游戏 {direct_pegasus_linked} 款"
+        + (f"（恢复 {restored_pegasus_editions} 项天马版本）" if restored_pegasus_editions else "")
+        + f" · 同平台匹配可切换天马启动 {matched_existing_games} 款 · 共 {total_peg_ready} 款游戏就绪"
+    )
+    _rep(100, summary)
+    return {
+        "ok": True,
+        "pegasus_roots": peg_idx["roots"],
+        "pegasus_exe": next((x["exe"] for x in installs if x.get("exe")), ""),
+        "collections_scanned": peg_idx["collections_scanned"],
+        "indexed_roms": peg_idx["indexed_roms"],
+        "direct_pegasus_linked": direct_pegasus_linked,
+        "restored_pegasus_editions": restored_pegasus_editions,
+        "matched_existing_games": matched_existing_games,
+        "fixed_unlaunchable": fixed_unlaunchable,
+        "fixed_wrong_default": fixed_wrong_default,
+        "total_pegasus_ready": total_peg_ready,
+        "samples": linked_samples,
+        "summary_text": summary,
+    }
+
+
 def batch_auto_configure_launch_paths(
     only_missing: bool = True,
     use_ai: bool = True,
@@ -1380,7 +2317,7 @@ def batch_auto_configure_launch_paths(
     progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: Any = None,
 ) -> dict[str, Any]:
-    """Stage 1 (heuristics: PC storefronts, launchers, emulators/.lnk/RetroArch cores, Desktop shortcuts)
+    """Stage 1 (heuristics: PC storefronts, launchers, Pegasus G, emulators/.lnk/RetroArch cores, Desktop shortcuts)
     + Stage 2 (concurrent AI fuzzy matcher for remaining unconfigured PC games).
     """
     from app import ai_service
@@ -1392,10 +2329,15 @@ def batch_auto_configure_launch_paths(
             except Exception:
                 pass
 
-    _rep(2, "正在扫描本机 PC 平台库、启动器、模拟器快捷方式与桌面快捷方式...")
+    _rep(2, "正在扫描本机 PC 平台库、天马启动器、独立模拟器与桌面快捷方式...")
     pc_items, steam_inst = _get_scanned_pc_games(force=True)
     launchers = detect_installed_launchers(force=True)
     _discover_emulator_exes(force=True)
+    if detect_pegasus_installations(force=True):
+        try:
+            scan_and_link_pegasus_launcher(cancel_event=cancel_event)
+        except Exception:
+            pass
 
     all_games = db.list_games()
     heuristic_configured = 0
@@ -1429,12 +2371,14 @@ def batch_auto_configure_launch_paths(
         if info.get("install_dir"):
             used_dirs.add(info["install_dir"].lower())
         if info["can_launch"]:
-            # If heuristics newly bound an emulator / platform option and game had no install_dir yet, count it
-            if not g.get("install_dir") and info.get("install_dir"):
-                heuristic_configured += 1
-            else:
-                already_ready += 1
-            continue
+            has_manual = bool(g.get("launch_cmd")) or any(not p.get("auto") for p in (g.get("launch_profiles") or []))
+            if only_missing or has_manual or bool(info.get("install_dir")):
+                # If heuristics newly bound an emulator / platform option and game had no install_dir yet, count it
+                if not g.get("install_dir") and info.get("install_dir"):
+                    heuristic_configured += 1
+                else:
+                    already_ready += 1
+                continue
 
         # Try exact canonical match against Desktop/StartMenu shortcuts & local game folders
         keys = [platform_sync._canon_key(g.get("name") or ""), platform_sync._canon_key(g.get("en_name") or "")]
@@ -1511,11 +2455,24 @@ def batch_auto_configure_launch_paths(
                 elif Path(cand["dir"]).is_dir():
                     main_exe = str(m.get("main_exe") or "").strip()
                     exe_path = None
-                    if main_exe and main_exe.lower() not in _BLOCKED_DIRECT_EXES:
+                    if (
+                        main_exe
+                        and main_exe.lower().endswith(".exe")
+                        and not any(ch in main_exe for ch in ("/", "\\", "*", "?", "[", "]", ".."))
+                        and main_exe.lower() not in _BLOCKED_DIRECT_EXES
+                    ):
+                        cand_root = Path(cand["dir"]).resolve()
                         for pat in (main_exe, f"*/{main_exe}", f"*/*/{main_exe}"):
-                            hits = list(Path(cand["dir"]).glob(pat))
-                            if hits and hits[0].is_file():
-                                exe_path = os.path.normpath(str(hits[0]))
+                            hits = list(cand_root.glob(pat))
+                            for h in hits:
+                                try:
+                                    hr = h.resolve()
+                                    if hr.is_file() and hr.is_relative_to(cand_root):
+                                        exe_path = os.path.normpath(str(hr))
+                                        break
+                                except OSError:
+                                    continue
+                            if exe_path:
                                 break
                     if exe_path:
                         prof = {
@@ -1723,7 +2680,7 @@ def open_game_directory(game_id: int, explicit_path: str = "", profile_id: str =
                 cand_dir = str(opt.get("install_dir") or "").strip()
                 if cand_rom and Path(cand_rom).exists():
                     target = os.path.normpath(str(Path(cand_rom).resolve()))
-                    is_file = True
+                    is_file = Path(cand_rom).is_file()
                 elif cand_dir and Path(cand_dir).exists():
                     target = os.path.normpath(str(Path(cand_dir).resolve()))
                     is_file = False

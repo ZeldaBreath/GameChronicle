@@ -19,6 +19,7 @@ import math
 import os
 import secrets
 from datetime import datetime
+import functools
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ TEXT_MUTED = (162, 184, 170)
 TEXT_DIM = (112, 134, 120)
 
 
+@functools.lru_cache(maxsize=32)
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     fonts_dir = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows") / "Fonts"
     names = ("msyhbd.ttc", "Dengb.ttf", "simhei.ttf") if bold else ("msyh.ttc", "Deng.ttf", "simhei.ttf")
@@ -61,20 +63,34 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.I
 
 
 def _cover_image(cover_path: str, size: tuple[int, int], seed_text: str = "") -> Image.Image:
-    """Load game cover cropped to fill `size`, or synthesize a stylish gradient fallback."""
+    """Load game cover cropped to fill `size` (strictly contained in covers/screenshots dirs), or synthesize fallback."""
     tw, th = size
     p = None
     if cover_path:
+        from app import db as _db
+        allowed_roots: list[Path] = []
+        for d in (COVERS_DIR, _db.get_active_screenshots_dir(), SCREENSHOTS_DIR):
+            try:
+                allowed_roots.append(Path(d).resolve())
+            except OSError:
+                continue
         raw_p = Path(cover_path)
-        if raw_p.is_absolute() and raw_p.exists():
-            p = raw_p
+        if raw_p.is_absolute():
+            try:
+                rp = raw_p.resolve()
+                if rp.is_file() and any(rp.is_relative_to(ar) for ar in allowed_roots):
+                    p = rp
+            except OSError:
+                p = None
         else:
-            from app import db as _db
-            for base_d in (COVERS_DIR, _db.get_active_screenshots_dir(), SCREENSHOTS_DIR):
-                cand = base_d / cover_path
-                if cand.exists():
-                    p = cand
-                    break
+            for ar in allowed_roots:
+                try:
+                    cand = (ar / cover_path).resolve()
+                    if cand.is_file() and cand.is_relative_to(ar):
+                        p = cand
+                        break
+                except OSError:
+                    continue
     if p is not None:
         try:
             with Image.open(p) as im:
@@ -129,16 +145,20 @@ def _truncate(draw: ImageDraw.ImageDraw, text: str, font: Any, max_w: int) -> st
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_w: int, max_lines: int = 3) -> list[str]:
+    s = (text or "").replace("\r", "").replace("\n", " ").strip()
+    if not s or max_lines <= 0:
+        return []
     lines: list[str] = []
     cur = ""
-    for ch in text.replace("\r", "").replace("\n", " "):
+    for idx, ch in enumerate(s):
         if draw.textlength(cur + ch, font=font) <= max_w:
             cur += ch
         else:
+            if len(lines) >= max_lines - 1:
+                lines.append(_truncate(draw, cur + s[idx:], font, max_w))
+                return lines
             lines.append(cur)
             cur = ch
-            if len(lines) >= max_lines - 1:
-                break
     if cur:
         lines.append(_truncate(draw, cur, font, max_w))
     return lines[:max_lines]
@@ -689,6 +709,7 @@ def render_replay_poster(
     fname = output_filename or f"recap_{recap.get('period_type', 'custom')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}.png"
     from app import db as _db
     exp_dir = _db.get_active_exports_dir()
+    exp_dir.mkdir(parents=True, exist_ok=True)
     out_path = exp_dir / fname
     canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path

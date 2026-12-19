@@ -202,21 +202,43 @@ def _is_valid_main_game_window(w: dict[str, Any]) -> bool:
     return True
 
 
+def _is_valid_emulator_keyword(kw: str) -> bool:
+    """Reject pure-numeric short ROM stems ('1', '22', '001', '192') and 1-2 char ASCII strings that
+    falsely match shared emulator window titles like 'RetroArch Beetle Saturn 1.29.0'."""
+    s = str(kw or "").strip()
+    if not s:
+        return False
+    compact = re.sub(r"[\s_\-]+", "", s)
+    if not compact:
+        return False
+    if compact.isdigit() and len(compact) <= 3:
+        return False
+    if re.search(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", compact):
+        return len(compact) >= 2
+    return len(compact) >= 3
+
+
 def _match_window_to_game(game: dict[str, Any], exe_name: str, title: str) -> bool:
     """Match a window/process against a game's process_names and window_keywords.
 
     - If BOTH process_names and window_keywords are configured (e.g. an emulator + ROM title),
       BOTH must match so one emulator can cleanly separate multiple games!
-    - If only process_names is set, match exe_name (case-insensitive).
+    - For shared emulator executables, short/pure-numeric keywords ('1', '001', '22') are ignored
+      so version numbers in RetroArch/Dolphin titles never hijack unrelated games.
+    - If only process_names is set, match exe_name (case-insensitive) — never for shared emulators without keywords.
     - If only window_keywords is set, match title substring (case-insensitive).
     """
     procs = [p.lower() for p in game.get("process_names") or [] if p]
-    kws = [k.lower() for k in game.get("window_keywords") or [] if k]
-    if not procs and not kws:
+    raw_kws = [str(k).strip() for k in game.get("window_keywords") or [] if str(k).strip()]
+    if not procs and not raw_kws:
         return False
 
     exe_l = (exe_name or "").lower()
     title_l = (title or "").lower()
+    is_shared_emu = config.match_known_emulator_exe(exe_l) is not None
+    kws = [k.lower() for k in raw_kws if (not is_shared_emu or _is_valid_emulator_keyword(k))]
+    if is_shared_emu and not kws:
+        return False
 
     proc_ok = (exe_l in procs) if procs else True
     kw_ok = any(k in title_l for k in kws) if kws else True
@@ -246,15 +268,22 @@ class GameTracker:
         self._active_session_id: int | None = None
         self._active_edition_id: int | None = None
         self._active_edition_label: str = ""
+        self._active_pegasus_root: str = ""
+        self._active_pegasus_rom: str = ""
+        self._active_session_start_wall: int = 0
         self._unmatched_emulator: dict[str, Any] | None = None
         # Pending launch confirmation state (prevents recording failed launches / error popups / idle emulators)
         self._pending_game: dict[str, Any] | None = None
         self._pending_edition_id: int | None = None
         self._pending_edition_label: str = ""
+        self._pending_pegasus_root: str = ""
+        self._pending_pegasus_rom: str = ""
         self._pending_hwnd: int = 0
         self._pending_pid: int = 0
         self._pending_since_mono: float = 0.0
         self._pending_missed_ticks: int = 0
+        # Authoritative hints registered by game_launcher.launch_game() (PID / ROM path / Pegasus root)
+        self._launch_hints: list[dict[str, Any]] = []
         self._session_start_mono: float = 0.0
         self._last_flush_mono: float = 0.0
         self._last_capture_mono: float = 0.0
@@ -271,6 +300,7 @@ class GameTracker:
         self._session_dedup_skipped: int = 0
         self._last_capture_at: str = ""
         self._last_event: str = "等待游戏启动..."
+        self._last_ended_session: dict[str, Any] | None = None
         self._last_matched_hwnd: int = 0
         self._last_matched_pid: int = 0
         self._perf_collector: perf_monitor.SessionPerfCollector | None = None
@@ -289,6 +319,78 @@ class GameTracker:
     def invalidate_games_cache(self) -> None:
         with self._lock:
             self._games_cache_ts = 0.0
+
+    def register_launched_game(
+        self,
+        game_id: int,
+        pid: int = 0,
+        exe_name: str = "",
+        rom_path: str = "",
+        edition_id: int | None = None,
+        pegasus_root: str = "",
+    ) -> None:
+        """Register an authoritative game launch initiated from GameChronicle so shared emulators
+        (e.g. RetroArch running numeric Pegasus ROMs like 192.chd) bind to the exact launched game
+        and sync completed session playtime back to Pegasus G stats.db."""
+        rom_norm = os.path.normcase(os.path.normpath(str(rom_path).strip('"'))) if rom_path else ""
+        hint = {
+            "game_id": int(game_id),
+            "pid": int(pid or 0),
+            "exe_name": str(exe_name or "").strip().lower(),
+            "rom_path": str(rom_path or "").strip(),
+            "rom_norm": rom_norm,
+            "edition_id": int(edition_id) if edition_id is not None else None,
+            "pegasus_root": str(pegasus_root or "").strip(),
+            "ts": time.monotonic(),
+        }
+        with self._lock:
+            self._prune_launch_hints_locked()
+            self._launch_hints.append(hint)
+            if len(self._launch_hints) > 16:
+                self._launch_hints = self._launch_hints[-16:]
+
+    def _prune_launch_hints_locked(self) -> None:
+        now_m = time.monotonic()
+        kept: list[dict[str, Any]] = []
+        for h in self._launch_hints:
+            age = now_m - float(h.get("ts") or 0.0)
+            hp = int(h.get("pid") or 0)
+            if hp > 0:
+                if psutil.pid_exists(hp):
+                    kept.append(h)
+                elif age < 15.0:
+                    kept.append(h)
+            elif age < 90.0:
+                kept.append(h)
+        self._launch_hints = kept
+
+    def _find_launch_hint(
+        self,
+        pid: int,
+        exe_l: str,
+        cmd_rom_norms: set[str],
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            self._prune_launch_hints_locked()
+            hints = list(reversed(self._launch_hints))
+        if not hints:
+            return None
+        # 1. Exact spawned PID match (100% authoritative for the entire process lifetime)
+        if pid > 0:
+            for h in hints:
+                if h["pid"] == pid:
+                    return h
+        # 2. Exact ROM path match in cmdline (covers child processes spawned by wrapper launchers)
+        if cmd_rom_norms:
+            for h in hints:
+                if h["rom_norm"] and h["rom_norm"] in cmd_rom_norms:
+                    return h
+        # 3. Very fresh (< 25s) same-exe launch when PID wasn't returned (e.g. UAC ShellExecute)
+        now_m = time.monotonic()
+        for h in hints:
+            if h["pid"] == 0 and h["exe_name"] and h["exe_name"] == exe_l and (now_m - float(h["ts"])) < 25.0:
+                return h
+        return None
 
     def _get_cached_games(self, windows: list[dict[str, Any]], now_m: float) -> list[dict[str, Any]]:
         cur_exes = {(w.get("exe_name") or "").lower() for w in windows if w.get("exe_name")}
@@ -502,6 +604,7 @@ class GameTracker:
                 "session_dedup_skipped": self._session_dedup_skipped,
                 "last_capture_at": self._last_capture_at,
                 "last_event": self._last_event,
+                "last_ended_session": self._last_ended_session,
                 "hotkey_registered": self._hotkey_registered,
                 "perf_stats": self._perf_collector.summary() if self._perf_collector else {},
             }
@@ -559,6 +662,8 @@ class GameTracker:
         self._pending_game = None
         self._pending_edition_id = None
         self._pending_edition_label = ""
+        self._pending_pegasus_root = ""
+        self._pending_pegasus_rom = ""
         self._pending_hwnd = 0
         self._pending_pid = 0
         self._pending_since_mono = 0.0
@@ -571,6 +676,8 @@ class GameTracker:
         edition_id: int | None = None,
         backdate_seconds: int = 0,
     ) -> None:
+        peg_root_val = str(self._pending_pegasus_root or "") if not manual else ""
+        peg_rom_val = str(self._pending_pegasus_rom or "") if not manual else ""
         self._clear_pending_locked()
         ed_label = ""
         if edition_id is not None:
@@ -592,6 +699,9 @@ class GameTracker:
         self._active_session_id = sess["id"]
         self._active_edition_id = edition_id
         self._active_edition_label = ed_label
+        self._active_pegasus_root = peg_root_val
+        self._active_pegasus_rom = peg_rom_val
+        self._active_session_start_wall = int(time.time()) - bd
         self._unmatched_emulator = None
         self._session_start_mono = now_m - float(bd)
         self._last_flush_mono = now_m
@@ -669,6 +779,9 @@ class GameTracker:
         was_manual = self._manual_session
         highlights = self._session_highlights
         ed_id = self._active_edition_id
+        peg_root = self._active_pegasus_root
+        peg_rom = self._active_pegasus_rom
+        start_wall = self._active_session_start_wall or (int(time.time()) - duration)
 
         perf_summary: dict[str, Any] = {}
         if self._perf_collector:
@@ -690,6 +803,9 @@ class GameTracker:
         self._active_session_id = None
         self._active_edition_id = None
         self._active_edition_label = ""
+        self._active_pegasus_root = ""
+        self._active_pegasus_rom = ""
+        self._active_session_start_wall = 0
         self._missing_since_mono = None
         self._unfocused_since_mono = None
         self._manual_session = False
@@ -743,7 +859,23 @@ class GameTracker:
                 db.add_edition_session_time(ed_id, duration, last_played=ended_iso)
             except Exception:
                 pass
-        self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟)"
+        peg_synced = False
+        if peg_root and peg_rom and duration >= 1:
+            try:
+                from app import emulator_scanner
+                peg_synced = emulator_scanner.record_pegasus_playtime(peg_root, peg_rom, start_wall, duration)
+            except Exception:
+                peg_synced = False
+        sync_tag = " · 已同步时长回天马 G" if peg_synced else ""
+        self._last_event = f"《{game['name']}》本次游玩已结束 ({duration // 60} 分钟){sync_tag}"
+        self._last_ended_session = {
+            "session_id": int(sid),
+            "game_id": int(game["id"]),
+            "game_name": str(game.get("name") or ""),
+            "duration_seconds": int(duration),
+            "ended_at": ended_iso,
+            "pegasus_synced": bool(peg_synced),
+        }
 
         has_ai_ready = bool(settings.get("ai_api_key"))
         if not has_ai_ready:
@@ -767,8 +899,10 @@ class GameTracker:
             hwnd = self._last_matched_hwnd
 
             if not target_game:
+                if self._paused and game_id is None:
+                    return {"ok": False, "error": "追踪已暂停"}
                 fg = capture.get_foreground_window_info()
-                games = db.list_games()
+                games = db.list_games(slim=True)
                 if game_id is not None:
                     target_game = db.get_game(game_id)
                 elif fg:
@@ -778,7 +912,9 @@ class GameTracker:
                             hwnd = fg["hwnd"]
                             break
                 if target_game:
-                    self._start_session_locked(target_game, manual=False)
+                    is_man = (game_id is not None) or (self._get_tracking_mode(settings) == "manual")
+                    self._start_session_locked(target_game, manual=is_man, bound_hwnd=hwnd if is_man else 0)
+                    self._last_matched_hwnd = hwnd
                     target_sid = self._active_session_id
                 else:
                     self._last_event = "未检测到正在游玩的已登记游戏，无法抓拍高光"
@@ -861,41 +997,141 @@ class GameTracker:
         games: list[dict[str, Any]],
         win: dict[str, Any],
         windows: list[dict[str, Any]] | None = None,
-    ) -> tuple[dict[str, Any] | None, int | None]:
-        """3-tier emulator recognition: reject idle shells / error popups, then Tier 1 (title) -> Tier 2 (cmdline)."""
+    ) -> tuple[dict[str, Any] | None, int | None, str, str]:
+        """3-tier authoritative emulator recognition:
+        Tier 0: Exact PID / ROM path registered by GameChronicle's own launch_game() (100% authoritative).
+        Tier 1: Safe read-only process cmdline exact ROM path -> game_editions / Pegasus G catalog / non-numeric stem.
+        Tier 2: Window title fallback (strictly filtering pure-numeric / short keywords so version strings never hijack).
+        Returns `(matched_game, edition_id, pegasus_root, pegasus_rom_path)`.
+        """
         exe_l = (win.get("exe_name") or "").lower()
         emu_meta = config.match_known_emulator_exe(exe_l)
         if emu_meta is None:
-            return None, None
+            return None, None, "", ""
         title = win.get("title") or ""
         hwnd = int(win.get("hwnd") or 0)
         pid = int(win.get("pid") or 0)
 
         # NEVER match an emulator sitting idle on its ROM browser (e.g. "Dolphin 2606-13"), a Settings/Config dialog, or showing an Error dialog!
         if _is_emulator_idle_shell(exe_l, title, hwnd):
-            return None, None
+            return None, None, "", ""
         if pid and _find_pid_error_dialog(pid, windows or []):
-            return None, None
+            return None, None, "", ""
 
         title_clean = config.clean_emulator_game_name(title).lower()
         title_l = title.lower()
         emu_sub = emu_meta[1]
 
-        # Tier 1: match window title against edition ROM stem / window_keywords / en_name / cross-language aliases
+        # Collect cmdline ROM candidates once (used by BOTH Tier 0 and Tier 1)
+        cmd_rom_resolved: list[str] = []
+        cmd_rom_norms: set[str] = set()
+        if pid:
+            try:
+                from app import game_launcher
+
+                cmd_args = self._get_process_cmdline_cached(pid)
+                for a in cmd_args[1:]:
+                    if not a or a.startswith("-"):
+                        continue
+                    al = a.strip('"').lower()
+                    if al.endswith((".dll", ".so", ".exe", ".cfg", ".ini", ".log")):
+                        continue
+                    if os.sep in a or "/" in a or "." in a:
+                        resolved = game_launcher.resolve_ascii_rom_alias(a).strip('"')
+                        if resolved:
+                            cmd_rom_resolved.append(resolved)
+                            cmd_rom_norms.add(os.path.normcase(os.path.normpath(resolved)))
+            except Exception:
+                pass
+
+        # Tier 0: Authoritative GameChronicle launch hint (exact PID or launched ROM path!)
+        hint = self._find_launch_hint(pid, exe_l, cmd_rom_norms)
+        if hint is not None:
+            h_gid = int(hint["game_id"])
+            g_hit = next((g for g in games if int(g["id"]) == h_gid), None)
+            if g_hit is not None:
+                return g_hit, hint.get("edition_id"), str(hint.get("pegasus_root") or ""), str(hint.get("rom_path") or "")
+            # Launch hint explicitly names a DIFFERENT game than the single game being probed (e.g. _is_game_process_alive)
+            return None, None, "", ""
+
+        # Tier 1: Exact process cmdline ROM path -> game_editions / Pegasus G catalog / safe stem
+        if cmd_rom_resolved:
+            try:
+                from app import emulator_scanner, game_launcher
+
+                # 1a. Exact normalized ROM path match against game_editions
+                for arg_norm in cmd_rom_norms:
+                    for g in games:
+                        for ed in g.get("editions") or []:
+                            erp = str(ed.get("rom_path") or "").strip()
+                            if erp and os.path.normcase(os.path.normpath(erp)) == arg_norm:
+                                return g, int(ed["id"]), "", ""
+
+                # 1b. Pegasus G metadata catalog lookup (handles numeric ROMs like `Roms/SS plus/192.chd` -> `Astal`!)
+                for resolved in cmd_rom_resolved:
+                    peg_rec = game_launcher._lookup_pegasus_recipe_for_rom(resolved)
+                    if peg_rec and (peg_rec.get("title") or peg_rec.get("raw_title")):
+                        peg_keys = {
+                            emulator_scanner._canon_key(str(t))
+                            for t in (peg_rec.get("title"), peg_rec.get("raw_title"))
+                            if t
+                        }
+                        peg_keys.discard("")
+                        peg_sub = str(peg_rec.get("sub_platform") or "").lower()
+                        best_g = None
+                        best_ed = None
+                        best_rank = 99
+                        for g in games:
+                            g_cands = [g.get("name"), g.get("en_name"), *(g.get("aliases") or [])]
+                            g_keys = {emulator_scanner._canon_key(str(x)) for x in g_cands if x}
+                            if not (peg_keys & g_keys):
+                                continue
+                            g_sub = str(g.get("sub_platform") or "").lower()
+                            ed_match = next(
+                                (e for e in (g.get("editions") or []) if peg_sub and str(e.get("sub_platform") or "").lower() == peg_sub),
+                                None,
+                            )
+                            rank = 0 if (peg_sub and (g_sub == peg_sub or ed_match)) else 1
+                            if rank < best_rank:
+                                best_rank = rank
+                                best_g = g
+                                best_ed = int(ed_match["id"]) if ed_match else None
+                        if best_g is not None:
+                            return best_g, best_ed, "", ""
+                        # Cmdline explicitly resolved to a known Pegasus ROM that does NOT match `games` -> don't hijack!
+                        return None, None, "", ""
+
+                # 1c. Safe non-numeric ROM stem match (len >= 4, never pure digits like '001'/'192'!)
+                for resolved in cmd_rom_resolved:
+                    stem_l = Path(resolved).stem.lower()
+                    if not stem_l or len(stem_l) < 4 or stem_l.isdigit():
+                        continue
+                    for g in games:
+                        for ed in g.get("editions") or []:
+                            erp = str(ed.get("rom_path") or "").strip()
+                            if erp and Path(erp).stem.lower() == stem_l:
+                                return g, int(ed["id"]), "", ""
+                        gn_l = str(g.get("name") or "").lower()
+                        if len(gn_l) >= 3 and (gn_l in stem_l or stem_l in gn_l):
+                            return g, None, "", ""
+            except Exception:
+                pass
+
+        # Tier 2: Window title fallback (only when cmdline had no authoritative ROM match)
         if title_clean and not config.is_non_game_or_launcher(name=title_clean):
             for g in games:
                 for ed in g.get("editions") or []:
                     rp = ed.get("rom_path") or ""
                     stem = Path(rp).stem.lower() if rp else ""
-                    if stem and len(stem) >= 3 and (stem in title_l or stem in title_clean):
-                        return g, int(ed["id"])
+                    if stem and _is_valid_emulator_keyword(stem) and (stem in title_l or stem in title_clean):
+                        return g, int(ed["id"]), "", ""
                 if _match_window_to_game(g, exe_l, title):
                     ed_id = None
                     for ed in g.get("editions") or []:
                         if emu_sub and ed.get("sub_platform") == emu_sub:
                             ed_id = int(ed["id"])
                             break
-                    return g, ed_id
+                    return g, ed_id, "", ""
                 # Match internal English/Japanese disc header titles (e.g. "Calling (SJCE18)" -> "鬼来电") via en_name & aliases!
                 g_plat = str(g.get("platform") or "")
                 g_sub = str(g.get("sub_platform") or "")
@@ -909,46 +1145,22 @@ class GameTracker:
                     cand_names = [str(g.get("en_name") or "").strip(), *(str(a).strip() for a in (g.get("aliases") or []))]
                     for cn in cand_names:
                         cn_l = cn.lower()
-                        if len(cn_l) >= 4 and (cn_l in title_l or cn_l in title_clean):
+                        if len(cn_l) >= 4 and _is_valid_emulator_keyword(cn_l) and (cn_l in title_l or cn_l in title_clean):
                             ed_id = None
                             for ed in g.get("editions") or []:
                                 if emu_sub and ed.get("sub_platform") == emu_sub:
                                     ed_id = int(ed["id"])
                                     break
-                            return g, ed_id
-
-        # Tier 2: safe read-only process cmdline inspection (ONLY after confirming emulator is NOT idle!)
-        if pid:
-            try:
-                from app import game_launcher
-
-                cmd_args = self._get_process_cmdline_cached(pid)
-                rom_candidates = [
-                    a for a in cmd_args[1:]
-                    if a and not a.startswith("-") and (os.sep in a or "/" in a or "." in a)
-                ]
-                for arg in rom_candidates:
-                    resolved = game_launcher.resolve_ascii_rom_alias(arg)
-                    arg_l = resolved.strip('"').lower()
-                    stem_l = Path(resolved.strip('"')).stem.lower()
-                    for g in games:
-                        for ed in g.get("editions") or []:
-                            erp = (ed.get("rom_path") or "").lower()
-                            if erp and (erp == arg_l or (stem_l and len(stem_l) >= 3 and Path(erp).stem == stem_l)):
-                                return g, int(ed["id"])
-                        if stem_l and len(stem_l) >= 3 and (g["name"].lower() in stem_l or stem_l in g["name"].lower()):
-                            return g, None
-            except Exception:
-                pass
-        return None, None
+                            return g, ed_id, "", ""
+        return None, None, "", ""
 
     def _find_running_game_window(
         self,
         games: list[dict[str, Any]],
         fg: dict[str, Any] | None,
         windows: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any] | None, int, bool, int | None, dict[str, Any] | None, str]:
-        """Return (matched_game, hwnd, is_foreground, edition_id, unmatched_emulator_info, blocked_reason)."""
+    ) -> tuple[dict[str, Any] | None, int, bool, int | None, dict[str, Any] | None, str, str, str]:
+        """Return (matched_game, hwnd, is_foreground, edition_id, unmatched_emulator_info, blocked_reason, pegasus_root, pegasus_rom)."""
         ordered = ([fg] if fg else []) + [w for w in windows if not fg or w["hwnd"] != fg["hwnd"]]
         unmatched_emu: dict[str, Any] | None = None
         blocked_reason = ""
@@ -972,9 +1184,9 @@ class GameTracker:
                 render_w = _pick_best_emulator_render_window(pid, windows, w)
                 r_hwnd = int(render_w.get("hwnd") or hwnd)
                 r_fg = bool(fg and r_hwnd == fg.get("hwnd"))
-                mg, med = self._match_emulator_by_cmdline_or_edition(games, render_w, windows)
+                mg, med, peg_root, peg_rom = self._match_emulator_by_cmdline_or_edition(games, render_w, windows)
                 if mg:
-                    return mg, r_hwnd, r_fg, med, None, ""
+                    return mg, r_hwnd, r_fg, med, None, "", peg_root, peg_rom
                 if unmatched_emu is None and render_w.get("width", 0) >= 200 and render_w.get("height", 0) >= 160:
                     emu_lbl, emu_sub, _ = emu_meta
                     unmatched_emu = {
@@ -992,8 +1204,8 @@ class GameTracker:
                     if err_dlg:
                         blocked_reason = f"检测到《{g['name']}》弹出报错/提示窗口（{err_dlg}），暂不记录历程"
                         break
-                    return g, hwnd, is_fg, None, None, ""
-        return None, 0, False, None, unmatched_emu, blocked_reason
+                    return g, hwnd, is_fg, None, None, "", "", ""
+        return None, 0, False, None, unmatched_emu, blocked_reason, "", ""
 
     def _is_game_process_alive(self, game: dict[str, Any], windows: list[dict[str, Any]]) -> tuple[bool, int, bool]:
         """Check whether an active game is still open and genuinely running (not returned to an idle emulator shell)."""
@@ -1003,7 +1215,7 @@ class GameTracker:
                 if _is_emulator_idle_shell(exe_l, w.get("title") or "", int(w.get("hwnd") or 0)):
                     continue
                 render_w = _pick_best_emulator_render_window(int(w.get("pid") or 0), windows, w)
-                mg, _ = self._match_emulator_by_cmdline_or_edition([game], render_w, windows)
+                mg, _, _, _ = self._match_emulator_by_cmdline_or_edition([game], render_w, windows)
                 if mg and int(mg["id"]) == int(game["id"]):
                     return True, int(render_w["hwnd"]), bool(render_w.get("is_foreground"))
                 continue
@@ -1014,13 +1226,14 @@ class GameTracker:
         procs_set = set(procs)
         # Never keep an emulator game alive solely by bare emulator exe name when it returned to idle shell!
         if procs_set and not kws and not any(config.match_known_emulator_exe(p) is not None for p in procs_set):
-            for proc in psutil.process_iter(["name"]):
-                try:
-                    nm = (proc.info.get("name") or "").lower()
-                    if nm in procs_set:
+            # Pure zero-OpenProcess Toolhelp32 snapshot (strictly anti-cheat-safe)
+            try:
+                pid_map = capture._snapshot_pid_names()
+                for nm in pid_map.values():
+                    if nm and nm.lower() in procs_set:
                         return True, 0, False
-                except Exception:
-                    continue
+            except Exception:
+                pass
         return False, 0, False
 
     def _poll_loop(self) -> None:
@@ -1079,7 +1292,7 @@ class GameTracker:
 
                 if self._manual_session:
                     # Manual sessions stay alive until user explicitly stops them!
-                    # Prefer explicit user-bound HWND -> matched real game HWND -> non-GameChronicle/non-idle-emulator foreground!
+                    # Strictly capture ONLY explicit user-bound HWND or matched game HWND (never hijack Chrome/WeChat/desktop apps!)
                     hwnd = 0
                     is_fg = False
                     bound_alive_minimized = False
@@ -1097,19 +1310,15 @@ class GameTracker:
                         if alive and m_hwnd:
                             hwnd, is_fg = m_hwnd, m_fg
                         elif self._last_matched_hwnd and capture.get_window_rect(self._last_matched_hwnd):
-                            # Verify cached HWND hasn't turned into an idle emulator lobby!
+                            # Verify cached HWND still belongs to the tracked game and isn't an idle emulator lobby
                             cached_w = next((w for w in windows if int(w.get("hwnd") or 0) == self._last_matched_hwnd), None)
-                            if cached_w and not _is_emulator_idle_shell((cached_w.get("exe_name") or "").lower(), cached_w.get("title") or "", self._last_matched_hwnd):
+                            if (
+                                cached_w
+                                and _match_window_to_game(fresh, cached_w.get("exe_name") or "", cached_w.get("title") or "")
+                                and not _is_emulator_idle_shell((cached_w.get("exe_name") or "").lower(), cached_w.get("title") or "", self._last_matched_hwnd)
+                            ):
                                 hwnd = self._last_matched_hwnd
                                 is_fg = bool(fg and fg.get("hwnd") == hwnd)
-                        if not hwnd and fg:
-                            fg_exe = (fg.get("exe_name") or "").lower()
-                            fg_title = str(fg.get("title") or "")
-                            is_gc_ui = "gamechronicle" in fg_title.lower()
-                            is_emu_lobby = _is_emulator_idle_shell(fg_exe, fg_title, int(fg.get("hwnd") or 0))
-                            if not is_gc_ui and not is_emu_lobby:
-                                hwnd = fg["hwnd"]
-                                is_fg = True
                     self._last_matched_hwnd = hwnd
                 else:
                     alive, hwnd, is_fg = self._is_game_process_alive(fresh, windows)
@@ -1236,7 +1445,7 @@ class GameTracker:
                 return
 
             # Auto Mode: Smart Warmup Gate before creating any DB session
-            matched, hwnd, _is_fg, ed_id, unmatched_emu, blocked_reason = self._find_running_game_window(games, fg, windows)
+            matched, hwnd, _is_fg, ed_id, unmatched_emu, blocked_reason, peg_root, peg_rom = self._find_running_game_window(games, fg, windows)
             if matched:
                 self._unmatched_emulator = None
                 pid_val = 0
@@ -1251,6 +1460,9 @@ class GameTracker:
                     self._pending_missed_ticks = 0
                     if ed_id is not None:
                         self._pending_edition_id = ed_id
+                    if peg_root and peg_rom:
+                        self._pending_pegasus_root = peg_root
+                        self._pending_pegasus_rom = peg_rom
                     warmed = now_m - self._pending_since_mono
                     if warmed >= self.WARMUP_SECONDS:
                         self._last_matched_hwnd = hwnd
@@ -1273,6 +1485,8 @@ class GameTracker:
                     self._pending_game = matched
                     self._pending_edition_id = ed_id
                     self._pending_edition_label = ed_lbl
+                    self._pending_pegasus_root = peg_root
+                    self._pending_pegasus_rom = peg_rom
                     self._pending_hwnd = hwnd
                     self._pending_pid = int(pid_val or 0)
                     self._pending_since_mono = now_m

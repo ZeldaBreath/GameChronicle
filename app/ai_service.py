@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 import httpx
 
-from app import capture, db, review_research
+from app import capture, db, review_research, web_search
 from app.config import SCREENSHOTS_DIR, STATUS_LABELS
 
 REVIEW_STYLES = {
@@ -377,6 +377,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://generativelanguage.googleapis.com",
         "default_vision_model": "gemini-4-hydrogen",
         "default_writer_model": "gemini-4-neon",
+        "default_chat_model": "gemini-2.5-flash",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "https://aistudio.google.com/app/apikey",
@@ -396,6 +397,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.openai.com/v1",
         "default_vision_model": "gpt-4o",
         "default_writer_model": "gpt-5",
+        "default_chat_model": "gpt-4.1-mini",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "https://platform.openai.com/api-keys",
@@ -417,6 +419,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.anthropic.com",
         "default_vision_model": "claude-sonnet-4-5",
         "default_writer_model": "claude-opus-4-1",
+        "default_chat_model": "claude-sonnet-4-5",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "https://console.anthropic.com/settings/keys",
@@ -436,6 +439,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.deepseek.com/v1",
         "default_vision_model": "deepseek-chat",
         "default_writer_model": "deepseek-reasoner",
+        "default_chat_model": "deepseek-chat",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://platform.deepseek.com/api_keys",
@@ -451,6 +455,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "default_vision_model": "qwen-vl-max",
         "default_writer_model": "qwen-max",
+        "default_chat_model": "qwen-plus",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
@@ -469,6 +474,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.moonshot.cn/v1",
         "default_vision_model": "moonshot-v1-32k-vision-preview",
         "default_writer_model": "kimi-k2-0711-preview",
+        "default_chat_model": "kimi-k2-0711-preview",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://platform.moonshot.cn/console/api-keys",
@@ -485,6 +491,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://open.bigmodel.cn/api/paas/v4",
         "default_vision_model": "glm-4v-plus",
         "default_writer_model": "glm-4-plus",
+        "default_chat_model": "glm-4-plus",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
@@ -502,6 +509,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "default_vision_model": "doubao-1-5-vision-pro-32k-250115",
         "default_writer_model": "doubao-1-5-pro-32k-250115",
+        "default_chat_model": "doubao-1-5-pro-32k-250115",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
@@ -518,6 +526,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.siliconflow.cn/v1",
         "default_vision_model": "Qwen/Qwen2.5-VL-72B-Instruct",
         "default_writer_model": "deepseek-ai/DeepSeek-V3",
+        "default_chat_model": "deepseek-ai/DeepSeek-V3",
         "requires_key": True,
         "supports_thinking": False,
         "api_key_url": "https://cloud.siliconflow.cn/account/ak",
@@ -534,6 +543,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://openrouter.ai/api/v1",
         "default_vision_model": "google/gemini-2.5-flash",
         "default_writer_model": "anthropic/claude-sonnet-4",
+        "default_chat_model": "google/gemini-2.5-flash",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "https://openrouter.ai/settings/keys",
@@ -552,6 +562,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.x.ai/v1",
         "default_vision_model": "grok-2-vision-1212",
         "default_writer_model": "grok-3",
+        "default_chat_model": "grok-3-mini",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "https://console.x.ai/",
@@ -568,6 +579,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "http://127.0.0.1:11434/v1",
         "default_vision_model": "qwen2.5vl:7b",
         "default_writer_model": "qwen2.5:14b",
+        "default_chat_model": "qwen2.5:14b",
         "requires_key": False,
         "supports_thinking": False,
         "api_key_url": "https://ollama.com/download",
@@ -585,6 +597,7 @@ AI_PROVIDERS: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.openai.com/v1",
         "default_vision_model": "gpt-4o",
         "default_writer_model": "claude-sonnet-4-5",
+        "default_chat_model": "deepseek-chat",
         "requires_key": True,
         "supports_thinking": True,
         "api_key_url": "",
@@ -608,6 +621,7 @@ def get_ai_providers_meta() -> dict[str, Any]:
             "default_base_url": v["default_base_url"],
             "default_vision_model": v["default_vision_model"],
             "default_writer_model": v["default_writer_model"],
+            "default_chat_model": v.get("default_chat_model", v["default_vision_model"]),
             "requires_key": v["requires_key"],
             "supports_thinking": v["supports_thinking"],
             "api_key_url": v.get("api_key_url", ""),
@@ -667,12 +681,50 @@ def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[st
     if tier == "writer":
         explicit_wp = (settings.get("ai_writer_provider_type") or "").strip().lower()
         provider = explicit_wp or base_provider
-        api_key = (settings.get("ai_writer_api_key") or base_key).strip()
         pmeta = AI_PROVIDERS.get(provider, AI_PROVIDERS["openai_compat"])
+        explicit_wk = (settings.get("ai_writer_api_key") or "").strip()
+        if not pmeta.get("requires_key", True):
+            api_key = explicit_wk
+        elif explicit_wk:
+            api_key = explicit_wk
+        elif not explicit_wp or explicit_wp == base_provider:
+            api_key = base_key
+        else:
+            api_key = ""
         explicit_wu = (settings.get("ai_writer_base_url") or "").strip()
         url = explicit_wu or (pmeta["default_base_url"] if explicit_wp and explicit_wp != base_provider else base_url)
-        model = (settings.get("ai_writer_model") or settings.get("ai_vision_model") or pmeta["default_writer_model"]).strip()
+        explicit_wm = (settings.get("ai_writer_model") or "").strip()
+        if explicit_wm:
+            model = explicit_wm
+        elif explicit_wp and explicit_wp != base_provider:
+            model = pmeta["default_writer_model"]
+        else:
+            model = (settings.get("ai_vision_model") or pmeta["default_writer_model"]).strip()
         thinking = str(settings.get("ai_writer_thinking_level") or "").strip().upper()
+    elif tier == "chat":
+        explicit_cp = (settings.get("ai_chat_provider_type") or "").strip().lower()
+        provider = explicit_cp or base_provider
+        pmeta = AI_PROVIDERS.get(provider, AI_PROVIDERS["openai_compat"])
+        explicit_ck = (settings.get("ai_chat_api_key") or "").strip()
+        if not pmeta.get("requires_key", True):
+            api_key = explicit_ck
+        elif explicit_ck:
+            api_key = explicit_ck
+        elif not explicit_cp or explicit_cp == base_provider:
+            api_key = base_key
+        else:
+            api_key = ""
+        explicit_cu = (settings.get("ai_chat_base_url") or "").strip()
+        url = explicit_cu or (pmeta["default_base_url"] if explicit_cp and explicit_cp != base_provider else base_url)
+        explicit_cm = (settings.get("ai_chat_model") or "").strip()
+        if explicit_cm:
+            model = explicit_cm
+        elif explicit_cp and explicit_cp != base_provider:
+            model = pmeta.get("default_chat_model") or pmeta["default_vision_model"]
+        else:
+            model = (settings.get("ai_vision_model") or pmeta.get("default_chat_model") or pmeta["default_vision_model"]).strip()
+        raw_chat_think = settings.get("ai_chat_thinking_level")
+        thinking = str("LOW" if raw_chat_think is None else raw_chat_think).strip().upper()
     else:
         provider = base_provider
         api_key = base_key
@@ -691,9 +743,40 @@ def _resolve_provider(settings: dict[str, Any], tier: str = "vision") -> dict[st
         "base_url": url.rstrip("/"),
         "model": model,
         "thinking_level": thinking,
+        "web_search_enabled": bool(settings.get("ai_web_search_enabled", True)),
         "proxy": proxy or None,
         "timeout": timeout,
     }
+
+
+# Lowest configurable safety guardrails (Gemini 2.0/2.5/3/4 supports `OFF` across all 5 categories;
+# automatically degrades to 4-category `BLOCK_NONE` on legacy Gemini 1.5 / strict relays).
+_GEMINI_SAFETY_OFF: list[dict[str, str]] = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF"},
+    {"category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "OFF"},
+]
+_GEMINI_SAFETY_BLOCK_NONE: list[dict[str, str]] = [
+    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
+    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
+]
+_NATIVE_SEARCH_PROVIDERS = {"gemini", "anthropic", "qwen", "zhipu", "xai", "openrouter"}
+
+
+def provider_supports_native_search(cfg: dict[str, Any]) -> bool:
+    """Return True if the resolved provider/model exposes native server-side web search."""
+    prov = str(cfg.get("provider") or "").strip().lower()
+    proto = str(cfg.get("protocol") or "").strip().lower()
+    ml = str(cfg.get("model") or "").strip().lower()
+    if proto in ("gemini", "anthropic") or prov in _NATIVE_SEARCH_PROVIDERS:
+        return True
+    if prov == "openai" and "search" in ml:
+        return True
+    return False
 
 
 def _raise_http_error(label: str, status_code: int, body_text: str) -> None:
@@ -715,9 +798,14 @@ def _call_llm(
     use_google_search: bool = False,
     stream_cb: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: Any = None,
+    search_query: str = "",
 ) -> dict[str, Any]:
     """Unified multimodal caller for Gemini Native, Anthropic Claude Native, and OpenAI-Compatible APIs
     (OpenAI GPT, DeepSeek, Qwen, Kimi, Zhipu GLM, Doubao, SiliconFlow, OpenRouter, xAI Grok, Ollama).
+
+    Supports universal live web search across ALL providers (native server-side tools where available,
+    plus automatic zero-key multi-source live retrieval fallback for all other models) and sets the
+    lowest permissible safety thresholds everywhere.
     """
     if cfg.get("requires_key", True) and not cfg["api_key"]:
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面填写 API Key。")
@@ -734,7 +822,18 @@ def _call_llm(
     model = cfg["model"]
     timeout = float(cfg["timeout"])
     proxy = cfg["proxy"]
+    eff_search = bool(use_google_search and cfg.get("web_search_enabled", True))
     http_timeout = httpx.Timeout(connect=25.0, read=timeout, write=30.0, pool=25.0)
+
+    def _fetch_universal_search_block() -> tuple[str, list[str]]:
+        q = (search_query or "").strip()
+        if not q:
+            return "", []
+        try:
+            r_web = web_search.search_web_context(q, proxy=proxy, max_results=6)
+            return str(r_web.get("context_text") or ""), list(r_web.get("sources") or [])
+        except Exception:
+            return "", []
 
     with httpx.Client(timeout=http_timeout, proxy=proxy, follow_redirects=True) as client:
         if protocol == "gemini":
@@ -761,17 +860,13 @@ def _call_llm(
                         }
                     )
 
+            fallback_sources: list[str] = []
             payload: dict[str, Any] = {
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"temperature": temperature},
-                "safetySettings": [
-                    {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"},
-                ],
+                "safetySettings": list(_GEMINI_SAFETY_OFF),
             }
-            if use_google_search:
+            if eff_search:
                 payload["tools"] = [{"google_search": {}}]
             elif expect_json:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -803,14 +898,21 @@ def _call_llm(
                         with client.stream(
                             "POST",
                             endpoint,
-                            params={"key": cfg["api_key"], "alt": "sse"},
-                            headers={"Content-Type": "application/json"},
+                            params={"alt": "sse"},
+                            headers={"Content-Type": "application/json", "x-goog-api-key": cfg["api_key"]},
                             json=payload,
                         ) as resp:
                             if resp.status_code == 400 and attempt < 3:
                                 err_body = resp.read().decode("utf-8", errors="replace")
                                 err_l = err_body.lower()
                                 retried = False
+                                if any(k in err_l for k in ("safety", "harm_category", "civic_integrity", "threshold")):
+                                    if payload.get("safetySettings") != _GEMINI_SAFETY_BLOCK_NONE and "safetySettings" in payload:
+                                        payload["safetySettings"] = list(_GEMINI_SAFETY_BLOCK_NONE)
+                                        retried = True
+                                    elif "safetySettings" in payload:
+                                        payload.pop("safetySettings", None)
+                                        retried = True
                                 if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
                                     payload["generationConfig"].pop("thinkingConfig", None)
                                     retried = True
@@ -818,6 +920,10 @@ def _call_llm(
                                     payload.pop("tools", None)
                                     if expect_json:
                                         payload["generationConfig"]["responseMimeType"] = "application/json"
+                                    fb_ctx, fb_srcs = _fetch_universal_search_block()
+                                    if fb_ctx:
+                                        payload["contents"][0]["parts"].append({"text": fb_ctx})
+                                        fallback_sources.extend(fb_srcs)
                                     retried = True
                                 if retried:
                                     continue
@@ -878,9 +984,9 @@ def _call_llm(
                                                 {
                                                     "chars": total_chars,
                                                     "thought_chunks": thought_chunks,
-                                                    "search_used": search_used,
+                                                    "search_used": search_used or bool(fallback_sources),
                                                     "text": "".join(text_chunks),
-                                                    "grounding_sources": list(grounding_sources),
+                                                    "grounding_sources": list(grounding_sources or fallback_sources),
                                                 }
                                             )
                                         except Exception:
@@ -899,34 +1005,51 @@ def _call_llm(
                     if br:
                         raise RuntimeError(f"Gemini 未返回候选结果（可能触发风控 {br}）")
                     raise RuntimeError(f"Gemini 返回内容为空（finishReason={last_finish}）")
+                for fs in fallback_sources:
+                    if fs not in grounding_sources:
+                        grounding_sources.append(fs)
                 return {
                     "text": out_text,
                     "tokens_in": int(usage.get("promptTokenCount") or 0),
                     "tokens_out": int(usage.get("candidatesTokenCount") or 0),
                     "model": model,
                     "grounding_sources": grounding_sources,
+                    "search_used": bool(search_used or grounding_sources),
                 }
 
-            resp = client.post(
-                endpoint,
-                params={"key": cfg["api_key"]},
-                headers={"Content-Type": "application/json"},
-                json=payload,
-            )
-            for attempt_g in range(3):
+            def _post_gemini_once() -> httpx.Response:
+                for t_att in range(2):
+                    _check_cancel()
+                    try:
+                        return client.post(
+                            endpoint,
+                            headers={"Content-Type": "application/json", "x-goog-api-key": cfg["api_key"]},
+                            json=payload,
+                        )
+                    except (httpx.TransportError, httpx.TimeoutException):
+                        if t_att == 0:
+                            _sleep_cancelable(1.2, cancel_event)
+                            continue
+                        raise
+                raise RuntimeError("Gemini 请求失败")
+
+            resp = _post_gemini_once()
+            for attempt_g in range(4):
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt_g < 2:
                     _sleep_cancelable(_retry_after_seconds(resp, 1.4 * (attempt_g + 1)), cancel_event)
-                    resp = client.post(
-                        endpoint,
-                        params={"key": cfg["api_key"]},
-                        headers={"Content-Type": "application/json"},
-                        json=payload,
-                    )
+                    resp = _post_gemini_once()
                     continue
                 if resp.status_code != 400:
                     break
                 err_l = resp.text.lower()
                 retried = False
+                if any(k in err_l for k in ("safety", "harm_category", "civic_integrity", "threshold")):
+                    if payload.get("safetySettings") != _GEMINI_SAFETY_BLOCK_NONE and "safetySettings" in payload:
+                        payload["safetySettings"] = list(_GEMINI_SAFETY_BLOCK_NONE)
+                        retried = True
+                    elif "safetySettings" in payload:
+                        payload.pop("safetySettings", None)
+                        retried = True
                 if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
                     payload["generationConfig"].pop("thinkingConfig", None)
                     retried = True
@@ -934,15 +1057,14 @@ def _call_llm(
                     payload.pop("tools", None)
                     if expect_json:
                         payload["generationConfig"]["responseMimeType"] = "application/json"
+                    fb_ctx, fb_srcs = _fetch_universal_search_block()
+                    if fb_ctx:
+                        payload["contents"][0]["parts"].append({"text": fb_ctx})
+                        fallback_sources.extend(fb_srcs)
                     retried = True
                 if not retried:
                     break
-                resp = client.post(
-                    endpoint,
-                    params={"key": cfg["api_key"]},
-                    headers={"Content-Type": "application/json"},
-                    json=payload,
-                )
+                resp = _post_gemini_once()
             if resp.status_code >= 400:
                 _raise_http_error("Gemini API", resp.status_code, resp.text)
             data = resp.json()
@@ -961,12 +1083,18 @@ def _call_llm(
                 raise RuntimeError(f"Gemini 返回内容为空（finishReason={fr}）")
             grounding_sources: list[str] = []
             gm = cands[0].get("groundingMetadata") or {}
+            search_queries_g = [str(q).strip() for q in (gm.get("webSearchQueries") or []) if str(q).strip()]
             for ch in (gm.get("groundingChunks") or [])[:8]:
                 web_c = ch.get("web") if isinstance(ch, dict) else None
                 if isinstance(web_c, dict) and web_c.get("title"):
                     t_str = str(web_c["title"]).strip()
                     if t_str and t_str not in grounding_sources:
                         grounding_sources.append(t_str)
+            if not grounding_sources and search_queries_g:
+                grounding_sources.extend(f"Google: {q[:38]}" for q in search_queries_g[:4])
+            for fs in fallback_sources:
+                if fs not in grounding_sources:
+                    grounding_sources.append(fs)
             usage = data.get("usageMetadata") or {}
             return {
                 "text": out_text,
@@ -974,6 +1102,7 @@ def _call_llm(
                 "tokens_out": int(usage.get("candidatesTokenCount") or 0),
                 "model": model,
                 "grounding_sources": grounding_sources,
+                "search_used": bool(grounding_sources or search_queries_g),
             }
 
         elif protocol == "anthropic":
@@ -1001,6 +1130,9 @@ def _call_llm(
             }
             if expect_json:
                 payload["system"] = "You must respond with valid JSON only, without markdown explanations."
+            fallback_sources_a: list[str] = []
+            if eff_search:
+                payload["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
             t_lvl = (cfg.get("thinking_level") or "").strip().upper()
             if t_lvl in ("MEDIUM", "HIGH", "XHIGH") and any(k in model.lower() for k in ("3-7", "sonnet-4", "opus-4", "claude-4")):
                 bmap = {"MEDIUM": 2048, "HIGH": 6144, "XHIGH": 10240}
@@ -1014,13 +1146,29 @@ def _call_llm(
                 "content-type": "application/json",
             }
             resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code in (429, 500, 502, 503, 504):
-                _sleep_cancelable(_retry_after_seconds(resp, 1.5), cancel_event)
-                resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code == 400 and "thinking" in payload and "thinking" in resp.text.lower():
-                payload.pop("thinking", None)
-                payload["max_tokens"] = 8192
-                payload["temperature"] = min(1.0, max(0.0, float(temperature)))
+            for attempt_a in range(3):
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt_a < 2:
+                    _sleep_cancelable(_retry_after_seconds(resp, 1.5), cancel_event)
+                    resp = client.post(endpoint, headers=headers, json=payload)
+                    continue
+                if resp.status_code != 400:
+                    break
+                el = resp.text.lower()
+                retried = False
+                if "thinking" in payload and "thinking" in el:
+                    payload.pop("thinking", None)
+                    payload["max_tokens"] = 8192
+                    payload["temperature"] = min(1.0, max(0.0, float(temperature)))
+                    retried = True
+                if "tools" in payload and any(k in el for k in ("tool", "web_search", "search")):
+                    payload.pop("tools", None)
+                    fb_ctx, fb_srcs = _fetch_universal_search_block()
+                    if fb_ctx:
+                        content_blocks.append({"type": "text", "text": fb_ctx})
+                        fallback_sources_a.extend(fb_srcs)
+                    retried = True
+                if not retried:
+                    break
                 resp = client.post(endpoint, headers=headers, json=payload)
             if resp.status_code >= 400:
                 _raise_http_error("Claude API", resp.status_code, resp.text)
@@ -1029,12 +1177,26 @@ def _call_llm(
             out_text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
             if not out_text:
                 raise RuntimeError(f"Claude 返回内容为空: {json.dumps(data, ensure_ascii=False)[:300]}")
+            grounding_a: list[str] = []
+            for b in blocks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "web_search_tool_result":
+                    for item in (b.get("content") or [])[:8]:
+                        if isinstance(item, dict) and item.get("title"):
+                            t_str = str(item["title"]).strip()
+                            if t_str and t_str not in grounding_a:
+                                grounding_a.append(t_str)
+            for fs in fallback_sources_a:
+                if fs not in grounding_a:
+                    grounding_a.append(fs)
             usage = data.get("usage") or {}
             return {
                 "text": out_text,
                 "tokens_in": int(usage.get("input_tokens") or 0),
                 "tokens_out": int(usage.get("output_tokens") or 0),
                 "model": model,
+                "grounding_sources": grounding_a,
             }
 
         else:
@@ -1042,14 +1204,40 @@ def _call_llm(
             endpoint = _openai_endpoint(cfg["base_url"], "chat/completions")
             is_vis_cap, is_reason_cap = _infer_model_caps(model, provider)
             has_images = any(p["type"] == "image" for p in prompt_parts)
-            # Known text-only providers (e.g. DeepSeek official) reject image_url blocks — send pure text cleanly
-            strip_images = has_images and (provider == "deepseek" and not is_vis_cap)
+            ml = model.lower()
+            # Proactively strip base64 image blocks for known text-only models so relays don't fail on first round-trip
+            _known_text_only = (
+                provider == "deepseek"
+                or any(k in ml for k in ("deepseek-", "qwen-max", "qwen-plus", "qwen-turbo", "moonshot-", "glm-4-plus", "glm-4-air", "glm-4-flash", "glm-z1", "doubao-pro", "doubao-lite", "o1-mini"))
+            )
+            strip_images = has_images and (not is_vis_cap) and _known_text_only
+
+            effective_parts = list(prompt_parts)
+            fallback_sources_o: list[str] = []
+            native_search_field = ""
+            if eff_search:
+                if provider == "qwen":
+                    native_search_field = "enable_search"
+                elif provider == "zhipu":
+                    native_search_field = "tools"
+                elif provider == "xai":
+                    native_search_field = "search_parameters"
+                elif provider == "openrouter":
+                    native_search_field = "plugins"
+                elif provider == "openai" and "search" in ml:
+                    native_search_field = "web_search_options"
+                else:
+                    # Universal Layer 2 real-time web search for DeepSeek / OpenAI standard / Kimi / Doubao / SiliconFlow / Ollama / Relays!
+                    fb_ctx, fb_srcs = _fetch_universal_search_block()
+                    if fb_ctx:
+                        effective_parts.append({"type": "text", "text": fb_ctx})
+                        fallback_sources_o.extend(fb_srcs)
 
             def _build_content(allow_img: bool) -> Any:
                 if not allow_img or not has_images:
-                    return "\n\n".join(p["text"] for p in prompt_parts if p["type"] == "text")
+                    return "\n\n".join(p["text"] for p in effective_parts if p["type"] == "text")
                 blocks: list[dict[str, Any]] = []
-                for p in prompt_parts:
+                for p in effective_parts:
                     if p["type"] == "text":
                         blocks.append({"type": "text", "text": p["text"]})
                     elif p["type"] == "image":
@@ -1062,11 +1250,21 @@ def _call_llm(
                 "model": model,
                 "messages": [{"role": "user", "content": _build_content(not strip_images)}],
             }
-            ml = model.lower()
-            no_temp = any(k in ml for k in ("deepseek-reasoner", "o1", "o3", "o4", "gpt-5"))
+            if native_search_field == "enable_search":
+                payload["enable_search"] = True
+            elif native_search_field == "tools":
+                payload["tools"] = [{"type": "web_search", "web_search": {"enable": True, "search_result": True}}]
+            elif native_search_field == "search_parameters":
+                payload["search_parameters"] = {"mode": "auto", "return_citations": True}
+            elif native_search_field == "plugins":
+                payload["plugins"] = [{"id": "web", "max_results": 4}]
+            elif native_search_field == "web_search_options":
+                payload["web_search_options"] = {"search_context_size": "medium"}
+
+            no_temp = any(k in ml for k in ("deepseek-reasoner", "o1", "o3", "o4", "gpt-5", "search-preview"))
             if not no_temp:
                 payload["temperature"] = temperature
-            if expect_json and "deepseek-reasoner" not in ml:
+            if expect_json and "deepseek-reasoner" not in ml and not native_search_field:
                 payload["response_format"] = {"type": "json_object"}
             t_lvl = (cfg.get("thinking_level") or "").strip().upper()
             if t_lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH") and provider in ("openai", "openrouter", "xai", "openai_compat") and is_reason_cap:
@@ -1084,15 +1282,29 @@ def _call_llm(
 
             resp = client.post(endpoint, headers=headers, json=payload)
             # Auto-retry transient 429/5xx or strip unsupported params / image blocks (for text-only models)
-            for attempt_o in range(3):
+            for attempt_o in range(4):
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt_o < 2:
                     _sleep_cancelable(_retry_after_seconds(resp, 1.5 * (attempt_o + 1)), cancel_event)
                     resp = client.post(endpoint, headers=headers, json=payload)
                     continue
-                if resp.status_code != 400:
+                if resp.status_code not in (400, 422):
                     break
                 el = resp.text.lower()
                 retried = False
+                if native_search_field and native_search_field in payload and any(
+                    k in el for k in ("search", "plugin", "tool", "unknown", "unrecognized", "extra_forbidden", "unsupported")
+                ):
+                    payload.pop(native_search_field, None)
+                    native_search_field = ""
+                    if not fallback_sources_o:
+                        fb_ctx, fb_srcs = _fetch_universal_search_block()
+                        if fb_ctx:
+                            effective_parts.append({"type": "text", "text": fb_ctx})
+                            fallback_sources_o.extend(fb_srcs)
+                            payload["messages"][0]["content"] = _build_content(
+                                isinstance(payload["messages"][0]["content"], list)
+                            )
+                    retried = True
                 if "response_format" in payload and ("response_format" in el or "json_object" in el):
                     payload.pop("response_format", None)
                     retried = True
@@ -1102,7 +1314,9 @@ def _call_llm(
                 if "temperature" in payload and "temperature" in el:
                     payload.pop("temperature", None)
                     retried = True
-                if isinstance(payload["messages"][0]["content"], list) and any(k in el for k in ("image", "vision", "multimodal", "expected a string", "content must be")):
+                if isinstance(payload["messages"][0]["content"], list) and any(
+                    k in el for k in ("image", "vision", "multimodal", "expected a string", "content must be", "图片", "图像", "视觉", "多模态", "不支持图")
+                ):
                     payload["messages"][0]["content"] = _build_content(False)
                     retried = True
                 if not retried:
@@ -1116,15 +1330,35 @@ def _call_llm(
             if not choices:
                 raise RuntimeError(f"模型返回空结果: {json.dumps(data, ensure_ascii=False)[:300]}")
             msg_obj = choices[0].get("message") or {}
-            msg = msg_obj.get("content", "")
-            if isinstance(msg, list):
-                msg = "\n".join(x.get("text", "") for x in msg if isinstance(x, dict))
+            msg = msg_obj.get("content")
+            if msg is None:
+                msg = ""
+            elif isinstance(msg, list):
+                msg = "\n".join(str(x.get("text") or "") for x in msg if isinstance(x, dict))
+            out_text = str(msg).strip()
+            if not out_text:
+                raise RuntimeError("模型返回正文为空（content=null 或空文本，请检查模型配额或切换模型）")
+            grounding_o: list[str] = []
+            for ann in (msg_obj.get("annotations") or [])[:8]:
+                if isinstance(ann, dict):
+                    uc = ann.get("url_citation") if isinstance(ann.get("url_citation"), dict) else ann
+                    t_str = str(uc.get("title") or uc.get("url") or "").strip()
+                    if t_str and t_str not in grounding_o:
+                        grounding_o.append(t_str)
+            for cit in (data.get("citations") or data.get("web_search") or [])[:8]:
+                t_str = str(cit.get("title") or cit.get("link") or "").strip() if isinstance(cit, dict) else str(cit).strip()
+                if t_str and t_str not in grounding_o:
+                    grounding_o.append(t_str)
+            for fs in fallback_sources_o:
+                if fs not in grounding_o:
+                    grounding_o.append(fs)
             usage = data.get("usage") or {}
             return {
-                "text": str(msg).strip(),
+                "text": out_text,
                 "tokens_in": int(usage.get("prompt_tokens") or 0),
                 "tokens_out": int(usage.get("completion_tokens") or 0),
                 "model": model,
+                "grounding_sources": grounding_o,
             }
 
 
@@ -1164,7 +1398,7 @@ def list_available_models(settings_override: dict[str, Any] | None = None, tier:
             if protocol == "gemini":
                 base = cfg["base_url"]
                 ep = f"{base}/models" if (base.endswith("/v1beta") or base.endswith("/v1")) else f"{base}/v1beta/models"
-                resp = client.get(ep, params={"key": cfg["api_key"], "pageSize": 200})
+                resp = client.get(ep, params={"pageSize": 200}, headers={"x-goog-api-key": cfg["api_key"]})
                 if resp.status_code >= 400:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
                 for m in (resp.json().get("models") or []):
@@ -1551,10 +1785,13 @@ def _pack_session_frames(
 
 _REVIEW_FOCUS = {
     "lol": (
-        "你是一名经验丰富的英雄联盟职业教练，正在给玩家做赛后复盘。",
-        "重点分析：对线期（补刀/经济差、换血、被 Gank 与视野）、阵亡原因（站位、视野盲区、贪刀、越塔、开团时机）、"
-        "资源控制（小龙/先锋/大龙/防御塔的争夺与让步）、团战（进场时机、目标选择、技能衔接、站位）、出装与符文思路、"
-        "宏观运营（分推、转线、带线与抱团的选择）。云顶之弈对局则分析阵容成型、经济运营、站位与转型时机。",
+        "你是一名经验丰富的英雄联盟职业教练，正在给玩家做深度赛后复盘。",
+        "重点分析：1) 对线期与对位曲线（结合10/15分钟补刀/经济/经验差曲线与镀层塔皮，指出从几分钟开始拉开优势或崩盘）；"
+        "2) 阵亡点位与风险模式（结合阵亡地图坐标/区域、单杀还是多人围杀、黑屏总时长与真眼视野，诊断站位过深、无视野压线、越塔或入野问题）；"
+        "3) 符文、技能加点与出装节奏（结合具体符文页、主副技能顺序、出装时间轴，评估是否契合对局阵容与节奏，成装节点是否偏慢）；"
+        "4) 资源控制与宏观运营（小龙/先锋/巢虫/大龙/推塔伤害与分推抱团决策）。"
+        "若数据来自 .rofl 离线回放（无分钟级时间线与坐标），请严格依据10人终局全维数据、同分路对位差距、符文出装、黑屏时长与伤害占比做专业诊断，绝不编造不存在的时间点或位置。"
+        "云顶之弈对局则分析阵容成型、经济运营、站位与转型时机。",
     ),
     "generic": (
         "你是一名资深电竞教练，正在给玩家做赛后复盘。",
@@ -1710,7 +1947,7 @@ def generate_game_review(
 
     web_dossier = ""
     web_sources: list[str] = []
-    use_google_search = bool(include_web_reviews and cfg["provider"] == "gemini")
+    use_google_search = bool(include_web_reviews and cfg.get("web_search_enabled", True))
     if include_web_reviews:
         if progress_cb:
             progress_cb(6, f"正在检索《{game['name']}》网上专业评测、核心玩法与媒体口碑...")
@@ -1964,7 +2201,14 @@ def generate_game_review(
             f"正在调用写作模型（{cfg['model']}）撰写《{game['name']}》{style_meta['label']}{search_hint}...",
         )
 
-    res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8, use_google_search=use_google_search)
+    res = _call_llm(
+        cfg,
+        prompt_parts,
+        expect_json=True,
+        temperature=0.8,
+        use_google_search=use_google_search,
+        search_query=f"{game['name']} 游戏 评测 口碑 玩法" if use_google_search else "",
+    )
     for gs in (res.get("grounding_sources") or []):
         if gs not in web_sources:
             web_sources.append(gs)
@@ -2105,7 +2349,7 @@ def generate_review_from_folder(
 
         web_dossier = ""
         web_sources: list[str] = []
-        use_google_search = bool(include_web_reviews and cfg["provider"] == "gemini")
+        use_google_search = bool(include_web_reviews and cfg.get("web_search_enabled", True))
         if include_web_reviews:
             if progress_cb:
                 progress_cb(7, f"正在检索《{resolved_name}》网上专业评测、核心玩法与媒体口碑...")
@@ -2235,7 +2479,14 @@ def generate_review_from_folder(
                 85 if use_deep_scan else 55,
                 f"正在调用写作模型（{cfg['model']}）撰写《{resolved_name}》{style_meta['label']}{search_hint}...",
             )
-        res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.8, use_google_search=use_google_search)
+        res = _call_llm(
+            cfg,
+            prompt_parts,
+            expect_json=True,
+            temperature=0.8,
+            use_google_search=use_google_search,
+            search_query=f"{resolved_name} 游戏 评测 口碑 玩法" if use_google_search else "",
+        )
         for gs in (res.get("grounding_sources") or []):
             if gs not in web_sources:
                 web_sources.append(gs)
@@ -2329,15 +2580,31 @@ def generate_recap_commentary(recap_stats: dict[str, Any], tone: str = "warm") -
         if yoy.get("available")
         else "全历程汇总"
     )
+    moment_lines = [f"- 【{m.get('kicker', '')}】{m.get('headline', '')}" for m in (recap_stats.get("story_moments") or [])[:5]]
+    note_lines = [
+        f"- 《{n.get('game_name', '')}》{n.get('date', '')}：「{n.get('text', '')}」"
+        for n in (recap_stats.get("memory_notes") or [])[:8]
+    ]
+    review_lines = [
+        f"- 《{r.get('game_name', '')}》评测「{r.get('title', '')}」：{str(r.get('excerpt') or '')[:70]}"
+        for r in (recap_stats.get("period_reviews") or [])[:3]
+    ]
+    champ = recap_stats.get("champion") or {}
+    champ_name = champ.get("name") or (top_games[0]["name"] if top_games else "")
 
     prompt = (
         f"请以【{tone_name}】根据玩家在【{recap_stats.get('label', '本阶段')}】（{recap_stats.get('start_date')} 至 {recap_stats.get('end_date')}）"
-        f"的游戏历程数据，生成阶段回顾的「个性金句」「阶段总结」「3 个年度关键词」与「阶段人设称号」。\n"
+        f"的游戏历程数据，生成阶段回顾的「个性金句」「阶段总结」「3 个年度关键词」「阶段人设称号」和「年度短片旁白」。\n"
         f"【风格要求】{tone_guide}\n\n"
+        "【最重要的写作红线：拒绝公版模板腔】\n"
+        "1. 必须抓住下方「私人故事切片」和「玩家亲手写下的笔记/截图备注/评测」里的具体游戏名、日期、时刻和细节来写，像一个真正翻过他相册的老朋友；换成别人的数据就不成立的句子才是好句子。\n"
+        "2. 严禁以下套话与近义表达：「在这段时光里」「跨越了 X 个世界」「倾注了心血」「每一帧都是」「书写了属于你的」「精彩的旅程」「无数个日夜」「满满的回忆」「永不止步」「未完待续」「启程」「心灵的港湾」。\n"
+        "3. 少用排比和空泛形容词，多用具体数字和画面感的动作细节；允许一点幽默和怀旧，但不要煽情。\n\n"
         f"【核心数据】\n"
         f"- 总时长：约 {recap_stats.get('total_hours', 0)} 小时 / {recap_stats.get('total_sessions', 0)} 次游戏会话\n"
         f"- 玩过的游戏：{recap_stats.get('games_played', 0)} 款（其中 {recap_stats.get('first_time_games', 0)} 款首次游玩，"
         f"{recap_stats.get('completed_count', 0)} 款已通关，{recap_stats.get('perfect_count', 0)} 款全成就）\n"
+        f"- 本阶段绝对主角：《{champ_name}》\n"
         f"- 对比上期：{yoy_txt}\n"
         f"- 阵营分布：{', '.join(camp_lines) or '综合平台'}\n"
         f"- 玩家生物钟：{chrono.get('label', '全天候玩家')}（周末占比 {chrono.get('weekend_pct', 0)}%）\n"
@@ -2348,12 +2615,24 @@ def generate_recap_commentary(recap_stats: dict[str, Any], tone: str = "warm") -
         f"- 发行年代分布：新品 {era.get('new_pct', 0)}% / 近年作品 {era.get('recent_pct', 0)}% / 经典之作 {era.get('classic_pct', 0)}%\n"
         f"- 本期趣味奖项：{'; '.join(award_lines) or '暂无'}\n"
         f"- 最爱游戏 TOP：\n" + ("\n".join(top_lines) or "  暂无数据") + "\n\n"
-        "请返回严格 JSON：\n"
+        "【私人故事切片（从真实游玩记录中挖出，请优先引用）】\n"
+        + ("\n".join(moment_lines) or "- 暂无") + "\n\n"
+        "【玩家亲手写下的笔记与截图备注（可自然化用或呼应，不要生硬照抄）】\n"
+        + ("\n".join(note_lines) or "- 暂无") + "\n"
+        + (("【同期评测片段】\n" + "\n".join(review_lines) + "\n") if review_lines else "")
+        + "\n请返回严格 JSON：\n"
         "{\n"
-        f'  "ai_quote": "1~2句符合【{tone_name}】、超级有梗且戳中玩家口味的海报顶部金句（总计20~44个汉字）",\n'
-        f'  "ai_summary": "240~420字的【{tone_name}】阶段游戏历程回顾短文，分2~3段，回顾游戏重心、口味演化与高光记忆。",\n'
+        f'  "ai_quote": "1~2句符合【{tone_name}】、紧扣上方具体故事切片或主角游戏、有梗且只属于这位玩家的海报顶部金句（总计20~44个汉字）",\n'
+        f'  "ai_summary": "240~420字的【{tone_name}】阶段回顾短文，分 2~3 段，至少引用 2 个具体故事切片或玩家笔记里的细节",\n'
         '  "keywords": ["关键词1", "关键词2", "关键词3"],\n'
-        '  "persona_title": "4~8个汉字的阶段玩家人设名片称号（不要带书名号或标点）"\n'
+        '  "persona_title": "4~8个汉字的阶段玩家人设名片称号（不要带书名号或标点）",\n'
+        '  "film_lines": {\n'
+        '    "opening": "年度短片开场字幕，12~26字，像电影第一行字幕一样抓人",\n'
+        '    "champion": "给绝对主角游戏的一句专属旁白，14~30字，必须提到它的名字或具体特点",\n'
+        '    "moments": "串联私人故事切片的一句旁白，14~30字",\n'
+        '    "awards": "颁奖典礼开场白，10~22字",\n'
+        '    "ending": "片尾最后一句字幕，12~28字，要有余味，不要写「未完待续」"\n'
+        "  }\n"
         "}"
     )
 
@@ -2403,11 +2682,19 @@ def generate_recap_commentary(recap_stats: dict[str, Any], tone: str = "warm") -
     persona_title = str(parsed.get("persona_title") or "").strip()[:16] or str(recap_stats.get("default_persona") or "次元冒险家")
     if not quote:
         quote = _fallback_quote(recap_stats)
+    film_lines: dict[str, str] = {}
+    raw_fl = parsed.get("film_lines")
+    if isinstance(raw_fl, dict):
+        for k in ("opening", "champion", "moments", "awards", "ending"):
+            v = str(raw_fl.get(k) or "").strip()
+            if v:
+                film_lines[k] = v[:80]
     return {
         "ai_quote": quote,
         "ai_summary": summary,
         "keywords": keywords[:3],
         "persona_title": persona_title,
+        "film_lines": film_lines,
         "tone": tone_key,
         "model": res["model"],
         "tokens_in": res["tokens_in"],
@@ -2462,7 +2749,11 @@ def batch_tag_games(
         wanted = {int(x) for x in game_ids}
         pool = [g for g in all_games if int(g["id"]) in wanted]
     else:
-        pool = [g for g in all_games if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))]
+        pool = [
+            g for g in all_games
+            if not (hide_demos and is_demo_or_trial_game(str(g.get("name") or "")))
+            and str(g.get("tag_source") or "") != "manual"
+        ]
         if only_untagged:
             # Untagged or only auto (platform) tags -> still worth AI refinement; never touch AI / manual curated ones
             pool = [g for g in pool if str(g.get("tag_source") or "") in ("", "auto")
@@ -2486,19 +2777,40 @@ def batch_tag_games(
             f"AI 分类（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批启动...",
         )
 
+    def _is_implausible_remake_backdate(g: dict[str, Any], yr: int) -> bool:
+        """口径 B 护栏：防止原生 Switch 2 (0400) 作品或明确完全重制版被 AI 退回老年代原版年份。"""
+        eid = str(g.get("external_id") or "").lower()
+        nm = (str(g.get("name") or "") + " " + str(g.get("en_name") or "")).lower()
+        if eid.startswith("nintendo_bee_0400") and yr < 2015:
+            return True
+        if any(k in nm for k in ("remake", "reimagined", "reload", "rebirth", "hd-2d", "hd 2d", "重制", "リメイク")) and yr < 2015:
+            return True
+        return False
+
     def _run_chunk(batch: list[dict[str, Any]]) -> int:
         if cancel_event and cancel_event.is_set():
             return 0
-        lines = [
-            f"- id={g['id']} | 《{g['name']}》 | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | 已有类型:{','.join(g.get('genres') or []) or '无'} | 发售年:{g.get('release_year') or '未知'} | 平台标签:{game_tags.format_for_prompt(g)}"
-            for g in batch
-        ]
+        lines = []
+        for g in batch:
+            eid = str(g.get("external_id") or "").lower()
+            fp = str(g.get("platform_first_played") or "")[:4]
+            ver_hint = ""
+            if eid.startswith("nintendo_bee_0400"):
+                ver_hint = f" | 版本线索:原生Switch 2(2025+){f',首玩{fp}' if fp.isdigit() else ''}"
+            elif str(g.get("sub_platform") or "").upper() == "PS5" and eid.startswith("psn_ppsa"):
+                ver_hint = " | 版本线索:PS5原生版"
+            lines.append(
+                f"- id={g['id']} | 《{g['name']}》 | 平台:{g['platform']}{('/' + g['sub_platform']) if g.get('sub_platform') else ''}{ver_hint} | 已有类型:{','.join(g.get('genres') or []) or '无'} | 发售年:{g.get('release_year') or '未知'} | 平台标签:{game_tags.format_for_prompt(g)}"
+            )
         prompt = (
             "你是一位精通全世代主机、掌机与 PC 游戏的资深编辑。请为以下每款游戏确定 3~5 个最能代表它的中文分类标签（2~6 字），按代表性从高到低排列。\n"
             "【平台标签】来自 Steam 玩家投票与 Bangumi 社区，括号内是相对票数，可信度高：请以它为基础，保留准确且票数高的，去掉过泛或不贴切的（如仅「独立游戏」「氛围感」），合并同义词，并补充平台标签漏掉的核心特征；平台标签为「无」时按你对该作品的了解判断，不确定就少给，不要编造。\n"
             f"优先使用以下词表中的标签（便于统一筛选），确有必要才新造：{vocab_str}\n"
-            f"如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；如果缺少「发售年」且你确信其首版发售年份，请补充整数年份（不确定填 null）。\n"
-            "同时请附带该游戏 1~3 个其它语言的官方译名或常见简称放入 aliases（如英文游戏补中文/日文名，中文/日文游戏补英文原名），便于多语言搜索。\n\n"
+            f"如果某款游戏缺少「已有类型」，请从以下标准类型中选 1~2 个补全：{preset_genres_str}；\n"
+            "如果缺少「发售年」且你确信年份，请严格区分「原汁移植」与「完全重制」（不确定填 null）：\n"
+            "  ① 原汁原味移植 / 怀旧合集 / 模拟器 ROM / PS1·PSP 官方模拟版（如 ACA NEOGEO、生化危机5 Switch 版、Dino Crisis PS5 经典模拟）填「原作首版年份」；\n"
+            "  ② 跨世代「完全重制版 / 重构版」（如 Remake / Reimagined / HD-2D 重制 / 原生 Switch 2(0400) 重制版 / PS5《恶魔之魂》2020 / Switch《纸片马力欧RPG》2024 / PS4《古惑狼三部曲》2017 / PS4《圣剑传说2》2018）必须填「该重制版自身的发售年份」，切勿退回原版老年代。\n"
+            "同时请附带该游戏 1~3 个其它语言的官方译名或常见简称放入 aliases（如英文游戏补中文/日文名，中文/日文游戏补英文原名），便于多语言搜索；注意部分复古模拟器中文名为民间汉化译名，严禁将其逐字机翻成不存在的假罗马音、假英文或拼音缩写，不确定宁可少给。\n\n"
             "【待识别游戏列表】\n" + "\n".join(lines) + "\n\n"
             "请返回严格 JSON：\n"
             '{"items": [{"id": 123, "tags": ["魂系", "开放世界", "奇幻冒险"], "genres": ["角色扮演", "动作冒险"], "release_year": 2022, "aliases": ["艾尔登法环", "老头环", "エルデンリング"]}]}'
@@ -2532,6 +2844,8 @@ def batch_tag_games(
         by_id = {int(g["id"]): g for g in batch}
         ok_n = 0
         for it in items:
+            if cancel_event and cancel_event.is_set():
+                return ok_n
             if not isinstance(it, dict):
                 continue
             try:
@@ -2540,6 +2854,8 @@ def batch_tag_games(
                 continue
             g = by_id.get(gid)
             if not g:
+                continue
+            if not game_ids and str(g.get("tag_source") or "") == "manual":
                 continue
             raw_tags = it.get("tags") or []
             clean_tags: list[str] = []
@@ -2555,7 +2871,8 @@ def batch_tag_games(
                 if valid_g:
                     patch["genres"] = valid_g[:3]
             if not g.get("release_year") and isinstance(it.get("release_year"), int) and 1975 <= it["release_year"] <= 2030:
-                patch["release_year"] = int(it["release_year"])
+                if not _is_implausible_remake_backdate(g, int(it["release_year"])):
+                    patch["release_year"] = int(it["release_year"])
             db.update_game_tags(gid, **patch)
             if isinstance(it.get("aliases"), list) and it["aliases"]:
                 try:
@@ -2748,6 +3065,8 @@ def batch_build_search_aliases(
         by_id = {int(g["id"]): g for g in batch}
         ok_n = 0
         for it in items:
+            if cancel_event and cancel_event.is_set():
+                return ok_n
             if not isinstance(it, dict):
                 continue
             try:
@@ -2756,6 +3075,8 @@ def batch_build_search_aliases(
                 continue
             g = by_id.get(gid)
             if not g:
+                continue
+            if not game_ids and str(g.get("tag_source") or "") == "manual":
                 continue
             en = str(it.get("en") or "").strip()[:120]
             raw_aliases = it.get("aliases") or []
@@ -2913,9 +3234,11 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
     if is_nintendo and (en_name or name):
         try:
             q_ns = en_name or name
+            q_ns_safe = re.sub(r'([+\-!(){}\[\]^"~*?:\\/]|&&|\|\|)', " ", q_ns)
+            q_ns_safe = re.sub(r"\s+", " ", q_ns_safe).strip() or q_ns
             r = client.get(
                 "https://searching.nintendo-europe.com/en/select",
-                params={"q": q_ns, "fq": "type:GAME", "rows": 3, "wt": "json"},
+                params={"q": q_ns_safe, "fq": "type:GAME", "rows": 3, "wt": "json"},
                 timeout=3.8,
             )
             if r.status_code == 200:
@@ -2928,7 +3251,7 @@ def _fetch_official_store_intro(client: Any, g: dict[str, Any]) -> tuple[str, st
             last_err = f"Nintendo超时({type(exc).__name__})"
 
     # 3. Xbox / Microsoft Official Store DisplayCatalog (only Xbox / PC non-Steam titles!)
-    if en_name and plat in ("Xbox / XGP", "Windows", "Epic Games", "GOG", "EA App", "Ubisoft"):
+    if en_name and plat in ("Xbox / XGP", "Xbox 主机", "Windows", "Epic Games", "GOG", "EA App", "Ubisoft"):
         try:
             r = client.get(
                 "https://displaycatalog.mp.microsoft.com/v7.0/productFamilies/autosuggest",
@@ -3085,7 +3408,7 @@ def batch_generate_game_descriptions(
                         # Save immediately ONLY if already Chinese; foreign originals will be saved after Step B translates them!
                         if not _needs_chinese_translation(txt):
                             try:
-                                db.update_game_description(gid, official_intro=txt, official_intro_source=src)
+                                db.update_game_description(gid, official_intro=txt, official_intro_source=src, bump_updated_at=False)
                             except Exception:
                                 pass
                     elif err_hint:
@@ -3111,13 +3434,12 @@ def batch_generate_game_descriptions(
             raise
         finally:
             sex.shutdown(wait=not abort_store, cancel_futures=abort_store)
-            if not abort_store:
-                with c_lock:
-                    for c in clients_open:
-                        try:
-                            c.close()
-                        except Exception:
-                            pass
+            with c_lock:
+                for c in clients_open:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
         if abort_store:
             from app.task_manager import TaskCancelledError
             raise TaskCancelledError("任务已被用户撤销")
@@ -3179,9 +3501,16 @@ def batch_generate_game_descriptions(
             # Even if LLM failed, persist any freshly fetched Chinese official intros (never untranslated foreign prose)!
             saved = 0
             for g in batch:
+                if cancel_event and cancel_event.is_set():
+                    break
                 gid = int(g["id"])
                 if gid in raw_official and not _needs_chinese_translation(raw_official[gid][0]):
-                    db.update_game_description(gid, official_intro=raw_official[gid][0], official_intro_source=raw_official[gid][1])
+                    db.update_game_description(
+                        gid,
+                        official_intro=raw_official[gid][0],
+                        official_intro_source=raw_official[gid][1],
+                        bump_updated_at=False,
+                    )
                     saved += 1
             if saved:
                 return saved
@@ -3193,6 +3522,8 @@ def batch_generate_game_descriptions(
         by_id = {int(g["id"]): g for g in batch}
         ok_n = 0
         for it in items:
+            if cancel_event and cancel_event.is_set():
+                return ok_n
             if not isinstance(it, dict):
                 continue
             try:
@@ -3226,6 +3557,7 @@ def batch_generate_game_descriptions(
                     description=save_desc,
                     official_intro=final_off if final_off else None,
                     official_intro_source=final_src if final_off else None,
+                    bump_updated_at=False,
                 )
                 ok_n += 1
         return ok_n
@@ -3343,7 +3675,7 @@ def ai_identify_pc_folders(
             "- aliases：2~4 个中/英/日译名或常见简称\n"
             "- main_exe：从候选EXE中选最像游戏主程序的一个（忽略 crashhandler / unins / setup / config / launcher），若都不像则填空串\n"
             f"- genres：从 [{preset_genres_str}] 中选 1~2 个\n"
-            "- release_year：整数发行年份（不确定填 null）\n\n"
+            "- release_year：整数发行年份（原汁移植填原作首版年，跨世代完全重制版如 Remake/Reload/Reimagined/HD-2D 填重制版自身发售年；不确定填 null）\n\n"
             "【待识别目录】\n" + "\n".join(lines) + "\n\n"
             "仅返回严格 JSON：\n"
             '{"items": [{"idx": 0, "is_game": true, "name": "艾尔登法环", "en_name": "ELDEN RING", "aliases": ["老头环", "エルデンリング"], "main_exe": "eldenring.exe", "genres": ["角色扮演", "动作冒险"], "release_year": 2022}]}'
@@ -3428,7 +3760,7 @@ def ai_clean_emulator_items(
             "请检查以下扫描到的模拟器游戏条目：\n"
             "1. 过滤非游戏条目（is_game=false）：BIOS、固件、系统工具盘、金手指工具、纯测试 ROM、无意义坏档。\n"
             "2. 若原标题是编号/乱码/缩写/夹杂大量杂乱标签（如 SLUS-20312、0452 - xxx (U)(Trashman)、mhp3hd），在 clean_title 给出规范中文常用名（或原标准名）；若原标题已经清晰准确，clean_title 填空串保持原样。\n"
-            "3. 给出 en_name（英文官方名）、aliases（2~4 个中/英/日译名及简称）、genres（从 [" + preset_genres_str + "] 选 1~2 个）、release_year（整数或 null）。\n\n"
+            "3. 给出 en_name（官方英文名，若原标题为民间汉化中文译名请结合 ROM 文件名辨认官方原名，严禁逐字机翻成假罗马音/假英文/拼音缩写，不确信填空串）、aliases（2~4 个中/英/日译名及简称）、genres（从 [" + preset_genres_str + "] 选 1~2 个）、release_year（整数或 null）。\n\n"
             "【待识别条目】\n" + "\n".join(lines) + "\n\n"
             "仅返回严格 JSON：\n"
             '{"items": [{"idx": 0, "is_game": true, "clean_title": "", "en_name": "Castlevania: Symphony of the Night", "aliases": ["恶魔城：月下夜想曲", "月下夜想曲", "悪魔城ドラキュラX 月下の夜想曲"], "genres": ["动作冒险"], "release_year": 1997}]}'
@@ -3648,3 +3980,457 @@ def ai_match_launch_paths(
     finally:
         ex.shutdown(wait=not aborted_launch, cancel_futures=aborted_launch)
     return merged
+
+
+# ==============================================================================
+# Secret Arcade · AI Inspiration Composer (Unified v3_score Multi-Track Schema)
+# ==============================================================================
+_NOTE_NAME_PC = {
+    "c": 0, "c#": 1, "db": 1, "d": 2, "d#": 3, "eb": 3,
+    "e": 4, "fb": 4, "e#": 5, "f": 5, "f#": 6, "gb": 6,
+    "g": 7, "g#": 8, "ab": 8, "a": 9, "a#": 10, "bb": 10,
+    "b": 11, "cb": 11,
+}
+_NOTE_RE = re.compile(r"^\s*([A-Ga-g])([#b]?)(-?\d)\s*$")
+_CHORD_RE = re.compile(r"^\s*([A-Ga-g])([#b]?)([^/\s]*)(?:/([A-Ga-g][#b]?))?\s*$")
+
+_VALID_AI_INSTS = {"piano", "rhodes", "violin", "guitar", "musicbox", "harpsichord", "flute", "synth"}
+_VALID_AI_PRODS = {"mitchie_m", "ryo", "deco27", "wowaka", "kz", "40mp"}
+_VALID_AI_SECS = {"intro", "verse", "pre", "chorus", "bridge", "outro"}
+_VALID_AI_TEX = {"sparse", "groove", "breakdown", "full", "fill"}
+
+
+def _parse_midi_token(tok: Any, lo: int = 48, hi: int = 96) -> int:
+    if isinstance(tok, (int, float)):
+        m = int(round(tok))
+        return max(lo, min(hi, m)) if m > 0 else 0
+    s = str(tok or "").strip()
+    if not s:
+        return 0
+    if s.isdigit():
+        m = int(s)
+        return max(lo, min(hi, m)) if m > 0 else 0
+    m = _NOTE_RE.match(s)
+    if not m:
+        return 0
+    pc = _NOTE_NAME_PC.get((m.group(1) + m.group(2)).lower())
+    if pc is None:
+        return 0
+    octave = int(m.group(3))
+    midi = (octave + 1) * 12 + pc
+    while midi < lo:
+        midi += 12
+    while midi > hi:
+        midi -= 12
+    return midi
+
+
+def _parse_chord_spec(spec: Any, fallback_chord: list[int] | None = None) -> tuple[list[int], int, str]:
+    """Parse a chord symbol ('Ebmaj7', 'Fm7', 'G7/B', 'C#dim7') or MIDI array into (notes, bass, sym)."""
+    if isinstance(spec, list) and spec:
+        nums = [int(round(x)) for x in spec if isinstance(x, (int, float)) and 36 <= x <= 84]
+        if nums:
+            return nums[:4], max(36, nums[0] - 12), "Custom"
+    s = str(spec or "").strip()
+    m = _CHORD_RE.match(s)
+    if not m:
+        fb = fallback_chord or [60, 64, 67]
+        return list(fb), max(36, fb[0] - 12), s or "C"
+    root_pc = _NOTE_NAME_PC.get((m.group(1) + m.group(2)).lower(), 0)
+    qual = (m.group(3) or "").strip()
+    ql = qual.lower()
+    slash = (m.group(4) or "").strip()
+
+    # Keep chord root comfortably around C4..B4 (57..68)
+    root = 60 + root_pc
+    if root > 68:
+        root -= 12
+    bass = root - 12
+    if slash:
+        sp = _NOTE_NAME_PC.get(slash.lower())
+        if sp is not None:
+            bass = 48 + sp
+            if bass > 55:
+                bass -= 12
+
+    if "dim7" in ql or "o7" in ql:
+        ivs = [0, 3, 6, 9]
+    elif "m7b5" in ql or "ø" in ql or "half" in ql:
+        ivs = [0, 3, 6, 10]
+    elif "dim" in ql:
+        ivs = [0, 3, 6]
+    elif "aug" in ql or "+" in ql:
+        ivs = [0, 4, 8]
+    elif "sus4" in ql:
+        ivs = [0, 5, 7]
+    elif "sus2" in ql:
+        ivs = [0, 2, 7]
+    elif "maj9" in ql or "△9" in ql:
+        ivs = [0, 4, 7, 14]
+    elif "maj7" in ql or "△7" in ql or "m7+" in ql:
+        ivs = [0, 4, 7, 11]
+    elif "add9" in ql:
+        ivs = [0, 4, 7, 14]
+    elif "m9" in ql or "min9" in ql:
+        ivs = [0, 3, 7, 14]
+    elif ql.startswith("m7") or "min7" in ql:
+        ivs = [0, 3, 7, 10]
+    elif ql.startswith("m6") or "min6" in ql:
+        ivs = [0, 3, 7, 9]
+    elif ql.startswith("m") and not ql.startswith("maj"):
+        ivs = [0, 3, 7]
+    elif ql == "6" or ql.startswith("maj6"):
+        ivs = [0, 4, 7, 9]
+    elif "9" in ql:
+        ivs = [0, 4, 7, 14]
+    elif "7" in ql:
+        ivs = [0, 4, 7, 10]
+    else:
+        ivs = [0, 4, 7]
+
+    notes = [root + iv for iv in ivs]
+    return notes, bass, s
+
+
+def _compile_ai_score_to_v3(raw: dict[str, Any], user_prompt: str = "") -> dict[str, Any]:
+    """Validate, sanitize, and compile LLM bar-coordinate score JSON into unified v3_score."""
+    title = str(raw.get("title") or "").strip()[:48] or "AI 灵感原创曲"
+    subtitle = str(raw.get("subtitle") or user_prompt or "AI 定制原创").strip()[:48]
+    try:
+        bpm = max(68, min(184, int(round(float(raw.get("bpm") or 120)))))
+    except Exception:
+        bpm = 120
+    key_str = str(raw.get("key") or "C").strip()[:12]
+    time_sig = str(raw.get("time_sig") or "4/4").strip()
+    if time_sig not in ("4/4", "3/4", "6/8"):
+        time_sig = "4/4"
+    steps_per_bar = 16 if time_sig == "4/4" else 12
+    beats_per_bar = 4 if time_sig == "4/4" else 3
+    try:
+        swing = max(0.0, min(0.28, float(raw.get("swing") or 0.0)))
+    except Exception:
+        swing = 0.0
+    if time_sig != "4/4":
+        swing = 0.0
+
+    lead_inst = str(raw.get("lead_instrument") or "piano").strip().lower()
+    if lead_inst not in _VALID_AI_INSTS:
+        lead_inst = "piano"
+    counter_inst = str(raw.get("counter_instrument") or "musicbox").strip().lower()
+    if counter_inst not in _VALID_AI_INSTS:
+        counter_inst = "musicbox"
+    prod_style = str(raw.get("producer_style") or "mitchie_m").strip().lower()
+    if prod_style not in _VALID_AI_PRODS:
+        prod_style = "mitchie_m"
+
+    bars_in = raw.get("bars")
+    if not isinstance(bars_in, list) or len(bars_in) < 4:
+        raise RuntimeError("AI 返回的乐谱小节过少，无法编曲，请重试一次。")
+    bars_in = bars_in[:32]
+
+    beat_sec = 60.0 / bpm
+    step16_sec = beat_sec / 4.0
+    bar_sec = beat_sec * beats_per_bar
+
+    def _swing_off(s16: float) -> float:
+        t = s16 * step16_sec
+        if time_sig == "4/4" and swing > 0.01:
+            r = int(round(s16)) % 4
+            if r == 2:
+                t += swing * (step16_sec * 2.0)
+            elif r == 3:
+                t += swing * step16_sec
+        return t
+
+    chord_bars: list[dict[str, Any]] = []
+    lead_events: list[dict[str, Any]] = []
+    counter_events: list[dict[str, Any]] = []
+    sec_runs: list[dict[str, Any]] = []
+    last_chord = [60, 64, 67]
+
+    sec_labels = {
+        "intro": "前奏",
+        "verse": "主歌",
+        "pre": "蓄力",
+        "chorus": "副歌 🔥",
+        "bridge": "桥段",
+        "outro": "尾声",
+    }
+
+    for bi, b in enumerate(bars_in):
+        if not isinstance(b, dict):
+            continue
+        sec_name = str(b.get("section") or ("chorus" if bi >= len(bars_in) // 2 else "verse")).strip().lower()
+        if sec_name not in _VALID_AI_SECS:
+            sec_name = "verse"
+        tex = str(b.get("texture") or ("full" if sec_name == "chorus" else ("sparse" if sec_name in ("intro", "outro") else "groove"))).strip().lower()
+        if tex not in _VALID_AI_TEX:
+            tex = "full" if sec_name == "chorus" else "groove"
+
+        ch1, bs1, sym1 = _parse_chord_spec(b.get("chord"), last_chord)
+        last_chord = ch1
+        half_raw = b.get("half_chord")
+        ch2, bs2 = None, None
+        if half_raw:
+            ch2, bs2, _ = _parse_chord_spec(half_raw, ch1)
+
+        bar_t = bi * bar_sec
+        is_last_of_sec = (bi == len(bars_in) - 1) or (
+            isinstance(bars_in[bi + 1], dict) and str(bars_in[bi + 1].get("section") or "").lower() != sec_name
+        )
+        chord_bars.append({
+            "bar": bi,
+            "t": round(bar_t, 4),
+            "dur": round(bar_sec, 4),
+            "chord": ch1,
+            "bass": bs1,
+            "sym": sym1,
+            "halfChord": ch2,
+            "halfBass": bs2,
+            "section": sec_name,
+            "texture": tex,
+            "isFill": bool(tex == "fill" or (is_last_of_sec and sec_name in ("verse", "pre", "bridge"))),
+        })
+
+        if not sec_runs or sec_runs[-1]["name"] != sec_name:
+            sec_runs.append({
+                "name": sec_name,
+                "t0": round(bar_t, 4),
+                "t1": round(bar_t + bar_sec, 4),
+                "bar0": bi,
+                "bar1": bi + 1,
+                "label": sec_labels.get(sec_name, sec_name),
+            })
+        else:
+            sec_runs[-1]["t1"] = round(bar_t + bar_sec, 4)
+            sec_runs[-1]["bar1"] = bi + 1
+
+        # Parse Lead Notes: [step16, dur16, midi_or_name, vel?]
+        for ev in (b.get("lead") or []):
+            if not isinstance(ev, (list, tuple)) or len(ev) < 3:
+                continue
+            try:
+                s16 = float(ev[0])
+                d16 = max(1.0, min(float(steps_per_bar * 2), float(ev[1])))
+            except Exception:
+                continue
+            if s16 < 0 or s16 >= steps_per_bar:
+                continue
+            midi = _parse_midi_token(ev[2], lo=52, hi=94)
+            if midi <= 0:
+                continue
+            vel = 0.85
+            if len(ev) >= 4:
+                try:
+                    vel = max(0.45, min(1.0, float(ev[3])))
+                except Exception:
+                    vel = 0.85
+            t = max(0.0, bar_t + _swing_off(s16))
+            dur_s = max(0.08, d16 * step16_sec * 0.94)
+            si = int(round(s16))
+            is_beat = (si in (0, 6)) if time_sig == "6/8" else (si % 4 == 0)
+            div = 4 if is_beat else (8 if si % 2 == 0 else (12 if time_sig == "6/8" else 16))
+            lead_events.append({
+                "t": round(t, 4),
+                "dur": round(dur_s, 4),
+                "midi": midi,
+                "vel": round(vel, 2),
+                "div": div,
+                "isStrong": bool(is_beat or d16 >= 6),
+                "isDownbeat": bool(si == 0),
+                "section": sec_name,
+                "bar": bi,
+            })
+
+        # Parse Optional Counter-Melody Notes
+        for ev in (b.get("counter") or []):
+            if not isinstance(ev, (list, tuple)) or len(ev) < 3:
+                continue
+            try:
+                s16 = float(ev[0])
+                d16 = max(1.0, min(float(steps_per_bar), float(ev[1])))
+            except Exception:
+                continue
+            if s16 < 0 or s16 >= steps_per_bar:
+                continue
+            midi = _parse_midi_token(ev[2], lo=50, hi=94)
+            if midi <= 0:
+                continue
+            vel = 0.54
+            if len(ev) >= 4:
+                try:
+                    vel = max(0.30, min(0.75, float(ev[3])))
+                except Exception:
+                    vel = 0.54
+            counter_events.append({
+                "t": round(max(0.0, bar_t + _swing_off(s16)), 4),
+                "dur": round(max(0.08, d16 * step16_sec * 0.94), 4),
+                "midi": midi,
+                "vel": round(vel, 2),
+                "inst": counter_inst,
+            })
+
+    if len(lead_events) < 10:
+        raise RuntimeError("AI 生成的旋律音符过少，请换个灵感关键词重试一次。")
+
+    # Link nextBass for walking bass transitions & clean note overlaps
+    for i in range(len(chord_bars)):
+        chord_bars[i]["nextBass"] = chord_bars[(i + 1) % len(chord_bars)]["bass"]
+
+    lead_events.sort(key=lambda x: x["t"])
+    dedup_lead: list[dict[str, Any]] = []
+    for ev in lead_events:
+        if dedup_lead and ev["t"] - dedup_lead[-1]["t"] < 0.04:
+            continue
+        if dedup_lead and dedup_lead[-1]["t"] + dedup_lead[-1]["dur"] > ev["t"] - 0.01:
+            dedup_lead[-1]["dur"] = round(max(0.06, (ev["t"] - dedup_lead[-1]["t"]) * 0.94), 4)
+        dedup_lead.append(ev)
+    lead_events = dedup_lead
+    counter_events.sort(key=lambda x: x["t"])
+
+    # If the song is concise (< 34s), cleanly append a triumphant repeat of the second half so gameplay feels rich!
+    total_dur = len(chord_bars) * bar_sec
+    if total_dur < 34.0 and len(chord_bars) >= 8:
+        rep_start = len(chord_bars) // 2
+        rep_offset_t = total_dur
+        rep_base_t = chord_bars[rep_start]["t"]
+        base_bar_n = len(chord_bars)
+        orig_bars = list(chord_bars[rep_start:])
+        for k, ob in enumerate(orig_bars):
+            nb = dict(ob)
+            nb["bar"] = base_bar_n + k
+            nb["t"] = round(rep_offset_t + (ob["t"] - rep_base_t), 4)
+            chord_bars.append(nb)
+        for ev in list(lead_events):
+            if ev["t"] >= rep_base_t - 0.01:
+                ne = dict(ev)
+                ne["t"] = round(rep_offset_t + (ev["t"] - rep_base_t), 4)
+                ne["bar"] = base_bar_n + (ev["bar"] - rep_start)
+                lead_events.append(ne)
+        for ev in list(counter_events):
+            if ev["t"] >= rep_base_t - 0.01:
+                ne = dict(ev)
+                ne["t"] = round(rep_offset_t + (ev["t"] - rep_base_t), 4)
+                counter_events.append(ne)
+        for sr in list(sec_runs):
+            if sr["bar0"] >= rep_start:
+                ns = dict(sr)
+                ns["t0"] = round(rep_offset_t + (sr["t0"] - rep_base_t), 4)
+                ns["t1"] = round(rep_offset_t + (sr["t1"] - rep_base_t), 4)
+                ns["bar0"] = base_bar_n + (sr["bar0"] - rep_start)
+                ns["bar1"] = base_bar_n + (sr["bar1"] - rep_start)
+                sec_runs.append(ns)
+        for i in range(len(chord_bars)):
+            chord_bars[i]["nextBass"] = chord_bars[(i + 1) % len(chord_bars)]["bass"]
+        total_dur = len(chord_bars) * bar_sec
+
+    vocal_notes = [
+        {
+            "time": e["t"],
+            "dur": e["dur"],
+            "midi": e["midi"],
+            "txt": "♪",
+            "section": "副歌" if e["section"] == "chorus" else "主歌",
+            "art": "inst",
+        }
+        for e in lead_events
+    ]
+
+    return {
+        "schema": "v3_score",
+        "title": f"✨ {title}",
+        "artist": f"AI 灵感作曲 · {subtitle}",
+        "bpm": bpm,
+        "key": key_str,
+        "time_sig": time_sig,
+        "beats_per_bar": beats_per_bar,
+        "swing": round(swing, 3),
+        "duration": round(total_dur, 2),
+        "bar_count": len(chord_bars),
+        "is_instrumental": True,
+        "lead_instrument": lead_inst,
+        "counter_instrument": counter_inst,
+        "producer_style": prod_style,
+        "pad_vol": 0.046,
+        "sections": sec_runs,
+        "chord_bars": chord_bars,
+        "lead_events": lead_events,
+        "counter_events": counter_events,
+        "vocal_notes": vocal_notes,
+        "source_kind": "ai_arrange",
+    }
+
+
+def ai_compose_rhythm_track(prompt: str = "", style_hint: str = "") -> dict[str, Any]:
+    """Use the user's configured LLM to compose an original, unformulaic multi-track v3_score."""
+    settings = db.get_all_settings()
+    cfg = _resolve_provider(settings, tier="writer")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        cfg = _resolve_provider(settings, tier="vision")
+    fast_cfg = dict(cfg)
+    if fast_cfg.get("protocol") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
+        fast_cfg["thinking_level"] = "LOW"
+    user_idea = (prompt or "").strip()[:240]
+    hint_txt = (style_hint or "").strip()[:60]
+    if not user_idea:
+        user_idea = "自由发挥一首令人惊艳、有鲜明记忆点与情绪反差的原创游戏/动漫配乐"
+
+    sys_prompt = f"""你是一位才华横溢的日本动漫与游戏作曲家（擅长久石让、植松伸夫、目黑将司、光田康典、YOASOBI 与爵士 City-Pop 风格）。
+请根据用户的灵感描述，创作一首**绝不落俗套、极具旋律记忆点、结构完整**的 16~20 小节原创器乐曲，并严格输出单个 JSON 对象（不要任何多余说明或 Markdown）。
+
+用户灵感：「{user_idea}」
+{f"参考风格偏好：{hint_txt}" if hint_txt else ""}
+
+【作曲核心要求（避免机械同质化）】
+1. **自由选择最契合意境的拍号与律动**：
+   - `"time_sig"` 可选 `"4/4"`（每小节 16 个十六分步 `0..15`）、`"3/4"`（华尔兹，每小节 12 步 `0..11`）、`"6/8"`（凯尔特/史诗摇摆，每小节 12 步 `0..11`）。
+   - 若偏爵士 / Lo-Fi / City-Pop，可将 `"swing"` 设为 `0.18~0.25`；直拍设为 `0`。
+2. **有血有肉的曲式与动态（共 16~20 小节）**：
+   - 可自由设计 `intro`(sparse) → `verse`(groove) → `pre`(breakdown 停鼓蓄力) → `chorus`(full 爆发) → `bridge`(离调变彩) 等动态起伏。
+   - 至少在 2~3 个小节使用**色彩借用和弦 / 离调和弦**（如 `IVmaj7 -> Fm7 -> Cmaj7`、`E7 -> Am7`、`Ab -> Bb -> C`、`F#dim7`），或在乐句尾用 `"half_chord"` 做半小节双和弦过门。
+3. **抓耳的旋律与呼吸感**：
+   - 设计一个极具辨识度的核心动机（例如跨小节弱起、六度/八度飞跃、切分切音、16 分音符装饰跑动或刻意留白呼吸），并在副歌抬高音域实现高潮。
+   - **强拍音符必须严格落在当前小节和弦内音上**，不要出现乱按般的刺耳半音冲突；长音（dur16=6~12）与短音（dur16=1~3）交替，节奏生动自然。
+   - 在主旋律长音或休止的小节空隙里，用 `"counter"` 写 2~3 个温柔呼应的副旋律音符（Call & Response）。
+
+【严格 JSON 输出格式】
+{{
+  "title": "富有画面感的中文曲名（4~10字）",
+  "subtitle": "一句简短风格标签（如：雨夜涩谷摇摆爵士钢琴）",
+  "bpm": 116,
+  "key": "Eb",
+  "time_sig": "4/4",
+  "swing": 0.22,
+  "lead_instrument": "piano|rhodes|violin|guitar|musicbox|harpsichord|flute|synth 任选其一",
+  "counter_instrument": "piano|rhodes|violin|guitar|musicbox|harpsichord|flute|synth 任选其一",
+  "producer_style": "mitchie_m|ryo|deco27|wowaka|kz|40mp 任选其一",
+  "bars": [
+    {{
+      "section": "intro|verse|pre|chorus|bridge|outro",
+      "texture": "sparse|groove|breakdown|full|fill",
+      "chord": "Ebmaj7",
+      "half_chord": "",
+      "lead": [[0, 3, "G5", 0.9], [3, 1, "F5", 0.72], [4, 4, "Eb5", 0.88], [10, 2, "C5", 0.78], [12, 4, "D5", 0.86]],
+      "counter": [[6, 2, "Bb5", 0.52], [8, 2, "G5", 0.55]]
+    }}
+  ]
+}}
+说明：`lead` 和 `counter` 数组的每一项为 `[step16, dur16, 音名(如"G5"/"Eb4"/"F#5"), 力度(0.5~1.0)]`。4/4 拍 `step16` 范围 `0..15`，3/4 和 6/8 拍范围 `0..11`。请输出完整 16~20 个小节。"""
+
+    res = _call_llm(
+        fast_cfg,
+        [{"type": "text", "text": sys_prompt}],
+        expect_json=True,
+        temperature=0.88,
+        use_google_search=False,
+    )
+    parsed = _extract_json(res.get("text") or "")
+    if not isinstance(parsed, dict):
+        raise RuntimeError("AI 未返回有效的 JSON 乐谱格式，请重试一次。")
+    score = _compile_ai_score_to_v3(parsed, user_prompt=user_idea)
+    return {
+        "ok": True,
+        "score": score,
+        "model": cfg.get("model") or "",
+        "provider": cfg.get("provider") or "",
+    }

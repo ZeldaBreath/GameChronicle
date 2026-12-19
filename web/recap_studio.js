@@ -7,7 +7,7 @@
 
   const LAYOUTS = [
     { id: "bento", label: "🍱 Bento 看板" },
-    { id: "story", label: "🎬 故事模式" },
+    { id: "story", label: "🎬 年度短片" },
     { id: "magazine", label: "📰 杂志特刊" },
     { id: "strip", label: "📱 经典长图" },
   ];
@@ -314,11 +314,11 @@
     const mosaicHtml = mosaicSrc.length
       ? Array.from({ length: 6 }, (_, i) => {
         const u = _gameImg(mosaicSrc[i % mosaicSrc.length]);
-        return u ? `<img src="${u}" alt=""/>` : `<div style="background:#182436"></div>`;
+        return u ? `<img src="${_esc(u)}" alt=""/>` : `<div style="background:#182436"></div>`;
       }).join("")
       : "";
     const avHtml = data.user_avatar
-      ? `<img class="rs-hero-avatar" src="${_coverUrl(data.user_avatar)}" alt=""/>`
+      ? `<img class="rs-hero-avatar" src="${_esc(_coverUrl(data.user_avatar))}" alt=""/>`
       : `<div class="rs-hero-avatar-fb">${_esc((data.user_nickname || "P").slice(0, 1))}</div>`;
     const ach = data.achievements_unlocked || 0;
     return `
@@ -376,7 +376,7 @@
         </div>
         <div class="rs-champ">
           <div class="rs-champ-cover" onclick="openGameDetail(${ch.id})">
-            ${u ? `<img src="${u}" alt="${_esc(ch.name)}"/>` : `<div class="game-cover-fallback">${_esc((ch.name || "?").slice(0, 2))}</div>`}
+            ${u ? `<img src="${_esc(u)}" alt="${_esc(ch.name)}"/>` : `<div class="game-cover-fallback">${_esc((ch.name || "?").slice(0, 2))}</div>`}
             <span class="rs-champ-crown">TOP #1</span>
           </div>
           <div style="min-width:0">
@@ -462,7 +462,7 @@
             const tip = `${b.label}: ${b.hours}h${hasGame ? ` · 主打《${b.top_game_name}》${b.top_game_hours ? ` (${b.top_game_hours}h)` : ""}` : ""}`;
             return `
               <div class="rs-cal-cell ${b.is_peak ? "is-peak" : ""}" ${b.top_game_id ? `onclick="openGameDetail(${b.top_game_id})"` : ""} title="${_esc(tip)}">
-                ${hasGame && u ? `<img src="${u}" loading="lazy" alt="${_esc(b.top_game_name)}"/>` : ""}
+                ${hasGame && u ? `<img src="${_esc(u)}" loading="lazy" alt="${_esc(b.top_game_name)}"/>` : ""}
                 ${hasGame ? `<div class="rs-cal-scrim"></div>` : ""}
                 <div class="rs-cal-top">
                   <span class="rs-cal-month">${_esc(b.label)}</span>
@@ -508,7 +508,7 @@
             const u = _gameImg(a);
             return `
               <div class="rs-award-card" style="--aw-color:${_esc(a.accent || "var(--rs-accent)")}" ${a.game_id ? `onclick="openGameDetail(${a.game_id})"` : ""}>
-                ${u ? `<img class="rs-award-thumb" src="${u}" loading="lazy" alt=""/>` : `<div class="rs-award-thumb" style="display:grid;place-items:center;font-weight:900;color:var(--rs-muted)">🏆</div>`}
+                ${u ? `<img class="rs-award-thumb" src="${_esc(u)}" loading="lazy" alt=""/>` : `<div class="rs-award-thumb" style="display:grid;place-items:center;font-weight:900;color:var(--rs-muted)">🏆</div>`}
                 <div style="min-width:0">
                   <div class="rs-award-badge">${_esc(a.badge)}</div>
                   <div class="rs-award-gname" title="${_esc(a.game_name)}">${_esc(a.game_name || a.title)}</div>
@@ -540,7 +540,7 @@
             const rarChip = _renderRarityBadge(g, { noScore: true });
             return `
               <div class="rs-t3-card" onclick="openGameDetail(${g.id})">
-                ${u ? `<img src="${u}" loading="lazy" alt="${_esc(g.name)}"/>` : `<div class="game-cover-fallback">${_esc(g.name.slice(0, 2))}</div>`}
+                ${u ? `<img src="${_esc(u)}" loading="lazy" alt="${_esc(g.name)}"/>` : `<div class="game-cover-fallback">${_esc(g.name.slice(0, 2))}</div>`}
                 <div class="rs-t3-badges-tl">
                   <span class="badge badge-green">#${i + 1}</span>
                   ${rarChip}
@@ -565,7 +565,7 @@
               return `
                 <div class="rs-rank-row" onclick="openGameDetail(${g.id})">
                   <span class="rs-rank-num">${String(idx + 4).padStart(2, "0")}</span>
-                  ${u ? `<img class="rs-rank-thumb" src="${u}" loading="lazy" alt=""/>` : `<div class="rs-rank-thumb"></div>`}
+                  ${u ? `<img class="rs-rank-thumb" src="${_esc(u)}" loading="lazy" alt=""/>` : `<div class="rs-rank-thumb"></div>`}
                   <div style="min-width:0">
                     <div class="rs-rank-title-row">
                       <span class="rs-rank-name">${_esc(g.name)}</span>
@@ -593,10 +593,14 @@
           <h4 class="rs-card-title">⚔️ 跨平台阵营版图</h4>
           <span class="rs-card-sub">横跨 ${plats.length} 个平台</span>
         </div>
-        ${camps.length ? `
+        ${camps.length ? (() => {
+          const rawW = camps.map((c) => Math.max(3, Number(c.share_pct) || 0));
+          const sumW = rawW.reduce((a, b) => a + b, 0) || 100;
+          return `
           <div class="rs-camp-bar">
-            ${camps.map((c) => `<div class="rs-camp-seg" style="width:${Math.max(3, c.share_pct)}%;background:${c.color}" title="${_esc(c.name)}: ${c.hours}h (${c.share_pct}%)"></div>`).join("")}
-          </div>
+            ${camps.map((c, ci) => `<div class="rs-camp-seg" style="width:${((rawW[ci] / sumW) * 100).toFixed(2)}%;background:${c.color}" title="${_esc(c.name)}: ${c.hours}h (${c.share_pct}%)"></div>`).join("")}
+          </div>`;
+        })() + `
           <div class="rs-camp-legend">
             ${camps.map((c) => `
               <div class="rs-camp-item">
@@ -700,7 +704,7 @@
             return `
               <div class="rs-photo-card ${isPicked ? "picked" : ""}" onclick="openLightboxById(${sh.id}, 'recap_hl')">
                 <button type="button" class="rs-photo-pick" onclick="event.stopPropagation(); rsTogglePickShot(${sh.id})" title="${isPicked ? "取消导出选中" : "勾选此图进入导出海报"}">${isPicked ? "✓" : "+"}</button>
-                <img src="${_shotThumb(sh)}" loading="lazy" decoding="async" alt="${_esc(sh.game_name || "")}"/>
+                <img src="${_esc(_shotThumb(sh))}" loading="lazy" decoding="async" alt="${_esc(sh.game_name || "")}"/>
                 <div class="rs-photo-meta">
                   <span style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_esc(sh.game_name || "游戏瞬间")}</span>
                   <span style="color:var(--rs-muted);flex-shrink:0">${_esc((sh.captured_at || "").slice(5, 10))}</span>
@@ -858,7 +862,7 @@
           <div class="rs-story-kicker">CHAPTER 01 · YOUR #1 OBSESSION</div>
           <div style="display:grid;grid-template-columns:150px 1fr;gap:20px;align-items:center">
             <div style="aspect-ratio:3/4;border-radius:14px;overflow:hidden;border:2px solid rgba(255,255,255,0.35);cursor:pointer" onclick="openGameDetail(${ch.id})">
-              ${_gameImg(ch) ? `<img src="${_gameImg(ch)}" style="width:100%;height:100%;object-fit:cover"/>` : `<div class="game-cover-fallback">${_esc(ch.name.slice(0, 2))}</div>`}
+              ${_gameImg(ch) ? `<img src="${_esc(_gameImg(ch))}" style="width:100%;height:100%;object-fit:cover"/>` : `<div class="game-cover-fallback">${_esc(ch.name.slice(0, 2))}</div>`}
             </div>
             <div>
               <h2 class="rs-story-big" style="font-size:clamp(22px,3vw,32px)">《${_esc(ch.name)}》</h2>
@@ -901,7 +905,7 @@
             ${activeMonths.slice(0, 6).map((b) => `
               <div style="background:rgba(255,255,255,0.1);border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,0.18)">
                 <div style="aspect-ratio:1/1;background:#0f172a;overflow:hidden">
-                  ${_bucketImg(b) ? `<img src="${_bucketImg(b)}" style="width:100%;height:100%;object-fit:cover"/>` : ""}
+                  ${_bucketImg(b) ? `<img src="${_esc(_bucketImg(b))}" style="width:100%;height:100%;object-fit:cover"/>` : ""}
                 </div>
                 <div style="padding:5px 6px;font-size:11px">
                   <div style="font-weight:800;color:#7dd3fc">${_esc(b.label)} · ${b.hours}h</div>
@@ -938,7 +942,7 @@
           <div class="rs-story-desc">${_esc(chrono.summary || "")}</div>
           ${shots.length ? `
             <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:2px">
-              ${shots.map((s) => `<div style="aspect-ratio:16/9;overflow:hidden;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(0,0,0,0.3);cursor:pointer" onclick="openLightboxById(${s.id}, 'recap_hl')"><img src="${_shotThumb(s)}" style="width:100%;height:100%;object-fit:cover;display:block"/></div>`).join("")}
+              ${shots.map((s) => `<div style="aspect-ratio:16/9;overflow:hidden;border-radius:8px;border:1px solid rgba(255,255,255,0.22);background:rgba(0,0,0,0.3);cursor:pointer" onclick="openLightboxById(${s.id}, 'recap_hl')"><img src="${_esc(_shotThumb(s))}" style="width:100%;height:100%;object-fit:cover;display:block"/></div>`).join("")}
             </div>
           ` : ""}
         `,
@@ -963,6 +967,37 @@
   }
 
   function renderStoryLayout(data) {
+    // Recap Film 2.0: cinematic full-screen film launcher (old 7-slide deck replaced)
+    if (typeof window.gcPlayRecapFilm === "function") {
+      const top = (data.top_games || []).slice(0, 6);
+      const mosaic = top.length
+        ? Array.from({ length: 6 }, (_, i) => {
+          const u = _gameImg(top[i % top.length]);
+          return u ? `<img src="${_esc(u)}" alt=""/>` : `<div></div>`;
+        }).join("")
+        : "";
+      const chapters = ["开机", "数字揭晓"];
+      const hasData = Number(data.total_hours || 0) > 0 || Number(data.games_played || 0) > 0;
+      if ((data.top_games || []).length >= 3) chapters.push("游戏星系");
+      if (data.champion) chapters.push("绝对主角");
+      for (const m of (data.story_moments || []).slice(0, 4)) chapters.push(m.kicker || "故事切片");
+      if ((data.awards || []).length) chapters.push("颁奖典礼");
+      if (hasData || Number(data.screenshots_count || 0) > 0) chapters.push("色彩 DNA");
+      if (hasData) chapters.push("片尾字幕");
+      chapters.push("存档");
+      return `
+        <div class="rf-launcher" onclick="gcPlayRecapFilm()">
+          <div class="rf-launcher-mosaic">${mosaic}</div>
+          <div class="rf-launcher-inner">
+            <div class="rf-launcher-kicker">GAMECHRONICLE FILM · ${_esc(data.range_text)}</div>
+            <h2 class="rf-launcher-title">${_esc(data.user_nickname || "玩家")} 的<br/>${_esc(data.label)}</h2>
+            <button type="button" class="rf-launcher-play" title="播放年度短片" onclick="event.stopPropagation(); gcPlayRecapFilm()">▶</button>
+            <div class="rf-launcher-chapters">${chapters.map((c, i) => `<span>${String(i + 1).padStart(2, "0")} ${_esc(c)}</span>`).join("")}</div>
+            <div class="rf-launcher-hint">全屏播放 · 点击左/右翻页 · 按住暂停 · 支持键盘 ← → 与手柄 · Esc 退出</div>
+          </div>
+        </div>
+      `;
+    }
     const slides = buildStorySlides(data);
     rsState.storyIdx = Math.max(0, Math.min(slides.length - 1, rsState.storyIdx));
     const cur = slides[rsState.storyIdx];
@@ -1111,6 +1146,8 @@
   /* ---------- Interactive Controls ---------- */
   window.renderRecapStudio = renderRecapStudio;
   window.getRecapTone = () => rsState.prefs.tone || "warm";
+  window.rsGetRecapData = () => rsState.lastData;
+  window.rsGetActiveAiBlock = () => (rsState.lastData ? getActiveAiBlock(rsState.lastData) : null);
 
   window.rsSetLayout = (layoutId) => {
     if (!LAYOUTS.some((x) => x.id === layoutId)) return;
@@ -1923,6 +1960,7 @@
   /* ---------- Keyboard Support for Story Mode (strictly isolated from inputs & modals!) ---------- */
   document.addEventListener("keydown", (e) => {
     if (rsState.prefs.layout !== "story") return;
+    if (typeof window.gcPlayRecapFilm === "function") return;
     if (!window.state || window.state.activeView !== "recap") return;
     if (document.querySelector(".modal-backdrop.open")) return;
     const tag = (document.activeElement && document.activeElement.tagName) || "";
@@ -1944,13 +1982,35 @@
     });
     const btnDr = document.getElementById("btnToggleRecapExports");
     if (btnDr) btnDr.addEventListener("click", window.rsToggleExportsDrawer);
+    const apDrawer = document.getElementById("rsAppearanceDrawer");
+    const btnAp = document.getElementById("btnToggleRecapAppearance");
+    if (apDrawer && btnAp) {
+      const AP_KEY = "gc_recap_appearance_open_v1";
+      const syncAp = (open) => {
+        apDrawer.classList.toggle("hidden", !open);
+        btnAp.classList.toggle("active", open);
+        try { localStorage.setItem(AP_KEY, open ? "1" : "0"); } catch { }
+      };
+      syncAp(localStorage.getItem(AP_KEY) === "1");
+      btnAp.addEventListener("click", () => syncAp(apDrawer.classList.contains("hidden")));
+    }
     const btnCfg = document.getElementById("btnRecapExportConfig");
     if (btnCfg) btnCfg.addEventListener("click", window.openRecapExportConfigModal);
     const qIn = document.getElementById("recapQuoteInput");
     if (qIn) {
+      let _qDeb = null;
       qIn.addEventListener("input", () => {
         qIn.dataset.userEdited = "1";
-        if (rsState.lastData) renderRecapStudio(rsState.lastData);
+        const val = qIn.value.trim();
+        const banner = document.querySelector("#recapStudioRoot .rs-quote-banner, #recapStudioRoot .rs-rec-quote");
+        if (banner && val) {
+          banner.textContent = `“${val}”`;
+          return;
+        }
+        clearTimeout(_qDeb);
+        _qDeb = setTimeout(() => {
+          if (rsState.lastData) renderRecapStudio(rsState.lastData);
+        }, 200);
       });
     }
     syncToolbarActiveStates();

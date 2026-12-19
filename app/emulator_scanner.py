@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -82,11 +83,31 @@ _SKIP_DIR_PATTERNS = re.compile(
 )
 
 _SKIP_FILE_PATTERNS = re.compile(
-    r"(?:bios|firmware|duckstation|pcsx2|epsxe|flycast|retroarch|bizhawk|medsat|dolphin|cemu|"
+    r"(?:bios|scph\d*|firmware|syscard|duckstation|pcsx2|epsxe|flycast|retroarch|bizhawk|medsat|dolphin|cemu|"
     r"citra|rpcs3|bgb|sameboy|cheatmaster|de-recovery|omegade|updater|unins|readme|license|"
     r"sega saturn bios|dc_bios|bgbtest|ps3updat|^\d{4,6}$)",
     re.IGNORECASE,
 )
+
+_CONTAINER_DIR_NAMES = {"roms", "rom", "isos", "iso", "games", "game", "wbfs", "chd", "disc", "discs"}
+_DISC_SYSTEMS = {"PS1", "PS2", "SS", "DC", "PSP", "NGC", "Wii", "PCE", "Xbox / 360"}
+_DISC_EXT_PRIORITY: dict[str, int] = {
+    ".m3u": 60,
+    ".cue": 50,
+    ".gdi": 50,
+    ".ccd": 48,
+    ".chd": 42,
+    ".rvz": 42,
+    ".wbfs": 42,
+    ".iso": 40,
+    ".cso": 38,
+    ".pbp": 38,
+    ".rpx": 38,
+    ".img": 25,
+    ".mdf": 25,
+    ".cdi": 25,
+    ".bin": 10,
+}
 
 _SERIAL_RE = re.compile(r"\b([A-Z]{4}[-_]\d{5})\b", re.IGNORECASE)
 _DISC_RE = re.compile(r"(?:\(\s*(?:disc|disk|cd)\s*(\d+|[a-z])[^)]*\)|\[\s*(?:disc|disk|cd)\s*(\d+|[a-z])[^\]]*\]|\b(?:disc|disk|cd)\s*(\d+)\b)", re.IGNORECASE)
@@ -380,22 +401,221 @@ def _find_pegasus_cover(rom_dir: Path, rom_file_name: str, game_title: str) -> s
     return ""
 
 
-def _parse_pegasus_metadata_file(meta_path: Path) -> tuple[str, list[dict[str, str]]]:
-    """Parse a Pegasus Frontend `metadata.pegasus.txt` into (collection_name, entries)."""
+def find_pegasus_frontend_exe(peg_root: Path) -> str:
+    """Locate the Pegasus Frontend G executable inside a Pegasus root directory (e.g. 天马G 极速版.exe / pegasus-fe.exe)."""
+    if not peg_root.is_dir():
+        return ""
+    bad_kw = ("unins", "update", "setup", "install", "crash", "vc_redist", "helper", "7z")
+    scored: list[tuple[int, str]] = []
+    try:
+        for fp in peg_root.glob("*.exe"):
+            if not fp.is_file():
+                continue
+            nl = fp.name.lower()
+            if any(b in nl for b in bad_kw):
+                continue
+            if "天马" in fp.name:
+                scored.append((0, os.path.normpath(str(fp))))
+            elif nl.startswith("pegasus"):
+                scored.append((1, os.path.normpath(str(fp))))
+    except OSError:
+        return ""
+    if not scored:
+        return ""
+    scored.sort(key=lambda x: (x[0], len(Path(x[1]).name)))
+    return scored[0][1]
+
+
+def is_pegasus_root(path: Path) -> bool:
+    """Return True if `path` looks like a Pegasus Frontend G root directory."""
+    if not path.is_dir():
+        return False
+    if (path / "config" / "game_dirs.txt").is_file():
+        return True
+    if (path / "Roms").is_dir() and (path / "RetroArch").is_dir():
+        return True
+    if (path / "Roms").is_dir() and bool(find_pegasus_frontend_exe(path)):
+        return True
+    return False
+
+
+def _strip_cli_quotes(tok: str) -> str:
+    s = (tok or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        return s[1:-1]
+    return s
+
+
+def parse_pegasus_launch_template(
+    template: str,
+    peg_root: Path,
+    rom_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a Pegasus Frontend `launch:` / `command:` template into a verified executable + args recipe.
+
+    Handles `{env.appdir}`, `{file.path}`, `{file.dir}`, `{file.name}`, `{file.basename}`, `{file.uri}`,
+    both `/` and `\\` Windows paths, relative RetroArch `-L <core>.dll` names, and profile-based commands
+    like TeknoParrot (`--profile=Ikaruga.xml`, where `append_rom=False`).
+    """
+    raw = str(template or "").strip()
+    if not raw or len(raw) < 4:
+        return None
+    appdir = os.path.normpath(str(peg_root))
+    uses_file_var = any(
+        v in raw.lower() for v in ("{file.path}", "{file.uri}", "{file.name}", "{file.basename}", "{file.dir}")
+    )
+
+    resolved = re.sub(r"\{env\.appdir\}", lambda _m: appdir, raw, flags=re.IGNORECASE)
+    rom_norm = ""
+    if rom_path is not None:
+        rom_norm = os.path.normpath(str(rom_path))
+        rom_dir = os.path.normpath(str(rom_path.parent))
+        rom_name = rom_path.name
+        rom_base = rom_path.stem
+        try:
+            rom_uri = rom_path.resolve().as_uri()
+        except Exception:
+            rom_uri = rom_norm
+        resolved = re.sub(r"\{file\.path\}", lambda _m: rom_norm, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.dir\}", lambda _m: rom_dir, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.name\}", lambda _m: rom_name, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.basename\}", lambda _m: rom_base, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.uri\}", lambda _m: rom_uri, resolved, flags=re.IGNORECASE)
+    else:
+        # Placeholder sentinel when probing collection-level template without a concrete ROM yet
+        rom_norm = "__PEGASUS_FILE_PATH__"
+        resolved = re.sub(r"\{file\.path\}", lambda _m: rom_norm, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.uri\}", lambda _m: rom_norm, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.dir\}", lambda _m: appdir, resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.name\}", "rom.bin", resolved, flags=re.IGNORECASE)
+        resolved = re.sub(r"\{file\.basename\}", "rom", resolved, flags=re.IGNORECASE)
+
+    # Windows double-quote-only splitter (preserves apostrophes in ROM/game names like Link's Awakening)
+    tokens: list[str] = []
+    cur_t: list[str] = []
+    in_q = False
+    idx_c = 0
+    n_c = len(resolved)
+    while idx_c < n_c:
+        ch = resolved[idx_c]
+        if ch == "\\" and idx_c + 1 < n_c and resolved[idx_c + 1] == '"':
+            cur_t.append('"')
+            idx_c += 2
+            continue
+        if ch == '"':
+            in_q = not in_q
+            idx_c += 1
+            continue
+        if ch.isspace() and not in_q:
+            if cur_t:
+                tokens.append("".join(cur_t))
+                cur_t = []
+            idx_c += 1
+            continue
+        cur_t.append(ch)
+        idx_c += 1
+    if cur_t:
+        tokens.append("".join(cur_t))
+    tokens = [t for t in tokens if t]
+    if not tokens:
+        return None
+
+    exe_cand = os.path.normpath(tokens[0].replace("/", "\\"))
+    exe_p = Path(exe_cand)
+    if not exe_p.suffix.lower().endswith(".exe") or not exe_p.is_file():
+        return None
+
+    exe_norm = os.path.normpath(str(exe_p))
+    exe_stem_l = exe_p.stem.lower()
+    raw_args = tokens[1:]
+
+    # Resolve RetroArch `-L <core>.dll` (both full paths with forward slashes and bare DLL filenames)
+    core_stem = ""
+    norm_args: list[str] = []
+    i = 0
+    while i < len(raw_args):
+        tok = raw_args[i]
+        if exe_stem_l == "retroarch" and tok in ("-L", "--libretro") and i + 1 < len(raw_args):
+            core_raw = raw_args[i + 1].replace("/", "\\")
+            core_p = Path(core_raw)
+            if not core_p.is_file():
+                alt_core = exe_p.parent / "cores" / core_p.name
+                if alt_core.is_file():
+                    core_p = alt_core
+            if not core_p.is_file():
+                return None
+            core_norm = os.path.normpath(str(core_p))
+            core_stem = core_p.stem.removesuffix("_libretro")
+            norm_args.extend(["-L", core_norm])
+            i += 2
+            continue
+        norm_args.append(tok)
+        i += 1
+
+    # Decide whether launch_game appends rom_path (standard emulator launch) or runs args verbatim (e.g. TeknoParrot)
+    append_rom = False
+    final_args = list(norm_args)
+    if uses_file_var and final_args and os.path.normcase(final_args[-1].replace("/", "\\")) == os.path.normcase(rom_norm):
+        final_args = final_args[:-1]
+        append_rom = True
+    elif not uses_file_var:
+        append_rom = False
+    else:
+        # `{file.path}` appeared mid-argument (e.g. --rom=...); normalize slashes and pass verbatim
+        append_rom = False
+
+    if exe_stem_l == "retroarch":
+        engine_label = f"RetroArch ({core_stem})" if core_stem else "RetroArch"
+    elif "teknoparrot" in exe_stem_l:
+        engine_label = "TeknoParrot"
+    elif exe_stem_l.startswith("dolphin"):
+        engine_label = "Dolphin"
+    elif exe_stem_l.startswith("pcsx2"):
+        engine_label = "PCSX2"
+    elif exe_stem_l.startswith("duckstation"):
+        engine_label = "DuckStation"
+    elif exe_stem_l.startswith("ppsspp"):
+        engine_label = "PPSSPP"
+    elif exe_stem_l.startswith("citra") or exe_stem_l.startswith("azahar"):
+        engine_label = "Citra" if exe_stem_l.startswith("citra") else "Azahar"
+    elif exe_stem_l.startswith("desmume"):
+        engine_label = "DeSmuME"
+    elif exe_stem_l.startswith("cemu"):
+        engine_label = "Cemu"
+    else:
+        engine_label = exe_p.stem
+
+    return {
+        "exe": exe_norm,
+        "exe_name": exe_p.name.lower(),
+        "args": final_args,
+        "append_rom": append_rom,
+        "core_stem": core_stem,
+        "engine_label": engine_label,
+        "uses_file_var": uses_file_var,
+    }
+
+
+def parse_pegasus_metadata_with_launch(meta_path: Path) -> tuple[str, str, list[dict[str, str]]]:
+    """Parse a Pegasus Frontend `metadata.pegasus.txt` into `(collection_name, collection_launch, entries)`."""
     collection = ""
+    collection_launch = ""
     entries: list[dict[str, str]] = []
     cur: dict[str, str] | None = None
     last_key = ""
     try:
         lines = meta_path.read_text(encoding="utf-8", errors="ignore").splitlines()
     except Exception:
-        return collection, entries
+        return collection, collection_launch, entries
 
     for raw in lines:
         if not raw.strip():
             continue
-        if raw.startswith((" ", "\t")) and cur is not None and last_key == "description":
-            cur["description"] = (cur.get("description") or "") + "\n" + raw.strip()
+        if raw.startswith((" ", "\t")):
+            if cur is not None and last_key == "description":
+                cur["description"] = (cur.get("description") or "") + "\n" + raw.strip()
+            elif cur is not None and last_key == "files" and not cur.get("file"):
+                cur["file"] = raw.strip()
             continue
         if ":" not in raw:
             continue
@@ -405,21 +625,40 @@ def _parse_pegasus_metadata_file(meta_path: Path) -> tuple[str, list[dict[str, s
         if kl == "collection":
             collection = val
             last_key = kl
+        elif kl in ("launch", "command"):
+            if cur is None:
+                if val:
+                    collection_launch = val
+            else:
+                if val:
+                    cur["launch"] = val
+            last_key = kl
         elif kl == "game":
             if cur and cur.get("file"):
+                if not cur.get("launch") and collection_launch:
+                    cur["launch"] = collection_launch
                 entries.append(cur)
-            cur = {"game": val, "file": "", "developer": "", "description": ""}
+            cur = {"game": val, "file": "", "developer": "", "description": "", "launch": ""}
             last_key = kl
         elif cur is not None and kl in ("file", "developer", "description", "files"):
             if kl == "files":
-                cur["file"] = val
+                if val:
+                    cur["file"] = val
             else:
                 cur[kl] = val
             last_key = kl
         else:
             last_key = kl
     if cur and cur.get("file"):
+        if not cur.get("launch") and collection_launch:
+            cur["launch"] = collection_launch
         entries.append(cur)
+    return collection, collection_launch, entries
+
+
+def _parse_pegasus_metadata_file(meta_path: Path) -> tuple[str, list[dict[str, str]]]:
+    """Parse a Pegasus Frontend `metadata.pegasus.txt` into (collection_name, entries)."""
+    collection, _col_launch, entries = parse_pegasus_metadata_with_launch(meta_path)
     return collection, entries
 
 
@@ -667,15 +906,21 @@ def scan_pegasus_root(
         except Exception:
             continue
 
-        _, entries = _parse_pegasus_metadata_file(meta_path)
+        _, col_launch, entries = parse_pegasus_metadata_with_launch(meta_path)
         for ent in entries:
-            fn = ent.get("file") or ""
+            fn = (ent.get("file") or "").strip()
             if not fn:
                 continue
-            real_fn = existing_files.get(fn.lower())
-            rom_fp = (rdir / real_fn) if real_fn else (rdir / fn)
+            fn_clean = fn.rstrip("\\/")
+            real_fn = existing_files.get(fn_clean.lower())
+            rom_fp = (rdir / real_fn) if real_fn else (rdir / fn_clean)
             if not real_fn and not rom_fp.exists():
                 continue
+
+            launch_tpl = (ent.get("launch") or col_launch or "").strip()
+            parsed_launch = parse_pegasus_launch_template(launch_tpl, peg_root, rom_fp) if launch_tpl else None
+            eff_emu_lbl = parsed_launch["engine_label"] if parsed_launch else emu_lbl
+            eff_procs = [parsed_launch["exe_name"]] if parsed_launch else ["retroarch.exe"]
 
             title_raw = (ent.get("game") or Path(fn).stem).strip()
             ident = parse_rom_identity(title_raw, sub_platform=sub_plat, folder_variant=folder_var)
@@ -732,8 +977,9 @@ def scan_pegasus_root(
                 "edition_label": ident["edition_label"],
                 "variant_sig": ident["variant_sig"],
                 "region_tag": ident["region_tag"],
-                "emulator_name": emu_lbl,
+                "emulator_name": eff_emu_lbl,
                 "rom_path": str(rom_fp),
+                "launch_template": launch_tpl,
                 "cover_local_path": cover_path,
                 "description": (ent.get("description") or "")[:360],
                 "playtime_seconds": pt_sec,
@@ -744,8 +990,11 @@ def scan_pegasus_root(
                 "is_favorite": is_fav,
                 "source_label": f"天马 G · {rdir.name}",
                 "serial": fn_ident["serial"],
-                "process_names": ["retroarch.exe"],
-                "window_keywords": [Path(fn).stem, title_raw][:2],
+                "process_names": eff_procs,
+                "window_keywords": [
+                    k for k in dict.fromkeys(x for x in (title_raw, Path(fn_clean).stem) if x)
+                    if is_safe_emulator_keyword(k)
+                ][:2],
             }
 
             ck_dedup = (ident["canon_key"], sub_plat, ident["variant_sig"])
@@ -787,6 +1036,7 @@ def _scan_rom_directory_entries(
     process_names: list[str],
     source_label: str,
     max_items_guard: int = 500,
+    _depth: int = 0,
 ) -> list[dict[str, Any]]:
     """Scan a standalone emulator ROM folder (handling unpacked game dirs + loose ROMs + skipping dupes/BIOS)."""
     if not base_dir.exists() or not base_dir.is_dir():
@@ -799,23 +1049,58 @@ def _scan_rom_directory_entries(
 
     found_dirs: dict[str, Path] = {}
     found_files: list[Path] = []
+    nested_items: list[dict[str, Any]] = []
+    is_disc_sys = sub_platform in _DISC_SYSTEMS
     for e in raw_entries:
         nl = e.name.lower()
-        if _SKIP_DIR_PATTERNS.match(e.name) or _SKIP_FILE_PATTERNS.search(e.name):
+        stem_l = Path(e.name).stem
+        if _SKIP_DIR_PATTERNS.match(e.name) or _SKIP_FILE_PATTERNS.search(e.name) or _SKIP_FILE_PATTERNS.search(stem_l):
             continue
         if e.is_dir():
+            # Generic container folders like "roms/" hold multiple games — recurse instead of naming a game "roms"!
+            if nl in _CONTAINER_DIR_NAMES:
+                if _depth < 1:
+                    nested_items.extend(
+                        _scan_rom_directory_entries(
+                            Path(e.path),
+                            sub_platform=sub_platform,
+                            emulator_name=emulator_name,
+                            process_names=process_names,
+                            source_label=source_label,
+                            max_items_guard=max_items_guard,
+                            _depth=_depth + 1,
+                        )
+                    )
+                continue
             # Verify folder actually holds at least one playable ROM/disc image (depth <= 2)
             has_rom = False
             best_rom: Path | None = None
+            best_rank: tuple[int, int] = (-1, -1)
             try:
                 for sub_e in os.scandir(e.path):
-                    if sub_e.is_file() and Path(sub_e.name).suffix.lower() in allowed_exts:
+                    if sub_e.is_file():
+                        sub_ext = Path(sub_e.name).suffix.lower()
+                        if sub_ext not in allowed_exts:
+                            continue
+                        sub_stem = Path(sub_e.name).stem
+                        if _SKIP_FILE_PATTERNS.search(sub_e.name) or _SKIP_FILE_PATTERNS.search(sub_stem):
+                            continue
+                        try:
+                            f_sz = sub_e.stat().st_size
+                        except Exception:
+                            f_sz = 0
+                        # Skip 512KB PS1/SS BIOS dumps or tiny helper .bin/.img on disc-based consoles
+                        if is_disc_sys and sub_ext in (".bin", ".img") and 0 < f_sz < 1_048_576:
+                            continue
                         has_rom = True
-                        if best_rom is None or Path(sub_e.name).suffix.lower() in (".cue", ".gdi", ".iso", ".chd", ".rvz", ".rpx"):
+                        rank = (_DISC_EXT_PRIORITY.get(sub_ext, 20), f_sz)
+                        if best_rom is None or rank > best_rank:
                             best_rom = Path(sub_e.path)
+                            best_rank = rank
                     elif sub_e.is_dir() and sub_e.name.lower() in ("code", "content", "decryptfiles", "ps3_game"):
                         has_rom = True
                         best_rom = Path(e.path)
+                        best_rank = (99, 0)
                         break
             except Exception:
                 continue
@@ -824,11 +1109,17 @@ def _scan_rom_directory_entries(
         elif e.is_file():
             ext = Path(e.name).suffix.lower()
             if ext in allowed_exts or (sub_platform in ("PS2", "PS1", "DC", "SS") and ext in (".7z", ".zip")):
+                if is_disc_sys and ext in (".bin", ".img"):
+                    try:
+                        if 0 < e.stat().st_size < 1_048_576:
+                            continue
+                    except Exception:
+                        pass
                 found_files.append(Path(e.path))
 
     # Deduplicate unpacked folder vs same-stem archive (e.g. "Sly Cooper (USA)/" + "Sly Cooper (USA).7z")
-    items: list[dict[str, Any]] = []
-    seen_stems: set[str] = set()
+    items: list[dict[str, Any]] = list(nested_items)
+    seen_stems: set[str] = {str(x.get("canon_key") or "").lower() for x in nested_items if x.get("canon_key")}
 
     def _emit(entry_name: str, rom_path: Path) -> None:
         eff_sub = sub_platform
@@ -838,7 +1129,10 @@ def _scan_rom_directory_entries(
             if rom_path.suffix.lower() == ".gcm" or any(k in rp_l for k in ("\\ngc\\", "/ngc/", "gamecube", "(gc)", "[ngc]", "[gc]")):
                 eff_sub = "NGC"
         ident = parse_rom_identity(entry_name, sub_platform=eff_sub)
-        if not ident["display_title"] or is_non_game_or_launcher(name=ident["display_title"]):
+        disp = (ident["display_title"] or "").strip()
+        if not disp or disp.lower() in _CONTAINER_DIR_NAMES or is_non_game_or_launcher(name=disp):
+            return
+        if re.fullmatch(r"[\(\[（【][^)\]）】]+[\)\]）】]", disp):
             return
         kw_list = [ident["display_title"]]
         if ident["alt_title"] and ident["alt_title"] not in kw_list:
@@ -870,7 +1164,7 @@ def _scan_rom_directory_entries(
                 "source_label": source_label,
                 "serial": ident["serial"],
                 "process_names": list(process_names),
-                "window_keywords": kw_list[:3],
+                "window_keywords": [k for k in kw_list if is_safe_emulator_keyword(k)][:3],
             }
         )
 
@@ -1373,6 +1667,7 @@ def _save_pegasus_catalog(catalog_items: list[dict[str, Any]], meta: dict[str, A
                 "region_tag": it.get("region_tag") or "",
                 "emulator_name": it.get("emulator_name") or "",
                 "rom_path": it["rom_path"],
+                "launch_template": it.get("launch_template") or "",
                 "cover_local_path": it.get("cover_local_path") or "",
                 "description": it.get("description") or "",
                 "playtime_seconds": int(it.get("playtime_seconds") or 0),
@@ -1521,7 +1816,9 @@ def _import_item_into_library(
             "sub_platform": item.get("sub_platform") or "",
             "status": status,
             "process_names": item.get("process_names") or [],
-            "window_keywords": item.get("window_keywords") or [item["title"]],
+            "window_keywords": [
+                k for k in (item.get("window_keywords") or [item["title"]]) if is_safe_emulator_keyword(k)
+            ] or ([item["title"]] if is_safe_emulator_keyword(item["title"]) else []),
             "auto_capture": True,
             "notes": item.get("description") or f"由模拟器目录扫描导入（{item.get('source_label') or item.get('emulator_name') or '模拟器'}）",
         }
@@ -1540,7 +1837,7 @@ def _import_item_into_library(
                 cur_procs.append(p.lower())
                 changed = True
         for kw in item.get("window_keywords") or []:
-            if kw and kw.lower() not in [x.lower() for x in cur_kws]:
+            if kw and is_safe_emulator_keyword(kw) and kw.lower() not in [x.lower() for x in cur_kws]:
                 cur_kws.append(kw)
                 changed = True
         patch: dict[str, Any] = {}
@@ -1574,22 +1871,27 @@ def _import_item_into_library(
         except Exception:
             pass
 
-        # Ensure an existing non-emulator master game (e.g. Steam / Switch) also gets an edition row for itself
-        # before attaching a new emulator edition, so both versions show independent progress side-by-side!
-        if not target.get("editions") and target.get("platform") != "模拟器":
-            db.upsert_game_edition(
-                target["id"],
-                {
-                    "edition_label": f"{target.get('platform') or '主平台'} 原版",
-                    "platform": target.get("platform") or "Windows",
-                    "sub_platform": target.get("sub_platform") or "",
-                    "status": target.get("status") or "playing",
-                    "playtime_seconds": int(target.get("total_seconds") or 0),
-                    "play_count": int(target.get("session_count") or 0),
-                    "last_played": target.get("last_played_at") or "",
-                    "source_label": target.get("playtime_source") or target.get("platform") or "",
-                },
-            )
+    # Ensure an existing non-emulator master game (e.g. Steam / Switch) also gets an edition row for itself
+    # before attaching a new emulator edition, so both versions show independent progress side-by-side!
+    if not target.get("editions") and target.get("platform") != "模拟器":
+        db.upsert_game_edition(
+            target["id"],
+            {
+                "edition_label": f"{target.get('platform') or '主平台'} 原版",
+                "platform": target.get("platform") or "Windows",
+                "sub_platform": target.get("sub_platform") or "",
+                "status": target.get("status") or "playing",
+                "playtime_seconds": int(target.get("total_seconds") or 0),
+                "play_count": int(target.get("session_count") or 0),
+                "last_played": target.get("last_played_at") or "",
+                "source_label": target.get("playtime_source") or target.get("platform") or "",
+            },
+        )
+        target = db.get_game(int(target["id"])) or target
+        if ck:
+            existing_by_canon[ck] = target
+        if alt_ck:
+            existing_by_canon[alt_ck] = target
 
     # Copy Pegasus local boxart cover offline if game has no cover yet
     cov_src = item.get("cover_local_path") or ""
@@ -1597,6 +1899,10 @@ def _import_item_into_library(
         saved_cov = _copy_local_cover_to_store(Path(cov_src), int(target["id"]))
         if saved_cov:
             target = db.update_game(int(target["id"]), {"cover_path": saved_cov, "cover_source": "local"}) or target
+            if ck:
+                existing_by_canon[ck] = target
+            if alt_ck:
+                existing_by_canon[alt_ck] = target
 
     ed_status = "playing" if (item.get("playtime_seconds") or item.get("save_path") or item.get("play_count")) else "wishlist"
     db.upsert_game_edition(
@@ -1633,13 +1939,25 @@ def import_catalog_items(catalog_ids: list[str]) -> dict[str, Any]:
     created_games = 0
     attached_editions = 0
     imported_games: list[dict[str, Any]] = []
+    peg_root_str = str((cat.get("meta") or {}).get("pegasus_root") or "").strip()
+    peg_root_p = Path(peg_root_str) if peg_root_str else None
     for cid in catalog_ids:
         it = by_id.get(cid)
         if not it:
             continue
         it_full = dict(it)
-        it_full["process_names"] = ["retroarch.exe"]
-        it_full["window_keywords"] = [Path(it.get("rom_path") or "").stem, it.get("title") or ""]
+        rp_str = str(it.get("rom_path") or "")
+        ltpl = str(it.get("launch_template") or "")
+        parsed_l = (
+            parse_pegasus_launch_template(ltpl, peg_root_p, Path(rp_str))
+            if (ltpl and peg_root_p and rp_str)
+            else None
+        )
+        it_full["process_names"] = [parsed_l["exe_name"]] if parsed_l else ["retroarch.exe"]
+        it_full["window_keywords"] = [
+            k for k in dict.fromkeys(x for x in (it.get("title") or "", Path(rp_str).stem) if x)
+            if is_safe_emulator_keyword(k)
+        ][:2]
         g, is_new, _ = _import_item_into_library(it_full, existing_by_canon, fetch_fresh=True)
         if is_new:
             created_games += 1
@@ -1702,7 +2020,7 @@ def _scan_emulator_libraries_locked(
             continue
 
         # Detect Pegasus Frontend G root
-        if (rp / "config" / "game_dirs.txt").exists() or ((rp / "Roms").is_dir() and (rp / "RetroArch").is_dir()):
+        if is_pegasus_root(rp):
             _rep(5, f"正在扫描天马 G 前端目录：{rp.name}...")
             active_items, cat_items, pmeta = scan_pegasus_root(rp, progress_cb=_rep)
             all_import_items.extend(active_items)
@@ -1789,3 +2107,64 @@ def _scan_emulator_libraries_locked(
         "source_reports": source_reports,
         "summary_text": summary,
     }
+
+
+def is_safe_emulator_keyword(kw: str) -> bool:
+    """Reject pure-numeric short ROM stems ('1', '001', '192', '22') and 1-2 char ASCII strings that
+    falsely match emulator window titles like 'RetroArch Beetle Saturn 1.29.0'."""
+    s = str(kw or "").strip()
+    if not s:
+        return False
+    compact = re.sub(r"[\s_\-]+", "", s)
+    if not compact:
+        return False
+    # Pure digits of length <= 3 (e.g. '1', '22', '001', '192') always collide with emulator versions / FPS
+    if compact.isdigit() and len(compact) <= 3:
+        return False
+    # Allow CJK titles of length >= 2 (e.g. '斑鸠', '名将', '上海'), require >= 3 chars for pure ASCII
+    has_cjk = bool(re.search(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", compact))
+    if has_cjk:
+        return len(compact) >= 2
+    return len(compact) >= 3
+
+
+def record_pegasus_playtime(
+    pegasus_root: str,
+    rom_path: str,
+    start_ts: int,
+    duration_seconds: int,
+) -> bool:
+    """Write a completed direct-launched Pegasus G session back into `<pegasus_root>/config/stats.db`
+    so Pegasus Frontend G's own play count and play time stay in sync with GameChronicle.
+
+    Only called when GameChronicle itself direct-launched the emulator via a Pegasus recipe (never when
+    launched from inside Pegasus Frontend G, which already writes its own stats.db entry).
+    """
+    if not pegasus_root or not rom_path or int(duration_seconds or 0) < 1:
+        return False
+    stats_db = Path(pegasus_root) / "config" / "stats.db"
+    if not stats_db.is_file():
+        return False
+    peg_path = os.path.normpath(str(rom_path)).replace("\\", "/")
+    try:
+        conn = sqlite3.connect(str(stats_db), timeout=3.0)
+        try:
+            # Note: leave PRAGMA foreign_keys OFF (default) because upstream Pegasus stats.db DDL
+            # has `path_id REFERENCES plays(id)` rather than `paths(id)`.
+            cur = conn.execute("SELECT id FROM paths WHERE LOWER(path) = LOWER(?) LIMIT 1", (peg_path,))
+            row = cur.fetchone()
+            if row is not None:
+                path_id = int(row[0])
+            else:
+                cur2 = conn.execute("INSERT INTO paths(path) VALUES (?)", (peg_path,))
+                path_id = int(cur2.lastrowid)
+            conn.execute(
+                "INSERT INTO plays(path_id, start_time, duration) VALUES (?, ?, ?)",
+                (path_id, int(start_ts), int(duration_seconds)),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except Exception:
+        return False

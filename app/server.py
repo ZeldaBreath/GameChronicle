@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import os
+import re
 import secrets
 import shutil
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,10 +24,11 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_persona, rinne_voice, rinne_voice_baker, steam_import, updater, video_import
+from app import achievements_service, ai_merge, ai_service, capture, cover_fetcher, db, emulator_installer, emulator_scanner, folder_import, game_launcher, guild_system, library_scanner, mod_manager, music_rhythm, perf_monitor, platform_sync, poster, ratings, recap, rinne_asr, rinne_persona, rinne_voice, rinne_voice_baker, steam_import, updater, video_import
 from app.config import (
     COVERS_DIR,
     DATA_DIR,
+    PORT,
     EMULATOR_SUBPLATFORMS,
     EXPORTS_DIR,
     GENRE_PRESETS,
@@ -35,10 +38,62 @@ from app.config import (
     STATUS_LABELS,
     THUMBS_DIR,
     WEB_DIR,
+    is_anticheat_protected_game,
     is_esports_game,
 )
 from app.task_manager import TaskReporter, task_manager
 from app.tracker import GameTracker
+
+_BOOT_ID = secrets.token_hex(8)
+_SAFE_COVER_BASENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_PUBLIC_STRIP_SECRET_KEYS = (
+    "sync_xbox_refresh_token",
+    "sync_epic_refresh_token",
+    "sync_nintendo_session_token",
+)
+_INTERNAL_ONLY_SETTING_KEYS = frozenset({
+    "gc_unlocked_achievements",
+    "gc_ach_initialized",
+    "gc_weekly_flag_history",
+    "gc_interaction_stats",
+    "sync_xbox_linked",
+    "sync_epic_linked",
+    "sync_nintendo_linked",
+})
+_FILENAME_ONLY_SETTING_KEYS = ("ui_theme_bg_image", "user_avatar")
+_MAX_MOD_UPLOAD_BYTES = 256 * 1024 * 1024
+_MAX_SCREENSHOT_UPLOAD_FILES = 60
+
+
+def _sanitize_settings_for_client(raw: dict[str, Any]) -> dict[str, Any]:
+    out = dict(raw or {})
+    out["sync_xbox_linked"] = bool(str(out.get("sync_xbox_refresh_token") or "").strip())
+    out["sync_epic_linked"] = bool(str(out.get("sync_epic_refresh_token") or "").strip())
+    out["sync_nintendo_linked"] = bool(str(out.get("sync_nintendo_session_token") or "").strip())
+    for k in _PUBLIC_STRIP_SECRET_KEYS:
+        out.pop(k, None)
+    return out
+
+
+def _safe_unlink_cover_file(fname: str, required_prefix: str) -> None:
+    s = str(fname or "").strip()
+    if (
+        not s
+        or not s.startswith(required_prefix)
+        or "/" in s
+        or "\\" in s
+        or ".." in s
+        or Path(s).name != s
+        or not _SAFE_COVER_BASENAME_RE.fullmatch(s)
+    ):
+        return
+    try:
+        covers_root = COVERS_DIR.resolve()
+        target = (covers_root / s).resolve()
+        if target.is_relative_to(covers_root) and target.is_file():
+            target.unlink()
+    except Exception:
+        pass
 
 db.init_db()
 try:
@@ -110,17 +165,47 @@ async def _lifespan(_app: FastAPI):
         daemon=True,
     ).start()
     yield
+    try:
+        await asyncio.to_thread(rinne_voice_baker.baker.stop)
+    except Exception:
+        pass
     db.close_connection()
 
 
 app = FastAPI(title="GameChronicle", version="0.1.0", lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+_BOUND_PORT = str(os.environ.get("GC_PORT") or PORT)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        f"http://127.0.0.1:{_BOUND_PORT}",
+        f"http://localhost:{_BOUND_PORT}",
+    ],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _local_csrf_guard(request: Request, call_next):
+    """Block cross-site browser requests against local mutating endpoints (CSRF protection)."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        sfs = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sfs == "cross-site":
+            return Response(content='{"detail":"禁止跨站写操作请求"}', status_code=403, media_type="application/json")
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            try:
+                po = urlparse(origin)
+                o_host = (po.hostname or "").lower()
+                o_port = str(po.port or (443 if po.scheme == "https" else 80))
+                req_port = str(request.url.port or _BOUND_PORT)
+                if o_host not in ("127.0.0.1", "localhost") or o_port != req_port:
+                    return Response(content='{"detail":"禁止来自非本机同端口 Origin 的写操作请求"}', status_code=403, media_type="application/json")
+            except Exception:
+                return Response(content='{"detail":"无效的 Origin 请求头"}', status_code=403, media_type="application/json")
+    return await call_next(request)
 
 
 # --- Pydantic Models ---
@@ -409,6 +494,20 @@ class ParseVideosReq(BaseModel):
     auto_summarize: bool = False
 
 
+class LolImportRoflReq(BaseModel):
+    file_paths: list[str] = Field(default_factory=list)
+    scan_default: bool = False
+    limit: int = 20
+    summoner_hint: str = ""
+
+
+class LolSetPerspectiveReq(BaseModel):
+    match_id: str = ""
+    player_name: str = ""
+    player_puuid: str = ""
+    save_default: bool = True
+
+
 class AiMergeAnalyzeReq(BaseModel):
     include_cross_language: bool = True
     include_emulators: bool = True
@@ -511,7 +610,7 @@ class AchBatchSyncReq(BaseModel):
 def api_bootstrap() -> dict[str, Any]:
     return {
         "status": tracker.get_status(),
-        "settings": db.get_all_settings(),
+        "settings": _sanitize_settings_for_client(db.get_all_settings()),
         "presets": {
             "genres": GENRE_PRESETS,
             "platforms": PLATFORM_PRESETS,
@@ -525,9 +624,8 @@ def api_bootstrap() -> dict[str, Any]:
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
     st = tracker.get_status()
-    st["active_bg_tasks"] = sum(
-        1 for t in task_manager.list_tasks() if t.get("status") in ("queued", "running")
-    )
+    st["active_bg_tasks"] = task_manager.active_count()
+    st["boot_id"] = _BOOT_ID
     return st
 
 
@@ -844,7 +942,15 @@ def api_window_preview(
 ) -> Response:
     """Live preview snapshot of a running window (with optional OBS crop margins applied)."""
     crop = {"top": top, "bottom": bottom, "left": left, "right": right}
-    img = capture.capture_window_image(hwnd, crop=crop)
+    allow_pw = True
+    if bool(db.get_all_settings().get("anti_cheat_safe_mode", True)):
+        win_info = next((w for w in capture.list_running_windows(include_shell=True) if int(w.get("hwnd") or 0) == int(hwnd)), None)
+        if win_info and is_anticheat_protected_game(
+            name=str(win_info.get("title") or ""),
+            process_names=[str(win_info.get("exe") or "")],
+        ):
+            allow_pw = False
+    img = capture.capture_window_image(hwnd, crop=crop, allow_printwindow=allow_pw)
     if img is None:
         raise HTTPException(status_code=404, detail="无法截取该窗口（可能已最小化或已关闭）")
     img.thumbnail((840, 500), Image.Resampling.LANCZOS)
@@ -865,6 +971,7 @@ def api_create_game(body: GameCreate) -> dict[str, Any]:
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="游戏名称不能为空")
     created = db.create_game(body.model_dump())
+    tracker.invalidate_games_cache()
     rinne_persona.invalidate_library_context()
     return created
 
@@ -895,6 +1002,7 @@ def api_merge_games(body: GameMergeReq) -> dict[str, Any]:
         except Exception:
             pass
         merged = db.get_game(body.target_game_id)
+        tracker.invalidate_games_cache()
         rinne_persona.invalidate_library_context()
         return {"ok": True, "merged_count": len(src_ids), "game": merged}
     except ValueError as exc:
@@ -1061,17 +1169,61 @@ def api_split_game_edition(edition_id: int) -> dict[str, Any]:
 def api_get_emulator_roots() -> dict[str, Any]:
     roots = emulator_scanner.get_configured_emulator_roots()
     cat = emulator_scanner.load_pegasus_catalog()
+    peg_installs = game_launcher.detect_pegasus_installations()
     return {
         "roots": roots,
         "catalog_count": int(cat.get("count") or 0),
         "catalog_updated_at": cat.get("updated_at") or "",
+        "pegasus_installs": peg_installs,
     }
 
 
 @app.put("/api/emulators/roots")
 def api_set_emulator_roots(body: EmulatorRootsReq) -> dict[str, Any]:
     saved = emulator_scanner.set_configured_emulator_roots(body.roots)
+    game_launcher.invalidate_pegasus_cache()
     return {"ok": True, "roots": saved}
+
+
+class PegasusLinkReq(BaseModel):
+    pegasus_root: str = ""
+    prefer_pegasus_default: bool = False
+
+
+@app.post("/api/emulators/link-pegasus")
+def api_link_pegasus_launcher(body: PegasusLinkReq | None = None, async_mode: bool = False) -> dict[str, Any]:
+    peg_root = (body.pegasus_root if body else "") or ""
+    prefer_def = bool(body.prefer_pegasus_default) if body else False
+    if async_mode:
+        def _job(rep: TaskReporter) -> dict[str, Any]:
+            res = game_launcher.scan_and_link_pegasus_launcher(
+                pegasus_root=peg_root,
+                prefer_pegasus_default=prefer_def,
+                progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+                cancel_event=rep.cancel_event,
+            )
+            tracker.invalidate_games_cache()
+            return res
+
+        task = task_manager.submit(
+            kind="pegasus_link",
+            title="扫描并关联天马启动器",
+            fn=_job,
+            detail="正在解析天马启动器全部平台与单游戏启动规则...",
+            indeterminate=False,
+            refresh_hint="games",
+            dedup_key="pegasus_link",
+        )
+        return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
+    try:
+        res = game_launcher.scan_and_link_pegasus_launcher(
+            pegasus_root=peg_root,
+            prefer_pegasus_default=prefer_def,
+        )
+        tracker.invalidate_games_cache()
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/emulators/scan")
@@ -1081,15 +1233,24 @@ def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = T
     workers = max(1, min(12, int(body.workers or 8))) if body else 8
     if roots is not None:
         emulator_scanner.set_configured_emulator_roots(roots)
+        game_launcher.invalidate_pegasus_cache()
     if async_mode:
         def _job(rep: TaskReporter) -> dict[str, Any]:
-            return emulator_scanner.scan_emulator_libraries(
+            res = emulator_scanner.scan_emulator_libraries(
                 roots=roots,
                 progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
                 use_ai=use_ai,
                 workers=workers,
                 cancel_event=rep.cancel_event,
             )
+            game_launcher.invalidate_pegasus_cache()
+            if game_launcher.detect_pegasus_installations(force=True):
+                try:
+                    game_launcher.scan_and_link_pegasus_launcher(cancel_event=rep.cancel_event)
+                except Exception:
+                    pass
+            tracker.invalidate_games_cache()
+            return res
 
         task = task_manager.submit(
             kind="emulator_scan",
@@ -1101,7 +1262,15 @@ def api_scan_emulators(body: EmulatorScanReq | None = None, async_mode: bool = T
             dedup_key="emulator_scan",
         )
         return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
-    return emulator_scanner.scan_emulator_libraries(roots=roots, use_ai=use_ai, workers=workers)
+    res = emulator_scanner.scan_emulator_libraries(roots=roots, use_ai=use_ai, workers=workers)
+    game_launcher.invalidate_pegasus_cache()
+    if game_launcher.detect_pegasus_installations(force=True):
+        try:
+            game_launcher.scan_and_link_pegasus_launcher()
+        except Exception:
+            pass
+    tracker.invalidate_games_cache()
+    return res
 
 
 @app.get("/api/emulators/catalog")
@@ -1265,12 +1434,21 @@ def api_update_game(game_id: int, body: GameUpdate) -> dict[str, Any]:
     updated = db.update_game(game_id, patch)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到该游戏")
+    tracker.invalidate_games_cache()
     rinne_persona.invalidate_library_context()
     return updated
 
 
 @app.delete("/api/games/{game_id}")
 def api_delete_game(game_id: int) -> dict[str, Any]:
+    # Stop active tracking session cleanly if user deletes the currently tracked game
+    cur_st = tracker.get_status()
+    act_g = cur_st.get("active_game") or {}
+    if act_g and int(act_g.get("id") or 0) == int(game_id):
+        try:
+            tracker.force_stop_session(trigger_ai=False, discard=True)
+        except Exception:
+            pass
     # Collect GameChronicle-owned screenshots BEFORE cascade delete (never touch external historical files!)
     shots = db.list_screenshots(game_id)
     shot_ids = [int(sh["id"]) for sh in shots if sh.get("id")]
@@ -1293,6 +1471,7 @@ def api_delete_game(game_id: int) -> dict[str, Any]:
         shot_dir = base / str(game_id)
         if shot_dir.exists():
             shutil.rmtree(shot_dir, ignore_errors=True)
+    tracker.invalidate_games_cache()
     rinne_persona.invalidate_library_context()
     return {"ok": True}
 
@@ -1305,12 +1484,18 @@ async def api_upload_cover(game_id: int, file: UploadFile = File(...)) -> dict[s
     raw = await file.read()
     if not raw or len(raw) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="封面图片为空或超过 25MB 限制")
-    try:
+
+    def _save_cover_sync() -> str:
+        COVERS_DIR.mkdir(parents=True, exist_ok=True)
         with Image.open(io.BytesIO(raw)) as im:
             im = im.convert("RGB")
             im.thumbnail((900, 1200), Image.Resampling.LANCZOS)
             fname = f"game_{game_id}_{secrets.token_hex(3)}.webp"
             im.save(COVERS_DIR / fname, format="WEBP", quality=88)
+        return fname
+
+    try:
+        fname = await asyncio.to_thread(_save_cover_sync)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"图片解析失败: {exc}")
     updated = db.update_game(game_id, {"cover_path": fname, "cover_source": "manual"})
@@ -1425,10 +1610,14 @@ def api_create_manual_session(game_id: int, body: ManualSessionCreate) -> dict[s
         started = started.replace("T", " ")
         if len(started) == 16:
             started += ":00"
+    try:
+        ended = (datetime.strptime(started[:19], "%Y-%m-%d %H:%M:%S") + timedelta(seconds=dur)).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        ended = started
     sess = db.create_session(
         game_id=game_id,
         started_at=started,
-        ended_at=started,
+        ended_at=ended,
         duration_seconds=dur,
         source="manual",
         user_note=body.user_note,
@@ -1448,6 +1637,8 @@ async def api_upload_screenshots(
     g = db.get_game(game_id)
     if not g:
         raise HTTPException(status_code=404, detail="未找到该游戏")
+    if len(files) > _MAX_SCREENSHOT_UPLOAD_FILES:
+        raise HTTPException(status_code=400, detail=f"单次最多上传 {_MAX_SCREENSHOT_UPLOAD_FILES} 张截图")
     settings = db.get_all_settings()
     if session_id is None:
         # Attach to latest session or create an import session
@@ -1458,33 +1649,42 @@ async def api_upload_screenshots(
             s = db.create_session(game_id=game_id, duration_seconds=1800, source="import", user_note="导入截图记录")
             session_id = s["id"]
 
-    created = []
+    raw_blobs: list[bytes] = []
     for f in files:
         raw = await f.read()
-        try:
-            with Image.open(io.BytesIO(raw)) as im:
-                meta = capture.save_screenshot_image(
-                    img=im,
-                    game_id=game_id,
-                    session_id=session_id,
-                    is_highlight=is_highlight,
-                    settings=settings,
-                )
-        except Exception:
-            continue
-        shot = db.add_screenshot(
-            game_id=game_id,
-            session_id=session_id,
-            file_path=meta["file_path"],
-            capture_type="import",
-            is_highlight=is_highlight,
-            dhash=meta["dhash"],
-            width=meta["width"],
-            height=meta["height"],
-            file_size=meta["file_size"],
-            caption=caption,
-        )
-        created.append(shot)
+        if raw and len(raw) <= 25 * 1024 * 1024:
+            raw_blobs.append(raw)
+
+    def _save_shots_sync() -> list[dict[str, Any]]:
+        out_shots: list[dict[str, Any]] = []
+        for raw_b in raw_blobs:
+            try:
+                with Image.open(io.BytesIO(raw_b)) as im:
+                    meta = capture.save_screenshot_image(
+                        img=im,
+                        game_id=game_id,
+                        session_id=session_id,
+                        is_highlight=is_highlight,
+                        settings=settings,
+                    )
+            except Exception:
+                continue
+            shot = db.add_screenshot(
+                game_id=game_id,
+                session_id=session_id,
+                file_path=meta["file_path"],
+                capture_type="import",
+                is_highlight=is_highlight,
+                dhash=meta["dhash"],
+                width=meta["width"],
+                height=meta["height"],
+                file_size=meta["file_size"],
+                caption=caption,
+            )
+            out_shots.append(shot)
+        return out_shots
+
+    created = await asyncio.to_thread(_save_shots_sync)
     return {"ok": True, "count": len(created), "screenshots": created, "session_id": session_id}
 
 
@@ -2222,15 +2422,48 @@ def api_review_session(session_id: int, async_mode: bool = True) -> dict[str, An
 
 @app.get("/api/lol/lcu-status")
 def api_lol_lcu_status(game_id: int | None = None) -> dict[str, Any]:
-    """Read-only check of Riot official local LCU lobby & 2999 Live Client API (100% anti-cheat safe)."""
+    """Read-only check of Riot official local LCU lobby, 2999 Live Client API & local .rofl replays."""
     from app.lol_live import get_lcu_status
+    from app.lol_rofl import scan_local_rofl_summary
 
     install_dir = ""
     if game_id:
         g = db.get_game(game_id)
         if g:
             install_dir = str(g.get("install_dir") or "")
-    return get_lcu_status(install_dir=install_dir)
+    st = get_lcu_status(install_dir=install_dir)
+    try:
+        rofl_info = scan_local_rofl_summary(limit=10)
+        st["rofl_count"] = int(rofl_info.get("total_count") or 0)
+        st["rofl_default_dir"] = str(rofl_info.get("default_dir") or "")
+    except Exception:
+        st["rofl_count"] = 0
+        st["rofl_default_dir"] = ""
+    try:
+        st["preferred_summoner"] = str(db.get_all_settings().get("lol_preferred_summoner") or "")
+    except Exception:
+        st["preferred_summoner"] = ""
+    return st
+
+
+@app.post("/api/lol/pick-rofl")
+def api_lol_pick_rofl() -> dict[str, Any]:
+    """Open native Windows 11 multi-file picker for local .rofl replay files."""
+    from app.lol_rofl import discover_rofl_dirs
+    from app.win_dialogs import pick_modern_rofl_files
+
+    dirs = discover_rofl_dirs()
+    init_dir = str(dirs[0]) if dirs else ""
+    paths = pick_modern_rofl_files(initial_dir=init_dir)
+    return {"ok": bool(paths), "paths": paths}
+
+
+@app.get("/api/lol/rofl-scan")
+def api_lol_rofl_scan(limit: int = 30) -> dict[str, Any]:
+    """List local .rofl replay files from standard League of Legends Replays folders."""
+    from app.lol_rofl import scan_local_rofl_summary
+
+    return {"ok": True, **scan_local_rofl_summary(limit=max(1, min(100, int(limit or 30))))}
 
 
 @app.post("/api/games/merge-dlcs")
@@ -2252,6 +2485,44 @@ def api_sync_lol_matches(game_id: int, limit: int = 15) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"拉取战绩失败：{exc}")
+
+
+@app.post("/api/games/{game_id}/lol/import-rofl")
+def api_import_lol_rofl(game_id: int, body: LolImportRoflReq) -> dict[str, Any]:
+    """Parse local .rofl replay file(s) and deduplicated-import/enrich them into LoL sessions."""
+    from app.lol_rofl import import_rofl_files_to_game
+
+    try:
+        return import_rofl_files_to_game(
+            game_id=game_id,
+            file_paths=body.file_paths,
+            scan_default=bool(body.scan_default),
+            limit=max(1, min(50, int(body.limit or 20))),
+            summoner_hint=str(body.summoner_hint or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"解析 .rofl 回放失败：{exc}")
+
+
+@app.post("/api/sessions/{session_id}/lol/set-perspective")
+def api_lol_set_perspective(session_id: int, body: LolSetPerspectiveReq) -> dict[str, Any]:
+    """Switch the 'me' summoner perspective on a stored LoL match (especially .rofl replays)."""
+    from app.lol_rofl import switch_match_perspective
+
+    try:
+        return switch_match_perspective(
+            session_id=session_id,
+            match_id=str(body.match_id or ""),
+            player_name=str(body.player_name or ""),
+            player_puuid=str(body.player_puuid or ""),
+            save_default=bool(body.save_default),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"切换视角失败：{exc}")
 
 
 @app.put("/api/screenshots/{shot_id}")
@@ -2498,6 +2769,7 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
             tone=tone_key,
             keywords=res.get("keywords") or [],
             persona_title=res.get("persona_title") or "",
+            film_lines=res.get("film_lines") or {},
         )
         res["updated_at"] = cached["updated_at"]
         res["summary_text"] = f"「{stats.get('label', '阶段')}」{tone_labels[tone_key]} AI 总结已生成并缓存"
@@ -2523,18 +2795,17 @@ def api_recap_ai_quote(body: RecapQuoteReq, async_mode: bool = False) -> dict[st
 
 @app.post("/api/recap/ai-cache/clear")
 def api_clear_recap_ai_cache(body: RecapQuoteReq) -> dict[str, Any]:
-    stats = recap.compute_recap(
-        period_type=body.period_type,
-        start_date=body.start_date,
-        end_date=body.end_date,
-        source_ids=body.source_ids,
+    all_sources = db.list_screenshot_sources()
+    src_where, src_params, active_src_ids, _ = recap._build_source_clause(body.source_ids, all_sources)
+    pt, s_str, e_str, _, _ = recap.resolve_period_bounds(
+        body.period_type, body.start_date, body.end_date, src_where=src_where, src_params=src_params
     )
     tone_key = (body.tone or "").strip().lower() or None
     db.delete_recap_ai_cache(
-        stats["period_type"],
-        stats["start_date"],
-        stats["end_date"],
-        stats["active_source_ids"],
+        pt,
+        s_str,
+        e_str,
+        active_src_ids,
         tone=tone_key if tone_key in ("warm", "roast", "chuuni", "magazine") else None,
     )
     return {"ok": True}
@@ -2555,14 +2826,19 @@ async def api_recap_upload_poster(
     raw = await file.read()
     if not raw or len(raw) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="海报图片无效或超过 25MB 上限")
-    try:
+
+    def _validate_and_normalize_png() -> bytes:
         with Image.open(io.BytesIO(raw)) as im:
             im.verify()
         with Image.open(io.BytesIO(raw)) as im2:
             if (im2.format or "").upper() != "PNG":
                 buf_png = io.BytesIO()
                 im2.convert("RGBA").save(buf_png, format="PNG")
-                raw = buf_png.getvalue()
+                return buf_png.getvalue()
+        return raw
+
+    try:
+        png_bytes = await asyncio.to_thread(_validate_and_normalize_png)
     except Exception:
         raise HTTPException(status_code=400, detail="上传的文件不是有效的 PNG/图片")
 
@@ -2579,7 +2855,7 @@ async def api_recap_upload_poster(
     out_dir = db.get_active_exports_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"recap_{safe_pt}_{safe_style}_{ts}.png"
-    out_path.write_bytes(raw)
+    await asyncio.to_thread(out_path.write_bytes, png_bytes)
 
     base_lbl = (label or f"{safe_pt} 回顾").strip()[:80]
     style_tag = style_names.get(safe_style, safe_style)
@@ -2672,33 +2948,53 @@ def api_heatmap(year: int | None = None) -> dict[str, Any]:
 
 @app.get("/api/settings")
 def api_get_settings() -> dict[str, Any]:
-    return db.get_all_settings()
+    return _sanitize_settings_for_client(db.get_all_settings())
 
 
 @app.put("/api/settings")
 def api_update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        raise HTTPException(status_code=400, detail="设置参数必须是对象")
+    clean_patch = dict(patch)
+    for k_int in _INTERNAL_ONLY_SETTING_KEYS:
+        clean_patch.pop(k_int, None)
+    for k_fn in _FILENAME_ONLY_SETTING_KEYS:
+        if k_fn in clean_patch:
+            val_fn = str(clean_patch[k_fn] or "").strip()
+            if val_fn:
+                if (
+                    "/" in val_fn
+                    or "\\" in val_fn
+                    or ".." in val_fn
+                    or Path(val_fn).name != val_fn
+                    or not _SAFE_COVER_BASENAME_RE.fullmatch(val_fn)
+                ):
+                    raise HTTPException(status_code=400, detail=f"非法的文件名参数：{k_fn}")
+            clean_patch[k_fn] = val_fn
     old_hotkey = db.get_all_settings().get("highlight_hotkey")
     # Validate & auto-create custom folders if specified
     for k in ("custom_screenshots_dir", "custom_exports_dir"):
-        if k in patch:
-            v = str(patch[k] or "").strip().strip('"')
+        if k in clean_patch:
+            v = str(clean_patch[k] or "").strip().strip('"')
             if v:
                 p = Path(v)
                 try:
                     p.mkdir(parents=True, exist_ok=True)
-                    patch[k] = str(p.resolve())
+                    clean_patch[k] = str(p.resolve())
                 except Exception as exc:
                     raise HTTPException(status_code=400, detail=f"无法创建或访问目录 {v}: {exc}")
             else:
-                patch[k] = ""
-    updated = db.update_settings(patch)
-    if "sync_psn_npsso" in patch and str(patch["sync_psn_npsso"] or "").strip():
+                clean_patch[k] = ""
+    updated = db.update_settings(clean_patch)
+    if "sync_psn_npsso" in clean_patch and str(clean_patch["sync_psn_npsso"] or "").strip():
         platform_sync.clear_platform_auth_alert("psn")
-    if "sync_steam_api_key" in patch and str(patch["sync_steam_api_key"] or "").strip():
+    if "sync_steam_api_key" in clean_patch and str(clean_patch["sync_steam_api_key"] or "").strip():
         platform_sync.clear_platform_auth_alert("steam_api")
-    if "highlight_hotkey" in patch and patch["highlight_hotkey"] != old_hotkey:
+    if "sync_xbox_api_key" in clean_patch and str(clean_patch["sync_xbox_api_key"] or "").strip():
+        platform_sync.clear_platform_auth_alert("xbox")
+    if "highlight_hotkey" in clean_patch and clean_patch["highlight_hotkey"] != old_hotkey:
         tracker.reload_hotkey()
-    return updated
+    return _sanitize_settings_for_client(updated)
 
 
 @app.post("/api/settings/open-folder")
@@ -2724,12 +3020,14 @@ def api_ai_providers() -> dict[str, Any]:
 
 @app.post("/api/settings/ai-models")
 def api_ai_models(override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
-    return ai_service.list_available_models(override, tier="writer" if tier == "writer" else "vision")
+    norm_tier = tier if tier in ("vision", "writer", "chat") else "vision"
+    return ai_service.list_available_models(override, tier=norm_tier)
 
 
 @app.post("/api/settings/test-ai")
 def api_test_ai(override: dict[str, Any] | None = None, tier: str = "vision") -> dict[str, Any]:
-    return ai_service.test_ai_connection(override, tier="writer" if tier == "writer" else "vision")
+    norm_tier = tier if tier in ("vision", "writer", "chat") else "vision"
+    return ai_service.test_ai_connection(override, tier=norm_tier)
 
 
 @app.post("/api/settings/avatar")
@@ -2737,7 +3035,9 @@ async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
     if not raw or len(raw) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="头像图片为空或超过 25MB 限制")
-    try:
+
+    def _save_avatar_sync() -> str:
+        COVERS_DIR.mkdir(parents=True, exist_ok=True)
         with Image.open(io.BytesIO(raw)) as im:
             im = im.convert("RGB")
             s = min(im.width, im.height)
@@ -2745,6 +3045,10 @@ async def api_upload_avatar(file: UploadFile = File(...)) -> dict[str, Any]:
             im = im.resize((256, 256), Image.Resampling.LANCZOS)
             fname = f"avatar_{secrets.token_hex(3)}.webp"
             im.save(COVERS_DIR / fname, format="WEBP", quality=90)
+        return fname
+
+    try:
+        fname = await asyncio.to_thread(_save_avatar_sync)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"头像解析失败: {exc}")
     db.update_settings({"user_avatar": fname})
@@ -2758,22 +3062,23 @@ async def api_upload_theme_bg(file: UploadFile = File(...)) -> dict[str, Any]:
     if not raw or len(raw) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="壁纸图片为空或超过 25MB 限制")
     old_bg = str(db.get_all_settings().get("ui_theme_bg_image") or "").strip()
-    try:
+
+    def _save_bg_sync() -> str:
+        COVERS_DIR.mkdir(parents=True, exist_ok=True)
         with Image.open(io.BytesIO(raw)) as im:
             im = im.convert("RGB")
             im.thumbnail((2560, 1440), Image.Resampling.LANCZOS)
             fname = f"theme_bg_{secrets.token_hex(4)}.webp"
             im.save(COVERS_DIR / fname, format="WEBP", quality=86)
+        return fname
+
+    try:
+        fname = await asyncio.to_thread(_save_bg_sync)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"壁纸图片解析失败: {exc}")
     db.update_settings({"ui_theme_bg_image": fname})
-    if old_bg and old_bg != fname and old_bg.startswith("theme_bg_"):
-        old_p = COVERS_DIR / old_bg
-        if old_p.exists():
-            try:
-                old_p.unlink()
-            except Exception:
-                pass
+    if old_bg and old_bg != fname:
+        _safe_unlink_cover_file(old_bg, "theme_bg_")
     return {"ok": True, "filename": fname, "url": f"/media/covers/{fname}"}
 
 
@@ -2781,59 +3086,8 @@ async def api_upload_theme_bg(file: UploadFile = File(...)) -> dict[str, Any]:
 def api_clear_theme_bg() -> dict[str, Any]:
     old_bg = str(db.get_all_settings().get("ui_theme_bg_image") or "").strip()
     db.update_settings({"ui_theme_bg_image": ""})
-    if old_bg and old_bg.startswith("theme_bg_"):
-        old_p = COVERS_DIR / old_bg
-        if old_p.exists():
-            try:
-                old_p.unlink()
-            except Exception:
-                pass
-    return {"ok": True}
-
-
-@app.post("/api/settings/mascot-image")
-async def api_upload_mascot_image(file: UploadFile = File(...)) -> dict[str, Any]:
-    """Upload a custom transparent PNG/GIF/WebP anime character image for the mascot companion."""
-    raw = await file.read()
-    if not raw or len(raw) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="看板娘立绘文件无效或超过 10MB 限制")
-    old_img = str(db.get_all_settings().get("fx_mascot_image") or "").strip()
-    orig_ext = Path(file.filename or "").suffix.lower()
-    try:
-        with Image.open(io.BytesIO(raw)) as im:
-            is_anim = bool(getattr(im, "is_animated", False)) and getattr(im, "n_frames", 1) > 1
-            if is_anim and orig_ext in (".gif", ".webp"):
-                fname = f"mascot_{secrets.token_hex(4)}{orig_ext}"
-                (COVERS_DIR / fname).write_bytes(raw)
-            else:
-                im = im.convert("RGBA")
-                im.thumbnail((512, 512), Image.Resampling.LANCZOS)
-                fname = f"mascot_{secrets.token_hex(4)}.webp"
-                im.save(COVERS_DIR / fname, format="WEBP", quality=92, method=4)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"立绘图片解析失败: {exc}")
-    db.update_settings({"fx_mascot_image": fname})
-    if old_img and old_img != fname and old_img.startswith("mascot_"):
-        old_p = COVERS_DIR / old_img
-        if old_p.exists():
-            try:
-                old_p.unlink()
-            except Exception:
-                pass
-    return {"ok": True, "filename": fname, "url": f"/media/covers/{fname}"}
-
-
-@app.delete("/api/settings/mascot-image")
-def api_clear_mascot_image() -> dict[str, Any]:
-    old_img = str(db.get_all_settings().get("fx_mascot_image") or "").strip()
-    db.update_settings({"fx_mascot_image": ""})
-    if old_img and old_img.startswith("mascot_"):
-        old_p = COVERS_DIR / old_img
-        if old_p.exists():
-            try:
-                old_p.unlink()
-            except Exception:
-                pass
+    if old_bg:
+        _safe_unlink_cover_file(old_bg, "theme_bg_")
     return {"ok": True}
 
 
@@ -2935,6 +3189,22 @@ def api_launch_game(game_id: int, auto_track: bool = True, body: LaunchGameReq |
         pid = (body.profile_id if body else "") or ""
         want_track = (body.auto_track if body is not None else auto_track)
         res = game_launcher.launch_game(game_id, profile_id=pid)
+        # Hand exact spawned PID / ROM path / Pegasus root to auto-tracker so shared emulators
+        # (e.g. RetroArch with numeric Pegasus ROMs like 192.chd) ALWAYS bind 100% accurately
+        # and sync completed playtime back to Pegasus G stats.db!
+        try:
+            opt = res.get("option") or {}
+            if opt.get("kind") in ("emulator", "exe", "custom"):
+                tracker.register_launched_game(
+                    game_id=game_id,
+                    pid=int(res.get("spawned_pid") or 0),
+                    exe_name=str(res.get("spawned_exe") or ""),
+                    rom_path=str(res.get("rom_path") or ""),
+                    edition_id=res.get("edition_id"),
+                    pegasus_root=str(res.get("pegasus_root") or ""),
+                )
+        except Exception:
+            pass
         # Only attach manual tracking when launch succeeded AND the game genuinely needs manual
         # attachment (e.g. emulator ROM or EXE without monitored process_names). Platform launchers
         # (WeGame / Riot Client / Steam / Epic / Battle.net / HoYoPlay) & monitored EXEs are picked
@@ -3007,6 +3277,33 @@ class CheckUpdateReq(BaseModel):
 @app.get("/api/system/version")
 def api_system_version() -> dict[str, Any]:
     return updater.get_cached_update_status()
+
+
+@app.get("/api/system/voice-pack")
+def api_system_voice_pack(check_remote: bool = False, repo: str = "") -> dict[str, Any]:
+    local_sum = rinne_voice_baker.get_static_voice_pack_summary(force=True)
+    out: dict[str, Any] = {
+        "ok": True,
+        **local_sum,
+        "remote": None,
+        "has_update": False,
+        "can_download": False,
+        "status_reason": "",
+    }
+    if check_remote:
+        try:
+            remote = rinne_voice_baker.find_remote_voice_pack_asset(repo_override=repo)
+            cur_ver = updater.get_version_info().get("version", "")
+            need, reason = rinne_voice_baker.needs_voice_pack_update(
+                remote, local_sum, strict_untracked=False, current_app_version=cur_ver
+            )
+            out["remote"] = remote
+            out["has_update"] = bool(local_sum.get("installed") and need)
+            out["can_download"] = bool(remote)
+            out["status_reason"] = reason
+        except Exception as exc:
+            out["remote_error"] = str(exc)
+    return out
 
 
 @app.post("/api/system/check-update")
@@ -3121,7 +3418,17 @@ async def api_import_game_mod(
     mod_name: str = Form(""),
 ) -> dict[str, Any]:
     try:
-        raw = await file.read()
+        chunks: list[bytes] = []
+        total_b = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_b += len(chunk)
+            if total_b > _MAX_MOD_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="MOD 文件体积超过 256MB 上限")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
         return await asyncio.to_thread(
             mod_manager.import_mod_file,
             game_id=game_id,
@@ -3130,6 +3437,8 @@ async def api_import_game_mod(
             target_dir=target_dir,
             mod_name=mod_name,
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -3190,7 +3499,12 @@ def api_refresh_game_ratings(game_id: int, use_ai: bool = True) -> dict[str, Any
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
         rep.update(progress=10, detail="正在拉取 Metacritic / OpenCritic / IGN / GameSpot / Fami通 / Edge / 商店与社区评分...")
-        r = ratings.refresh_game_ratings(game_id, use_ai=use_ai)
+        r = ratings.refresh_game_ratings(
+            game_id,
+            use_ai=use_ai,
+            cancel_event=rep.cancel_event,
+            progress_cb=lambda pct, msg: rep.update(progress=pct, detail=msg),
+        )
         comp = r.get("composite") or {}
         got = "、".join(ratings.SOURCE_META[k]["label"] for k in r.get("fetched") or [] if k in ratings.SOURCE_META)
         if comp.get("score") is None:
@@ -3211,6 +3525,8 @@ def api_refresh_game_ratings(game_id: int, use_ai: bool = True) -> dict[str, Any
 
 @app.put("/api/games/{game_id}/ratings/{source}")
 def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> dict[str, Any]:
+    if not db.get_game(game_id):
+        raise HTTPException(status_code=404, detail="游戏不存在")
     if source not in ratings.SOURCE_META or source == "ai_web":
         raise HTTPException(status_code=400, detail="不支持的评分来源")
     v, cnt = float(body.value), max(0, int(body.count or 0))
@@ -3232,7 +3548,8 @@ def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> d
     elif source in ("ps_store", "xbox_store", "nintendo", "backloggd", "launchbox"):
         if not 0 < v <= 5:
             raise HTTPException(status_code=400, detail="星级范围 0-5")
-        s100, raw, label = round(v * 20, 1), f"★{v:.1f}", f"{cnt:,} 人评分" if cnt else "手动录入"
+        star_txt = f"★{v:.2f}" if abs(v * 10 - round(v * 10)) > 1e-6 else f"★{v:.1f}"
+        s100, raw, label = round(v * 20, 1), star_txt, f"{cnt:,} 人评分" if cnt else "手动录入"
     elif source in ("bangumi", "mc_user"):
         if not 0 < v <= 10:
             raise HTTPException(status_code=400, detail="评分范围 0-10")
@@ -3248,6 +3565,8 @@ def api_set_manual_rating(game_id: int, source: str, body: RatingManualReq) -> d
 
 @app.delete("/api/games/{game_id}/ratings/{source}")
 def api_delete_rating(game_id: int, source: str) -> dict[str, Any]:
+    if not db.get_game(game_id):
+        raise HTTPException(status_code=404, detail="游戏不存在")
     db.delete_game_rating(game_id, source)
     ratings.recompute_game(game_id)
     return _rating_payload(game_id)
@@ -3555,30 +3874,90 @@ def api_arcade_music_track_delete(track_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+class AiComposeRequest(BaseModel):
+    prompt: str = ""
+    style_hint: str = ""
+
+
+@app.post("/api/arcade/music/ai-compose")
+def api_arcade_music_ai_compose(body: AiComposeRequest) -> dict[str, Any]:
+    try:
+        return ai_service.ai_compose_rhythm_track(
+            prompt=body.prompt,
+            style_hint=body.style_hint,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
+
+
 # --- Hidden 3D Companion: Built-In Original Cel-Shaded Model + Local BYO-VRM / GLB Slot ---
 _ALLOWED_3D_EXTS = {".vrm", ".glb"}
+_MAX_3D_MODEL_BYTES = 85 * 1024 * 1024
+_MAX_VOICE_PACK_ZIP_BYTES = 350 * 1024 * 1024
+_MAX_VOICE_CHAT_AUDIO_BYTES = 8 * 1024 * 1024
+_SECRET_QUERY_RE = re.compile(r"(?i)(key=)[^&\s\"']+")
+_SECRET_BEARER_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
+_SECRET_GOOG_HDR_RE = re.compile(r"(?i)(x-goog-api-key[\"'=:\s]+)[^\s\"',}]+")
+
+
+def _scrub_secrets(text: str) -> str:
+    s = _SECRET_QUERY_RE.sub(r"\1***", str(text or ""))
+    s = _SECRET_BEARER_RE.sub(r"\1***", s)
+    return _SECRET_GOOG_HDR_RE.sub(r"\1***", s)
 
 
 def _safe_model_filename(raw: str) -> str:
     base = Path(str(raw or "")).name
-    cleaned = "".join(ch if (ch.isalnum() or ch in "._- ()") else "_" for ch in base).strip(" .")
-    return cleaned[:120]
+    p = Path(base)
+    ext = p.suffix.lower()
+    stem = p.stem if ext else base
+    cleaned_stem = "".join(ch if (ch.isalnum() or ch in "._- ()") else "_" for ch in stem).strip(" .")
+    cleaned_ext = "".join(ch for ch in ext if ch.isalnum() or ch == ".")[:12]
+    if not cleaned_stem:
+        cleaned_stem = "avatar"
+    return f"{cleaned_stem[:115]}{cleaned_ext}"
+
+
+def _resolve_existing_3d_model(raw: str) -> Path | None:
+    val = str(raw or "").strip()
+    if not val or Path(val).name != val or val in (".", "..") or "/" in val or "\\" in val:
+        return None
+    models_root = MODELS_DIR.resolve()
+    p = (MODELS_DIR / val).resolve()
+    if not p.is_relative_to(models_root):
+        return None
+    try:
+        if not p.is_file() or p.suffix.lower() not in _ALLOWED_3D_EXTS:
+            return None
+    except OSError:
+        return None
+    return p
 
 
 @app.get("/api/mascot/models")
 def api_list_3d_models() -> dict[str, Any]:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    items: list[dict[str, Any]] = []
-    for p in sorted(MODELS_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-        if p.is_file() and p.suffix.lower() in _ALLOWED_3D_EXTS:
-            items.append(
-                {
-                    "filename": p.name,
-                    "ext": p.suffix.lower(),
-                    "size_mb": round(p.stat().st_size / (1024 * 1024), 2),
-                    "url": f"/media/models/{quote(p.name)}",
-                }
-            )
+    entries: list[tuple[float, int, Path]] = []
+    try:
+        for p in MODELS_DIR.iterdir():
+            try:
+                if p.is_file() and p.suffix.lower() in _ALLOWED_3D_EXTS:
+                    st = p.stat()
+                    entries.append((st.st_mtime, st.st_size, p))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    entries.sort(key=lambda x: x[0], reverse=True)
+    items: list[dict[str, Any]] = [
+        {
+            "filename": p.name,
+            "ext": p.suffix.lower(),
+            "size_mb": round(sz / (1024 * 1024), 2),
+            "url": f"/media/models/{quote(p.name)}",
+        }
+        for _, sz, p in entries
+    ]
     s = db.get_all_settings()
     active = str(s.get("secret_3d_model") or "builtin")
     if active != "builtin" and not any(it["filename"] == active for it in items):
@@ -3599,6 +3978,8 @@ class RinneSettingsReq(BaseModel):
     ai_mode: bool | None = None
     use_voicevox: bool | None = None
     idle_bake_enabled: bool | None = None
+    voice_mode: str | None = None
+    chat_web_search: bool | None = None
 
 
 class RinneTtsReq(BaseModel):
@@ -3608,6 +3989,15 @@ class RinneTtsReq(BaseModel):
     preset: str = ""
     line_id: int | str | None = None
     audition: bool = False
+    realtime_chat: bool = False
+
+
+class RinneChatReq(BaseModel):
+    message: str = ""
+    history: list[dict[str, str]] = Field(default_factory=list)
+    lang: str = "zh"
+    web_search: bool | None = None
+    detail_mode: str = "auto"
 
 
 class RinneBakeStaticReq(BaseModel):
@@ -3630,9 +4020,11 @@ class RinneDownloadModelReq(BaseModel):
 @app.get("/api/rinne/state")
 def api_rinne_state() -> dict[str, Any]:
     s = db.get_all_settings()
-    prov = str(s.get("ai_provider_type") or "gemini").strip().lower()
-    has_ai = prov == "ollama" or bool((s.get("ai_api_key") or "").strip())
-    has_gem = prov == "gemini" and bool((s.get("ai_api_key") or "").strip())
+    vis_cfg = ai_service._resolve_provider(s, tier="vision")
+    has_ai = (not vis_cfg.get("requires_key", True)) or bool(vis_cfg.get("api_key"))
+    has_gem = vis_cfg.get("protocol") == "gemini" and bool(vis_cfg.get("api_key"))
+    chat_cfg = ai_service._resolve_provider(s, tier="chat")
+    has_chat_ai = (not chat_cfg.get("requires_key", True)) or bool(chat_cfg.get("api_key"))
     lines = rinne_persona.get_all_lines()
     saved_ach = s.get("gc_unlocked_achievements") or {}
     unlocked = bool(s.get("rinne_unlocked", False)) or (isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window")))
@@ -3643,9 +4035,15 @@ def api_rinne_state() -> dict[str, Any]:
         "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
         "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
         "voice_preset": str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET),
+        "voice_mode": rinne_voice_baker.get_voice_mode(s),
         "ai_mode": bool(s.get("rinne_ai_mode", False)),
         "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
-        "has_ai_key": has_ai,
+        "has_ai_key": has_ai or has_chat_ai,
+        "has_chat_ai_key": has_chat_ai,
+        "chat_model": chat_cfg.get("model") or "",
+        "chat_provider": chat_cfg.get("provider") or "",
+        "chat_custom": bool((s.get("ai_chat_model") or "").strip() or (s.get("ai_chat_provider_type") or "").strip()),
+        "chat_web_search": bool(s.get("ai_web_search_enabled", True)) and bool(s.get("ai_chat_web_search", True)),
         "has_gemini_tts": has_gem,
         "line_count": len(lines),
         "context": rinne_persona.get_library_context(),
@@ -3673,26 +4071,49 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
     if body.voice_lang is not None:
         patch["rinne_voice_lang"] = "ja" if str(body.voice_lang).strip().lower() == "ja" else "zh"
     if body.voice_preset is not None and str(body.voice_preset).strip():
-        patch["rinne_voice_preset"] = str(body.voice_preset).strip()
+        vp = str(body.voice_preset).strip()
+        if vp not in rinne_voice._PRESET_MAP:
+            raise HTTPException(status_code=400, detail=f"不支持的语音音色预设：{vp}")
+        patch["rinne_voice_preset"] = vp
     if body.ai_mode is not None:
         patch["rinne_ai_mode"] = bool(body.ai_mode)
     if body.use_voicevox is not None:
         patch["rinne_use_voicevox"] = bool(body.use_voicevox)
     if body.idle_bake_enabled is not None:
         patch["rinne_idle_bake_enabled"] = bool(body.idle_bake_enabled)
+    if body.voice_mode is not None:
+        vm = str(body.voice_mode).strip().lower()
+        patch["rinne_voice_mode"] = "realtime" if vm == "realtime" else "async_only"
+    if body.chat_web_search is not None:
+        patch["ai_chat_web_search"] = bool(body.chat_web_search)
     if patch:
         db.update_settings(patch)
     s = db.get_all_settings()
+    eff_mode = rinne_voice_baker.get_voice_mode(s)
+    voice_on = bool(s.get("rinne_voice_enabled", True))
+    rinne_on = s.get("rinne_enabled", True) is not False
+    if patch.get("rinne_voice_mode") == "realtime" and voice_on and rinne_on:
+        rinne_voice_baker.warmup_worker_async()
+    elif (
+        patch.get("rinne_voice_enabled") is False
+        or patch.get("rinne_enabled") is False
+        or patch.get("rinne_voice_mode") == "async_only"
+    ):
+        threading.Thread(target=rinne_voice_baker.unload_worker_vram, daemon=True).start()
+    saved_ach = s.get("gc_unlocked_achievements") or {}
+    unlocked = bool(s.get("rinne_unlocked", False)) or (isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window")))
     return {
         "ok": True,
-        "unlocked": bool(s.get("rinne_unlocked", False)),
+        "unlocked": unlocked,
         "enabled": bool(s.get("rinne_enabled", True)),
         "voice_enabled": bool(s.get("rinne_voice_enabled", True)),
         "voice_lang": "ja" if str(s.get("rinne_voice_lang") or "zh").strip().lower() == "ja" else "zh",
         "voice_preset": str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET),
+        "voice_mode": eff_mode,
         "ai_mode": bool(s.get("rinne_ai_mode", False)),
         "use_voicevox": bool(s.get("rinne_use_voicevox", False)),
         "idle_bake_enabled": bool(s.get("rinne_idle_bake_enabled", True)),
+        "chat_web_search": bool(s.get("ai_web_search_enabled", True)) and bool(s.get("ai_chat_web_search", True)),
     }
 
 
@@ -3700,9 +4121,15 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
 def api_rinne_unlock() -> dict[str, Any]:
     """Persist Rinne Snow-Window unlock and officially grant the hidden UR achievement `ach_rinne_window`."""
     s = db.get_all_settings()
-    was_unlocked = bool(s.get("rinne_unlocked", False))
+    saved_ach = s.get("gc_unlocked_achievements") or {}
+    was_unlocked = bool(s.get("rinne_unlocked", False)) or (isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window")))
     db.update_settings({"rinne_unlocked": True, "rinne_enabled": True})
-    guild_state = guild_system.record_interaction_event("rinne_unlocked", 1)
+    inter = s.get("gc_interaction_stats") or {}
+    already_counted = isinstance(inter, dict) and int(inter.get("rinne_unlocked") or 0) >= 1
+    if (not was_unlocked) or (not already_counted):
+        guild_state = guild_system.record_interaction_event("rinne_unlocked", 1)
+    else:
+        guild_state = guild_system.evaluate_guild_state()
     return {
         "ok": True,
         "first_unlock": not was_unlocked,
@@ -3715,14 +4142,258 @@ def api_rinne_unlock() -> dict[str, Any]:
 @app.post("/api/rinne/ai-lines")
 async def api_rinne_ai_lines() -> dict[str, Any]:
     """Low-frequency grounded ephemeral lines. Silently returns [] on any failure so UI is never disturbed."""
-    import asyncio
     try:
         lines = await asyncio.to_thread(rinne_persona.fetch_ephemeral_ai_lines, 6)
         if lines:
-            rinne_voice_baker.baker.enqueue_ai_lines(lines)
+            def _maybe_enqueue() -> None:
+                s = db.get_all_settings()
+                if s.get("rinne_enabled", True) is not False and bool(s.get("rinne_voice_enabled", True)):
+                    rinne_voice_baker.baker.enqueue_ai_lines(lines)
+            await asyncio.to_thread(_maybe_enqueue)
     except Exception:
         lines = []
     return {"ok": True, "lines": lines}
+
+
+@app.post("/api/rinne/chat")
+async def api_rinne_chat(body: RinneChatReq) -> dict[str, Any]:
+    """Multi-turn interactive AI chat with Rinne grounded in the user's real game library."""
+    msg = (body.message or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="请输入想对凛音说的话")
+
+    def _prepare_chat_voice() -> bool:
+        s = db.get_all_settings()
+        hw = rinne_voice_baker.detect_hardware_tier()
+        can_rt = bool(hw.get("ready") and hw.get("model_downloaded"))
+        # Quietly pre-warm GPU ONLY if voice is enabled AND realtime voice mode is explicitly selected!
+        if can_rt and bool(s.get("rinne_voice_enabled", True)) and rinne_voice_baker.get_voice_mode(s) == "realtime":
+            rinne_voice_baker.warmup_worker_async()
+        return can_rt
+
+    can_rt = await asyncio.to_thread(_prepare_chat_voice)
+    try:
+        reply = await asyncio.to_thread(
+            rinne_persona.chat_with_rinne,
+            msg,
+            body.history,
+            body.lang,
+            body.web_search,
+            body.detail_mode,
+            False,
+        )
+        return {
+            "ok": True,
+            "reply": reply,
+            "can_realtime_voice": can_rt,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"凛音暂时没听清：{_scrub_secrets(str(exc))}")
+
+
+@app.get("/api/rinne/voice-chat/status")
+async def api_rinne_voice_chat_status() -> dict[str, Any]:
+    """Return Scheme C multi-route voice conversation capabilities and active ASR route."""
+    return await asyncio.to_thread(rinne_asr.get_voice_chat_status)
+
+
+@app.post("/api/rinne/voice-chat/install-asr")
+def api_rinne_voice_chat_install_asr() -> dict[str, Any]:
+    """Install optional CPU-only SenseVoiceSmall int8 ONNX offline ASR (~230 MB, 0 VRAM) in background."""
+    def _run(rep: TaskReporter) -> dict[str, Any]:
+        return rinne_asr.install_offline_asr(
+            progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+            cancel_event=rep.cancel_event,
+        )
+
+    task = task_manager.submit(
+        kind="rinne_asr_install",
+        title="安装离线语音识别 (SenseVoice)",
+        fn=_run,
+        detail="正在安装纯 CPU 离线语音识别引擎与 SenseVoiceSmall 模型（约 230 MB，不占显存）...",
+        indeterminate=False,
+        refresh_hint="",
+        dedup_key="rinne_asr_install",
+        stall_threshold=90,
+    )
+    return {"ok": True, "async": True, "task": task}
+
+
+@app.post("/api/rinne/voice-chat")
+async def api_rinne_voice_chat(
+    audio: UploadFile | None = File(default=None),
+    transcript: str = Form(default=""),
+    history: str = Form(default="[]"),
+    lang: str = Form(default="zh"),
+    web_search: str = Form(default="true"),
+    detail_mode: str = Form(default="auto"),
+) -> dict[str, Any]:
+    """Scheme C Voice Conversation Mode: accepts audio blob or client transcript and replies as Rinne."""
+    audio_buf = bytearray()
+    mime_type = "audio/webm"
+    if audio is not None:
+        mime_type = str(audio.content_type or "audio/webm").strip() or "audio/webm"
+        try:
+            while True:
+                chunk = await audio.read(512 * 1024)
+                if not chunk:
+                    break
+                if len(audio_buf) + len(chunk) > _MAX_VOICE_CHAT_AUDIO_BYTES:
+                    raise HTTPException(status_code=413, detail="录音文件过大（上限 8 MB）")
+                audio_buf.extend(chunk)
+        finally:
+            try:
+                await audio.close()
+            except Exception:
+                pass
+    audio_bytes = bytes(audio_buf)
+    clean_transcript = (transcript or "").strip()
+
+    if not clean_transcript and not audio_bytes:
+        raise HTTPException(status_code=400, detail="没有收到语音或文字内容")
+
+    parsed_history: list[dict[str, str]] = []
+    try:
+        raw_hist = json.loads(history or "[]")
+        if isinstance(raw_hist, list):
+            for item in raw_hist[-12:]:
+                if not isinstance(item, dict):
+                    continue
+                role = str(item.get("role") or "").strip().lower()
+                txt = str(item.get("text") or "").strip()[:600]
+                if txt and role in ("user", "assistant", "rinne"):
+                    parsed_history.append({"role": "user" if role == "user" else "rinne", "text": txt})
+    except Exception:
+        parsed_history = []
+
+    norm_lang = "ja" if str(lang or "").strip().lower().startswith("ja") else "zh"
+    ws_raw = str(web_search if web_search is not None else "true").strip().lower()
+    ws_bool = ws_raw not in ("0", "false", "no", "off")
+    norm_detail = str(detail_mode or "auto").strip().lower()
+
+    status: dict[str, Any] = {}
+    if not clean_transcript:
+        status = await asyncio.to_thread(rinne_asr.get_voice_chat_status)
+        if not (
+            status.get("gemini_audio_supported")
+            or status.get("offline_asr_ready")
+            or status.get("openai_whisper_supported")
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="当前聊天模型不支持直接听音频，可在雪窗设置中一键安装离线语音识别包，或改用支持语音识别的浏览器",
+            )
+
+    def _prepare_voice_chat_tts() -> bool:
+        s = db.get_all_settings()
+        hw = rinne_voice_baker.detect_hardware_tier()
+        can_rt_local = bool(hw.get("ready") and hw.get("model_downloaded"))
+        # Quietly pre-warm GPU ONLY if voice is enabled AND realtime voice mode is explicitly selected!
+        if (
+            can_rt_local
+            and bool(s.get("rinne_voice_enabled", True))
+            and rinne_voice_baker.get_voice_mode(s) == "realtime"
+        ):
+            rinne_voice_baker.warmup_worker_async()
+        return can_rt_local
+
+    warmup_task = asyncio.create_task(asyncio.to_thread(_prepare_voice_chat_tts))
+    try:
+        asr_route = ""
+        final_transcript = ""
+        reply: dict[str, Any] = {}
+
+        if clean_transcript:
+            asr_route = "browser_speech"
+            final_transcript = clean_transcript
+            reply = await asyncio.to_thread(
+                rinne_persona.chat_with_rinne,
+                final_transcript,
+                parsed_history,
+                norm_lang,
+                ws_bool,
+                norm_detail,
+                True,
+            )
+        elif status.get("gemini_audio_supported"):
+            asr_route = "gemini_direct"
+            final_transcript, reply = await asyncio.to_thread(
+                rinne_persona.chat_with_rinne_audio,
+                audio_bytes,
+                mime_type,
+                parsed_history,
+                norm_lang,
+                ws_bool,
+                norm_detail,
+            )
+        elif status.get("offline_asr_ready"):
+            asr_route = "offline_asr"
+            final_transcript = await asyncio.to_thread(
+                rinne_asr.transcribe_offline_sensevoice,
+                audio_bytes,
+                mime_type,
+                norm_lang,
+            )
+            final_transcript = (final_transcript or "").strip()
+            if final_transcript:
+                reply = await asyncio.to_thread(
+                    rinne_persona.chat_with_rinne,
+                    final_transcript,
+                    parsed_history,
+                    norm_lang,
+                    ws_bool,
+                    norm_detail,
+                    True,
+                )
+        else:
+            asr_route = "openai_whisper"
+            chat_cfg = await asyncio.to_thread(
+                lambda: ai_service._resolve_provider(db.get_all_settings(), tier="chat")
+            )
+            final_transcript = await asyncio.to_thread(
+                rinne_asr.transcribe_openai_whisper,
+                audio_bytes,
+                mime_type,
+                chat_cfg,
+                norm_lang,
+            )
+            final_transcript = (final_transcript or "").strip()
+            if final_transcript:
+                reply = await asyncio.to_thread(
+                    rinne_persona.chat_with_rinne,
+                    final_transcript,
+                    parsed_history,
+                    norm_lang,
+                    ws_bool,
+                    norm_detail,
+                    True,
+                )
+
+        final_transcript = (final_transcript or "").strip()
+        if not final_transcript:
+            raise HTTPException(status_code=400, detail="没听清刚才说的话，可以靠近麦克风再说一遍哦")
+
+        can_rt = await warmup_task
+        return {
+            "ok": True,
+            "transcript": final_transcript,
+            "asr_route": asr_route,
+            "reply": reply,
+            "realtime_voice_ready": can_rt,
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"凛音暂时没听清：{_scrub_secrets(str(exc))}")
+    finally:
+        try:
+            await warmup_task
+        except Exception:
+            pass
 
 
 @app.get("/api/rinne/dynamic-pool")
@@ -3740,7 +4411,8 @@ def api_rinne_voice_pack_status() -> dict[str, Any]:
 @app.post("/api/rinne/voice-pack/select-model")
 def api_rinne_select_model(body: RinneSelectModelReq) -> dict[str, Any]:
     try:
-        return rinne_voice_baker.select_local_model_tier(body.tier)
+        st = rinne_voice_baker.select_local_model_tier(body.tier)
+        return {"ok": True, "voice_pack": st}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -3787,20 +4459,40 @@ def api_rinne_download_model(body: RinneDownloadModelReq | None = None) -> dict[
     return {"ok": True, "async": True, "task": task}
 
 
+class RinneInstallStaticReq(BaseModel):
+    prefer_local: bool = True
+    force_remote: bool = False
+    skip_if_up_to_date: bool = False
+    repo: str = ""
+
+
 @app.post("/api/rinne/voice-pack/install-static")
-def api_rinne_install_static_pack() -> dict[str, Any]:
-    """Auto-extract a locally placed voice-pack ZIP, or download & extract from GitHub Releases (dual-route Proxy <-> Direct)."""
+def api_rinne_install_static_pack(body: RinneInstallStaticReq | None = None) -> dict[str, Any]:
+    """Auto-extract a locally placed voice-pack ZIP, or download & update from GitHub Releases (dual-route Proxy <-> Direct)."""
+    req = body or RinneInstallStaticReq()
+    prefer_local = bool(req.prefer_local) and not bool(req.force_remote)
+    skip_if_same = bool(req.skip_if_up_to_date)
+    repo_override = str(req.repo or "").strip()
+    is_update = rinne_voice_baker.has_local_voice_pack() and not prefer_local
+
     def _run(rep: TaskReporter) -> dict[str, Any]:
         return rinne_voice_baker.install_static_voice_pack(
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
+            prefer_local=prefer_local,
+            repo_override=repo_override,
+            skip_if_up_to_date=skip_if_same,
         )
 
     task = task_manager.submit(
         kind="rinne_voice_pack_install",
-        title="安装凛音 2,000 句静态语音包",
+        title="检查并更新凛音离线语音包" if is_update else "下载并安装凛音 2,000 句离线语音包",
         fn=_run,
-        detail="正在检测本地压缩包或从 GitHub Releases 自动下载并解压...",
+        detail=(
+            "正在连接 GitHub Releases 校验并同步最新语音包..."
+            if is_update
+            else "正在检测本地压缩包或从 GitHub Releases 自动下载并解压..."
+        ),
         indeterminate=False,
         refresh_hint="",
         dedup_key="rinne_static_pack_install",
@@ -3816,23 +4508,37 @@ async def api_rinne_import_voice_pack_zip(file: UploadFile = File(...)) -> dict[
     if not fname.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="请选择 .zip 格式的凛音语音压缩包")
     tmp_dir = DATA_DIR / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    tmp_zip = tmp_dir / f"upload_{int(time.time())}_{fname}"
+    await asyncio.to_thread(tmp_dir.mkdir, parents=True, exist_ok=True)
+    tmp_zip = tmp_dir / f"upload_{secrets.token_hex(6)}.zip"
     try:
-        with tmp_zip.open("wb") as out_f:
+        total_written = 0
+        out_f = await asyncio.to_thread(tmp_zip.open, "wb")
+        try:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
                     break
-                out_f.write(chunk)
-        res = rinne_voice_baker.extract_static_voice_pack_zip(tmp_zip)
-        return {**res, "voice_pack": rinne_voice_baker.baker.status()}
+                total_written += len(chunk)
+                if total_written > _MAX_VOICE_PACK_ZIP_BYTES:
+                    raise HTTPException(status_code=413, detail="语音包压缩文件过大（上限 350 MB）")
+                await asyncio.to_thread(out_f.write, chunk)
+        finally:
+            await asyncio.to_thread(out_f.close)
+        res = await asyncio.to_thread(
+            rinne_voice_baker.extract_static_voice_pack_zip,
+            tmp_zip,
+            manifest_meta={"source": "upload_zip", "asset_name": fname},
+        )
+        vp_status = await asyncio.to_thread(rinne_voice_baker.baker.status)
+        vp_summary = await asyncio.to_thread(rinne_voice_baker.get_static_voice_pack_summary, True)
+        return {**res, "voice_pack": vp_status, "voice_pack_summary": vp_summary}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         try:
-            if tmp_zip.exists():
-                tmp_zip.unlink()
+            await asyncio.to_thread(tmp_zip.unlink, missing_ok=True)
         except OSError:
             pass
 
@@ -3842,6 +4548,8 @@ def api_rinne_bake_static(body: RinneBakeStaticReq) -> dict[str, Any]:
     hw = rinne_voice_baker.detect_hardware_tier(force=True)
     if not hw["ready"]:
         raise HTTPException(status_code=400, detail="当前设备未检测到 ≥ 4 GB NVIDIA 显卡或本地克隆环境尚未就绪")
+    if not hw["model_downloaded"]:
+        raise HTTPException(status_code=400, detail="请先下载本地声线克隆模型权重，再启动静态语音库烘焙")
     langs = [l for l in (body.langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
@@ -3906,6 +4614,16 @@ def api_rinne_voice_unload() -> dict[str, Any]:
     return rinne_voice_baker.baker.status()
 
 
+@app.post("/api/rinne/voice-pack/warmup")
+def api_rinne_voice_warmup(force: bool = False) -> dict[str, Any]:
+    """Non-blocking warmup of local GPU worker + Dual CUDAGraph when realtime mode or chat is active."""
+    s = db.get_all_settings()
+    started = False
+    if bool(s.get("rinne_voice_enabled", True)) and (force or rinne_voice_baker.get_voice_mode(s) == "realtime"):
+        started = rinne_voice_baker.warmup_worker_async()
+    return {"ok": True, "warming": started, "voice_pack": rinne_voice_baker.baker.status(s)}
+
+
 @app.post("/api/rinne/voice-pack/prune")
 def api_rinne_voice_prune() -> dict[str, Any]:
     """Validate all dynamic/AI voice entries against TTL & live game library and delete expired/orphan audio."""
@@ -3932,6 +4650,7 @@ async def api_rinne_tts(body: RinneTtsReq) -> Response:
             preset_override=body.preset,
             line_id=body.line_id,
             audition=bool(body.audition),
+            realtime_chat=bool(body.realtime_chat),
         )
         if not res:
             return Response(status_code=204)
@@ -3939,7 +4658,7 @@ async def api_rinne_tts(body: RinneTtsReq) -> Response:
         return Response(
             content=audio_bytes,
             media_type=mime,
-            headers={"Cache-Control": "public, max-age=86400"},
+            headers={"Cache-Control": "private, no-store"},
         )
     except Exception:
         return Response(status_code=204)
@@ -3947,25 +4666,49 @@ async def api_rinne_tts(body: RinneTtsReq) -> Response:
 
 @app.post("/api/mascot/models/upload")
 async def api_upload_3d_model(file: UploadFile = File(...)) -> dict[str, Any]:
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(MODELS_DIR.mkdir, parents=True, exist_ok=True)
     orig = _safe_model_filename(file.filename or "avatar.vrm")
     ext = Path(orig).suffix.lower()
     if ext not in _ALLOWED_3D_EXTS:
         raise HTTPException(status_code=400, detail="仅支持导入 .vrm 或 .glb 格式的 3D 模型文件")
-    raw = await file.read()
-    if len(raw) < 128:
-        raise HTTPException(status_code=400, detail="模型文件内容无效")
-    if len(raw) > 85 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="单个模型文件请不超过 85 MB")
-    dest = MODELS_DIR / orig
-    dest.write_bytes(raw)
-    db.set_setting("secret_3d_model", orig)
-    return {
-        "ok": True,
-        "filename": orig,
-        "url": f"/media/models/{quote(orig)}",
-        "size_mb": round(len(raw) / (1024 * 1024), 2),
-    }
+    dest = (MODELS_DIR / orig).resolve()
+    if not dest.is_relative_to(MODELS_DIR.resolve()):
+        raise HTTPException(status_code=400, detail="无效的模型文件名")
+    tmp_path = MODELS_DIR / f".upload_{secrets.token_hex(6)}.tmp"
+    total_written = 0
+    header_buf = bytearray()
+    try:
+        out_f = await asyncio.to_thread(tmp_path.open, "wb")
+        try:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                if len(header_buf) < 4:
+                    header_buf.extend(chunk[: 4 - len(header_buf)])
+                    if len(header_buf) == 4 and bytes(header_buf) != b"glTF":
+                        raise HTTPException(status_code=400, detail="模型文件格式无效（缺少 glTF 文件头）")
+                total_written += len(chunk)
+                if total_written > _MAX_3D_MODEL_BYTES:
+                    raise HTTPException(status_code=413, detail="单个模型文件请不超过 85 MB")
+                await asyncio.to_thread(out_f.write, chunk)
+        finally:
+            await asyncio.to_thread(out_f.close)
+        if total_written < 128 or bytes(header_buf) != b"glTF":
+            raise HTTPException(status_code=400, detail="模型文件内容无效")
+        await asyncio.to_thread(os.replace, tmp_path, dest)
+        await asyncio.to_thread(db.set_setting, "secret_3d_model", orig)
+        return {
+            "ok": True,
+            "filename": orig,
+            "url": f"/media/models/{quote(orig)}",
+            "size_mb": round(total_written / (1024 * 1024), 2),
+        }
+    finally:
+        try:
+            await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
+        except OSError:
+            pass
 
 
 class Select3DModelReq(BaseModel):
@@ -3976,24 +4719,23 @@ class Select3DModelReq(BaseModel):
 def api_select_3d_model(body: Select3DModelReq) -> dict[str, Any]:
     val = str(body.model or "builtin").strip()
     if val != "builtin":
-        safe = _safe_model_filename(val)
-        p = MODELS_DIR / safe
-        if not p.exists() or p.suffix.lower() not in _ALLOWED_3D_EXTS:
+        p = _resolve_existing_3d_model(val)
+        if p is None:
             raise HTTPException(status_code=404, detail="未找到该本地 3D 模型")
-        val = safe
+        val = p.name
     db.set_setting("secret_3d_model", val)
     return {"ok": True, "active_model": val}
 
 
 @app.delete("/api/mascot/models/{filename}")
 def api_delete_3d_model(filename: str) -> dict[str, Any]:
-    safe = _safe_model_filename(filename)
-    p = MODELS_DIR / safe
-    if not p.exists() or not p.is_file() or p.suffix.lower() not in _ALLOWED_3D_EXTS:
+    p = _resolve_existing_3d_model(filename)
+    if p is None:
         raise HTTPException(status_code=404, detail="模型文件不存在")
+    actual_name = p.name
     p.unlink()
     s = db.get_all_settings()
-    if str(s.get("secret_3d_model") or "") == safe:
+    if str(s.get("secret_3d_model") or "") == actual_name:
         db.set_setting("secret_3d_model", "builtin")
     return {"ok": True}
 
@@ -4010,6 +4752,84 @@ def api_smart_organize_stats() -> dict[str, Any]:
         or bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
     )
     return {**stats, "has_ai": has_ai}
+
+
+# --- vNext Features: Ticket Card, Backlog Rescue / Weekly Flag, Cross-Decades Galaxy ---
+
+class WeeklyFlagClaimReq(BaseModel):
+    game_id: int
+    goal_type: str = "play_2h"
+    target_hours: float = 2.0
+    note: str = ""
+
+
+class BacklogRescueReq(BaseModel):
+    mood: str = "weekend"
+    platform: str = ""
+    exclude_ids: list[int] = Field(default_factory=list)
+    count: int = 3
+
+
+@app.get("/api/vnext/games/{game_id}/ticket")
+def api_vnext_ticket_payload(game_id: int) -> dict[str, Any]:
+    from app import vnext_service
+    try:
+        return vnext_service.get_ticket_card_payload(game_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/vnext/backlog-rescue/suggest")
+def api_vnext_backlog_rescue(body: BacklogRescueReq | None = None) -> dict[str, Any]:
+    from app import vnext_service
+    b = body or BacklogRescueReq()
+    return vnext_service.suggest_backlog_rescue(
+        mood=b.mood,
+        platform=b.platform,
+        exclude_ids=b.exclude_ids,
+        count=b.count,
+    )
+
+
+@app.get("/api/vnext/weekly-flag")
+def api_vnext_weekly_flag_get() -> dict[str, Any]:
+    from app import vnext_service
+    return vnext_service.get_weekly_flag_state()
+
+
+@app.post("/api/vnext/weekly-flag/claim")
+def api_vnext_weekly_flag_claim(body: WeeklyFlagClaimReq) -> dict[str, Any]:
+    from app import vnext_service
+    try:
+        return vnext_service.claim_weekly_flag(
+            game_id=body.game_id,
+            goal_type=body.goal_type,
+            target_hours=body.target_hours,
+            note=body.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/vnext/weekly-flag/complete")
+def api_vnext_weekly_flag_complete() -> dict[str, Any]:
+    from app import vnext_service
+    try:
+        return vnext_service.complete_weekly_flag()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/vnext/weekly-flag/abandon")
+def api_vnext_weekly_flag_abandon() -> dict[str, Any]:
+    from app import vnext_service
+    return vnext_service.abandon_weekly_flag()
+
+
+@app.get("/api/vnext/decades-galaxy")
+def api_vnext_decades_galaxy(played_only: bool = False) -> dict[str, Any]:
+    from app import vnext_service
+    return vnext_service.get_cross_decades_galaxy(played_only=played_only)
 
 
 app.mount("/media/screenshots", StaticFiles(directory=str(SCREENSHOTS_DIR)), name="screenshots")
@@ -4038,33 +4858,14 @@ def serve_index() -> HTMLResponse:
     if not idx.exists():
         raise HTTPException(status_code=404, detail="Web UI not found")
     html = idx.read_text(encoding="utf-8")
-    for attr, fname in (
-        ("href", "styles.css"),
-        ("href", "anime_fx.css"),
-        ("href", "recap_studio.css"),
-        ("href", "secret_arcade.css"),
-        ("href", "secret_3d_girl.css"),
-        ("href", "power_features.css"),
-        ("href", "ratings_ui.css"),
-        ("href", "ux_extras.css"),
-        ("href", "pretty_select.css"),
-        ("src", "app.js"),
-        ("src", "anime_fx.js"),
-        ("src", "recap_studio.js"),
-        ("src", "vocaloid_engine.js"),
-        ("src", "secret_arcade.js"),
-        ("src", "secret_3d_girl.js"),
-        ("src", "power_features.js"),
-        ("src", "ratings_ui.js"),
-        ("src", "smart_organize.js"),
-        ("src", "pretty_select.js"),
-        ("src", "multilang_search.js"),
-        ("src", "model_picker.js"),
-        ("src", "updater_ui.js"),
-    ):
-        fpath = WEB_DIR / fname
-        ver = int(fpath.stat().st_mtime) if fpath.exists() else 1
-        html = html.replace(f'{attr}="/static/{fname}"', f'{attr}="/static/{fname}?v={ver}"')
+
+    def _bust_static(m: re.Match[str]) -> str:
+        attr, rel_asset = m.group(1), m.group(2)
+        fpath = WEB_DIR / rel_asset
+        ver = int(fpath.stat().st_mtime) if fpath.is_file() else 1
+        return f'{attr}="/static/{rel_asset}?v={ver}"'
+
+    html = re.sub(r'(href|src)="/static/([^"?]+\.(?:css|js))"', _bust_static, html)
     return HTMLResponse(
         content=html,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},

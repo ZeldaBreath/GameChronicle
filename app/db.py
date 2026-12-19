@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,56 @@ _CONN: sqlite3.Connection | None = None
 _CONN_PATH: str | None = None
 _TX_DEPTH: int = 0
 _SETTINGS_CACHE: dict[str, Any] | None = None
+_PATH_EXISTS_CACHE: dict[str, tuple[float, bool]] = {}
+_PATH_CACHE_TTL_SEC = 20.0
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+\-.]{1,20}://")
+
+
+def _path_exists_cached(path_str: str) -> bool:
+    p = (path_str or "").strip().strip('"').strip("'")
+    if not p or _URL_SCHEME_RE.match(p):
+        return False
+    now = time.monotonic()
+    hit = _PATH_EXISTS_CACHE.get(p)
+    if hit is not None and (now - hit[0]) < _PATH_CACHE_TTL_SEC:
+        return hit[1]
+    try:
+        ok = os.path.exists(p)
+    except Exception:
+        ok = False
+    if len(_PATH_EXISTS_CACHE) > 4000:
+        _PATH_EXISTS_CACHE.clear()
+    _PATH_EXISTS_CACHE[p] = (now, ok)
+    return ok
+
+
+def _launch_cmd_exists_locally(launch_cmd: str) -> bool:
+    cmd = (launch_cmd or "").strip()
+    if not cmd or _URL_SCHEME_RE.match(cmd):
+        return False
+    if cmd.startswith('"'):
+        end_q = cmd.find('"', 1)
+        exe = cmd[1:end_q] if end_q > 1 else cmd.strip('"')
+        return _path_exists_cached(exe)
+    exe = cmd.split()[0]
+    if _path_exists_cached(exe):
+        return True
+    return _path_exists_cached(cmd)
+
+
+def _compute_installed_flags(
+    install_dir: str,
+    launch_cmd: str,
+    editions: list[dict[str, Any]],
+) -> tuple[bool, bool, bool]:
+    """Return `(installed_local, installed_pc, installed_rom)` verified against disk (cached 20s)."""
+    inst_pc = _path_exists_cached(install_dir) or _launch_cmd_exists_locally(launch_cmd)
+    inst_rom = any(_path_exists_cached(str(e.get("rom_path") or "")) for e in editions)
+    return (inst_pc or inst_rom, inst_pc, inst_rom)
+
+
+def invalidate_installed_cache() -> None:
+    _PATH_EXISTS_CACHE.clear()
 
 
 def now_iso() -> str:
@@ -101,7 +152,7 @@ def get_db():
             yield conn
             if is_outer:
                 conn.commit()
-        except Exception:
+        except BaseException:
             if is_outer:
                 try:
                     conn.rollback()
@@ -417,6 +468,7 @@ def init_db() -> None:
             ("recap_ai_cache", "keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("recap_ai_cache", "persona_title", "TEXT NOT NULL DEFAULT ''"),
             ("recap_ai_cache", "tone", "TEXT NOT NULL DEFAULT 'warm'"),
+            ("recap_ai_cache", "film_lines_json", "TEXT NOT NULL DEFAULT '{}'"),
             ("games", "install_dir", "TEXT NOT NULL DEFAULT ''"),
             ("games", "launch_cmd", "TEXT NOT NULL DEFAULT ''"),
             ("games", "custom_tags", "TEXT NOT NULL DEFAULT '[]'"),
@@ -463,6 +515,11 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_games_steam_appid ON games(steam_appid)",
             "CREATE INDEX IF NOT EXISTS idx_games_external_id ON games(external_id)",
             "CREATE INDEX IF NOT EXISTS idx_game_editions_game_pt ON game_editions(game_id, playtime_seconds DESC, id ASC)",
+            "CREATE INDEX IF NOT EXISTS idx_screenshots_source_id ON screenshots(source_id)",
+            "CREATE INDEX IF NOT EXISTS idx_sessions_edition_id ON sessions(edition_id)",
+            "CREATE INDEX IF NOT EXISTS idx_ss_sources_game_id ON screenshot_sources(game_id)",
+            "CREATE INDEX IF NOT EXISTS idx_reviews_created ON reviews(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_gvd_game_id ON game_visual_digests(game_id)",
         ):
             conn.execute(idx_ddl)
         conn.execute("UPDATE games SET cover_source = 'local' WHERE cover_path != '' AND cover_source = ''")
@@ -586,9 +643,9 @@ _SLIM_GAME_COLS = (
     "achievements_unlocked, achievements_total, rare_achievements, notes, "
     "created_at, updated_at, capture_in_background, capture_crop, cover_source, "
     "online_cover_path, platform_playtime_seconds, playtime_source, "
-    "playtime_synced_at, use_platform_playtime, platform_last_played, "
+    "playtime_synced_at, use_platform_playtime, platform_last_played, platform_first_played, "
     "sub_platform, install_dir, launch_cmd, custom_tags, en_name, gc_score, "
-    "gc_rarity, gc_confidence, tag_source, aliases"
+    "gc_rarity, gc_confidence, gc_score_note, tag_source, aliases"
 )
 
 
@@ -610,22 +667,32 @@ def _hydrate_game(row: sqlite3.Row, stats: dict | None = None, slim: bool = Fals
             d[field] = []
     d["install_dir"] = str(d.get("install_dir") or "")
     d["launch_cmd"] = str(d.get("launch_cmd") or "")
+    d["platform_first_played"] = str(d.get("platform_first_played") or "")
+    d["gc_score_note"] = str(d.get("gc_score_note") or "")
     if not slim:
         d["description"] = str(d.get("description") or "")
         d["default_launch_id"] = str(d.get("default_launch_id") or "")
         d["official_intro"] = str(d.get("official_intro") or "")
         d["official_intro_source"] = str(d.get("official_intro_source") or "")
-        d["platform_first_played"] = str(d.get("platform_first_played") or "")
-    # Deduplicate accidentally repeated import notes (e.g. "由模拟器目录扫描导入（...） 由模拟器目录扫描导入（...）")
+    # Deduplicate only accidentally repeated auto-import lines while preserving user multiline notes & prose verbatim
     raw_notes = str(d.get("notes") or "").strip()
     if raw_notes:
-        parts_n: list[str] = []
-        seen_n: set[str] = set()
-        for seg in raw_notes.split():
-            if seg and seg not in seen_n:
-                seen_n.add(seg)
-                parts_n.append(seg)
-        d["notes"] = " ".join(parts_n)
+        if "由模拟器目录扫描导入" in raw_notes:
+            raw_notes = re.sub(r"(由模拟器目录扫描导入（[^）]*）)(?:\s+\1)+", r"\1", raw_notes)
+        lines_n = raw_notes.splitlines()
+        if len(lines_n) > 1:
+            dedup_lines: list[str] = []
+            seen_auto: set[str] = set()
+            for ln in lines_n:
+                s_ln = ln.strip()
+                if s_ln.startswith(("由模拟器目录扫描导入", "同步自 ", "来自 ")):
+                    if s_ln in seen_auto:
+                        continue
+                    seen_auto.add(s_ln)
+                dedup_lines.append(ln)
+            d["notes"] = "\n".join(dedup_lines)
+        else:
+            d["notes"] = raw_notes
     d["auto_capture"] = bool(d["auto_capture"])
     d["capture_in_background"] = bool(d.get("capture_in_background", 0))
     d["use_platform_playtime"] = bool(d.get("use_platform_playtime", 1))
@@ -718,14 +785,22 @@ def _compute_platform_breakdown(
                     matched[0]["seconds"] = ssec
             else:
                 _ensure(sp, "", "历史目录实录")["seconds"] = ssec
-        # If single-platform editions exist and main platform has higher official calibration, honor it
+        # Preserve official main-platform playtime when an emulator/secondary edition was attached without seeding a main edition
         main_key = (main_p, main_sub)
-        if len(by_key) == 1 and main_key in by_key and use_plat and plat_sec > by_key[main_key]["seconds"]:
-            by_key[main_key]["seconds"] = plat_sec
-            if playtime_source and playtime_source != "多平台合计":
-                by_key[main_key]["source"] = playtime_source
+        has_main_plat = any(kp == main_p for kp, _ in by_key)
+        if use_plat and plat_sec > 0 and playtime_source != "多平台合计":
+            if not has_main_plat:
+                _ensure(main_p, main_sub, playtime_source or main_p)["seconds"] = plat_sec
+            elif len(by_key) == 1 and main_key in by_key and plat_sec > by_key[main_key]["seconds"]:
+                by_key[main_key]["seconds"] = plat_sec
+                if playtime_source:
+                    by_key[main_key]["source"] = playtime_source
         sum_sec = sum(x["seconds"] for x in by_key.values())
-        eff_sec = max(sum_sec, rec_sec)
+        if rec_sec > sum_sec:
+            # Attribute excess local recorded sessions onto the main platform so breakdown sums match total_seconds
+            _ensure(main_p, main_sub, "本机实录")["seconds"] += rec_sec - sum_sec
+            sum_sec = rec_sec
+        eff_sec = sum_sec
         breakdown = list(by_key.values())
         breakdown.sort(key=lambda x: (-x["seconds"], 0 if (x["platform"] == main_p and x["sub_platform"] == main_sub) else 1, x["platform"], x["sub_platform"]))
         all_plats: list[str] = []
@@ -816,14 +891,21 @@ def find_game_id_by_name(name: str) -> int | None:
 
 
 def get_smart_organize_stats() -> dict[str, Any]:
-    """Compute library organization statistics in a single lightweight SQL scan."""
+    """Compute library organization statistics in a single lightweight SQL scan (honoring hide_demo_games)."""
+    from app.config import is_demo_or_trial_game
+
+    hide_demos = bool(get_all_settings().get("hide_demo_games", True))
     with get_db() as conn:
-        rows = conn.execute("SELECT tag_source, custom_tags, gc_rarity, aliases, description FROM games").fetchall()
+        rows = conn.execute("SELECT name, tag_source, custom_tags, gc_rarity, aliases, description FROM games").fetchall()
     by_src: dict[str, int] = {}
+    total = 0
     rated = 0
     aliased = 0
     described = 0
     for r in rows:
+        if hide_demos and is_demo_or_trial_game(str(r["name"] or "")):
+            continue
+        total += 1
         src = str(r["tag_source"] or "")
         if not src:
             ct = str(r["custom_tags"] or "").strip()
@@ -838,7 +920,7 @@ def get_smart_organize_stats() -> dict[str, Any]:
         if str(r["description"] or "").strip():
             described += 1
     return {
-        "total": len(rows),
+        "total": total,
         "tags": by_src,
         "rated": rated,
         "aliased": aliased,
@@ -890,85 +972,94 @@ def list_games(slim: bool = False) -> list[dict[str, Any]]:
             """
         ).fetchall()
 
-        s_map = {r["game_id"]: (r["session_count"], int(r["total_seconds"] or 0), r["last_played_at"] or "") for r in stat_rows}
-        sh_map = {r["game_id"]: (r["screenshot_count"], r["highlight_count"] or 0, r["fallback_shot_id"]) for r in shot_rows}
-        r_map = {r["game_id"]: r["review_count"] for r in rev_rows}
-        ed_map: dict[int, list[dict[str, Any]]] = {}
-        for er in ed_rows:
-            ed_map.setdefault(int(er["game_id"]), []).append(_hydrate_edition(er))
-        sp_raw: dict[int, list[tuple[str, str, str, int]]] = {}
-        for spr in src_plat_rows:
-            sp_raw.setdefault(int(spr["game_id"]), []).append(
-                (str(spr["platform"]), str(spr["label"] or ""), str(spr["folder_path"] or ""), int(spr["sec"] or 0))
-            )
+    # Perform hydration and filesystem installed-flag checks OUTSIDE the global SQLite lock!
+    s_map = {r["game_id"]: (r["session_count"], int(r["total_seconds"] or 0), r["last_played_at"] or "") for r in stat_rows}
+    sh_map = {r["game_id"]: (r["screenshot_count"], r["highlight_count"] or 0, r["fallback_shot_id"]) for r in shot_rows}
+    r_map = {r["game_id"]: r["review_count"] for r in rev_rows}
+    ed_map: dict[int, list[dict[str, Any]]] = {}
+    for er in ed_rows:
+        ed_map.setdefault(int(er["game_id"]), []).append(_hydrate_edition(er))
+    sp_raw: dict[int, list[tuple[str, str, str, int]]] = {}
+    for spr in src_plat_rows:
+        sp_raw.setdefault(int(spr["game_id"]), []).append(
+            (str(spr["platform"]), str(spr["label"] or ""), str(spr["folder_path"] or ""), int(spr["sec"] or 0))
+        )
 
-        result = []
-        for row in rows:
-            gid = row["id"]
-            main_plat = str(row["platform"] or "Windows")
-            sp_list = sp_raw.get(gid)
-            sp_dict: dict[str, int] = {}
-            if sp_list:
-                for splat, slbl, sfp, ssec in sp_list:
-                    eff_p = main_plat if (_is_generic_pc_capture_source(slbl, sfp) and main_plat in _PC_HOST_PLATFORMS) else splat
-                    sp_dict[eff_p] = sp_dict.get(eff_p, 0) + ssec
-            editions = ed_map.get(gid, [])
-            s_info = s_map.get(gid)
-            if s_info is not None:
-                sess_cnt, rec_sec, local_lp = s_info
-            else:
-                sess_cnt, rec_sec, local_lp = 0, 0, ""
-            sh_info = sh_map.get(gid)
-            if sh_info is not None:
-                sh_cnt, hl_cnt, fb_shot = sh_info
-            else:
-                sh_cnt, hl_cnt, fb_shot = 0, 0, None
-            plat_sec = int(row["platform_playtime_seconds"] or 0)
-            ed_sec = sum(int(e["playtime_seconds"] or 0) for e in editions) if editions else 0
-            use_plat = bool(row["use_platform_playtime"]) if row["use_platform_playtime"] is not None else True
-            row_sub = str(row["sub_platform"] or "")
-            breakdown, all_plats, eff_sec = _compute_platform_breakdown(
-                main_platform=main_plat,
-                editions=editions,
-                rec_sec=rec_sec,
-                plat_sec=plat_sec,
-                playtime_source=str(row["playtime_source"] or ""),
-                use_plat=use_plat,
-                src_plat_secs=sp_dict,
-                main_sub_platform=row_sub,
-            )
-            plat_lp = str(row["platform_last_played"] or "")
-            ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="") if editions else ""
-            best_lp = max((x for x in (local_lp, plat_lp, ed_lp) if x), default="")
+    result = []
+    for row in rows:
+        gid = row["id"]
+        main_plat = str(row["platform"] or "Windows")
+        sp_list = sp_raw.get(gid)
+        sp_dict: dict[str, int] = {}
+        if sp_list:
+            for splat, slbl, sfp, ssec in sp_list:
+                eff_p = main_plat if (_is_generic_pc_capture_source(slbl, sfp) and main_plat in _PC_HOST_PLATFORMS) else splat
+                sp_dict[eff_p] = sp_dict.get(eff_p, 0) + ssec
+        editions = ed_map.get(gid, [])
+        s_info = s_map.get(gid)
+        if s_info is not None:
+            sess_cnt, rec_sec, local_lp = s_info
+        else:
+            sess_cnt, rec_sec, local_lp = 0, 0, ""
+        sh_info = sh_map.get(gid)
+        if sh_info is not None:
+            sh_cnt, hl_cnt, fb_shot = sh_info
+        else:
+            sh_cnt, hl_cnt, fb_shot = 0, 0, None
+        plat_sec = int(row["platform_playtime_seconds"] or 0)
+        ed_sec = sum(int(e["playtime_seconds"] or 0) for e in editions) if editions else 0
+        use_plat = bool(row["use_platform_playtime"]) if row["use_platform_playtime"] is not None else True
+        row_sub = str(row["sub_platform"] or "")
+        breakdown, all_plats, eff_sec = _compute_platform_breakdown(
+            main_platform=main_plat,
+            editions=editions,
+            rec_sec=rec_sec,
+            plat_sec=plat_sec,
+            playtime_source=str(row["playtime_source"] or ""),
+            use_plat=use_plat,
+            src_plat_secs=sp_dict,
+            main_sub_platform=row_sub,
+        )
+        plat_lp = str(row["platform_last_played"] or "")
+        ed_lp = max((e["last_played"] for e in editions if e.get("last_played")), default="") if editions else ""
+        best_lp = max((x for x in (local_lp, plat_lp, ed_lp) if x), default="")
 
-            sub_plats: list[str] = []
-            if row_sub:
-                sub_plats.append(row_sub)
-            for e in editions:
-                sp = e.get("sub_platform") or ""
-                if sp and sp not in sub_plats:
-                    sub_plats.append(sp)
+        sub_plats: list[str] = []
+        if row_sub:
+            sub_plats.append(row_sub)
+        for e in editions:
+            sp = e.get("sub_platform") or ""
+            if sp and sp not in sub_plats:
+                sub_plats.append(sp)
 
-            st: dict[str, Any] = {
-                "session_count": sess_cnt,
-                "recorded_seconds": rec_sec,
-                "total_seconds": eff_sec,
-                "last_played_at": best_lp,
-                "screenshot_count": sh_cnt,
-                "highlight_count": hl_cnt,
-                "fallback_shot_id": fb_shot,
-                "review_count": r_map.get(gid, 0),
-                "editions": editions,
-                "edition_count": len(editions),
-                "sub_platforms": sub_plats,
-                "all_platforms": all_plats,
-                "platform_breakdown": breakdown,
-            }
-            if not slim:
-                st["editions_playtime_seconds"] = ed_sec
-            result.append(_hydrate_game(row, st, slim=slim))
-        result.sort(key=lambda x: (x["last_played_at"] or x["updated_at"]), reverse=True)
-        return result
+        inst_local, inst_pc, inst_rom = _compute_installed_flags(
+            str(row["install_dir"] or ""),
+            str(row["launch_cmd"] or ""),
+            editions,
+        )
+        st: dict[str, Any] = {
+            "session_count": sess_cnt,
+            "recorded_seconds": rec_sec,
+            "total_seconds": eff_sec,
+            "last_played_at": best_lp,
+            "screenshot_count": sh_cnt,
+            "highlight_count": hl_cnt,
+            "fallback_shot_id": fb_shot,
+            "review_count": r_map.get(gid, 0),
+            "editions": editions,
+            "edition_count": len(editions),
+            "sub_platforms": sub_plats,
+            "all_platforms": all_plats,
+            "platform_breakdown": breakdown,
+            "installed_local": inst_local,
+            "installed_pc": inst_pc,
+            "installed_rom": inst_rom,
+        }
+        if not slim:
+            st["editions_playtime_seconds"] = ed_sec
+        result.append(_hydrate_game(row, st, slim=slim))
+    result.sort(key=lambda x: (x["last_played_at"] or x["updated_at"]), reverse=True)
+    return result
 
 
 def get_game(game_id: int) -> dict[str, Any] | None:
@@ -1051,6 +1142,11 @@ def get_game(game_id: int) -> dict[str, Any] | None:
             if sp and sp not in sub_plats:
                 sub_plats.append(sp)
 
+        inst_local, inst_pc, inst_rom = _compute_installed_flags(
+            str(row["install_dir"] or ""),
+            str(row["launch_cmd"] or ""),
+            editions,
+        )
         return _hydrate_game(
             row,
             {
@@ -1068,6 +1164,9 @@ def get_game(game_id: int) -> dict[str, Any] | None:
                 "sub_platforms": sub_plats,
                 "all_platforms": all_plats,
                 "platform_breakdown": breakdown,
+                "installed_local": inst_local,
+                "installed_pc": inst_pc,
+                "installed_rom": inst_rom,
             },
         )
 
@@ -1343,6 +1442,7 @@ def find_or_create_game(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 def delete_game(game_id: int) -> bool:
     with get_db() as conn:
+        conn.execute("DELETE FROM game_visual_digests WHERE game_id = ?", (game_id,))
         cur = conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
         return cur.rowcount > 0
 
@@ -1391,7 +1491,7 @@ def upsert_game_edition(game_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 (game_id, rom_p),
             ).fetchone()
         if not existing:
-            existing = conn.execute(
+            cand = conn.execute(
                 """
                 SELECT * FROM game_editions
                 WHERE game_id = ? AND LOWER(platform) = LOWER(?) AND LOWER(sub_platform) = LOWER(?) AND LOWER(edition_label) = LOWER(?)
@@ -1399,6 +1499,18 @@ def upsert_game_edition(game_id: int, data: dict[str, Any]) -> dict[str, Any]:
                 """,
                 (game_id, plat, sub, lbl),
             ).fetchone()
+            if cand is not None:
+                cand_rom = str(cand["rom_path"] or "").strip()
+                cand_src = str(cand["source_label"] or "").strip()
+                cand_is_peg = ("天马" in cand_src) or ("pegasus" in cand_rom.lower())
+                new_is_peg = ("天马" in src_l) or ("pegasus" in rom_p.lower())
+                if rom_p and cand_rom and rom_p.lower() != cand_rom.lower() and cand_is_peg != new_is_peg:
+                    # Keep Pegasus G and standalone emulator ROMs as separate editions so neither overwrites the other
+                    if new_is_peg and "天马" not in lbl:
+                        lbl = f"{lbl} · 天马G"
+                    existing = None
+                else:
+                    existing = cand
         if existing:
             eid = int(existing["id"])
             new_pt = max(int(existing["playtime_seconds"] or 0), pt)
@@ -1577,6 +1689,16 @@ def merge_games(
     """Merge `source_game_id` into `target_game_id` (optionally preserving independent per-edition progress)."""
     if source_game_id == target_game_id:
         raise ValueError("不能将游戏合并到自身")
+    with get_db() as conn:
+        return _merge_games_in_tx(conn, source_game_id, target_game_id, as_edition=as_edition)
+
+
+def _merge_games_in_tx(
+    conn: sqlite3.Connection,
+    source_game_id: int,
+    target_game_id: int,
+    as_edition: bool | None = None,
+) -> dict[str, Any]:
     src = get_game(source_game_id)
     dst = get_game(target_game_id)
     if not src or not dst:
@@ -1617,8 +1739,71 @@ def merge_games(
         merged_cover_src = dst.get("cover_source") or src.get("cover_source") or ("local" if merged_cover else "")
         merged_online_cov = dst.get("online_cover_path") or src.get("online_cover_path") or ""
     same_plat_merge = str(src.get("platform") or "") == str(dst.get("platform") or "")
-    merged_steam = dst.get("steam_appid") or (src.get("steam_appid") if (same_plat_merge or dst.get("platform") == "Steam") else "") or ""
-    merged_ext = dst.get("external_id") or (src.get("external_id") if same_plat_merge else "") or ""
+    merged_steam = dst.get("steam_appid") or src.get("steam_appid") or ""
+    dst_ext = str(dst.get("external_id") or "").strip()
+    src_ext = str(src.get("external_id") or "").strip()
+    if same_plat_merge and src_ext:
+        # Prefer PlayStation Title ID (PPSA/CUSA) over Trophy ID (NPWR) so future syncs bind cleanly
+        if not dst_ext or (
+            any(k in src_ext.upper() for k in ("PPSA", "CUSA"))
+            and "NPWR" in dst_ext.upper()
+        ):
+            merged_ext = src_ext
+        else:
+            merged_ext = dst_ext
+    else:
+        merged_ext = dst_ext or (src_ext if same_plat_merge else "") or ""
+
+    # Preserve sub_platform when dst lacked it on same platform
+    merged_sub = str(dst.get("sub_platform") or "").strip()
+    if same_plat_merge and not merged_sub and src.get("sub_platform"):
+        merged_sub = str(src.get("sub_platform") or "").strip()
+
+    # Preserve multilingual aliases & en_name (including src's title!) so future syncs NEVER recreate the duplicate
+    merged_en_name = str(dst.get("en_name") or "").strip() or str(src.get("en_name") or "").strip()
+    merged_aliases: list[str] = []
+    seen_al: set[str] = {(dst.get("name") or "").strip().lower()}
+    for cand_a in [
+        *(dst.get("aliases") or []),
+        *(src.get("aliases") or []),
+        src.get("name") or "",
+        src.get("en_name") or "",
+    ]:
+        s_a = str(cand_a or "").strip()
+        if s_a and s_a.lower() not in seen_al:
+            seen_al.add(s_a.lower())
+            merged_aliases.append(s_a)
+
+    merged_desc = str(dst.get("description") or "").strip() or str(src.get("description") or "").strip()
+    merged_intro = str(dst.get("official_intro") or "").strip() or str(src.get("official_intro") or "").strip()
+    merged_intro_src = str(dst.get("official_intro_source") or "").strip() or str(src.get("official_intro_source") or "").strip()
+    merged_install_dir = str(dst.get("install_dir") or "").strip() or str(src.get("install_dir") or "").strip()
+    merged_launch_cmd = str(dst.get("launch_cmd") or "").strip() or str(src.get("launch_cmd") or "").strip()
+    merged_launch_profiles = list(dst.get("launch_profiles") or [])
+    _seen_lp_ids = {str(p.get("id") or "") for p in merged_launch_profiles if isinstance(p, dict)}
+    for lp in (src.get("launch_profiles") or []):
+        if isinstance(lp, dict) and str(lp.get("id") or "") not in _seen_lp_ids:
+            merged_launch_profiles.append(lp)
+            _seen_lp_ids.add(str(lp.get("id") or ""))
+    merged_default_launch = str(dst.get("default_launch_id") or "").strip() or str(src.get("default_launch_id") or "").strip()
+    merged_custom_tags = list(dst.get("custom_tags") or []) or list(src.get("custom_tags") or [])
+    merged_auto_tags = list(dst.get("auto_tags") or []) or list(src.get("auto_tags") or [])
+    merged_tag_source = str(dst.get("tag_source") or "").strip() or str(src.get("tag_source") or "").strip()
+    if dst.get("gc_score") is not None:
+        merged_gc_score = dst.get("gc_score")
+        merged_gc_rarity = str(dst.get("gc_rarity") or "")
+        merged_gc_conf = str(dst.get("gc_confidence") or "")
+        merged_gc_note = str(dst.get("gc_score_note") or "")
+    else:
+        merged_gc_score = src.get("gc_score")
+        merged_gc_rarity = str(src.get("gc_rarity") or "")
+        merged_gc_conf = str(src.get("gc_confidence") or "")
+        merged_gc_note = str(src.get("gc_score_note") or "")
+
+    dst_fp = str(dst.get("platform_first_played") or "").strip()
+    src_fp = str(src.get("platform_first_played") or "").strip()
+    merged_pt_fp = min(dst_fp, src_fp) if (dst_fp and src_fp) else (dst_fp or src_fp)
+
     merged_year = dst.get("release_year") or src.get("release_year")
     merged_rating = dst.get("rating") if dst.get("rating") is not None else src.get("rating")
     merged_interval = dst.get("capture_interval") or src.get("capture_interval")
@@ -1643,6 +1828,7 @@ def merge_games(
     with get_db() as conn:
         # Preserve independent per-edition progress when merging multi-version games
         src_ed_id: int | None = None
+        coalesced_same_ed = False
         if as_edition:
             dst_eds = conn.execute("SELECT * FROM game_editions WHERE game_id = ?", (target_game_id,)).fetchall()
             if not dst_eds:
@@ -1724,15 +1910,47 @@ def merge_games(
                     )
             src_eds = conn.execute("SELECT * FROM game_editions WHERE game_id = ?", (source_game_id,)).fetchall()
             if src_eds:
-                conn.execute("UPDATE game_editions SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
-                src_ed_id = int(src_eds[0]["id"])
+                for sed in src_eds:
+                    sed_p = str(sed["platform"] or "")
+                    sed_sub = str(sed["sub_platform"] or "")
+                    sed_rom = str(sed["rom_path"] or "")
+                    existing_ed = conn.execute(
+                        """
+                        SELECT * FROM game_editions
+                        WHERE game_id = ? AND LOWER(platform) = LOWER(?)
+                          AND LOWER(COALESCE(sub_platform, '')) = LOWER(?)
+                          AND LOWER(COALESCE(rom_path, '')) = LOWER(?)
+                        ORDER BY playtime_seconds DESC, id ASC LIMIT 1
+                        """,
+                        (target_game_id, sed_p, sed_sub, sed_rom),
+                    ).fetchone()
+                    if existing_ed:
+                        coalesced_same_ed = True
+                        keep_id = int(existing_ed["id"])
+                        best_pt = max(int(existing_ed["playtime_seconds"] or 0), int(sed["playtime_seconds"] or 0))
+                        best_cnt = max(int(existing_ed["play_count"] or 0), int(sed["play_count"] or 0))
+                        best_lp = max(str(existing_ed["last_played"] or ""), str(sed["last_played"] or ""))
+                        best_cov = str(existing_ed["cover_path"] or "") or str(sed["cover_path"] or "")
+                        conn.execute(
+                            "UPDATE game_editions SET playtime_seconds = ?, play_count = ?, last_played = ?, cover_path = ?, updated_at = ? WHERE id = ?",
+                            (best_pt, best_cnt, best_lp, best_cov, ts, keep_id),
+                        )
+                        conn.execute("UPDATE sessions SET edition_id = ? WHERE edition_id = ?", (keep_id, int(sed["id"])))
+                        conn.execute("DELETE FROM game_editions WHERE id = ?", (int(sed["id"]),))
+                        if src_ed_id is None:
+                            src_ed_id = keep_id
+                    else:
+                        conn.execute("UPDATE game_editions SET game_id = ? WHERE id = ?", (target_game_id, int(sed["id"])))
+                        if src_ed_id is None:
+                            src_ed_id = int(sed["id"])
             else:
                 src_plat = str(src.get("platform") or "Windows")
                 src_sub = str(src.get("sub_platform") or "")
                 src_tot = int(src.get("total_seconds") or 0)
                 src_lp = str(src.get("last_played_at") or "")
                 src_src_lbl = str(src.get("playtime_source") or src_plat)
-                # If target already has an edition on this EXACT (platform, sub_platform), coalesce with max() instead of double-counting!
+                # If target already has an edition on this EXACT (platform, sub_platform), or same platform with
+                # blank sub_platform & matching/zero playtime, coalesce with max() instead of double-counting!
                 same_ed = conn.execute(
                     """
                     SELECT * FROM game_editions
@@ -1741,7 +1959,23 @@ def merge_games(
                     """,
                     (target_game_id, src_plat, src_sub),
                 ).fetchone()
+                if not same_ed:
+                    cand_ed = conn.execute(
+                        """
+                        SELECT * FROM game_editions
+                        WHERE game_id = ? AND LOWER(platform) = LOWER(?)
+                          AND (COALESCE(sub_platform, '') = '' OR ? = '')
+                        ORDER BY playtime_seconds DESC, id ASC LIMIT 1
+                        """,
+                        (target_game_id, src_plat, src_sub),
+                    ).fetchone()
+                    if cand_ed is not None:
+                        c_pt = int(cand_ed["playtime_seconds"] or 0)
+                        if c_pt == src_tot or src_tot == 0 or c_pt == 0:
+                            same_ed = cand_ed
                 if same_ed:
+                    coalesced_same_ed = True
+                    new_sub_ed = str(same_ed["sub_platform"] or "").strip() or src_sub
                     new_pt_ed = max(int(same_ed["playtime_seconds"] or 0), src_tot)
                     new_lp_ed = max(str(same_ed["last_played"] or ""), src_lp)
                     new_lbl_ed = src_src_lbl if (src_tot >= int(same_ed["playtime_seconds"] or 0) and src.get("playtime_source")) else (same_ed["source_label"] or src_src_lbl)
@@ -1750,10 +1984,10 @@ def merge_games(
                     conn.execute(
                         """
                         UPDATE game_editions
-                        SET playtime_seconds = ?, play_count = play_count + ?, last_played = ?, source_label = ?, cover_path = ?, updated_at = ?
+                        SET sub_platform = ?, playtime_seconds = ?, play_count = play_count + ?, last_played = ?, source_label = ?, cover_path = ?, updated_at = ?
                         WHERE id = ?
                         """,
-                        (new_pt_ed, int(src.get("session_count") or 0), new_lp_ed, new_lbl_ed, new_cov_ed, ts, same_ed["id"]),
+                        (new_sub_ed, new_pt_ed, int(src.get("session_count") or 0), new_lp_ed, new_lbl_ed, new_cov_ed, ts, same_ed["id"]),
                     )
                     src_ed_id = int(same_ed["id"])
                 else:
@@ -1786,8 +2020,87 @@ def merge_games(
                     )
                     src_ed_id = int(cur_s.lastrowid)
         else:
-            # Pure duplicate merge: carry over any existing edition rows from source
-            conn.execute("UPDATE game_editions SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
+            # Pure duplicate merge: coalesce into an existing matching-platform edition on target if present,
+            # and carry over any distinct non-duplicate edition rows from source without double-counting playtime!
+            dst_eds = conn.execute("SELECT * FROM game_editions WHERE game_id = ?", (target_game_id,)).fetchall()
+            src_eds = conn.execute("SELECT * FROM game_editions WHERE game_id = ?", (source_game_id,)).fetchall()
+            src_plat = str(src.get("platform") or "Windows")
+            src_sub = str(src.get("sub_platform") or "")
+            if dst_eds and not src_eds:
+                match_ed = next(
+                    (
+                        e for e in dst_eds
+                        if str(e["platform"] or "").lower() == src_plat.lower()
+                        and (not str(e["sub_platform"] or "") or not src_sub or str(e["sub_platform"] or "").lower() == src_sub.lower())
+                    ),
+                    None,
+                )
+                if match_ed is not None:
+                    coalesced_same_ed = True
+                    new_ed_pt = max(int(match_ed["playtime_seconds"] or 0), src_pt)
+                    new_ed_sub = str(match_ed["sub_platform"] or "").strip() or src_sub
+                    new_ed_lp = max(str(match_ed["last_played"] or ""), src_lp)
+                    new_ed_fp = min(str(match_ed["first_played"] or ""), src_fp) if (match_ed["first_played"] and src_fp) else (str(match_ed["first_played"] or "") or src_fp)
+                    conn.execute(
+                        """
+                        UPDATE game_editions
+                        SET sub_platform = ?, playtime_seconds = ?, play_count = play_count + ?,
+                            last_played = ?, first_played = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (new_ed_sub, new_ed_pt, int(src.get("session_count") or 0), new_ed_lp, new_ed_fp, ts, match_ed["id"]),
+                    )
+                    src_ed_id = int(match_ed["id"])
+            elif src_eds:
+                dst_ed_list = list(dst_eds)
+                for se in src_eds:
+                    se_plat = str(se["platform"] or "").lower()
+                    se_sub = str(se["sub_platform"] or "").lower()
+                    se_rom = str(se["rom_path"] or "").lower()
+                    match_d = next(
+                        (
+                            de for de in dst_ed_list
+                            if str(de["platform"] or "").lower() == se_plat
+                            and str(de["rom_path"] or "").lower() == se_rom
+                            and (
+                                str(de["sub_platform"] or "").lower() == se_sub
+                                or not str(de["sub_platform"] or "")
+                                or not se_sub
+                            )
+                        ),
+                        None,
+                    )
+                    if match_d is not None:
+                        coalesced_same_ed = True
+                        new_sub = str(match_d["sub_platform"] or "").strip() or str(se["sub_platform"] or "").strip()
+                        new_pt = max(int(match_d["playtime_seconds"] or 0), int(se["playtime_seconds"] or 0))
+                        new_lp = max(str(match_d["last_played"] or ""), str(se["last_played"] or ""))
+                        d_fp = str(match_d["first_played"] or "").strip()
+                        s_fp = str(se["first_played"] or "").strip()
+                        new_fp = min(d_fp, s_fp) if (d_fp and s_fp) else (d_fp or s_fp)
+                        conn.execute(
+                            """
+                            UPDATE game_editions
+                            SET sub_platform = ?, playtime_seconds = ?, play_count = play_count + ?,
+                                last_played = ?, first_played = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (new_sub, new_pt, int(se["play_count"] or 0), new_lp, new_fp, ts, match_d["id"]),
+                        )
+                        conn.execute("UPDATE sessions SET edition_id = ? WHERE edition_id = ?", (match_d["id"], se["id"]))
+                        conn.execute("DELETE FROM game_editions WHERE id = ?", (se["id"],))
+                    else:
+                        conn.execute("UPDATE game_editions SET game_id = ? WHERE id = ?", (target_game_id, se["id"]))
+                        dst_ed_list.append(se)
+
+        # Avoid double-counting playtime when coalescing a duplicate onto an existing edition
+        if coalesced_same_ed:
+            ed_rows_now = conn.execute("SELECT playtime_seconds FROM game_editions WHERE game_id = ?", (target_game_id,)).fetchall()
+            if ed_rows_now and (dst.get("playtime_source") == "多平台合计" or len(ed_rows_now) > 1):
+                merged_pt = sum(int(r["playtime_seconds"] or 0) for r in ed_rows_now)
+                merged_pt_src = dst.get("playtime_source") or "多平台合计"
+            else:
+                merged_pt = max(dst_pt, src_pt)
 
         # Find custom sources that only had records for source_game_id so re-scanning won't recreate the duplicate
         src_source_rows = conn.execute(
@@ -1817,15 +2130,100 @@ def merge_games(
         conn.execute("UPDATE screenshots SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
         conn.execute("UPDATE reviews SET game_id = ? WHERE game_id = ?", (target_game_id, source_game_id))
 
+        # Losslessly migrate detailed achievements, daily plays, snapshots, mods & ratings from source -> target
+        src_achs = conn.execute("SELECT * FROM game_achievements WHERE game_id = ?", (source_game_id,)).fetchall()
+        for sa in src_achs:
+            conn.execute(
+                """
+                INSERT INTO game_achievements (
+                    game_id, platform, api_name, title, description, icon_url, icon_gray_url,
+                    rarity_pct, trophy_type, gamerscore, unlocked, unlocked_at, hidden, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, platform, api_name) DO UPDATE SET
+                    unlocked = MAX(game_achievements.unlocked, excluded.unlocked),
+                    unlocked_at = CASE WHEN excluded.unlocked_at != '' AND (game_achievements.unlocked_at = '' OR excluded.unlocked_at < game_achievements.unlocked_at) THEN excluded.unlocked_at ELSE game_achievements.unlocked_at END,
+                    updated_at = MAX(game_achievements.updated_at, excluded.updated_at)
+                """,
+                (
+                    target_game_id, sa["platform"], sa["api_name"], sa["title"], sa["description"],
+                    sa["icon_url"], sa["icon_gray_url"], sa["rarity_pct"], sa["trophy_type"],
+                    sa["gamerscore"], sa["unlocked"], sa["unlocked_at"], sa["hidden"], sa["updated_at"],
+                ),
+            )
+        conn.execute("DELETE FROM game_achievements WHERE game_id = ?", (source_game_id,))
+
+        for dp in conn.execute("SELECT * FROM platform_daily_plays WHERE game_id = ?", (source_game_id,)).fetchall():
+            conn.execute(
+                """
+                INSERT INTO platform_daily_plays (game_id, platform, play_date, seconds, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(game_id, platform, play_date, source) DO UPDATE SET
+                    seconds = MAX(platform_daily_plays.seconds, excluded.seconds),
+                    updated_at = MAX(platform_daily_plays.updated_at, excluded.updated_at)
+                """,
+                (target_game_id, dp["platform"], dp["play_date"], dp["seconds"], dp["source"], dp["updated_at"]),
+            )
+        conn.execute("DELETE FROM platform_daily_plays WHERE game_id = ?", (source_game_id,))
+
+        for ps in conn.execute("SELECT * FROM playtime_snapshots WHERE game_id = ?", (source_game_id,)).fetchall():
+            conn.execute(
+                """
+                INSERT INTO playtime_snapshots (game_id, platform, cumulative_seconds, recorded_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(game_id, platform) DO UPDATE SET
+                    cumulative_seconds = MAX(playtime_snapshots.cumulative_seconds, excluded.cumulative_seconds),
+                    recorded_at = MAX(playtime_snapshots.recorded_at, excluded.recorded_at)
+                """,
+                (target_game_id, ps["platform"], ps["cumulative_seconds"], ps["recorded_at"]),
+            )
+        conn.execute("DELETE FROM playtime_snapshots WHERE game_id = ?", (source_game_id,))
+
+        for gm in conn.execute("SELECT * FROM game_mods WHERE game_id = ?", (source_game_id,)).fetchall():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO game_mods (
+                    game_id, name, version, author, source, mod_path, disabled_path,
+                    enabled, size_bytes, description, installed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_game_id, gm["name"], gm["version"], gm["author"], gm["source"],
+                    gm["mod_path"], gm["disabled_path"], gm["enabled"], gm["size_bytes"],
+                    gm["description"], gm["installed_at"],
+                ),
+            )
+        conn.execute("DELETE FROM game_mods WHERE game_id = ?", (source_game_id,))
+
+        for gr in conn.execute("SELECT * FROM game_ratings WHERE game_id = ?", (source_game_id,)).fetchall():
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO game_ratings (
+                    game_id, source, score100, raw, count, label, url, method, is_manual, extra_json, fetched_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    target_game_id, gr["source"], gr["score100"], gr["raw"], gr["count"],
+                    gr["label"], gr["url"], gr["method"], gr["is_manual"], gr["extra_json"], gr["fetched_at"],
+                ),
+            )
+        conn.execute("DELETE FROM game_ratings WHERE game_id = ?", (source_game_id,))
+
+        if coalesced_same_ed:
+            merged_pt = max(dst_pt, src_pt)
         conn.execute(
             """
             UPDATE games
             SET process_names = ?, window_keywords = ?, genres = ?, dlcs = ?, notes = ?,
                 cover_path = ?, cover_source = ?, online_cover_path = ?, steam_appid = ?, external_id = ?,
+                sub_platform = ?, en_name = ?, aliases = ?, description = ?, official_intro = ?, official_intro_source = ?,
+                install_dir = ?, launch_cmd = ?, launch_profiles = ?, default_launch_id = ?,
+                custom_tags = ?, auto_tags = ?, tag_source = ?,
+                gc_score = ?, gc_rarity = ?, gc_confidence = ?, gc_score_note = ?,
                 release_year = ?, rating = ?, capture_interval = ?,
                 auto_capture = ?, capture_in_background = ?, capture_crop = ?,
                 achievements_unlocked = ?, achievements_total = ?, rare_achievements = ?,
-                platform_playtime_seconds = ?, playtime_source = ?, playtime_synced_at = ?, platform_last_played = ?,
+                platform_playtime_seconds = ?, playtime_source = ?, playtime_synced_at = ?,
+                platform_last_played = ?, platform_first_played = ?,
                 updated_at = ?
             WHERE id = ?
             """,
@@ -1840,6 +2238,23 @@ def merge_games(
                 merged_online_cov,
                 merged_steam,
                 merged_ext,
+                merged_sub,
+                merged_en_name,
+                json.dumps(merged_aliases[:40], ensure_ascii=False),
+                merged_desc,
+                merged_intro,
+                merged_intro_src,
+                merged_install_dir,
+                merged_launch_cmd,
+                json.dumps(merged_launch_profiles[:20], ensure_ascii=False),
+                merged_default_launch,
+                json.dumps(merged_custom_tags[:20], ensure_ascii=False),
+                json.dumps(merged_auto_tags[:20], ensure_ascii=False),
+                merged_tag_source,
+                merged_gc_score,
+                merged_gc_rarity,
+                merged_gc_conf,
+                merged_gc_note,
                 merged_year,
                 merged_rating,
                 merged_interval,
@@ -1853,6 +2268,7 @@ def merge_games(
                 merged_pt_src,
                 merged_pt_sync,
                 merged_pt_lp,
+                merged_pt_fp,
                 now_iso(),
                 target_game_id,
             ),
@@ -2498,36 +2914,38 @@ def list_platform_daily_plays(start_date: str, end_date: str) -> list[dict[str, 
 def delete_session(session_id: int) -> bool:
     with get_db() as conn:
         srow = conn.execute(
-            "SELECT edition_id, duration_seconds FROM sessions WHERE id = ?",
+            "SELECT edition_id, duration_seconds, ended_at, started_at, source FROM sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
         # Remove associated screenshot DB rows so no orphan ghost rows stay behind with session_id=NULL
         conn.execute("DELETE FROM screenshots WHERE session_id = ?", (session_id,))
         cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        if cur.rowcount > 0 and srow and srow["edition_id"]:
+        # Only decrement game_editions when the deleted session was a finalized auto/manual_track session
+        # (unfinalized/discarded sessions never called add_edition_session_time!).
+        s_ended = str((srow["ended_at"] if srow else "") or "").strip()
+        s_src = str((srow["source"] if srow else "") or "").strip()
+        if cur.rowcount > 0 and srow and srow["edition_id"] and s_ended and s_src in ("auto", "manual_track"):
             ed_id = int(srow["edition_id"])
             dur = max(0, int(srow["duration_seconds"] or 0))
             ed = conn.execute(
-                "SELECT playtime_seconds, play_count FROM game_editions WHERE id = ?",
+                "SELECT playtime_seconds, play_count, last_played FROM game_editions WHERE id = ?",
                 (ed_id,),
             ).fetchone()
             if ed:
                 new_pt = max(0, int(ed["playtime_seconds"] or 0) - dur)
                 new_cnt = max(0, int(ed["play_count"] or 0) - 1)
-                rem = conn.execute(
-                    "SELECT MAX(COALESCE(NULLIF(ended_at, ''), started_at)) AS lp FROM sessions WHERE edition_id = ?",
-                    (ed_id,),
-                ).fetchone()
-                rem_lp = str((rem["lp"] if rem else "") or "")
-                if new_pt == 0 and not rem_lp:
-                    conn.execute(
-                        "UPDATE game_editions SET playtime_seconds = 0, play_count = ?, last_played = '', updated_at = ? WHERE id = ?",
-                        (new_cnt, now_iso(), ed_id),
-                    )
-                elif rem_lp:
+                ed_lp = str(ed["last_played"] or "")
+                del_ts = s_ended or str(srow["started_at"] or "")
+                # Only update last_played when this deleted session was actually the edition's last_played timestamp
+                if ed_lp and del_ts and (ed_lp == del_ts or ed_lp.startswith(del_ts[:16])):
+                    rem = conn.execute(
+                        "SELECT MAX(COALESCE(NULLIF(ended_at, ''), started_at)) AS lp FROM sessions WHERE edition_id = ?",
+                        (ed_id,),
+                    ).fetchone()
+                    rem_lp = str((rem["lp"] if rem else "") or "")
                     conn.execute(
                         "UPDATE game_editions SET playtime_seconds = ?, play_count = ?, last_played = ?, updated_at = ? WHERE id = ?",
-                        (new_pt, new_cnt, rem_lp, now_iso(), ed_id),
+                        (new_pt, new_cnt, rem_lp if (new_pt > 0 or rem_lp) else "", now_iso(), ed_id),
                     )
                 else:
                     conn.execute(
@@ -2600,6 +3018,7 @@ def add_screenshots_bulk(items: list[dict[str, Any]]) -> int:
             it.get("captured_at") or default_ts,
             it.get("capture_type", "folder"),
             1 if it.get("is_highlight") else 0,
+            1 if it.get("is_ai_picked") else 0,
             it.get("dhash", ""),
             int(it.get("width") or 0),
             int(it.get("height") or 0),
@@ -2617,9 +3036,9 @@ def add_screenshots_bulk(items: list[dict[str, Any]]) -> int:
             """
             INSERT INTO screenshots (
                 game_id, session_id, file_path, captured_at, capture_type,
-                is_highlight, dhash, width, height, file_size, caption, source_id, external_path,
+                is_highlight, is_ai_picked, dhash, width, height, file_size, caption, source_id, external_path,
                 video_path, video_offset
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -2925,8 +3344,10 @@ def deduplicate_recaps() -> dict[str, Any]:
                 if r["poster_path"]:
                     kept_files.add(str(r["poster_path"]).lower())
         if removed_ids:
-            ph = ",".join("?" for _ in removed_ids)
-            conn.execute(f"DELETE FROM recaps WHERE id IN ({ph})", removed_ids)
+            for i in range(0, len(removed_ids), 400):
+                chunk = removed_ids[i:i + 400]
+                ph = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM recaps WHERE id IN ({ph})", chunk)
     for fp in removed_files:
         if fp.lower() not in kept_files:
             _unlink_poster_file(fp)
@@ -3180,6 +3601,11 @@ def _hydrate_recap_ai_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         d["keywords"] = []
     d["persona_title"] = str(d.get("persona_title") or "").strip()
     d["tone"] = _norm_recap_tone(d.get("tone"))
+    try:
+        fl = json.loads(d.pop("film_lines_json", "{}") or "{}")
+        d["film_lines"] = {str(k): str(v).strip() for k, v in fl.items() if str(v).strip()} if isinstance(fl, dict) else {}
+    except Exception:
+        d["film_lines"] = {}
     return d
 
 
@@ -3232,18 +3658,20 @@ def set_recap_ai_cache(
     tone: str = "warm",
     keywords: list[str] | None = None,
     persona_title: str = "",
+    film_lines: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     t = _norm_recap_tone(tone)
     ckey, src_key = _recap_cache_key(period_type, start_date, end_date, source_ids, tone=t)
     ts = now_iso()
     kw_list = [str(x).strip().lstrip("#") for x in (keywords or []) if str(x).strip()][:5]
+    fl_clean = {str(k): str(v).strip()[:160] for k, v in (film_lines or {}).items() if str(v).strip()}
     with get_db() as conn:
         conn.execute(
             """
             INSERT INTO recap_ai_cache (
                 cache_key, period_type, start_date, end_date, source_key,
-                ai_quote, ai_summary, model_used, updated_at, keywords_json, persona_title, tone
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ai_quote, ai_summary, model_used, updated_at, keywords_json, persona_title, tone, film_lines_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cache_key) DO UPDATE SET
                 ai_quote = excluded.ai_quote,
                 ai_summary = excluded.ai_summary,
@@ -3251,7 +3679,8 @@ def set_recap_ai_cache(
                 updated_at = excluded.updated_at,
                 keywords_json = excluded.keywords_json,
                 persona_title = excluded.persona_title,
-                tone = excluded.tone
+                tone = excluded.tone,
+                film_lines_json = excluded.film_lines_json
             """,
             (
                 ckey,
@@ -3266,6 +3695,7 @@ def set_recap_ai_cache(
                 json.dumps(kw_list, ensure_ascii=False),
                 (persona_title or "").strip(),
                 t,
+                json.dumps(fl_clean, ensure_ascii=False),
             ),
         )
         row = conn.execute("SELECT * FROM recap_ai_cache WHERE cache_key = ?", (ckey,)).fetchone()
@@ -3467,9 +3897,9 @@ def consolidate_nearby_sessions(
                 end_dt = dt
             s["_start_dt"] = dt
             s["_end_dt"] = end_dt
-            by_game.setdefault(int(s["game_id"]), []).append(s)
+            by_game.setdefault((int(s["game_id"]), s.get("source_id"), s.get("edition_id")), []).append(s)
 
-        for gid, slist in by_game.items():
+        for (gid, _sid_k, _eid_k), slist in by_game.items():
             if len(slist) < 2:
                 continue
             slist.sort(key=lambda x: (x["_start_dt"], x["id"]))
@@ -3547,13 +3977,15 @@ def consolidate_nearby_sessions(
                         )
                 merged_videos.sort(key=lambda x: x.get("started_at") or "")
 
-                # Reassign all screenshots into keeper session
+                # Reassign all screenshots into keeper session (chunked for SQLite variable limits)
                 other_ids = [x["id"] for x in others]
-                ph = ",".join("?" for _ in other_ids)
-                conn.execute(
-                    f"UPDATE screenshots SET session_id = ? WHERE session_id IN ({ph})",
-                    [keeper["id"], *other_ids],
-                )
+                for i in range(0, len(other_ids), 400):
+                    chunk = other_ids[i:i + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"UPDATE screenshots SET session_id = ? WHERE session_id IN ({ph})",
+                        [keeper["id"], *chunk],
+                    )
 
                 # Compute unified timestamps & realistic duration
                 min_dt = min(x["_start_dt"] for x in cl)
@@ -3623,7 +4055,10 @@ def consolidate_nearby_sessions(
                         keeper["id"],
                     ),
                 )
-                conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", other_ids)
+                for i in range(0, len(other_ids), 400):
+                    chunk = other_ids[i:i + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
                 merged_groups += 1
                 removed_sessions += len(other_ids)
                 affected_games.add(gid)
@@ -3637,26 +4072,37 @@ def consolidate_nearby_sessions(
 
 
 def cleanup_empty_sessions(include_short_manual: bool = True) -> dict[str, Any]:
-    """Remove 0-screenshot ghost sessions (never touches intentional manual playtime logs >= 60s)."""
+    """Remove 0-screenshot ghost sessions while preserving live, LoL match, video, AI, and intentional manual logs."""
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT s.id, s.source, s.duration_seconds, s.user_note, s.video_path, s.videos_json
+            SELECT s.id, s.source, s.ended_at, s.duration_seconds, s.user_note,
+                   s.video_path, s.videos_json, s.match_json, s.ai_summary, s.ai_review
             FROM sessions s
             WHERE NOT EXISTS (SELECT 1 FROM screenshots sh WHERE sh.session_id = s.id)
             """
         ).fetchall()
         to_delete: list[int] = []
         for r in rows:
+            # Never touch currently running live sessions
+            if not str(r["ended_at"] or "").strip():
+                continue
             src = str(r["source"] or "")
             dur = int(r["duration_seconds"] or 0)
             note = (r["user_note"] or "").strip()
-            # Keep intentional manual console time-logs (source='manual' with duration >= 60s or explicit user note)
-            if src == "manual":
+            vpath = str(r["video_path"] or "").strip()
+            vjson = str(r["videos_json"] or "").strip()
+            mjson = str(r["match_json"] or "").strip()
+            ai_sum = str(r["ai_summary"] or "").strip()
+            ai_rev = str(r["ai_review"] or "").strip()
+            # Protect LoL match records, video sessions, and sessions carrying AI summaries/reviews
+            if src in ("lcu_match", "rofl_match") or vpath or (vjson and vjson != "[]") or (mjson and mjson != "[]") or ai_sum or ai_rev:
+                continue
+            # Keep intentional manual logs & timer-only manual_track sessions (>= 60s or with note)
+            if src in ("manual", "manual_track"):
                 if include_short_manual and dur < 60 and not note:
                     to_delete.append(int(r["id"]))
                 continue
-            # All other 0-screenshot sessions (auto / manual_track / folder / video / import) are empty ghosts -> remove
             to_delete.append(int(r["id"]))
         if to_delete:
             for i in range(0, len(to_delete), 400):
@@ -3715,16 +4161,21 @@ def upsert_game_achievements(game_id: int, platform: str, items: list[dict[str, 
                 ),
             )
             count += 1
-        # Update parent game aggregate counters if detailed counts exceed existing
+        # Update parent game aggregate counters using per-platform MAX (prevents 2x inflation on merged games)
         agg = conn.execute(
             """
-            SELECT COUNT(*) AS tot,
-                   SUM(CASE WHEN unlocked = 1 THEN 1 ELSE 0 END) AS unl,
-                   SUM(CASE WHEN unlocked = 1 AND (
-                       (rarity_pct IS NOT NULL AND rarity_pct > 0 AND rarity_pct <= 10.0)
-                       OR lower(trophy_type) IN ('gold', 'platinum')
-                   ) THEN 1 ELSE 0 END) AS rare
-            FROM game_achievements WHERE game_id = ?
+            SELECT MAX(tot) AS tot, MAX(unl) AS unl, MAX(rare) AS rare
+            FROM (
+                SELECT COUNT(*) AS tot,
+                       SUM(CASE WHEN unlocked = 1 THEN 1 ELSE 0 END) AS unl,
+                       SUM(CASE WHEN unlocked = 1 AND (
+                           (rarity_pct IS NOT NULL AND rarity_pct > 0 AND rarity_pct <= 10.0)
+                           OR lower(trophy_type) IN ('gold', 'platinum')
+                       ) THEN 1 ELSE 0 END) AS rare
+                FROM game_achievements
+                WHERE game_id = ?
+                GROUP BY platform
+            )
             """,
             (game_id,),
         ).fetchone()
@@ -4084,6 +4535,7 @@ def update_game_description(
     description: str = "",
     official_intro: str | None = None,
     official_intro_source: str | None = None,
+    bump_updated_at: bool = True,
 ) -> None:
     sets: list[str] = []
     vals: list[Any] = []
@@ -4099,8 +4551,9 @@ def update_game_description(
         vals.append(str(official_intro_source or "").strip()[:60])
     if not sets:
         return
-    sets.append("updated_at = ?")
-    vals.append(now_iso())
+    if bump_updated_at:
+        sets.append("updated_at = ?")
+        vals.append(now_iso())
     vals.append(game_id)
     with get_db() as conn:
         conn.execute(f"UPDATE games SET {', '.join(sets)} WHERE id = ?", vals)

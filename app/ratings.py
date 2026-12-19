@@ -32,6 +32,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -451,7 +452,11 @@ def _host_mark(host: str, ok: bool) -> None:
             st[1] = 0.0
         else:
             st[0] += 1
-            if st[0] >= 3:
+            # Relax circuit breaker for high-concurrency scrape hosts so brief burst blips don't blackout the batch
+            if host in ("www.backloggd.com", "www.metacritic.com", "gamesdb.launchbox-app.com"):
+                if st[0] >= 8:
+                    st[1] = time.time() + 90
+            elif st[0] >= 3:
                 st[1] = time.time() + 600
 
 
@@ -1057,8 +1062,8 @@ def fetch_backloggd(
                     fallback_rec = rec
             else:
                 return rec
-        # Probe Backloggd duplicate-title variants (--1, --2) when canonical page was unrated or year-mismatched
-        if matched_page or rec is None:
+        # Probe Backloggd duplicate-title variants (--1, --2) only when the canonical page actually existed (unrated or year-mismatched)
+        if matched_page:
             best_alt: tuple[int, dict[str, Any]] | None = None
             for suf in ("--1", "--2"):
                 if _host_blocked("www.backloggd.com"):
@@ -1098,10 +1103,15 @@ def _is_retro_platform(platform: str, sub_platform: str = "") -> bool:
     return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_PLAT_HINTS)
 
 
+_LB_SEM = threading.Semaphore(2)
+
+
 def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") -> dict[str, Any] | None:
     """LaunchBox GamesDB — authoritative retro console/arcade database with community ratings & box-back overviews."""
     q = (en_name or "").strip()
     if not q or not re.search(r"[A-Za-z]", q):
+        return None
+    if _host_blocked("gamesdb.launchbox-app.com"):
         return None
     # Strip parenthetical region tags or long subtitle prefixes for cleaner search
     clean_q = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", q).strip()
@@ -1116,20 +1126,31 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
     plat_hints = _LB_PLAT_HINTS.get(sub_u, ())
 
     for cand_q in queries:
-        if len(cand_q) < 2:
+        if len(cand_q) < 2 or _host_blocked("gamesdb.launchbox-app.com"):
             continue
         try:
-            r = client.get(f"https://gamesdb.launchbox-app.com/games/results/{_up.quote(cand_q)}")
+            with _LB_SEM:
+                r = client.get(f"https://gamesdb.launchbox-app.com/games/results/{_up.quote(cand_q)}")
+            if r.status_code in (403, 429, 503):
+                _host_mark("gamesdb.launchbox-app.com", False)
+                return None
             if r.status_code != 200:
                 continue
+            _host_mark("gamesdb.launchbox-app.com", True)
             links = list(dict.fromkeys(re.findall(r'href="(/games/details/\d+-[^"]+)"', r.text)))
             if not links:
                 continue
             # Inspect top 3 candidate detail pages to match title & platform
             best_hit: dict[str, Any] | None = None
             for lk in links[:3]:
+                if _host_blocked("gamesdb.launchbox-app.com"):
+                    break
                 url = "https://gamesdb.launchbox-app.com" + lk
-                rd = client.get(url)
+                with _LB_SEM:
+                    rd = client.get(url)
+                if rd.status_code in (403, 429, 503):
+                    _host_mark("gamesdb.launchbox-app.com", False)
+                    break
                 if rd.status_code != 200:
                     continue
                 m = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', rd.text, re.S)
@@ -1177,6 +1198,9 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
                     break
             if best_hit and (best_hit["score100"] is not None or best_hit.get("_overview")):
                 return best_hit
+        except (httpx.TimeoutException, httpx.TransportError):
+            _host_mark("gamesdb.launchbox-app.com", False)
+            return None
         except Exception:
             continue
     return None
@@ -1507,18 +1531,76 @@ def _parse_ai_rating_records(
     return list(out.values())
 
 
-def _extract_en_name(game: dict[str, Any]) -> str:
-    en = str(game.get("en_name") or "").strip()
-    if en:
-        return en
+def _extract_rom_ascii_hint(game: dict[str, Any]) -> str:
+    """Extract a clean multi-word ASCII title from an emulator edition's ROM filename when informative."""
+    eds = game.get("editions") or []
+    for ed in eds:
+        rp = str(ed.get("rom_path") or "").strip()
+        if not rp:
+            continue
+        stem = Path(rp).stem
+        # Strip bracketed tags like (Japan), [CHS], [v1.0]
+        clean = re.sub(r"[\[\(（【][^\]\)）】]*[\]\)）】]", " ", stem)
+        clean = re.sub(r"[_]+", " ", clean)
+        clean = re.sub(r"\s+", " ", clean).strip(" -_.")
+        if not clean or re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", clean):
+            continue
+        low = clean.lower()
+        if any(k in low for k in ("bios", "scph", "firmware", "disc ", "disk ", "roms", "decryptfiles")):
+            continue
+        # Require at least 2 words (or >= 8 chars with space/hyphen/colon) so gibberish stems like "hotmouse" / "207" don't pollute search
+        words = re.findall(r"[A-Za-z][A-Za-z0-9']*", clean)
+        if len(words) >= 2 and sum(len(w) for w in words) >= 6:
+            return clean[:120]
+    return ""
+
+
+def _is_suspicious_acronym_en(en: str, name: str) -> bool:
+    """Detect 2-5 char uppercase pinyin/acronym `en_name` (e.g. 'JBRS') attached to a CJK game title."""
+    s = (en or "").strip()
+    return bool(s and re.fullmatch(r"[A-Z0-9]{2,5}", s) and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name or ""))
+
+
+def _candidate_en_names(game: dict[str, Any]) -> list[str]:
+    """Return prioritized English search titles: real English names first, demoting suspicious short acronyms."""
     name = str(game.get("name") or "").strip()
-    if name and re.search(r"[A-Za-z]", name) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name):
-        return name
+    en = str(game.get("en_name") or "").strip()
+    primary: list[str] = []
+    demoted: list[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str, bucket: list[str]) -> None:
+        s = (val or "").strip()
+        if not s or not re.search(r"[A-Za-z]", s) or re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", s):
+            return
+        k = s.lower()
+        if k in seen:
+            return
+        seen.add(k)
+        bucket.append(s)
+
+    if en:
+        if _is_suspicious_acronym_en(en, name):
+            _push(en, demoted)
+        else:
+            _push(en, primary)
+    if name:
+        _push(name, primary)
     for a in (game.get("aliases") or []):
         s = str(a or "").strip()
-        if s and re.search(r"[A-Za-z]", s) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", s):
-            return s
-    return ""
+        if _is_suspicious_acronym_en(s, name):
+            _push(s, demoted)
+        else:
+            _push(s, primary)
+    rom_hint = _extract_rom_ascii_hint(game)
+    if rom_hint:
+        _push(rom_hint, primary)
+    return primary + demoted
+
+
+def _extract_en_name(game: dict[str, Any]) -> str:
+    cands = _candidate_en_names(game)
+    return cands[0] if cands else ""
 
 
 def _needs_ai_enrichment(
@@ -1589,12 +1671,19 @@ _AI_RATING_RULES_PROMPT = (
     "- 平台商店（仅适用对应平台且查得到时填写）：PlayStation 商店（ps_store：0-5星及人数，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星及人数，仅NS/NS2）。\n"
     "- 严禁引用任何中国国内商业游戏媒体及国内评分站点（如游民星空、机核、游研社、3DM、游侠网、A9VG、篝火营地、豆瓣等），不要在任何字段或 other_media 中出现。\n"
     "原则：只填写明确确认的真实数字，查不到或不确定务必填 null，严禁估算或编造！\n"
+    "民间汉化/别名识别：部分复古模拟器标题为民间汉化中文名（如《太阳的表决》实为《Sol Divide》，《劲爆热鼠》实为《Running High》，《森林卫士》实为《Growl》），请结合平台与 ROM 文件名辨认真实官方英文名；严禁将中文名逐字机翻成不存在的假罗马音、假英文或拼音缩写，无法确信官方英文名时 en_name 请填 \"\"。\n"
     "版本区分：完全重制版（Remake，如 2023 版 Resident Evil 4）与原版（如 2005 原版及 2014 Ultimate HD 高清移植版）必须严格区分，绝不混用评分；"
     "对于 Switch 2 Edition / 高清强化版等，若该版有独立 Metascore/OpenCritic 优先填该版，若 IGN/GameSpot/Fami通/Edge 仅评测过原版则可填原版对应权威分。\n"
 )
 
 
-def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill: bool, settings: dict[str, Any] | None = None) -> dict[str, Any]:
+def _ai_enrich(
+    game: dict[str, Any],
+    found: dict[str, dict[str, Any]],
+    want_fill: bool,
+    settings: dict[str, Any] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
     from app import ai_service
 
     settings = settings or db.get_all_settings()
@@ -1609,8 +1698,20 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
         fast_cfg["thinking_level"] = "LOW"
     have = _format_have_summary(found)
     plat = f"{game.get('platform')}{('/' + game['sub_platform']) if game.get('sub_platform') else ''}"
+    cur_en = str(game.get("en_name") or "").strip()
+    cur_al = [str(a).strip() for a in (game.get("aliases") or []) if str(a).strip()][:4]
+    rom_hint = _extract_rom_ascii_hint(game)
+    clue_bits = []
+    if cur_en:
+        clue_bits.append(f"当前记录英文名：{cur_en}（若有误请纠正）")
+    if cur_al:
+        clue_bits.append(f"已有别名：{' / '.join(cur_al)}")
+    if rom_hint:
+        clue_bits.append(f"ROM文件名线索：{rom_hint}")
+    clue_line = ("附加线索：" + "；".join(clue_bits) + "\n") if clue_bits else ""
     prompt = (
         f"你是严谨的游戏资料编辑。目标游戏：《{game['name']}》（平台：{plat}，发售年：{game.get('release_year') or '未知'}）。\n"
+        f"{clue_line}"
         f"已获取的评分：{have}\n"
         + (
             "请联网检索并补充**缺失**的国际权威媒体与玩家评分：\n" + _AI_RATING_RULES_PROMPT
@@ -1632,8 +1733,15 @@ def _ai_enrich(game: dict[str, Any], found: dict[str, dict[str, Any]], want_fill
         '"note": "口碑解读", "adjust": 0}'
     )
     try:
-        res = ai_service._call_llm(fast_cfg, [{"type": "text", "text": prompt}], expect_json=True, temperature=0.2,
-                                   use_google_search=bool(want_fill and fast_cfg.get("provider") == "gemini"))
+        res = ai_service._call_llm(
+            fast_cfg,
+            [{"type": "text", "text": prompt}],
+            expect_json=True,
+            temperature=0.2,
+            use_google_search=bool(want_fill),
+            search_query=f"{game.get('name', '')} Metacritic OpenCritic IGN Famitsu score" if want_fill else "",
+            cancel_event=cancel_event,
+        )
         return ai_service._extract_json(res.get("text") or "") or {}
     except Exception:
         return {}
@@ -1719,13 +1827,14 @@ def _apply_ai_enrichment(
     en_name: str,
     parallel_sources: bool = False,
     cancel_event: Any = None,
+    already_probed: set[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Shared post-AI application used identically by `refresh_game_ratings` and `batch_refresh` Stage 2.
 
     1. Saves discovered `en_name` and runs real public fetchers (`MC`, `Backloggd`, `LaunchBox`, `Xbox`, `Bangumi`)
-       first so verified api/scrape scores always outrank AI estimates.
-    2. Applies `_parse_ai_rating_records` with `_protected_for_ai(existing, found)` (protecting only manual/api/scrape).
-    3. Builds rating metadata patch (`gc_score_note`, `gc_ai_adjust`) and collects aliases.
+       first so verified api/scrape scores always outrank AI estimates (skipping titles already probed in Phase 1).
+    2. Auto-heals a broken `en_name` when AI's corrected title hits a verified public source.
+    3. Applies `_parse_ai_rating_records` with `_protected_for_ai(existing, found)` (protecting only manual/api/scrape).
     """
     name = str(game.get("name") or "")
     rel_yr = game.get("release_year")
@@ -1736,24 +1845,52 @@ def _apply_ai_enrichment(
 
     cand = str(ai.get("en_name") or "").strip()
     ai_aliases = [str(x).strip() for x in (ai.get("aliases") or []) if str(x).strip()]
+    probed_l = {x.lower() for x in (already_probed or set()) if x}
     verified_have = _protected_for_ai(existing, found)
+    _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store")
+    had_en_verified = any(s in verified_have for s in _EN_VERIFIED_SRCS)
 
     if cand and re.search(r"[A-Za-z]", cand) and not en_name:
         en_name = cand[:120]
         db.update_game_rating_meta(game_id, {"en_name": en_name})
-        _fetch_en_public_sources(
-            client, en_name, game, settings, already_have=verified_have,
-            put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
-        )
-    elif cand and re.search(r"[A-Za-z]", cand) and (
-        "mc_critic" not in verified_have or "mc_user" not in verified_have or "backloggd" not in verified_have
-    ):
-        # Try public MC / Backloggd with AI-resolved canonical English title before accepting AI scores
-        if "mc_critic" not in verified_have or "mc_user" not in verified_have:
-            for r in fetch_mc_bundle(client, cand, release_year=rel_yr):
-                put(r)
-        if "backloggd" not in verified_have:
-            put(fetch_backloggd(client, cand, release_year=rel_yr))
+        if en_name.lower() not in probed_l:
+            probed_l.add(en_name.lower())
+            _fetch_en_public_sources(
+                client, en_name, game, settings, already_have=verified_have,
+                put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
+            )
+    else:
+        # Probe missing verified public sources for newly discovered `cand` (and unprobed `en_name` from direct_ai_pool),
+        # never wasting time re-scraping the exact same title that already failed in Phase 1!
+        probe_titles: list[str] = []
+        for t_c in (cand, en_name):
+            t_s = str(t_c or "").strip()
+            if t_s and re.search(r"[A-Za-z]", t_s) and t_s.lower() not in probed_l and t_s.lower() not in [x.lower() for x in probe_titles]:
+                probe_titles.append(t_s)
+        if probe_titles:
+            for pt_name in probe_titles:
+                if cancel_event and cancel_event.is_set():
+                    break
+                cur_v = _protected_for_ai(existing, found)
+                if (
+                    "mc_critic" not in cur_v
+                    or "mc_user" not in cur_v
+                    or "backloggd" not in cur_v
+                    or ("launchbox" not in cur_v and (_is_retro_platform(plat_str, str(game.get("sub_platform") or "")) or int(rel_yr or 2025) <= 2012))
+                    or ("xbox_store" not in cur_v and plat_str not in ("模拟器", "掌机实机"))
+                ):
+                    probed_l.add(pt_name.lower())
+                    _fetch_en_public_sources(
+                        client, pt_name, game, settings, already_have=cur_v,
+                        put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
+                    )
+                    # Self-heal broken en_name in DB when AI's corrected title yields a verified public hit!
+                    if not had_en_verified and pt_name == cand and cand.lower() != (en_name or "").lower():
+                        after_v = _protected_for_ai(existing, found)
+                        if any(s in after_v for s in _EN_VERIFIED_SRCS):
+                            en_name = cand[:120]
+                            db.update_game_rating_meta(game_id, {"en_name": en_name})
+                            had_en_verified = True
 
     verified_have = _protected_for_ai(existing, found)
     if "bangumi" not in verified_have and (ai_aliases or cand):
@@ -1787,6 +1924,7 @@ def refresh_game_ratings(
     settings: dict[str, Any] | None = None,
     parallel_sources: bool | None = None,
     cancel_event: Any = None,
+    progress_cb: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     g = db.get_game(game_id)
     if not g:
@@ -1831,19 +1969,26 @@ def refresh_game_ratings(
         name = str(g.get("name") or "")
         rel_yr = g.get("release_year")
         aliases_existing = [str(a).strip() for a in (g.get("aliases") or []) if str(a).strip()]
-        en_name = _extract_en_name(g)
+        en_cands = _candidate_en_names(g)
+        en_name = en_cands[0] if en_cands else ""
+        probed_en: set[str] = set()
+        if en_name:
+            probed_en.add(en_name.lower())
 
         plat_str = str(g.get("platform") or "")
         sub_plat = str(g.get("sub_platform") or "")
         is_retro = _is_retro_platform(plat_str, sub_plat) or (int(rel_yr or 2025) <= 2012)
         allow_xbox = plat_str not in ("模拟器", "掌机实机")
 
+        if progress_cb:
+            progress_cb(18, f"正在查询公开评分源（{en_name or name}）...")
+
         # Phase 1: ALL fast public sources FIRST (Steam + Metacritic Critic & User + Bangumi + Backloggd + LaunchBox + Xbox/IGDB/OC)
         phase1_jobs: list[Callable[[], Any]] = []
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
             phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
-        phase1_jobs.append(lambda: fetch_bangumi(client, [name, en_name, *aliases_existing]))
+        phase1_jobs.append(lambda: fetch_bangumi(client, [name, *en_cands[:2], *aliases_existing]))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_bundle(client, en_name, release_year=rel_yr))
             phase1_jobs.append(lambda: fetch_backloggd(client, en_name, release_year=rel_yr))
@@ -1891,9 +2036,36 @@ def refresh_game_ratings(
         if cancel_event and cancel_event.is_set():
             return {"ok": False, "game_id": game_id, "fetched": [], "cancelled": True}
 
+        # Fallback English probe: if primary en_name got 0 verified English hits, try alias / ROM-stem English titles
+        _EN_VERIFIED_SRCS = ("mc_critic", "mc_user", "backloggd", "launchbox", "xbox_store")
+        if not any(s in found for s in _EN_VERIFIED_SRCS) and len(en_cands) > 1:
+            for alt_en in en_cands[1:3]:
+                if cancel_event and cancel_event.is_set():
+                    break
+                if alt_en.lower() in probed_en:
+                    continue
+                probed_en.add(alt_en.lower())
+                if progress_cb:
+                    progress_cb(38, f"尝试备用英文名查询公开评分（{alt_en}）...")
+                _fetch_en_public_sources(
+                    client, alt_en, g, settings, already_have=set(found.keys()),
+                    put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
+                )
+                if any(s in found for s in _EN_VERIFIED_SRCS):
+                    # Self-heal en_name when alias / ROM-stem succeeded where old en_name failed
+                    en_name = alt_en[:120]
+                    db.update_game_rating_meta(game_id, {"en_name": en_name})
+                    g = {**g, "en_name": en_name}
+                    break
+        elif en_name and en_name != str(g.get("en_name") or "").strip() and any(s in found for s in _EN_VERIFIED_SRCS):
+            # Promoted alias succeeded (e.g. 'Running High' beat 'JBRS') -> heal DB en_name
+            db.update_game_rating_meta(game_id, {"en_name": en_name[:120]})
+            g = {**g, "en_name": en_name[:120]}
+
         # Free English title discovered from Bangumi -> fetch English public sources before AI!
         if bgm_en and not en_name:
             en_name = bgm_en[:120]
+            probed_en.add(en_name.lower())
             db.update_game_rating_meta(game_id, {"en_name": en_name})
             g = {**g, "en_name": en_name}
             _fetch_en_public_sources(
@@ -1906,8 +2078,12 @@ def refresh_game_ratings(
         needs_ai, want_fill = _needs_ai_enrichment(g, existing_map=merged_after_p1)
         patch: dict[str, Any] = {}
         if use_ai and needs_ai:
-            ai = _ai_enrich(g, merged_after_p1, want_fill=want_fill, settings=settings)
+            if progress_cb:
+                progress_cb(56, f"公开源命中 {len(found)} 项，正在联网 AI 核验补充权威评分与解读...")
+            ai = _ai_enrich(g, merged_after_p1, want_fill=want_fill, settings=settings, cancel_event=cancel_event)
             if ai:
+                if progress_cb:
+                    progress_cb(80, "正在按 AI 核验结果回查公开评分并汇总...")
                 en_name, patch = _apply_ai_enrichment(
                     game_id=game_id,
                     game=g,
@@ -1921,7 +2097,11 @@ def refresh_game_ratings(
                     en_name=en_name,
                     parallel_sources=parallel_sources,
                     cancel_event=cancel_event,
+                    already_probed=probed_en,
                 )
+
+        if progress_cb:
+            progress_cb(94, "正在保存评分并重新计算综合口碑...")
 
         for rec in found.values():
             db.upsert_game_rating(game_id, {k: v for k, v in rec.items() if not k.startswith("_")})
@@ -1946,7 +2126,7 @@ def refresh_game_ratings(
                 pass
         comp = recompute_game(game_id)
         return {"ok": True, "game_id": game_id, "fetched": sorted(found.keys()), "composite": comp,
-                "ratings": db.list_game_ratings(game_id), "game": db.get_game(game_id)}
+                "ratings": db.list_game_ratings(game_id), "game": db.get_game(game_id), "probed_en": sorted(probed_en)}
     finally:
         if own:
             client.close()
@@ -1969,20 +2149,25 @@ def _ai_enrich_batch(
     if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
         fast_cfg["thinking_level"] = "LOW"
 
+    use_search = bool(ai_service.provider_supports_native_search(fast_cfg) and any(g.get("_want_fill", True) for g in batch))
     lines = [
-        f"- id={g['id']} | 《{g['name']}》 | 平台:{g.get('platform')}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | "
+        f"- id={g['id']} | 《{g['name']}》"
+        + (f" | 英文名:{g.get('en_name')}" if g.get("en_name") else "")
+        + (f" | ROM线索:{_extract_rom_ascii_hint(g)}" if _extract_rom_ascii_hint(g) else "")
+        + f" | 平台:{g.get('platform')}{('/' + g['sub_platform']) if g.get('sub_platform') else ''} | "
         f"发售年:{g.get('release_year') or '未知'} | 模式:{'补全评分+解读' if g.get('_want_fill', True) else '仅核对英文名+解读'} | 已有:{g.get('_have') or '无'}"
         for g in batch
     ]
+    search_verb = "请联网检索并逐一核实" if use_search else "请为以下每款游戏核对官方英文名与别名，并按每行指定的模式补充"
     prompt = (
-        "你是严谨的游戏资料编辑。请为以下每款游戏核对官方英文名与别名，并按每行指定的模式补充**缺失**的国际权威媒体与玩家评分：\n"
+        f"你是严谨的游戏资料编辑。{search_verb}以下每款游戏的官方英文名、别名及**缺失**的国际权威媒体与玩家评分（尤其是近两年新作与日式/主机游戏的 IGN / Fami通 / GameSpot / OpenCritic / Metacritic / Edge）：\n"
         "1. en_name：官方英文名（如已是英文可复述）；aliases：1~3 个其它语言译名或简称（中/英/日）。\n"
         "2. 当模式为「补全评分+解读」时，补充以下缺失字段（模式为「仅核对英文名+解读」时评分子字段可全填 null）：\n"
         + _AI_RATING_RULES_PROMPT
         + "3. web_score：0-100 整数或 null（仅当以上主流分与已有评分全缺失时才填写，不认识填 null）。\n"
         "4. note：40 字内口碑一句话解读（不认识填 \"\"）；adjust：-3 到 3 整数（仅存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0，通常为 0）。\n\n"
         "【待处理游戏】\n" + "\n".join(lines) + "\n\n"
-        "返回严格 JSON（每款游戏字段结构完全一致）：\n"
+        "返回严格 JSON（必须包含上述全部 id，每款游戏字段结构完全一致）：\n"
         '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], '
         '"mc_critic": {"score": 96, "count": 93, "url": ""}, '
         '"mc_user": {"score": 8.5, "count": 27280, "url": ""}, '
@@ -2002,7 +2187,7 @@ def _ai_enrich_batch(
                 [{"type": "text", "text": prompt}],
                 expect_json=True,
                 temperature=0.15,
-                use_google_search=False,
+                use_google_search=use_search,
                 cancel_event=cancel_event,
             )
             parsed = ai_service._extract_json(res.get("text") or "") or {}
@@ -2010,10 +2195,11 @@ def _ai_enrich_batch(
             for it in (parsed.get("items") or []):
                 if isinstance(it, dict) and str(it.get("id") or "").isdigit():
                     out[int(it["id"])] = it
-            return out
+            if out:
+                return out
         except Exception as exc:
-            if "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
-                return {}
+            if ai_service._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                raise
             if attempt == 0:
                 if cancel_event is not None and hasattr(cancel_event, "wait"):
                     if cancel_event.wait(1.2):
@@ -2133,7 +2319,8 @@ def batch_refresh(
             cancel_event=cancel_event,
         )
 
-    done = ok = 0
+    done = 0
+    ok_ids: set[int] = set()
     stage1_split = 2 if not stage1_pool else (65 if use_ai else 100)
     need_ai_list: list[dict[str, Any]] = []
     abort_exc: BaseException | None = None
@@ -2164,14 +2351,21 @@ def batch_refresh(
                         res = fut.result() or {}
                         fetched = res.get("fetched") or []
                         if fetched:
-                            ok += 1
+                            ok_ids.add(int(g["id"]))
                         if use_ai:
                             fresh = res.get("game") or g
                             rs_list = res.get("ratings") or []
                             needs_ai, want_fill = _needs_ai_enrichment(fresh, ratings_list=rs_list)
                             if needs_ai:
                                 rmap = {r["source"]: r for r in rs_list}
-                                need_ai_list.append({**fresh, "_have": _format_have_summary(rmap), "_want_fill": want_fill})
+                                need_ai_list.append(
+                                    {
+                                        **fresh,
+                                        "_have": _format_have_summary(rmap),
+                                        "_want_fill": want_fill,
+                                        "_probed_en": res.get("probed_en") or [],
+                                    }
+                                )
                     except Exception:
                         pass
                     try:
@@ -2181,7 +2375,7 @@ def batch_refresh(
                         if progress_cb:
                             progress_cb(
                                 int(done / s1_total * stage1_split),
-                                f"公开评分 ({eff_workers}路并发) [{done}/{s1_total}] 已命中 {ok} · 《{g['name'][:18]}》",
+                                f"公开评分 ({eff_workers}路并发) [{done}/{s1_total}] 已命中 {len(ok_ids)} · 《{g['name'][:18]}》",
                             )
                     except BaseException as exc:
                         abort_exc = exc
@@ -2191,35 +2385,53 @@ def batch_refresh(
             finally:
                 ex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
 
-        # -------- Stage 2: Batched AI Enrichment (10 games/call, up to 8-way concurrent) --------
+        # -------- Stage 2: Batched AI Enrichment (5 games/call with Gemini web search, fallback for omitted items) --------
         if abort_exc is None and use_ai and need_ai_list:
-            chunk_size = 10
+            from app import ai_service as _ais
+            _rcfg = _ais._resolve_provider(settings, tier="vision")
+            if _rcfg.get("requires_key", True) and not _rcfg.get("api_key"):
+                _rcfg = _ais._resolve_provider(settings, tier="writer")
+            # Smaller batch when Gemini Google Search Grounding is active so every game gets genuine live web lookup!
+            chunk_size = 5 if _rcfg.get("provider") == "gemini" else 10
             chunks = [need_ai_list[i : i + chunk_size] for i in range(0, len(need_ai_list), chunk_size)]
             ai_workers = max(1, min(8, eff_workers, len(chunks)))
             if progress_cb:
                 progress_cb(stage1_split, f"AI 批量补全 ({ai_workers}路并发)：共 {len(need_ai_list)} 款待补全游戏，分 {len(chunks)} 批...")
 
-            def _stage2_chunk(batch: list[dict[str, Any]]) -> int:
+            def _stage2_chunk(batch: list[dict[str, Any]]) -> list[int]:
                 if cancel_event and cancel_event.is_set():
-                    return 0
+                    return []
                 cli = _get_cli()
                 ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event)
-                hits = 0
+                batch_had_any = bool(ai_map)
+                hit_ids: list[int] = []
                 for g_item in batch:
                     if cancel_event and cancel_event.is_set():
                         break
                     gid = int(g_item["id"])
+                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     ai = ai_map.get(gid)
+                    if not ai and batch_had_any:
+                        # Fallback to single-game grounded lookup ONLY when batch partially succeeded and omitted this item
+                        ai = _ai_enrich(
+                            g_item,
+                            existing,
+                            want_fill=bool(g_item.get("_want_fill", True)),
+                            settings=settings,
+                            cancel_event=cancel_event,
+                        )
                     if not ai:
                         continue
-                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     manual = {k for k, v in existing.items() if v.get("is_manual")}
                     found_i: dict[str, dict[str, Any]] = {}
                     alias_bag_i: list[str] = []
+                    tag_bag_i: dict[str, Any] = {}
 
                     def _put_i(rec: dict[str, Any] | None) -> None:
                         if not rec:
                             return
+                        if rec.get("_tags"):
+                            tag_bag_i[rec["source"]] = rec["_tags"]
                         if rec.get("_aliases"):
                             alias_bag_i.extend(rec["_aliases"])
                         if rec.get("score100") is not None and rec["source"] not in manual:
@@ -2237,6 +2449,7 @@ def batch_refresh(
                             found_i[rec["source"]] = rec
 
                     en_cur = _extract_en_name(g_item)
+                    probed_prev = set(g_item.get("_probed_en") or [])
                     en_cur, patch = _apply_ai_enrichment(
                         game_id=gid,
                         game=g_item,
@@ -2250,10 +2463,19 @@ def batch_refresh(
                         en_name=en_cur,
                         parallel_sources=False,
                         cancel_event=cancel_event,
+                        already_probed=probed_prev,
                     )
 
                     for rec in found_i.values():
                         db.upsert_game_rating(gid, {k: v for k, v in rec.items() if not k.startswith("_")})
+                    if tag_bag_i.get("bangumi"):
+                        try:
+                            from app import game_tags
+                            auto_t = game_tags.build_auto_tags(None, tag_bag_i.get("bangumi"))
+                            if auto_t:
+                                game_tags.apply_auto_tags(gid, auto_t)
+                        except Exception:
+                            pass
                     if patch:
                         db.update_game_rating_meta(gid, patch)
                     if alias_bag_i:
@@ -2264,8 +2486,8 @@ def batch_refresh(
                     if found_i or patch:
                         recompute_game(gid)
                         if found_i:
-                            hits += 1
-                return hits
+                            hit_ids.append(gid)
+                return hit_ids
 
             done_c = 0
             aex = ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai")
@@ -2274,16 +2496,21 @@ def batch_refresh(
                 for fut in as_completed(afuts):
                     done_c += 1
                     try:
-                        ok += int(fut.result() or 0)
-                    except Exception:
-                        pass
+                        for hid in (fut.result() or []):
+                            ok_ids.add(int(hid))
+                    except Exception as exc:
+                        if _ais._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                            abort_exc = exc
+                            for f in afuts:
+                                f.cancel()
+                            break
                     try:
                         if cancel_event and cancel_event.is_set():
                             from app.task_manager import TaskCancelledError
                             raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
                             pct = stage1_split + int(done_c / max(1, len(chunks)) * (100 - stage1_split))
-                            progress_cb(pct, f"AI 批量补全 ({ai_workers}路并发) [{done_c}/{len(chunks)}批 · 总命中 {ok}/{total}]")
+                            progress_cb(pct, f"AI 批量补全 ({ai_workers}路并发) [{done_c}/{len(chunks)}批 · 总命中 {len(ok_ids)}/{total}]")
                     except BaseException as exc:
                         abort_exc = exc
                         for f in afuts:
@@ -2292,22 +2519,22 @@ def batch_refresh(
             finally:
                 aex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
     finally:
-        if abort_exc is None:
-            with clients_lock:
-                for c in all_clients:
-                    try:
-                        c.close()
-                    except Exception:
-                        pass
+        with clients_lock:
+            for c in all_clients:
+                try:
+                    c.close()
+                except Exception:
+                    pass
     if abort_exc is not None:
         from app.task_manager import TaskCancelledError
         if isinstance(abort_exc, TaskCancelledError) or (cancel_event and cancel_event.is_set()):
             raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
         raise abort_exc
+    ok_total = min(total, len(ok_ids))
     return {
         "ok": True,
         "total": total,
-        "updated": min(total, ok),
+        "updated": ok_total,
         "workers": eff_workers,
-        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{min(total, ok)}/{total} 款游戏获取到评分",
+        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{ok_total}/{total} 款游戏获取到评分",
     }

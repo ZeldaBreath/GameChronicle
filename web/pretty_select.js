@@ -66,6 +66,7 @@
     if (/subplatform/i.test(id)) return "subplatform";
     if (/status/i.test(id)) return "status";
     if (id === "gameFilterRarity" || /rarity/i.test(id)) return "rarity";
+    if (id === "gameFilterInstalled") return "installed";
     if (id === "gameFilterTag") return "tag";
     if (id === "gameSortKey") return "sort";
     if (/pagesize/i.test(id) || sel.classList.contains("lib-pager-size") || sel.classList.contains("pager-size-select")) return "pagesize";
@@ -110,6 +111,12 @@
         return `<span class="ps-dot" style="background:${sm.color}"></span><span class="ps-lbl">${_e(rawText)}</span>`;
       }
       return `<span class="ps-lbl">${_e(rawText)}</span>`;
+    }
+
+    if (kind === "installed") {
+      const INST_ICONS = { "": "💽", local: "💾", pc: "💻", rom: "🕹️", cloud: "☁️" };
+      const ico = INST_ICONS[val] || "💽";
+      return `<span class="ps-ico ps-ico-em">${ico}</span><span class="ps-lbl">${_e(rawText || "本机与云端")}</span>`;
     }
 
     if (kind === "rarity") {
@@ -222,22 +229,37 @@
     const opts = Array.from(sel.options);
     ctx.hasSearch = opts.length >= 10;
     ctx.searchWrap.style.display = ctx.hasSearch ? "flex" : "none";
+    if (sel.dataset.psPlaceholder) {
+      ctx.searchInp.placeholder = sel.dataset.psPlaceholder;
+    }
 
     const filtered = opts.filter((o) => {
       if (!q) return true;
-      return (o.textContent || "").toLowerCase().includes(q) || (o.value || "").toLowerCase().includes(q);
+      const hay = (o.dataset && o.dataset.search) ? o.dataset.search : "";
+      return (o.textContent || "").toLowerCase().includes(q)
+        || (o.value || "").toLowerCase().includes(q)
+        || (hay && hay.includes(q));
     });
     if (!filtered.length) {
       ctx.list.innerHTML = `<div class="ps-empty">无匹配选项</div>`;
       ctx.hiIdx = -1;
       return;
     }
-    ctx.list.innerHTML = filtered.map((o, idx) => {
+    const MAX_RENDER = 120;
+    let shown = filtered.length > MAX_RENDER ? filtered.slice(0, MAX_RENDER) : filtered;
+    if (!q && filtered.length > MAX_RENDER && curVal && !shown.some((o) => o.value === curVal)) {
+      const curOpt = filtered.find((o) => o.value === curVal);
+      if (curOpt) shown = [curOpt, ...shown.slice(0, MAX_RENDER - 1)];
+    }
+    const overflowHtml = filtered.length > MAX_RENDER
+      ? `<div class="ps-empty" style="font-size:11px;padding:6px 10px">仅展示前 ${MAX_RENDER} 项（共 ${filtered.length} 项），输入关键词可快速检索全库</div>`
+      : "";
+    ctx.list.innerHTML = shown.map((o, idx) => {
       const isSel = o.value === curVal;
       const isDis = o.disabled;
       return `<button type="button" class="ps-opt${isSel ? " selected" : ""}${isDis ? " disabled" : ""}" data-ps-idx="${idx}" data-ps-val="${_e(o.value)}" ${isDis ? "disabled" : ""}>${_renderOptionInner(ctx.kind, o, false)}<span class="ps-chk">${isSel ? "✓" : ""}</span></button>`;
-    }).join("");
-    ctx.hiIdx = filtered.findIndex((o) => o.value === curVal);
+    }).join("") + overflowHtml;
+    ctx.hiIdx = shown.findIndex((o) => o.value === curVal);
   }
 
   function _openMenu(ctx) {
@@ -375,13 +397,24 @@
   }
 
   function _handleKey(ctx, e) {
-    if (e.key === "Escape") { _closeOpen(true); e.preventDefault(); return; }
+    if (e.key === "Escape") {
+      if (_openCtx === ctx) {
+        _closeOpen(true);
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (_openCtx !== ctx) { _openMenu(ctx); return; }
       const btns = Array.from(ctx.list.querySelectorAll(".ps-opt:not(:disabled)"));
       if (!btns.length) return;
-      ctx.hiIdx = (ctx.hiIdx + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+      if (ctx.hiIdx < 0) {
+        ctx.hiIdx = e.key === "ArrowDown" ? 0 : btns.length - 1;
+      } else {
+        ctx.hiIdx = (ctx.hiIdx + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length;
+      }
       btns.forEach((b, i) => b.classList.toggle("hi", i === ctx.hiIdx));
       btns[ctx.hiIdx].scrollIntoView({ block: "nearest" });
       return;
@@ -423,17 +456,27 @@
     // Wait a tick so app.js `enhanceSearchSelect` runs first on its 5 selects
     setTimeout(() => {
       enhanceAll(document);
+      let _cleanTimer = null;
       const bodyObs = new MutationObserver((muts) => {
         let sawRemove = false;
         for (const m of muts) {
-          if (m.removedNodes.length) sawRemove = true;
+          if (m.removedNodes.length) {
+            for (const rn of m.removedNodes) {
+              if (rn.nodeType === 1 && (rn.tagName === "SELECT" || (rn.classList && rn.classList.contains("ps-wrap")) || (rn.childElementCount && rn.querySelector && rn.querySelector("select")))) {
+                sawRemove = true;
+                break;
+              }
+            }
+          }
           for (const n of m.addedNodes) {
             if (n.nodeType !== 1) continue;
             if (n.tagName === "SELECT") enhanceSelect(n);
-            else if (n.querySelectorAll) n.querySelectorAll("select").forEach(enhanceSelect);
+            else if (n.childElementCount && n.querySelectorAll) n.querySelectorAll("select").forEach(enhanceSelect);
           }
         }
-        if (sawRemove) _cleanupDetached();
+        if (sawRemove && !_cleanTimer) {
+          _cleanTimer = setTimeout(() => { _cleanTimer = null; _cleanupDetached(); }, 120);
+        }
       });
       bodyObs.observe(document.body, { childList: true, subtree: true });
     }, 60);

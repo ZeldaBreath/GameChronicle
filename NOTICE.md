@@ -19,9 +19,9 @@ GameChronicle is an independent, non-commercial personal game chronicle tool. Th
 - 界面中提及的声线与编曲风格名称仅作为音色/调音参数的风格参考与致敬描述，不代表与 Yamaha Corporation、Crypton Future Media、Vsinger 或任何音乐制作人存在授权或隶属关系。
 - 免费公开 MIDI 曲谱由用户端直接向公开曲谱站（VGMusic / FreeMidi）或用户本地导入的 `.mid` 文件读取，相关曲谱著作权归原作者及权利人所有。
 
-## 3. 原创主题插画、看板娘素材与本地自定义模型
+## 3. 原创主题插画、雪窗伙伴素材与本地自定义模型
 
-- 仓库内置的 4 套原创主题插画（`web/themes/*.webp`）、2D/2.5D/3D 风格看板娘图像与分层素材（`web/mascots/`）、程序化三渲二角色渲染代码（`web/secret_3d_girl.js`）以及原创合成参考音频（`web/mascots/*.wav`、`*.ogg`）均为面向本项目的 100% 原创内容，**不包含任何第三方 BOOTH / VRChat 商业 3D 模型网格、贴图、骨骼文件或第三方商业声优录音**。
+- 仓库内置的 4 套原创主题插画（`web/themes/*.webp`）、Live2D 风格雪窗伙伴分层图像与素材（`web/mascots/`）、多层动态角色渲染代码（`web/secret_3d_girl.js`）以及原创合成参考音频（`web/mascots/*.wav`、`*.ogg`）均为面向本项目的 100% 原创内容，**不包含任何第三方 BOOTH / VRChat 商业 3D 模型网格、贴图、骨骼文件或第三方商业声优录音**。
 - 用户若通过「本地模型导入槽位（BYO-VRM / GLB）」自行导入个人购买或创作的 `.vrm` / `.glb` 模型，文件仅存储于 `.gitignore` 忽略目录 `data/models/` 中；请务必严格遵守原模型的授权协议（如 VN3 License / BOOTH 禁止再配布条款），切勿将受版权保护的第三方商业模型提交至公开仓库或重新分发。
 
 ## 4. 开源软件依赖与归属声明
@@ -42,6 +42,7 @@ GameChronicle is an independent, non-commercial personal game chronicle tool. Th
 
 ### 4.3 可选按需安装的本地 GPU 语音引擎与外部接口（不随本仓库或 Release 打包）
 - **[Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)**（`Qwen/Qwen3-TTS-12Hz-1.7B-Base` / `0.6B-Base`，Alibaba Qwen Team — **Apache-2.0 License**），以及运行于隔离环境 `data/local_tts/venv/` 中的 **PyTorch**（BSD-3-Clause）、**qwen-tts**、**soundfile**（BSD-3-Clause）、**NumPy**（BSD-3-Clause）。仅在用户拥有 ≥ 4 GB NVIDIA 显卡并主动启用时于本地按需下载安装。
+- **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)**（k2-fsa — **Apache-2.0 License**）与 **[SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice)**（FunAudioLLM / Alibaba — **Apache-2.0 License**）：可选按需安装的纯 CPU 离线语音听写组件（0 显存占用，仅存于 `data/local_asr/`）。
 - 可选用户自配外部服务：Google Gemini API、OpenAI 兼容接口、本地 Ollama、本地 VOICEVOX（均由用户自行配置与承担对应服务条款）。
 
 ### 4.4 本软件自身许可

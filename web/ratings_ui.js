@@ -164,9 +164,13 @@
     const { primary: missingPrimary, extra: missingExtra } = _relevantMissing(g, have);
     const visibleMissing = rs.showAllMissing ? [...missingPrimary, ...missingExtra] : missingPrimary;
     const days = _ageDays(d.rating_updated_at);
-    const gNameKey = String(g.name || "").slice(0, 20);
     const bgTasks = (window.state && window.state.bgTasks) || [];
-    const running = Boolean(gNameKey) && bgTasks.some((t) => t.kind === "ratings_one" && (t.status === "running" || t.status === "queued") && String(t.title || "").includes(gNameKey));
+    const expectedDedupKey = `ratings_one_${rs.gameId}`;
+    const running = Boolean(rs.gameId) && bgTasks.some((t) =>
+      t.kind === "ratings_one"
+      && (t.status === "running" || t.status === "queued")
+      && (t.dedup_key ? t.dedup_key === expectedDedupKey : (String(g.name || "").slice(0, 20) && String(t.title || "").includes(String(g.name || "").slice(0, 20))))
+    );
     const rar = comp.rarity || "";
     const rarCls = /^[A-Za-z0-9_-]+$/.test(rar) ? rar : "none";
     const scoreBox = comp.score != null && Number.isFinite(Number(comp.score))

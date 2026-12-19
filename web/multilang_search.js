@@ -385,81 +385,134 @@
     return res;
   }
 
+  const _hayCache = new WeakMap();
+  const _planCache = new Map();
+  const _shortWordReCache = new Map();
+
+  function _escapeRe(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function _matchesTerm(hay, term) {
+    if (!term) return false;
+    // Short pure-ASCII acronyms (<=3 chars like "ow", "ys", "cs", "ori", "p5") require word boundaries on hay.n
+    // so "ow" doesn't falsely match "shadow" / "hollow" / "windows"!
+    if (term.length <= 3 && /^[a-z0-9]+$/.test(term)) {
+      let re = _shortWordReCache.get(term);
+      if (!re) {
+        re = new RegExp(`(?:^|\\s)${_escapeRe(term)}(?:$|\\s)`);
+        if (_shortWordReCache.size > 300) _shortWordReCache.clear();
+        _shortWordReCache.set(term, re);
+      }
+      return re.test(hay.n);
+    }
+    return hay.c.includes(term) || hay.n.includes(term);
+  }
+
   function buildGameHaystack(g) {
-    const edTxt = (g.editions || []).map((e) => `${e.edition_label || ""} ${e.sub_platform || ""} ${e.emulator_name || ""}`).join(" ");
-    const raw = [
-      g.name || "",
-      g.en_name || "",
-      (g.aliases || []).join(" "),
-      g.sub_platform || "",
-      edTxt,
-      (g.process_names || []).join(" "),
-      (g.genres || []).join(" "),
-      (g.custom_tags || []).join(" "),
-    ].join(" ");
-    const n = norm(raw);
-    const c = compact(raw);
-    // Also store numeral-normalized version so "witcher 3" matches "witcher iii" & vice versa
+    if (g && typeof g === "object") {
+      const fp = `${g.name || ""}|${g.en_name || ""}|${(g.aliases || []).length}|${(g.custom_tags || []).length}|${(g.editions || []).length}|${g.sub_platform || ""}`;
+      const hit = _hayCache.get(g);
+      if (hit && hit.fp === fp) return hit.hay;
+      const edTxt = (g.editions || []).map((e) => `${e.edition_label || ""} ${e.sub_platform || ""} ${e.emulator_name || ""}`).join(" ");
+      const raw = [
+        g.name || "",
+        g.en_name || "",
+        (g.aliases || []).join(" "),
+        g.sub_platform || "",
+        edTxt,
+        (g.process_names || []).join(" "),
+        (g.genres || []).join(" "),
+        (g.custom_tags || []).join(" "),
+      ].join(" ");
+      const n = norm(raw);
+      const c = compact(raw);
+      const nNums = withNumerals(n).join(" ");
+      const hay = { n: nNums, c: compact(nNums) + " " + c };
+      _hayCache.set(g, { fp, hay });
+      return hay;
+    }
+    const n = norm(String(g || ""));
     const nNums = withNumerals(n).join(" ");
-    return { n: nNums, c: compact(nNums) + " " + c };
+    return { n: nNums, c: compact(nNums) };
+  }
+
+  function _getQueryPlan(rawQuery) {
+    const q = String(rawQuery || "").trim();
+    if (!q) return null;
+    const hit = _planCache.get(q);
+    if (hit) return hit;
+
+    const nq = norm(q);
+    const cq = compact(q);
+    const aiWhole = (_aiExpandCache.get(cq) || []).map((t) => compact(t)).filter(Boolean);
+    const parts = nq.split(/\s+/).filter(Boolean);
+    const plan = { nq, cq, aiWhole, parts: null, exactAlts: null, compoundClauses: null, prefixGroups: null };
+
+    if (parts.length > 1) {
+      plan.parts = parts.map((tok) => _expandSingleToken(tok));
+    } else {
+      const exactEntry = TERM_ENTRIES.find((e) => e.key === cq);
+      if (exactEntry) {
+        plan.exactAlts = NORM_GROUPS[exactEntry.gi].compacts;
+      } else {
+        let rem = cq;
+        let matchedAnyGroup = false;
+        const clauses = [];
+        for (const ent of TERM_ENTRIES) {
+          if (ent.key.length >= 2 && rem.includes(ent.key)) {
+            clauses.push(NORM_GROUPS[ent.gi].compacts);
+            rem = rem.replace(ent.key, " ");
+            matchedAnyGroup = true;
+          }
+        }
+        const leftTokens = rem.trim().split(/\s+/).filter(Boolean);
+        for (const lt of leftTokens) {
+          const nums = withNumerals(lt).map(compact).filter(Boolean);
+          clauses.push(nums.length ? nums : [lt]);
+        }
+        if (matchedAnyGroup) {
+          plan.compoundClauses = clauses;
+        } else if (cq.length >= 2) {
+          const pGroups = [];
+          for (const ent of TERM_ENTRIES) {
+            if (ent.key.includes(cq)) pGroups.push(NORM_GROUPS[ent.gi].compacts);
+          }
+          if (pGroups.length) plan.prefixGroups = pGroups;
+        }
+      }
+    }
+    if (_planCache.size > 128) _planCache.clear();
+    _planCache.set(q, plan);
+    return plan;
   }
 
   window.gcMatchGameQuery = (g, rawQuery) => {
-    const q = String(rawQuery || "").trim();
-    if (!q) return true;
+    const plan = _getQueryPlan(rawQuery);
+    if (!plan) return true;
     const hay = buildGameHaystack(g);
-    const nq = norm(q);
-    const cq = compact(q);
-    // Fast path: direct match on normalized or compact haystack
-    if (hay.n.includes(nq) || (cq && hay.c.includes(cq))) return true;
+    const { nq, cq, aiWhole } = plan;
 
-    // Whole-query AI expansion hit (if user previously ran AI expand for this query)
-    const aiWhole = _aiExpandCache.get(cq);
-    if (aiWhole && aiWhole.some((t) => { const ct = compact(t); return ct && hay.c.includes(ct); })) return true;
-
-    // Multi-word AND matching with per-token multilingual expansion
-    const parts = nq.split(/\s+/).filter(Boolean);
-    if (parts.length > 1) {
-      return parts.every((tok) => {
-        const alts = _expandSingleToken(tok);
-        return alts.some((a) => hay.n.includes(a) || hay.c.includes(a));
-      });
+    // Fast path: direct match (respecting short-ASCII word boundary for <=3 char acronyms)
+    if (cq && cq.length <= 3 && /^[a-z0-9]+$/.test(cq)) {
+      if (_matchesTerm(hay, cq)) return true;
+    } else if (hay.n.includes(nq) || (cq && hay.c.includes(cq))) {
+      return true;
     }
 
-    // Single token: check exact/compound multilingual expansions
-    // If single CJK token decomposes into 2+ non-overlapping known terms (e.g. "蝙蝠侠起源" -> "蝙蝠侠" + "起源"), require ALL parts!
-    const exactEntry = TERM_ENTRIES.find((e) => e.key === cq);
-    if (exactEntry) {
-      return NORM_GROUPS[exactEntry.gi].compacts.some((c) => hay.c.includes(c));
-    }
+    if (aiWhole.length && aiWhole.some((ct) => _matchesTerm(hay, ct))) return true;
 
-    // Decompose compound query greedily into known terms + trailing tokens/digits
-    let rem = cq;
-    let matchedAnyGroup = false;
-    const clauses = [];
-    for (const ent of TERM_ENTRIES) {
-      if (ent.key.length >= 2 && rem.includes(ent.key)) {
-        clauses.push(NORM_GROUPS[ent.gi].compacts);
-        rem = rem.replace(ent.key, " ");
-        matchedAnyGroup = true;
-      }
+    if (plan.parts) {
+      return plan.parts.every((alts) => alts.some((a) => _matchesTerm(hay, a)));
     }
-    const leftTokens = rem.trim().split(/\s+/).filter(Boolean);
-    for (const lt of leftTokens) {
-      const nums = withNumerals(lt).map(compact).filter(Boolean);
-      clauses.push(nums.length ? nums : [lt]);
+    if (plan.exactAlts) {
+      return plan.exactAlts.some((c) => _matchesTerm(hay, c));
     }
-    if (matchedAnyGroup) {
-      return clauses.length > 0 && clauses.every((alts) => alts.some((a) => hay.c.includes(a)));
+    if (plan.compoundClauses) {
+      return plan.compoundClauses.length > 0 && plan.compoundClauses.every((alts) => alts.some((a) => _matchesTerm(hay, a)));
     }
-
-    // Fallback when user typed a partial prefix of a known term (e.g. "阿卡" -> "阿卡姆" -> "arkham")
-    if (cq.length >= 2) {
-      for (const ent of TERM_ENTRIES) {
-        if (ent.key.includes(cq)) {
-          if (NORM_GROUPS[ent.gi].compacts.some((c) => hay.c.includes(c))) return true;
-        }
-      }
+    if (plan.prefixGroups) {
+      return plan.prefixGroups.some((compacts) => compacts.some((c) => _matchesTerm(hay, c)));
     }
     return false;
   };
@@ -480,6 +533,7 @@
       if (terms.length) {
         _aiExpandCache.set(cq, terms);
         _expandCache.delete(cq);
+        _planCache.clear();
         if (typeof renderGamesGrid === "function") renderGamesGrid();
         if (typeof toast === "function") toast(`AI 已扩展多语言关键词：${terms.slice(0, 5).join(" / ")}`);
       } else if (typeof toast === "function") {

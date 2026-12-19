@@ -106,7 +106,7 @@ def _clean_for_speech(text: str, lang: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     if lang == "ja":
         s = s.replace("，", "、")
-    return s[:260]
+    return s[:650]
 
 
 def _pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
@@ -194,10 +194,15 @@ async def _synthesize_gemini_tts(
                 }
             },
         },
+        "safetySettings": list(ai_service._GEMINI_SAFETY_OFF),
     }
     try:
+        req_headers = {"x-goog-api-key": cfg["api_key"]}
         async with httpx.AsyncClient(timeout=18.0, proxy=cfg.get("proxy"), follow_redirects=True) as cli:
-            r = await cli.post(endpoint, params={"key": cfg["api_key"]}, json=payload)
+            r = await cli.post(endpoint, headers=req_headers, json=payload)
+            if r.status_code == 400 and any(k in r.text.lower() for k in ("safety", "harm_category", "civic_integrity", "threshold")):
+                payload["safetySettings"] = list(ai_service._GEMINI_SAFETY_BLOCK_NONE)
+                r = await cli.post(endpoint, headers=req_headers, json=payload)
             if r.status_code != 200:
                 return None
             j = r.json()
@@ -224,6 +229,46 @@ async def _synthesize_gemini_tts(
     return None
 
 
+def _read_audition_clip(lang_k: str) -> tuple[bytes, str] | None:
+    if lang_k == "ja":
+        ref = rinne_voice_baker.get_reference_audio_path()
+        try:
+            if ref.is_file():
+                return ref.read_bytes(), "audio/wav"
+        except OSError:
+            return None
+        return None
+    for p, mime in ((AUDITION_ZH_BUNDLED, "audio/ogg"), (AUDITION_ZH_BUNDLED_WAV, "audio/wav")):
+        try:
+            if p.is_file() and p.stat().st_size > 1000:
+                return p.read_bytes(), mime
+        except OSError:
+            continue
+    return None
+
+
+def _read_cloud_tts_cache(wav_cache: Path, mp3_cache: Path) -> tuple[bytes, str] | None:
+    try:
+        if wav_cache.exists() and wav_cache.stat().st_size > 1024:
+            return wav_cache.read_bytes(), "audio/wav"
+    except OSError:
+        pass
+    try:
+        if mp3_cache.exists() and mp3_cache.stat().st_size > 512:
+            return mp3_cache.read_bytes(), "audio/mpeg"
+    except OSError:
+        pass
+    return None
+
+
+def _write_cloud_tts_cache(target_p: Path, data: bytes) -> None:
+    try:
+        rinne_voice_baker._write_bytes_atomic(target_p, data)
+        _trim_cache_if_needed()
+    except Exception:
+        pass
+
+
 async def synthesize_rinne_speech(
     text: str,
     lang: str = "zh",
@@ -231,6 +276,7 @@ async def synthesize_rinne_speech(
     preset_override: str = "",
     line_id: int | str | None = None,
     audition: bool = False,
+    realtime_chat: bool = False,
 ) -> tuple[bytes, str] | None:
     """Resolve or synthesize Rinne's speech. Returns `None` cleanly under strict '宁缺勿滥' silence rule."""
     import asyncio
@@ -240,7 +286,7 @@ async def synthesize_rinne_speech(
     if not raw_text:
         return None
 
-    settings = db.get_all_settings()
+    settings = await asyncio.to_thread(db.get_all_settings)
     preset_id = (preset_override or str(settings.get("rinne_voice_preset") or DEFAULT_VOICE_PRESET)).strip()
     preset = _PRESET_MAP.get(preset_id) or _PRESET_MAP[DEFAULT_VOICE_PRESET]
 
@@ -248,55 +294,73 @@ async def synthesize_rinne_speech(
     if preset.get("engine") == "local_clone":
         # 1a. Audition clips: JA plays the exact golden master WAV; ZH plays its cloned counterpart!
         if audition:
-            if lang_k == "ja":
-                ref = rinne_voice_baker.get_reference_audio_path()
-                if ref.is_file():
-                    return ref.read_bytes(), "audio/wav"
-            else:
-                for p, mime in ((AUDITION_ZH_BUNDLED, "audio/ogg"), (AUDITION_ZH_BUNDLED_WAV, "audio/wav")):
-                    if p.is_file() and p.stat().st_size > 1000:
-                        return p.read_bytes(), mime
+            aud_hit = await asyncio.to_thread(_read_audition_clip, lang_k)
+            if aud_hit is not None:
+                return aud_hit
 
         # 1b. Instant 0ms lookup in 1,000-line fixed static pack OR idle-baked dynamic/AI pool!
-        hit = rinne_voice_baker.find_baked_audio(raw_text, lang_k, line_id=line_id)
+        hit = await asyncio.to_thread(rinne_voice_baker.find_baked_audio, raw_text, lang_k, line_id=line_id)
         if hit is not None:
             return hit
 
         # 1c. For explicit audition ONLY (when ZH audition isn't bundled yet and local >= 0.6B GPU is ready):
-        if audition and rinne_voice_baker.detect_hardware_tier()["ready"]:
-            wav = await asyncio.to_thread(rinne_voice_baker.synthesize_via_local_clone, raw_text, lang_k)
-            if wav:
-                comp, ext = await asyncio.to_thread(rinne_voice_baker._wav_bytes_to_ogg_opus, wav)
-                target = AUDITION_ZH_BUNDLED if ext == ".ogg" else AUDITION_ZH_BUNDLED_WAV
-                try:
-                    target.write_bytes(comp)
-                except Exception:
-                    pass
-                return comp, ("audio/ogg" if ext == ".ogg" else "audio/wav")
+        if audition:
+            hw_aud = await asyncio.to_thread(rinne_voice_baker.detect_hardware_tier)
+            if hw_aud.get("ready") and hw_aud.get("model_downloaded"):
+                wav = await asyncio.to_thread(rinne_voice_baker.synthesize_via_local_clone, raw_text, lang_k)
+                if wav:
+                    comp, ext = await asyncio.to_thread(rinne_voice_baker._wav_bytes_to_ogg_opus, wav)
+                    target = AUDITION_ZH_BUNDLED if ext == ".ogg" else AUDITION_ZH_BUNDLED_WAV
+                    try:
+                        await asyncio.to_thread(rinne_voice_baker._write_bytes_atomic, target, comp)
+                    except Exception:
+                        pass
+                    return comp, ("audio/ogg" if ext == ".ogg" else "audio/wav")
+
+        # 1c-realtime. Real-Time Voice Mode (`rinne_voice_mode == "realtime"` AND voice enabled):
+        #     Strictly yields (stays silent, ZERO GPU wake!) when muted, in `async_only` power-saver mode,
+        #     while a PC game is running, or when no local model is downloaded.
+        voice_enabled_now = bool(settings.get("rinne_voice_enabled", True))
+        if not audition and voice_enabled_now and rinne_voice_baker.get_voice_mode(settings) == "realtime":
+            live_hit = await asyncio.to_thread(
+                rinne_voice_baker.synthesize_realtime_via_local_clone,
+                raw_text,
+                lang_k,
+                mood,
+                line_id,
+                timeout=65.0 if realtime_chat else 24.0,
+                persist_to_pool=not realtime_chat,
+            )
+            if live_hit is not None:
+                return live_hit
+            if realtime_chat:
+                # Personal 1-on-1 chat should never be queued into the ambient library pool.
+                return None
 
         # 1d. STRICT "宁缺勿滥" RULE:
         #     - NEVER fall back to mismatched Gemini/Edge voices!
-        #     - NEVER block the UI for real-time synthesis during casual dialogue!
-        #     - On >= 4 GB NVIDIA GPU, quietly queue unbaked dynamic text for next idle baking cycle.
-        #     - On < 4 GB / no-GPU machines (`static_only`), stay permanently silent for non-static lines.
-        if rinne_voice_baker.detect_hardware_tier()["ready"]:
-            lid_str = str(line_id or "").strip()
-            is_ai_line = lid_str.startswith("ai_")
-            tpl_id: int | None = None
-            if not is_ai_line and lid_str.isdigit():
-                tpl_id = int(lid_str)
-            queued_item: dict[str, Any] = {
-                "id": f"{'ai_q' if is_ai_line else 'q'}_{rinne_voice_baker.text_audio_hash(raw_text, lang_k)}",
-                "zh": raw_text if lang_k == "zh" else "",
-                "ja": raw_text if lang_k == "ja" else "",
-                "mood": mood,
-                "cat": "live_ai" if is_ai_line else "dynamic",
-                "source_type": "ai" if is_ai_line else "dynamic_tpl",
-                "ephemeral": is_ai_line,
-            }
-            if tpl_id is not None:
-                queued_item["template_id"] = tpl_id
-            rinne_voice_baker.baker.enqueue_ai_lines([queued_item])
+        #     - When muted, in `async_only` mode, or while gaming: stay silent without waking GPU.
+        #     - Only enqueue unbaked library/AI lines if voice sound is ON and local model is ready.
+        if not realtime_chat and voice_enabled_now:
+            hw_q = await asyncio.to_thread(rinne_voice_baker.detect_hardware_tier)
+            if hw_q.get("ready") and hw_q.get("model_downloaded"):
+                lid_str = str(line_id or "").strip()
+                is_ai_line = lid_str.startswith("ai_")
+                tpl_id: int | None = None
+                if not is_ai_line and lid_str.isdigit():
+                    tpl_id = int(lid_str)
+                queued_item: dict[str, Any] = {
+                    "id": f"{'ai_q' if is_ai_line else 'q'}_{rinne_voice_baker.text_audio_hash(raw_text, lang_k)}",
+                    "zh": raw_text if lang_k == "zh" else "",
+                    "ja": raw_text if lang_k == "ja" else "",
+                    "mood": mood,
+                    "cat": "live_ai" if is_ai_line else "dynamic",
+                    "source_type": "ai" if is_ai_line else "dynamic_tpl",
+                    "ephemeral": is_ai_line,
+                }
+                if tpl_id is not None:
+                    queued_item["template_id"] = tpl_id
+                await asyncio.to_thread(rinne_voice_baker.baker.enqueue_ai_lines, [queued_item])
         return None
 
     # === 2. OPTIONAL CLOUD PRESETS (only when user explicitly chooses a cloud preset) ===
@@ -307,21 +371,16 @@ async def synthesize_rinne_speech(
     cache_key = hashlib.sha1(f"v5|{preset['id']}|{lang_k}|{spoken}".encode("utf-8")).hexdigest()
     wav_cache = TTS_CACHE_DIR / f"{cache_key}.wav"
     mp3_cache = TTS_CACHE_DIR / f"{cache_key}.mp3"
-    if wav_cache.exists() and wav_cache.stat().st_size > 1024:
-        return wav_cache.read_bytes(), "audio/wav"
-    if mp3_cache.exists() and mp3_cache.stat().st_size > 512:
-        return mp3_cache.read_bytes(), "audio/mpeg"
+    cached_cloud = await asyncio.to_thread(_read_cloud_tts_cache, wav_cache, mp3_cache)
+    if cached_cloud is not None:
+        return cached_cloud
 
     if preset.get("engine") == "gemini":
         gem = await _synthesize_gemini_tts(spoken, lang_k, preset, settings)
         if gem:
             data, mime = gem
             target_p = wav_cache if "wav" in mime else mp3_cache
-            try:
-                target_p.write_bytes(data)
-                _trim_cache_if_needed()
-            except Exception:
-                pass
+            await asyncio.to_thread(_write_cloud_tts_cache, target_p, data)
             return data, mime
         return None
 
@@ -348,9 +407,5 @@ async def synthesize_rinne_speech(
         return None
     if len(data) < 400:
         return None
-    try:
-        mp3_cache.write_bytes(data)
-        _trim_cache_if_needed()
-    except Exception:
-        pass
+    await asyncio.to_thread(_write_cloud_tts_cache, mp3_cache, data)
     return data, "audio/mpeg"

@@ -209,7 +209,12 @@ def get_perf_capabilities() -> dict[str, Any]:
     }
 
 
-def sample_presentmon_burst(pid: int, seconds: int = 5) -> list[float]:
+def sample_presentmon_burst(
+    pid: int,
+    seconds: int = 5,
+    stop_event: threading.Event | None = None,
+    proc_holder: list[Any] | None = None,
+) -> list[float]:
     """Run a brief zero-injection ETW burst via PresentMon and return list of frame times (ms)."""
     pm = find_presentmon_exe()
     if not pm or not pid or pid <= 0:
@@ -229,19 +234,42 @@ def sample_presentmon_burst(pid: int, seconds: int = 5) -> list[float]:
         "GameChroniclePerf",
         "--stop_existing_session",
     ]
+    proc: subprocess.Popen | None = None
     try:
-        res = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
             creationflags=CREATE_NO_WINDOW,
-            timeout=max(10, int(seconds) + 8),
         )
-        if not res.stdout:
+        if proc_holder is not None:
+            proc_holder.append(proc)
+        deadline = time.monotonic() + max(10, int(seconds) + 8)
+        while proc.poll() is None:
+            if stop_event is not None and stop_event.is_set():
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                return []
+            if time.monotonic() > deadline:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return []
+            time.sleep(0.12)
+        stdout, _ = proc.communicate(timeout=2.0)
+        if not stdout:
             return []
-        reader = csv.DictReader(io.StringIO(res.stdout))
+        reader = csv.DictReader(io.StringIO(stdout))
         if not reader.fieldnames:
             return []
         # Support both PresentMon 2.x ('FrameTime' / 'MsBetweenPresents') and 1.x ('msBetweenPresents')
@@ -268,6 +296,17 @@ def sample_presentmon_burst(pid: int, seconds: int = 5) -> list[float]:
         return frame_ms
     except Exception:
         return []
+    finally:
+        if proc is not None and proc_holder is not None:
+            try:
+                proc_holder.remove(proc)
+            except ValueError:
+                pass
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
 
 
 def compute_fps_metrics(frame_times_ms: list[float]) -> dict[str, Any]:
@@ -325,6 +364,7 @@ class SessionPerfCollector:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._active_procs: list[Any] = []
 
         self._gpu_name = _NVML.gpu_name
         self._gpu_utils: list[int] = []
@@ -354,8 +394,20 @@ class SessionPerfCollector:
 
     def stop(self) -> None:
         self._stop.set()
+        for p in list(self._active_procs):
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
+        for p in list(self._active_procs):
+            try:
+                if p.poll() is None:
+                    p.kill()
+            except Exception:
+                pass
 
     def _sample_once(self) -> None:
         nv = _NVML.sample()
@@ -388,7 +440,9 @@ class SessionPerfCollector:
             try:
                 self._sample_once()
                 now_m = time.monotonic()
-                if self._enable_etw and (now_m - self._last_fps_mono >= self._fps_every):
+                with self._lock:
+                    under_cap = len(self._frame_times_ms) < 20000
+                if self._enable_etw and under_cap and (now_m - self._last_fps_mono >= self._fps_every):
                     pid = 0
                     try:
                         pid = int(self._get_target_pid() or 0)
@@ -396,12 +450,17 @@ class SessionPerfCollector:
                         pid = 0
                     if pid > 0:
                         self._last_fps_mono = now_m
-                        fts = sample_presentmon_burst(pid, seconds=self._fps_dur)
+                        fts = sample_presentmon_burst(
+                            pid,
+                            seconds=self._fps_dur,
+                            stop_event=self._stop,
+                            proc_holder=self._active_procs,
+                        )
                         if fts:
                             with self._lock:
-                                # Cap stored frame samples to 20,000 (~3 min of 120 FPS) for tiny memory footprint
-                                if len(self._frame_times_ms) < 20000:
-                                    self._frame_times_ms.extend(fts)
+                                rem = max(0, 20000 - len(self._frame_times_ms))
+                                if rem > 0:
+                                    self._frame_times_ms.extend(fts[:rem])
                                 self._fps_bursts += 1
             except Exception:
                 pass

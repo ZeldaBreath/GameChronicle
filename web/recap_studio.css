@@ -70,7 +70,7 @@
 
 .rs-tone-pill {
   border: 1px solid var(--border);
-  background: var(--surface-2, var(--bg-soft));
+  background: var(--bg-card-2, var(--bg-soft));
   color: var(--text-muted);
   padding: 5px 11px;
   border-radius: 999px;
@@ -89,7 +89,7 @@
 }
 
 .rs-tone-pill.active {
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-card));
   border-color: var(--accent);
   color: var(--text);
   font-weight: 700;
@@ -115,12 +115,43 @@
   min-width: 240px;
 }
 
+/* --- Collapsible Appearance Drawer (layout / style / AI tone / quote) --- */
+.rs-appearance-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.07));
+  border: 1px dashed var(--border);
+  animation: rsDrawerIn 0.22s ease;
+}
+
+.rs-appearance-drawer.hidden {
+  display: none;
+}
+
+@keyframes rsDrawerIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+#btnToggleRecapAppearance.active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.rs-film-btn {
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
 /* --- Collapsible Exported Posters Drawer --- */
 .rs-exports-drawer {
   margin-top: 12px;
   padding: 14px 16px;
   border-radius: 14px;
-  background: var(--surface);
+  background: var(--bg-card);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm, 0 4px 18px rgba(0, 0, 0, 0.06));
 }
@@ -141,9 +172,9 @@
    Guaranteed crisp readability regardless of outer dark/light app skin!
    ============================================================================ */
 .rs-stage {
-  --rs-bg: var(--surface);
-  --rs-bg-elev: var(--surface-2, var(--bg-soft));
-  --rs-card: var(--surface);
+  --rs-bg: var(--bg-card);
+  --rs-bg-elev: var(--bg-card-2, var(--bg-soft));
+  --rs-card: var(--bg-card);
   --rs-card-soft: var(--bg-soft, rgba(127, 127, 127, 0.07));
   --rs-border: var(--border);
   --rs-text: var(--text);

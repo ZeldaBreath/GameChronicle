@@ -88,19 +88,16 @@ class TaskManager:
     ) -> dict[str, Any]:
         dkey = (dedup_key if dedup_key is not None else f"{kind}:{title}").strip()
         with self._lock:
-            # Deduplicate against any active (non-cancelling) task sharing the same semantic key
+            # Deduplicate against any active task sharing the same semantic key
+            # (for mutating jobs like app_update/rollback/sync, also block overlap while cancel is still unwinding)
             if dkey:
                 for existing_id in self._order:
                     et = self._tasks.get(existing_id)
-                    if (
-                        et
-                        and et["status"] in ("queued", "running")
-                        and not et.get("cancel_requested")
-                        and et.get("dedup_key") == dkey
-                    ):
-                        snap = self._snapshot_locked(et)
-                        snap["deduplicated"] = True
-                        return snap
+                    if et and et["status"] in ("queued", "running") and et.get("dedup_key") == dkey:
+                        if not et.get("cancel_requested") or kind in ("app_update", "app_rollback", "platform_sync", "ai_merge_apply"):
+                            snap = self._snapshot_locked(et)
+                            snap["deduplicated"] = True
+                            return snap
 
             tid = secrets.token_hex(6)
             now = _now_iso()
@@ -198,6 +195,15 @@ class TaskManager:
                             t["updated_at"] = t["finished_at"]
             finally:
                 with self._lock:
+                    t = self._tasks.get(tid)
+                    if t and t["status"] in ("queued", "running"):
+                        t["status"] = "cancelled" if cancel_ev.is_set() else "error"
+                        t["indeterminate"] = False
+                        if not t.get("error") and t["status"] == "error":
+                            t["error"] = "任务异常中止"
+                            t["detail"] = "失败：任务异常中止"
+                        t["finished_at"] = _now_iso()
+                        t["updated_at"] = t["finished_at"]
                     self._cancel_events.pop(tid, None)
                     self._futures.pop(tid, None)
                     self._trim_locked()
@@ -324,6 +330,10 @@ class TaskManager:
         with self._lock:
             t = self._tasks.get(task_id)
             return self._snapshot_locked(t) if t else None
+
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(1 for t in self._tasks.values() if t.get("status") in ("queued", "running"))
 
     def list_tasks(self) -> list[dict[str, Any]]:
         with self._lock:

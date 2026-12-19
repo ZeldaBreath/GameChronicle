@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import webbrowser
 from typing import Callable
 
@@ -49,10 +50,13 @@ def run_tray(
             pass
 
     def capture_hl(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
-        try:
-            tracker.trigger_manual_capture(is_highlight=True)
-        except Exception:
-            pass
+        # Never run blocking capture + SQLite I/O synchronously on the Win32 tray UI thread
+        def _bg() -> None:
+            try:
+                tracker.trigger_manual_capture(is_highlight=True)
+            except Exception:
+                pass
+        threading.Thread(target=_bg, name="TrayCaptureHL", daemon=True).start()
 
     def toggle_pause(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
         try:
@@ -97,14 +101,21 @@ def run_tray(
 
     def pause_label(_item: pystray.MenuItem) -> str:
         try:
-            st = tracker.get_status()
-            return "恢复自动追踪" if st.get("paused") else "暂停自动追踪"
+            return "恢复自动追踪" if getattr(tracker, "_paused", False) else "暂停自动追踪"
         except Exception:
             return "暂停自动追踪"
 
+    def capture_label(_item: pystray.MenuItem) -> str:
+        try:
+            from app import db
+            hk = str(db.get_all_settings().get("highlight_hotkey") or "Ctrl+Alt+S").upper()
+            return f"立即抓拍高光 ({hk})"
+        except Exception:
+            return "立即抓拍高光 (Ctrl+Alt+S)"
+
     menu_items = [
         pystray.MenuItem("打开 GameChronicle 面板", open_ui, default=True),
-        pystray.MenuItem("立即抓拍高光 (Ctrl+Alt+S)", capture_hl),
+        pystray.MenuItem(capture_label, capture_hl),
         pystray.MenuItem(pause_label, toggle_pause),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("打开数据与导出目录", open_data),

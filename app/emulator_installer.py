@@ -594,7 +594,7 @@ def list_catalog_with_status(sub_platform: str = "") -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for emu in EMULATOR_CATALOG:
         plats = emu["platforms"]
-        matched = (not target) or (target in plats) or ("全平台" in plats and target != "Switch / NS2")
+        matched = (not target) or (target in plats) or ("全平台" in plats and target not in ("Switch / NS2", "Switch 模拟"))
         exe_path = installed_map.get(emu["id"], "")
         rec = {
             "id": emu["id"],
@@ -924,14 +924,36 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
             base_resolved = stage_dir.resolve()
             with zipfile.ZipFile(archive_path, "r") as zf:
                 for member in zf.infolist():
-                    dest = (stage_dir / member.filename).resolve()
-                    if not str(dest).startswith(str(base_resolved)):
+                    rel = Path(member.filename)
+                    if rel.is_absolute() or ".." in rel.parts:
+                        raise RuntimeError(f"压缩包包含非法路径：{member.filename}")
+                    dest = (stage_dir / rel).resolve()
+                    if not dest.is_relative_to(base_resolved):
                         raise RuntimeError(f"压缩包包含非法路径：{member.filename}")
                 zf.extractall(stage_dir)
         elif low.endswith(".7z"):
             kind, exe = _find_7z_extractor()
             if not kind:
                 raise RuntimeError("本机未找到 7-Zip 或系统 tar.exe，无法解压 .7z 压缩包")
+            # Pre-inspect archive entry paths before extraction to prevent zip-slip
+            list_cmd = [exe, "l", "-slt", str(archive_path)] if kind == "7z" else [exe, "-tf", str(archive_path)]
+            lp = subprocess.run(
+                list_cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=CREATE_NO_WINDOW,
+                timeout=30,
+            )
+            if lp.returncode == 0:
+                for ln in (lp.stdout or "").splitlines():
+                    p_str = ln.split("=", 1)[1].strip() if (kind == "7z" and ln.startswith("Path = ")) else (ln.strip() if kind != "7z" else "")
+                    if not p_str:
+                        continue
+                    rel = Path(p_str)
+                    if rel.is_absolute() or ".." in rel.parts:
+                        raise RuntimeError(f"压缩包包含非法路径：{p_str}")
             if kind == "7z":
                 cmd = [exe, "x", "-y", f"-o{stage_dir}", str(archive_path)]
             else:
@@ -943,6 +965,7 @@ def _safe_extract_archive(archive_path: Path, target_dir: Path) -> None:
                 encoding="utf-8",
                 errors="replace",
                 creationflags=CREATE_NO_WINDOW,
+                timeout=180,
             )
             if proc.returncode != 0:
                 err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
@@ -995,6 +1018,24 @@ def bind_emulator_to_game(emu_id: str, game_id: int, explicit_exe: str = "") -> 
                 rom_path = str(lp["rom_path"])
                 break
 
+    # Resolve unpacked Wii U directory ROMs (code/*.rpx) so Cemu launches cleanly
+    if rom_path and Path(rom_path).is_dir() and emu_id == "cemu":
+        rpx = next(Path(rom_path).glob("code/*.rpx"), None) or next(Path(rom_path).rglob("*.rpx"), None)
+        if rpx and rpx.is_file():
+            rom_path = str(rpx)
+
+    # Resolve RetroArch core `-L <core>.dll` when binding RetroArch
+    bind_args: list[str] = []
+    if emu_id == "retroarch" and sub_plat:
+        try:
+            emu_map = game_launcher._discover_emulator_exes(force=True)
+            for cand_info in emu_map.get(sub_plat, []):
+                if "retroarch" in str(cand_info.get("exe") or "").lower() and cand_info.get("args"):
+                    bind_args = list(cand_info["args"])
+                    break
+        except Exception:
+            pass
+
     existing = [p for p in (g.get("launch_profiles") or []) if isinstance(p, dict)]
     pid = f"emu_{emu_id}"
     new_prof: dict[str, Any] = {
@@ -1002,9 +1043,10 @@ def bind_emulator_to_game(emu_id: str, game_id: int, explicit_exe: str = "") -> 
         "label": f"{emu['name']} 启动" + (f" ({sub_plat})" if sub_plat else ""),
         "kind": "emulator" if rom_path else "exe",
         "emulator_exe": os.path.normpath(exe_path),
+        "target": rom_path if rom_path else os.path.normpath(exe_path),
         "path": rom_path if rom_path else os.path.normpath(exe_path),
         "rom_path": rom_path,
-        "args": [],
+        "args": bind_args,
         "server": emu["name"],
         "is_default": True,
     }
@@ -1021,7 +1063,7 @@ def bind_emulator_to_game(emu_id: str, game_id: int, explicit_exe: str = "") -> 
     if not replaced:
         updated_profiles.insert(0, new_prof)
 
-    patch: dict[str, Any] = {"launch_profiles": updated_profiles}
+    patch: dict[str, Any] = {"launch_profiles": updated_profiles, "default_launch_id": pid}
     if not g.get("install_dir"):
         patch["install_dir"] = str(Path(rom_path).parent if rom_path else Path(exe_path).parent)
     updated_game = db.update_game(game_id, patch)

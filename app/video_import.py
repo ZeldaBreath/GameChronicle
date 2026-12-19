@@ -74,16 +74,19 @@ def _extract_filename_ts(fp: Path) -> datetime | None:
 def probe_video(video_path: Path, time_mode: str = "auto") -> dict[str, Any]:
     """Read video duration, resolution, and recording start time via ffmpeg header inspection."""
     ff = get_ffmpeg_exe()
-    res = subprocess.run(
-        [ff, "-hide_banner", "-i", str(video_path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-        timeout=20,
-    )
-    info = res.stderr or ""
+    try:
+        res = subprocess.run(
+            [ff, "-hide_banner", "-i", str(video_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=20,
+        )
+        info = res.stderr or ""
+    except (subprocess.TimeoutExpired, OSError):
+        info = ""
 
     duration = 0.0
     m_dur = _DUR_RE.search(info)
@@ -188,7 +191,10 @@ def extract_video_frames(
                 "4",
                 out_pat,
             ]
-            subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=90)
+            try:
+                subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=90)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
             jpgs = sorted(Path(td).glob("f_*.jpg"))
             for idx, jf in enumerate(jpgs[:max_frames]):
                 try:
@@ -272,6 +278,8 @@ def import_video_to_game(
         sess = db.get_session(attach_session_id)
         if not sess:
             raise ValueError("目标会话不存在")
+        if int(sess.get("game_id") or 0) != int(game_id):
+            raise ValueError("目标会话不属于当前游戏")
         cur_vids = list(sess.get("videos") or [])
         if not any(str(v.get("path") or "").lower() == str(vp).lower() for v in cur_vids):
             cur_vids.append(clip_meta)

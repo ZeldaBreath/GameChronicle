@@ -127,14 +127,14 @@
     return edState.layouts[scope];
   }
 
-  function _ensureCardOverlay(cardEl, scope, item) {
+  function _ensureCardOverlay(cardEl, scope, item, allowResize = true) {
     let bar = cardEl.querySelector(":scope > .gc-card-edit-bar");
     if (!bar) {
       bar = document.createElement("div");
       bar.className = "gc-card-edit-bar";
       cardEl.prepend(bar);
     }
-    const canResize = item.spans && item.spans.length > 1;
+    const canResize = allowResize && item.spans && item.spans.length > 1;
     bar.innerHTML = `
       <span class="gc-drag-grip" title="按住拖拽调整顺序">⋮⋮ ${item.label}</span>
       <div class="gc-card-edit-btns">
@@ -236,7 +236,15 @@
     const list = _getLayout(scope);
     const item = list.find((x) => x.id === cardId);
     if (!item) return;
-    const visibleCount = list.filter((x) => !x.hidden).length;
+    let renderedIds = null;
+    if (scope === "dashboard") {
+      const grid = document.getElementById("dashLayoutGrid");
+      if (grid) renderedIds = new Set(Array.from(grid.querySelectorAll(":scope > [data-layout-card]")).map((el) => el.dataset.layoutCard));
+    } else if (scope === "recap") {
+      const cont = document.querySelector("#recapStudioRoot .rs-bento, #recapStudioRoot .rs-strip-wrap");
+      if (cont) renderedIds = new Set(Array.from(cont.querySelectorAll(":scope > [data-layout-card]")).map((el) => el.dataset.layoutCard));
+    }
+    const visibleCount = list.filter((x) => !x.hidden && (!renderedIds || renderedIds.has(x.id))).length;
     if (hide && visibleCount <= 1) {
       if (typeof toast === "function") toast("至少需要保留 1 个显示模块", true);
       return;
@@ -327,6 +335,8 @@
         banner.querySelectorAll("[data-restore]").forEach((b) => {
           b.onclick = () => toggleCardHidden("recap", b.dataset.restore, false);
         });
+      } else {
+        banner.innerHTML = "";
       }
     }
   }
@@ -370,7 +380,13 @@
       _syncChildrenOrderWithoutScrollJump(grid, ordered);
     } else if (scope === "recap") {
       const container = document.querySelector("#recapStudioRoot .rs-bento, #recapStudioRoot .rs-strip-wrap");
-      if (!container) return;
+      if (!container) {
+        if (edState.editing.recap) {
+          edState.editing.recap = false;
+          _renderToolbar("recap");
+        }
+        return;
+      }
       const isBento = container.classList.contains("rs-bento");
       container.classList.toggle("gc-layout-editing", isEd);
       container.classList.toggle("gc-layout-compact", isEd && isCmp);
@@ -389,7 +405,7 @@
         }
         el.classList.toggle("gc-layout-hidden", Boolean(item.hidden));
         el.setAttribute("draggable", isEd ? "true" : "false");
-        _ensureCardOverlay(el, "recap", item);
+        _ensureCardOverlay(el, "recap", item, isBento);
         _bindCardDrag(el, "recap", item.id);
         ordered.push(el);
       }
@@ -401,10 +417,12 @@
   window.gcToggleLayoutEdit = (scope, force) => {
     const next = typeof force === "boolean" ? force : !edState.editing[scope];
     if (scope === "recap" && next) {
-      // Ensure Recap is in a card-grid mode (bento or strip) if user was in story/magazine mode
+      // Ensure Recap is in a card-grid mode (bento or strip) if user was in story/magazine/receipt mode
       const stage = document.querySelector("#recapStudioRoot .rs-stage");
       const curLay = stage ? stage.dataset.layout : "bento";
-      if (curLay === "story" || curLay === "magazine") {
+      const curStyle = stage ? stage.dataset.style : "theme";
+      if (curStyle === "receipt" || curLay === "story" || curLay === "magazine") {
+        if (curStyle === "receipt" && typeof window.rsSetStyle === "function") window.rsSetStyle("theme");
         if (typeof window.rsSetLayout === "function") window.rsSetLayout("bento");
         if (typeof toast === "function") toast("已切换至 Bento 看板模式以支持拖拽排版");
       }

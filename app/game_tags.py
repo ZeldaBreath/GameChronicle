@@ -180,8 +180,12 @@ def apply_auto_tags(game_id: int, auto: list[dict[str, Any]]) -> bool:
         # Keep curated tags (legacy rows with tags but no source were AI/manual-made) - just refresh the reference data
         db.update_game_tags(game_id, auto_tags=auto, tag_source=src or "ai")
         return False
-    db.update_game_tags(game_id, custom_tags=pick_display_tags(auto), auto_tags=auto, tag_source="auto")
-    return True
+    disp = pick_display_tags(auto)
+    if disp:
+        db.update_game_tags(game_id, custom_tags=disp, auto_tags=auto, tag_source="auto")
+    else:
+        db.update_game_tags(game_id, auto_tags=auto)
+    return bool(disp)
 
 
 def format_for_prompt(g: dict[str, Any], limit: int = 10) -> str:

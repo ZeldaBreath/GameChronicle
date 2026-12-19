@@ -2021,7 +2021,7 @@ html[data-theme-mode="light"] .task-warn-log {
 /* Floating New-Version Software Update Prompt Banner */
 .gc-upd-banner {
   position: fixed;
-  top: 18px;
+  top: 74px;
   right: 22px;
   z-index: 1720;
   max-width: 410px;
@@ -3294,6 +3294,10 @@ html[data-theme-mode="light"] .style-card.active {
   background: rgba(var(--accent-rgb), 0.1);
   border-color: var(--accent);
 }
+html[data-theme-mode="light"] .source-chip.enabled {
+  background: rgba(var(--accent-rgb), 0.12);
+  border-color: rgba(var(--accent-rgb), 0.42);
+}
 html[data-theme-mode="light"] .review-body,
 html[data-theme-mode="light"] .prose,
 html[data-theme-mode="light"] .session-summary {
@@ -3420,8 +3424,7 @@ html[data-theme="botanical-journal"] .sselect-dropdown,
 html[data-theme="botanical-journal"] .ps-menu,
 html[data-theme="botanical-journal"] .gc-menu-panel,
 html[data-theme="botanical-journal"] .settings-sticky-bar,
-html[data-theme="botanical-journal"] .gco-card,
-html[data-theme="botanical-journal"] .gc-mascot-bubble {
+html[data-theme="botanical-journal"] .gco-card {
   background: rgba(252, 250, 243, 0.98);
   border-color: rgba(59, 122, 87, 0.26);
 }
@@ -4981,4 +4984,21 @@ html[data-theme="peach-cream"] .badge-cyan {
   background: rgba(255, 154, 98, 0.16);
   color: #b45309;
   border-color: rgba(255, 154, 98, 0.42);
+}
+
+/* Settings: One-Click Offline Voice Pack Box */
+.gc-vp-settings-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--border);
+}
+html[data-theme-mode="light"] .gc-vp-settings-box {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(20, 45, 80, 0.14);
+}
+html[data-theme="botanical-journal"] .gc-vp-settings-box {
+  background: rgba(252, 250, 243, 0.88);
+  border-color: rgba(59, 122, 87, 0.22);
 }

@@ -21,16 +21,19 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+import wave
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -89,6 +92,7 @@ _HW_CACHE: dict[str, Any] | None = None
 _ENV_LOCK = threading.Lock()
 _ENV_VERIFIED: bool = False
 _ENV_INSTALL_LOCK = threading.Lock()
+_MODEL_DL_LOCK = threading.Lock()
 _WORKER_LOCK = threading.RLock()
 _WORKER_PROC: subprocess.Popen[bytes] | None = None
 _WORKER_MODEL_ID: str = ""
@@ -108,6 +112,12 @@ _DB_SNAP_TS: float = 0.0
 _DB_SNAP_TTL: float = 15.0
 _FFMPEG_EXE_CACHE: str | None = None
 _ENSURED_DIRS: set[Path] = set()
+_REALTIME_SEQ_LOCK = threading.Lock()
+_REALTIME_SEQ: int = 0
+_REALTIME_SYNTH_LOCK = threading.Lock()
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_IN_FLIGHT: bool = False
+_VALID_VOICE_MODES = ("realtime", "async_only")
 
 # === Expiration & Staleness Policies for Dynamic Library / AI Voice Pool ===
 # Static 1,000-line voice pack and the 5 built-in UI clips NEVER expire.
@@ -135,7 +145,7 @@ _UNFINISHED_HINT_RE = re.compile(
 # NEVER expired, NEVER deleted by garbage collection, and excluded from personalized library counts!
 _EXTRA_UI_CLIPS: tuple[tuple[str, str, str], ...] = (
     ("ui_audition", "窗外的雪落得真安静……手冷了吧？过来让我给你暖暖。", "外の雪、すごく静かだね……手、冷たくない？こっちにおいで、温めてあげる。"),
-    ("ui_awaken", "哼哼……你居然真的穿越风雪，推开了这扇藏在角落的雪窗呀。初次见面，我是凛音。", "ふふ……本当に雪を越えて、この秘密の窓を開けてくれたんだね。はじめまして、凛音だよ。"),
+    ("ui_awaken", "真被你找着了呀，穿过这么大的雪推开这扇藏在角落的雪窗。初次见面，我是凛音。", "ふふ……本当に雪を越えて、この秘密の窓を開けてくれたんだね。はじめまして、凛音だよ。"),
     ("ui_lang_ja", "好呀，接下来就用日语陪你聊吧。", "うん、ここからは日本語でお話ししようね。"),
     ("ui_lang_zh", "切回普通话了，这样听起来还习惯吗？", "中国語に戻したよ、こっちのほうが馴染むかな？"),
     ("ui_back", "欢迎回到雪窗边。", "雪窓へおかえりなさい。"),
@@ -216,10 +226,24 @@ def _is_model_downloaded(model_id: str) -> bool:
     if not short_name:
         return False
     model_dir = LOCAL_TTS_MODELS_DIR / short_name
-    return bool(
-        (model_dir / "model.safetensors").is_file()
-        and (model_dir / "speech_tokenizer" / "model.safetensors").is_file()
-    )
+    cfg_json = model_dir / "config.json"
+    tok_cfg_json = model_dir / "speech_tokenizer" / "config.json"
+    main_st = model_dir / "model.safetensors"
+    tok_st = model_dir / "speech_tokenizer" / "model.safetensors"
+    min_st_bytes = 10 * 1024 * 1024
+    try:
+        return bool(
+            cfg_json.is_file()
+            and cfg_json.stat().st_size > 16
+            and tok_cfg_json.is_file()
+            and tok_cfg_json.stat().st_size > 16
+            and main_st.is_file()
+            and main_st.stat().st_size > min_st_bytes
+            and tok_st.is_file()
+            and tok_st.stat().st_size > min_st_bytes
+        )
+    except OSError:
+        return False
 
 
 def _is_local_tts_env_files_present() -> bool:
@@ -513,8 +537,16 @@ def select_local_model_tier(tier: str) -> dict[str, Any]:
             need_shutdown = True
     if need_shutdown:
         shutdown_worker()
+    s = db.get_all_settings()
+    if (
+        bool(s.get("rinne_voice_enabled", True))
+        and get_voice_mode(s) == "realtime"
+        and new_hw.get("ready")
+        and new_hw.get("model_downloaded")
+    ):
+        warmup_worker_async()
 
-    return baker.status()
+    return baker.status(settings=s)
 
 
 def _run_cancelable_subprocess(
@@ -880,307 +912,387 @@ def download_local_model(
     """Auto-bootstrap isolated GPU env if missing, then download Qwen3-TTS weights from ModelScope (6-way concurrent)."""
     import concurrent.futures
 
-    invalidate_hardware_cache(reset_gpu=False)
-    hw = detect_hardware_tier(force=False)
-    if not hw["can_local_clone"]:
-        raise RuntimeError("当前硬件未达到 0.6B-Base 最低显存要求（≥ 4 GB NVIDIA 显卡）")
-
-    resolved_tier, repo = resolve_model_tier_for_hardware(tier=tier, hw=hw, model_id=model_id)
-    if not repo:
-        raise RuntimeError("当前硬件未达到 0.6B-Base 最低显存要求（≥ 4 GB NVIDIA 显卡）")
-
-    # Auto-install isolated GPU venv first when missing (0-45% env, 45-100% model; else 0-100% model)
-    if not hw["env_installed"]:
-        def _env_cb(p: int, msg: str) -> None:
-            if progress_cb:
-                mapped = min(44, max(0, int(round(p * 0.45))))
-                progress_cb(mapped, f"[1/2 环境] {msg}")
-
-        ensure_local_tts_env(progress_cb=_env_cb, cancel_event=cancel_event)
+    with _MODEL_DL_LOCK:
         if cancel_event and cancel_event.is_set():
             raise RuntimeError("已取消下载")
-        dl_start_pct, dl_end_pct = 45, 100
-        dl_prefix = "[2/2 模型] "
-    else:
-        dl_start_pct, dl_end_pct = 0, 100
-        dl_prefix = ""
 
-    def _emit_dl(raw_pct: int, msg: str) -> None:
-        if not progress_cb:
-            return
-        clamped = max(0, min(100, int(raw_pct)))
-        mapped = dl_start_pct + int(round((clamped / 100.0) * (dl_end_pct - dl_start_pct)))
-        if clamped < 100:
-            mapped = min(99, mapped)
-        progress_cb(mapped, f"{dl_prefix}{msg}")
+        invalidate_hardware_cache(reset_gpu=False)
+        hw = detect_hardware_tier(force=False)
+        if not hw["can_local_clone"]:
+            raise RuntimeError("当前硬件未达到 0.6B-Base 最低显存要求（≥ 4 GB NVIDIA 显卡）")
 
-    short_name = repo.split("/")[-1]
-    dst = LOCAL_TTS_MODELS_DIR / short_name
-    dst.mkdir(parents=True, exist_ok=True)
+        resolved_tier, repo = resolve_model_tier_for_hardware(tier=tier, hw=hw, model_id=model_id)
+        if not repo:
+            raise RuntimeError("当前硬件未达到 0.6B-Base 最低显存要求（≥ 4 GB NVIDIA 显卡）")
 
-    # Build deduplicated dual-route candidates: strict direct (trust_env=False) + configured ai_proxy + system proxy!
-    proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
-    sys_has_proxy = False
-    try:
-        import urllib.request
-        sys_has_proxy = bool(urllib.request.getproxies())
-    except Exception:
+        # Auto-install isolated GPU venv first when missing (0-45% env, 45-100% model; else 0-100% model)
+        if not hw["env_installed"]:
+            def _env_cb(p: int, msg: str) -> None:
+                if progress_cb:
+                    mapped = min(44, max(0, int(round(p * 0.45))))
+                    progress_cb(mapped, f"[1/2 环境] {msg}")
+
+            ensure_local_tts_env(progress_cb=_env_cb, cancel_event=cancel_event)
+            if cancel_event and cancel_event.is_set():
+                raise RuntimeError("已取消下载")
+            dl_start_pct, dl_end_pct = 45, 100
+            dl_prefix = "[2/2 模型] "
+        else:
+            dl_start_pct, dl_end_pct = 0, 100
+            dl_prefix = ""
+
+        def _emit_dl(raw_pct: int, msg: str) -> None:
+            if not progress_cb:
+                return
+            clamped = max(0, min(100, int(raw_pct)))
+            mapped = dl_start_pct + int(round((clamped / 100.0) * (dl_end_pct - dl_start_pct)))
+            if clamped < 100:
+                mapped = min(99, mapped)
+            progress_cb(mapped, f"{dl_prefix}{msg}")
+
+        short_name = repo.split("/")[-1]
+        dst = LOCAL_TTS_MODELS_DIR / short_name
+        dst.mkdir(parents=True, exist_ok=True)
+        dst_resolved = dst.resolve()
+
+        # Build deduplicated dual-route candidates: strict direct (trust_env=False) + configured ai_proxy + system proxy!
+        proxy = _normalize_proxy_url(db.get_all_settings().get("ai_proxy"))
         sys_has_proxy = False
+        try:
+            import urllib.request
+            sys_has_proxy = bool(urllib.request.getproxies())
+        except Exception:
+            sys_has_proxy = False
 
-    def _make_route_configs(prefer_direct: bool) -> list[tuple[str, dict[str, Any]]]:
-        direct_cfg = (
-            "直连",
-            {
-                "trust_env": False,
-                "follow_redirects": True,
-                "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
-            },
-        )
-        proxy_cfgs: list[tuple[str, dict[str, Any]]] = []
-        if proxy:
-            proxy_cfgs.append(
-                (
-                    "应用代理",
-                    {
-                        "trust_env": False,
-                        "proxy": proxy,
-                        "follow_redirects": True,
-                        "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
-                    },
-                )
+        def _make_route_configs(prefer_direct: bool) -> list[tuple[str, dict[str, Any]]]:
+            direct_cfg = (
+                "直连",
+                {
+                    "trust_env": False,
+                    "follow_redirects": True,
+                    "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+                },
             )
-        if sys_has_proxy:
-            proxy_cfgs.append(
-                (
-                    "系统代理",
-                    {
-                        "trust_env": True,
-                        "follow_redirects": True,
-                        "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
-                    },
+            proxy_cfgs: list[tuple[str, dict[str, Any]]] = []
+            if proxy:
+                proxy_cfgs.append(
+                    (
+                        "应用代理",
+                        {
+                            "trust_env": False,
+                            "proxy": proxy,
+                            "follow_redirects": True,
+                            "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+                        },
+                    )
                 )
-            )
-        return ([direct_cfg] + proxy_cfgs) if prefer_direct else (proxy_cfgs + [direct_cfg])
+            if sys_has_proxy:
+                proxy_cfgs.append(
+                    (
+                        "系统代理",
+                        {
+                            "trust_env": True,
+                            "follow_redirects": True,
+                            "limits": httpx.Limits(max_connections=12, max_keepalive_connections=8),
+                        },
+                    )
+                )
+            return ([direct_cfg] + proxy_cfgs) if prefer_direct else (proxy_cfgs + [direct_cfg])
 
-    def _list_modelscope_files(client: httpx.Client) -> list[tuple[str, int, str]]:
-        r = client.get(
-            f"https://www.modelscope.cn/api/v1/models/{repo}/repo/files",
-            params={"Recursive": "True"},
-            timeout=httpx.Timeout(18.0, connect=9.0),
-        )
-        r.raise_for_status()
-        raw_files = [f for f in (r.json().get("Data", {}).get("Files") or []) if f.get("Type") == "blob"]
-        return [
-            (
-                str(f["Path"]),
-                int(f.get("Size") or 0),
-                f"https://www.modelscope.cn/models/{repo}/resolve/master/{f['Path']}",
+        def _list_modelscope_files(client: httpx.Client) -> list[tuple[str, int, str]]:
+            r = client.get(
+                f"https://www.modelscope.cn/api/v1/models/{repo}/repo/files",
+                params={"Recursive": "True"},
+                timeout=httpx.Timeout(18.0, connect=9.0),
             )
-            for f in raw_files
+            r.raise_for_status()
+            raw_files = [f for f in (r.json().get("Data", {}).get("Files") or []) if f.get("Type") == "blob"]
+            return [
+                (
+                    str(f["Path"]),
+                    int(f.get("Size") or 0),
+                    f"https://www.modelscope.cn/models/{repo}/resolve/master/{f['Path']}",
+                )
+                for f in raw_files
+            ]
+
+        def _list_hf_files(base_host: str, client: httpx.Client) -> list[tuple[str, int, str]]:
+            r = client.get(
+                f"{base_host}/api/models/{repo}/tree/main",
+                params={"recursive": "true"},
+                timeout=httpx.Timeout(18.0, connect=9.0),
+            )
+            r.raise_for_status()
+            items = r.json()
+            if not isinstance(items, list):
+                return []
+            out_f: list[tuple[str, int, str]] = []
+            for it in items:
+                if not isinstance(it, dict) or it.get("type") != "file":
+                    continue
+                p = str(it.get("path") or "").strip()
+                if not p:
+                    continue
+                sz = int((it.get("lfs") or {}).get("size") or it.get("size") or 0)
+                out_f.append((p, sz, f"{base_host}/{repo}/resolve/main/{p}"))
+            return out_f
+
+        # Multi-mirror x dual-route probe order:
+        # 1. ModelScope (direct -> proxy)  2. HF-Mirror (direct -> proxy)  3. HuggingFace (proxy -> direct)
+        mirror_specs = [
+            ("ModelScope", True, _list_modelscope_files),
+            ("HF-Mirror", True, lambda c: _list_hf_files("https://hf-mirror.com", c)),
+            ("HuggingFace", False, lambda c: _list_hf_files("https://huggingface.co", c)),
         ]
 
-    def _list_hf_files(base_host: str, client: httpx.Client) -> list[tuple[str, int, str]]:
-        r = client.get(
-            f"{base_host}/api/models/{repo}/tree/main",
-            params={"recursive": "true"},
-            timeout=httpx.Timeout(18.0, connect=9.0),
-        )
-        r.raise_for_status()
-        items = r.json()
-        if not isinstance(items, list):
-            return []
-        out_f: list[tuple[str, int, str]] = []
-        for it in items:
-            if not isinstance(it, dict) or it.get("type") != "file":
-                continue
-            p = str(it.get("path") or "").strip()
-            if not p:
-                continue
-            sz = int((it.get("lfs") or {}).get("size") or it.get("size") or 0)
-            out_f.append((p, sz, f"{base_host}/{repo}/resolve/main/{p}"))
-        return out_f
+        files: list[tuple[str, int, str]] = []
+        chosen_mirror = ""
+        chosen_routes: list[tuple[str, dict[str, Any]]] = []
+        last_probe_err: Exception | None = None
 
-    # Multi-mirror x dual-route probe order:
-    # 1. ModelScope (direct -> proxy)  2. HF-Mirror (direct -> proxy)  3. HuggingFace (proxy -> direct)
-    mirror_specs = [
-        ("ModelScope", True, _list_modelscope_files),
-        ("HF-Mirror", True, lambda c: _list_hf_files("https://hf-mirror.com", c)),
-        ("HuggingFace", False, lambda c: _list_hf_files("https://huggingface.co", c)),
-    ]
-
-    files: list[tuple[str, int, str]] = []
-    chosen_mirror = ""
-    chosen_routes: list[tuple[str, dict[str, Any]]] = []
-    last_probe_err: Exception | None = None
-
-    for mirror_name, pref_direct, list_fn in mirror_specs:
-        routes = _make_route_configs(prefer_direct=pref_direct)
-        for r_idx, (r_lbl, r_kw) in enumerate(routes):
-            if cancel_event and cancel_event.is_set():
-                raise RuntimeError("已取消下载")
-            _emit_dl(1, f"正在连接 {mirror_name}（{r_lbl}）获取 {short_name} 文件清单...")
-            try:
-                with httpx.Client(**r_kw) as probe_cli:
-                    got_files = list_fn(probe_cli)
-                if got_files:
-                    files = got_files
-                    chosen_mirror = mirror_name
-                    # Put winning route first, keep alternate route(s) for automatic chunk failover!
-                    chosen_routes = [routes[r_idx]] + [x for j, x in enumerate(routes) if j != r_idx]
-                    break
-            except Exception as exc:
-                last_probe_err = exc
-                continue
-        if files:
-            break
-
-    if not files:
-        raise RuntimeError(f"连接模型下载源失败（已尝试 ModelScope / HF-Mirror / HuggingFace 的直连与代理模式）：{last_probe_err}")
-
-    total_bytes = max(1, sum(sz for _, sz, _ in files))
-    done_bytes = 0
-    t_start = time.perf_counter()
-    active_route_lbl = chosen_routes[0][0]
-    route_clients = [(lbl, httpx.Client(**kw)) for lbl, kw in chosen_routes]
-    stream_timeout = httpx.Timeout(60.0, connect=12.0, read=60.0)
-
-    try:
-        for rel_path, size, url in files:
-            if cancel_event and cancel_event.is_set():
-                raise RuntimeError("已取消下载")
-            target = dst / rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.is_file() and size > 0 and target.stat().st_size == size:
-                done_bytes += size
-                continue
-
-            tmp = target.with_suffix(target.suffix + ".part")
-            if size >= 64 * 1024 * 1024:
-                n_parts = 6
-                chunk = (size + n_parts - 1) // n_parts
-                part_files = [dst / f".tmp_{rel_path.replace('/', '_')}.p{i}" for i in range(n_parts)]
-                part_done = [0] * n_parts
-
-                def _dl_part(i: int) -> None:
-                    nonlocal active_route_lbl
-                    s = i * chunk
-                    e = min(size - 1, (i + 1) * chunk - 1)
-                    if s > e:
-                        return
-                    pf = part_files[i]
-                    last_exc: Exception | None = None
-                    for attempt in range(max(3, len(route_clients) * 2)):
-                        if cancel_event and cancel_event.is_set():
-                            return
-                        cur = pf.stat().st_size if pf.is_file() else 0
-                        part_done[i] = cur
-                        if s + cur > e:
-                            return
-                        r_lbl, cli = route_clients[attempt % len(route_clients)]
-                        headers = {"Range": f"bytes={s + cur}-{e}"}
-                        try:
-                            with cli.stream("GET", url, headers=headers, timeout=stream_timeout) as resp:
-                                resp.raise_for_status()
-                                active_route_lbl = r_lbl
-                                # Guard against servers ignoring Range and returning 200 full body
-                                if resp.status_code == 200 and cur > 0:
-                                    mode = "wb"
-                                    part_done[i] = 0
-                                else:
-                                    mode = "ab"
-                                with open(pf, mode) as fp:
-                                    for b in resp.iter_bytes(262144):
-                                        if cancel_event and cancel_event.is_set():
-                                            return
-                                        fp.write(b)
-                                        part_done[i] += len(b)
-                            if (pf.stat().st_size if pf.is_file() else 0) >= (e - s + 1):
-                                return
-                        except Exception as exc:
-                            last_exc = exc
-                            time.sleep(min(2.0, 0.4 * (attempt + 1)))
-                            continue
-                    if last_exc:
-                        raise last_exc
-
-                with concurrent.futures.ThreadPoolExecutor(max_workers=n_parts) as ex:
-                    futs = [ex.submit(_dl_part, i) for i in range(n_parts)]
-                    while any(not fut.done() for fut in futs):
-                        time.sleep(0.8)
-                        if cancel_event and cancel_event.is_set():
-                            continue
-                        cur_tot = done_bytes + sum(part_done)
-                        elapsed = max(0.1, time.perf_counter() - t_start)
-                        bps = cur_tot / elapsed
-                        spd_mb = bps / 1048576.0
-                        pct = min(99, int(cur_tot / total_bytes * 100))
-                        eta = max(0, int((total_bytes - cur_tot) / max(1.0, bps)))
-                        _emit_dl(
-                            pct,
-                            f"{chosen_mirror}（{active_route_lbl}）6路并发下载 {short_name} · {cur_tot/1048576:.0f}/{total_bytes/1048576:.0f} MB · {spd_mb:.1f} MB/s · 预计剩余 {eta}s",
-                        )
-                    for fut in futs:
-                        fut.result()
-
+        for mirror_name, pref_direct, list_fn in mirror_specs:
+            routes = _make_route_configs(prefer_direct=pref_direct)
+            for r_idx, (r_lbl, r_kw) in enumerate(routes):
                 if cancel_event and cancel_event.is_set():
                     raise RuntimeError("已取消下载")
-                with open(tmp, "wb") as out:
-                    for pf in part_files:
-                        if pf.is_file():
-                            with open(pf, "rb") as src:
-                                while True:
-                                    buf = src.read(4 * 1024 * 1024)
-                                    if not buf:
-                                        break
-                                    out.write(buf)
-                            pf.unlink(missing_ok=True)
-                tmp.replace(target)
-                done_bytes += size
-            else:
-                last_s_exc: Exception | None = None
-                ok_small = False
-                for attempt in range(max(2, len(route_clients) * 2)):
+                _emit_dl(1, f"正在连接 {mirror_name}（{r_lbl}）获取 {short_name} 文件清单...")
+                try:
+                    with httpx.Client(**r_kw) as probe_cli:
+                        got_files = list_fn(probe_cli)
+                    if got_files:
+                        files = got_files
+                        chosen_mirror = mirror_name
+                        # Put winning route first, keep alternate route(s) for automatic chunk failover!
+                        chosen_routes = [routes[r_idx]] + [x for j, x in enumerate(routes) if j != r_idx]
+                        break
+                except Exception as exc:
+                    last_probe_err = exc
+                    continue
+            if files:
+                break
+
+        if not files:
+            raise RuntimeError(f"连接模型下载源失败（已尝试 ModelScope / HF-Mirror / HuggingFace 的直连与代理模式）：{last_probe_err}")
+
+        total_bytes = max(1, sum(sz for _, sz, _ in files))
+        done_bytes = 0
+        t_start = time.perf_counter()
+        active_route_lbl = chosen_routes[0][0]
+        route_clients = [(lbl, httpx.Client(**kw)) for lbl, kw in chosen_routes]
+        stream_timeout = httpx.Timeout(60.0, connect=12.0, read=60.0)
+
+        def _download_single_stream(
+            rel_norm: str,
+            expected_size: int,
+            url: str,
+            target: Path,
+            tmp: Path,
+            show_progress: bool = False,
+        ) -> None:
+            nonlocal active_route_lbl
+            last_s_exc: Exception | None = None
+            ok_single = False
+            req_timeout = stream_timeout if show_progress else httpx.Timeout(30.0, connect=10.0)
+            chunk_sz = 262144 if show_progress else 65536
+            for attempt in range(max(2, len(route_clients) * 2)):
+                if cancel_event and cancel_event.is_set():
+                    raise RuntimeError("已取消下载")
+                r_lbl, cli = route_clients[attempt % len(route_clients)]
+                try:
+                    got_now = 0
+                    last_tick = 0.0
+                    with cli.stream("GET", url, timeout=req_timeout) as resp:
+                        resp.raise_for_status()
+                        active_route_lbl = r_lbl
+                        with open(tmp, "wb") as fp:
+                            for b in resp.iter_bytes(chunk_sz):
+                                if cancel_event and cancel_event.is_set():
+                                    raise RuntimeError("已取消下载")
+                                fp.write(b)
+                                got_now += len(b)
+                                if show_progress:
+                                    now_t = time.perf_counter()
+                                    if now_t - last_tick >= 0.8:
+                                        last_tick = now_t
+                                        cur_tot = done_bytes + got_now
+                                        elapsed = max(0.1, now_t - t_start)
+                                        bps = cur_tot / elapsed
+                                        spd_mb = bps / 1048576.0
+                                        pct = min(99, int(cur_tot / total_bytes * 100))
+                                        eta = max(0, int((total_bytes - cur_tot) / max(1.0, bps)))
+                                        _emit_dl(
+                                            pct,
+                                            f"{chosen_mirror}（{active_route_lbl}）单路流式下载 {short_name} · {cur_tot/1048576:.0f}/{total_bytes/1048576:.0f} MB · {spd_mb:.1f} MB/s · 预计剩余 {eta}s",
+                                        )
+                    actual_sz = tmp.stat().st_size if tmp.is_file() else 0
+                    if expected_size > 0 and actual_sz != expected_size:
+                        raise RuntimeError(f"模型文件 {rel_norm} 大小校验失败（期望 {expected_size} 字节，实际 {actual_sz} 字节）")
+                    tmp.replace(target)
+                    ok_single = True
+                    break
+                except Exception as exc:
+                    tmp.unlink(missing_ok=True)
+                    last_s_exc = exc
+                    if cancel_event and cancel_event.is_set():
+                        raise
+                    time.sleep(0.35)
+            if not ok_single:
+                raise (last_s_exc or RuntimeError(f"下载模型文件失败：{rel_norm}"))
+
+        try:
+            for rel_path, size, url in files:
+                if cancel_event and cancel_event.is_set():
+                    raise RuntimeError("已取消下载")
+                rel_norm = str(rel_path or "").replace("\\", "/").lstrip("/")
+                if not rel_norm or ".." in rel_norm.split("/"):
+                    raise RuntimeError(f"远端模型文件路径非法：{rel_path}")
+                target = (dst / rel_norm).resolve()
+                if not target.is_relative_to(dst_resolved):
+                    raise RuntimeError(f"远端模型文件路径越界：{rel_path}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_file() and size > 0 and target.stat().st_size == size:
+                    done_bytes += size
+                    continue
+
+                tmp = target.with_suffix(target.suffix + ".part")
+                if size >= 64 * 1024 * 1024:
+                    n_parts = 6
+                    chunk = (size + n_parts - 1) // n_parts
+                    part_key = hashlib.sha1(rel_norm.encode("utf-8")).hexdigest()[:16]
+                    part_files = [dst / f".tmp_{part_key}.p{i}" for i in range(n_parts)]
+                    part_done = [0] * n_parts
+                    range_unsupported = threading.Event()
+
+                    def _dl_part(i: int) -> None:
+                        nonlocal active_route_lbl
+                        s = i * chunk
+                        e = min(size - 1, (i + 1) * chunk - 1)
+                        if s > e:
+                            return
+                        expected_len = e - s + 1
+                        pf = part_files[i]
+                        last_exc: Exception | None = None
+                        for attempt in range(max(3, len(route_clients) * 2)):
+                            if range_unsupported.is_set() or (cancel_event and cancel_event.is_set()):
+                                return
+                            cur = pf.stat().st_size if pf.is_file() else 0
+                            if cur > expected_len:
+                                pf.unlink(missing_ok=True)
+                                cur = 0
+                            part_done[i] = cur
+                            if cur == expected_len:
+                                return
+                            r_lbl, cli = route_clients[attempt % len(route_clients)]
+                            headers = {"Range": f"bytes={s + cur}-{e}"}
+                            try:
+                                with cli.stream("GET", url, headers=headers, timeout=stream_timeout) as resp:
+                                    resp.raise_for_status()
+                                    active_route_lbl = r_lbl
+                                    if resp.status_code == 200:
+                                        # Server ignored Range header: abort parallel slices & fall back cleanly to single-stream
+                                        range_unsupported.set()
+                                        return
+                                    if resp.status_code != 206:
+                                        raise RuntimeError(f"分片请求返回异常状态码 HTTP {resp.status_code}")
+                                    with open(pf, "ab") as fp:
+                                        for b in resp.iter_bytes(262144):
+                                            if range_unsupported.is_set() or (cancel_event and cancel_event.is_set()):
+                                                return
+                                            fp.write(b)
+                                            part_done[i] += len(b)
+                                            if part_done[i] > expected_len:
+                                                raise RuntimeError(f"分片 {i} 接收字节超出预期")
+                                got_len = pf.stat().st_size if pf.is_file() else 0
+                                if got_len == expected_len:
+                                    return
+                                if got_len > expected_len:
+                                    pf.unlink(missing_ok=True)
+                                    part_done[i] = 0
+                            except Exception as exc:
+                                last_exc = exc
+                                time.sleep(min(2.0, 0.4 * (attempt + 1)))
+                                continue
+                        if last_exc and not range_unsupported.is_set():
+                            raise last_exc
+
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=n_parts) as ex:
+                        futs = [ex.submit(_dl_part, i) for i in range(n_parts)]
+                        while any(not fut.done() for fut in futs):
+                            time.sleep(0.8)
+                            if range_unsupported.is_set() or (cancel_event and cancel_event.is_set()):
+                                continue
+                            cur_tot = done_bytes + sum(part_done)
+                            elapsed = max(0.1, time.perf_counter() - t_start)
+                            bps = cur_tot / elapsed
+                            spd_mb = bps / 1048576.0
+                            pct = min(99, int(cur_tot / total_bytes * 100))
+                            eta = max(0, int((total_bytes - cur_tot) / max(1.0, bps)))
+                            _emit_dl(
+                                pct,
+                                f"{chosen_mirror}（{active_route_lbl}）6路并发下载 {short_name} · {cur_tot/1048576:.0f}/{total_bytes/1048576:.0f} MB · {spd_mb:.1f} MB/s · 预计剩余 {eta}s",
+                            )
+                        for fut in futs:
+                            fut.result()
+
                     if cancel_event and cancel_event.is_set():
                         raise RuntimeError("已取消下载")
-                    r_lbl, cli = route_clients[attempt % len(route_clients)]
-                    try:
-                        with cli.stream("GET", url, timeout=httpx.Timeout(30.0, connect=10.0)) as resp:
-                            resp.raise_for_status()
-                            active_route_lbl = r_lbl
-                            with open(tmp, "wb") as fp:
-                                for b in resp.iter_bytes(65536):
-                                    if cancel_event and cancel_event.is_set():
-                                        raise RuntimeError("已取消下载")
-                                    fp.write(b)
-                        tmp.replace(target)
-                        done_bytes += size
-                        ok_small = True
-                        break
-                    except Exception as exc:
-                        tmp.unlink(missing_ok=True)
-                        last_s_exc = exc
-                        if cancel_event and cancel_event.is_set():
-                            raise
-                        time.sleep(0.35)
-                if not ok_small and last_s_exc:
-                    raise last_s_exc
-    finally:
-        for _, cli in route_clients:
-            try:
-                cli.close()
-            except Exception:
-                pass
 
-    invalidate_hardware_cache(reset_gpu=False)
-    detect_hardware_tier(force=False)
-    _emit_dl(100, f"{short_name} 下载完成（{total_bytes/1048576:.0f} MB）")
-    return {
-        "ok": True,
-        "tier": resolved_tier,
-        "model_id": repo,
-        "path": str(dst),
-        "total_mb": round(total_bytes / 1048576.0, 1),
-    }
+                    if range_unsupported.is_set():
+                        for pf in part_files:
+                            pf.unlink(missing_ok=True)
+                        _download_single_stream(rel_norm, size, url, target, tmp, show_progress=True)
+                        done_bytes += size
+                    else:
+                        try:
+                            with open(tmp, "wb") as out:
+                                for i, pf in enumerate(part_files):
+                                    s = i * chunk
+                                    e = min(size - 1, (i + 1) * chunk - 1)
+                                    if s > e:
+                                        continue
+                                    expected_len = e - s + 1
+                                    if not pf.is_file() or pf.stat().st_size != expected_len:
+                                        raise RuntimeError(f"模型文件 {rel_norm} 分片 {i} 不完整")
+                                    with open(pf, "rb") as src:
+                                        while True:
+                                            buf = src.read(4 * 1024 * 1024)
+                                            if not buf:
+                                                break
+                                            out.write(buf)
+                            actual_sz = tmp.stat().st_size if tmp.is_file() else 0
+                            if actual_sz != size:
+                                raise RuntimeError(
+                                    f"模型文件 {rel_norm} 合并大小校验失败（期望 {size} 字节，实际 {actual_sz} 字节）"
+                                )
+                            tmp.replace(target)
+                            for pf in part_files:
+                                pf.unlink(missing_ok=True)
+                            done_bytes += size
+                        except Exception:
+                            tmp.unlink(missing_ok=True)
+                            for pf in part_files:
+                                pf.unlink(missing_ok=True)
+                            raise
+                else:
+                    _download_single_stream(rel_norm, size, url, target, tmp, show_progress=False)
+                    done_bytes += size
+        finally:
+            for _, cli in route_clients:
+                try:
+                    cli.close()
+                except Exception:
+                    pass
+
+        invalidate_hardware_cache(reset_gpu=False)
+        detect_hardware_tier(force=False)
+        _emit_dl(100, f"{short_name} 下载完成（{total_bytes/1048576:.0f} MB）")
+        return {
+            "ok": True,
+            "tier": resolved_tier,
+            "model_id": repo,
+            "path": str(dst),
+            "total_mb": round(total_bytes / 1048576.0, 1),
+        }
 
 
 def _get_windows_idle_seconds() -> float:
@@ -1704,9 +1816,12 @@ def find_baked_audio(text: str, lang: str, line_id: int | str | None = None) -> 
         try:
             lid = int(line_id)
             for ext, mime in ((".ogg", "audio/ogg"), (".wav", "audio/wav")):
-                p = _static_audio_path(lid, lang_k, ext)
-                if p.is_file() and p.stat().st_size > 500:
-                    return p.read_bytes(), mime
+                p = _static_audio_path(lid, lang_k, ext, ensure_dir=False)
+                try:
+                    if p.is_file() and p.stat().st_size > 500:
+                        return p.read_bytes(), mime
+                except OSError:
+                    continue
         except (ValueError, TypeError):
             pass
 
@@ -1716,19 +1831,34 @@ def find_baked_audio(text: str, lang: str, line_id: int | str | None = None) -> 
         lid_match = _lookup_static_line_id(cleaned, lang_k)
         if lid_match is not None:
             for ext, mime in ((".ogg", "audio/ogg"), (".wav", "audio/wav")):
-                p = _static_audio_path(lid_match, lang_k, ext)
-                if p.is_file() and p.stat().st_size > 500:
-                    return p.read_bytes(), mime
+                p = _static_audio_path(lid_match, lang_k, ext, ensure_dir=False)
+                try:
+                    if p.is_file() and p.stat().st_size > 500:
+                        return p.read_bytes(), mime
+                except OSError:
+                    continue
 
-        # 3. Match built-in protected UI clips OR valid non-expired dynamic/AI pre-baked audio by content hash
+        # 3. Check dynamic disk file FIRST (O(1) stat) before consulting cached dynamic manifest expiry!
         h = text_audio_hash(cleaned, lang_k)
-        if h not in _PROTECTED_UI_HASHES.get(lang_k, set()):
-            if baker.is_dynamic_hash_expired(h, lang_k):
-                return None
+        found_path: Path | None = None
+        found_mime = ""
         for ext, mime in ((".ogg", "audio/ogg"), (".wav", "audio/wav")):
-            p = _dynamic_audio_path(h, lang_k, ext)
-            if p.is_file() and p.stat().st_size > 500:
-                return p.read_bytes(), mime
+            p = _dynamic_audio_path(h, lang_k, ext, ensure_dir=False)
+            try:
+                if p.is_file() and p.stat().st_size > 500:
+                    found_path = p
+                    found_mime = mime
+                    break
+            except OSError:
+                continue
+        if found_path is not None:
+            if h not in _PROTECTED_UI_HASHES.get(lang_k, set()):
+                if baker.is_dynamic_hash_expired(h, lang_k):
+                    return None
+            try:
+                return found_path.read_bytes(), found_mime
+            except OSError:
+                return None
 
     return None
 
@@ -1912,14 +2042,14 @@ def ensure_worker_started() -> bool:
         shutdown_worker()
     elif _is_worker_port_open(0.5):
         wh2 = _worker_health(1.5)
-        if wh2 is None:
-            return True
-        running_model_id = str(wh2.get("model_id") or "").strip()
-        if not target_model_id or not running_model_id or running_model_id == target_model_id:
-            return True
-        shutdown_worker()
+        if wh2 is not None:
+            running_model_id = str(wh2.get("model_id") or "").strip()
+            if not target_model_id or not running_model_id or running_model_id == target_model_id:
+                return True
+            shutdown_worker()
 
     with _WORKER_LOCK:
+        global _WORKER_PROC, _WORKER_MODEL_ID
         wh_locked = _worker_health(2.5)
         if wh_locked is not None:
             running_model_id = str(wh_locked.get("model_id") or "").strip()
@@ -1927,13 +2057,25 @@ def ensure_worker_started() -> bool:
                 return True
             shutdown_worker()
         elif _is_worker_port_open(0.5):
-            return True
-        global _WORKER_PROC, _WORKER_MODEL_ID
+            wh3 = _worker_health(1.5)
+            if wh3 is not None:
+                running_model_id = str(wh3.get("model_id") or "").strip()
+                if not target_model_id or not running_model_id or running_model_id == target_model_id:
+                    return True
+                shutdown_worker()
+            else:
+                # Port is open but /health failed: kill hung owned worker if any, never falsely return True
+                if _WORKER_PROC is not None and _WORKER_PROC.poll() is None:
+                    shutdown_worker()
+                if _is_worker_port_open(0.3) and _worker_health(0.8) is None:
+                    return False
         if _WORKER_PROC is not None and _WORKER_PROC.poll() is None:
             if _WORKER_MODEL_ID and target_model_id and _WORKER_MODEL_ID != target_model_id:
                 shutdown_worker()
-            else:
+            elif _worker_health(0.8) is not None:
                 return True
+            else:
+                shutdown_worker()
         worker_script = Path(__file__).resolve().parent / "local_voice_worker.py"
         if not worker_script.is_file():
             return False
@@ -1989,7 +2131,7 @@ def unload_worker_vram() -> bool:
         r = _get_worker_http_client().post(f"{WORKER_URL}/unload", timeout=4.0)
         return r.status_code == 200
     except Exception:
-        return True
+        return False
 
 
 def shutdown_worker() -> None:
@@ -2019,12 +2161,271 @@ def shutdown_worker() -> None:
     _invalidate_worker_health_cache()
 
 
+def get_voice_mode(settings: dict[str, Any] | None = None) -> str:
+    """Return 'realtime' (live Dual-CUDAGraph speech + async baking) or 'async_only' (pre-baked only)."""
+    s = settings if settings is not None else db.get_all_settings()
+    raw = str(s.get("rinne_voice_mode") or "async_only").strip().lower()
+    return "realtime" if raw == "realtime" else "async_only"
+
+
 def _shape_natural_speech_text(text: str, lang: str) -> str:
-    """Subtle breath-pause punctuation shaping ONLY for TTS synthesis (never changes displayed subtitles)."""
+    """Speech-only text normalization for cleaner TTS prosody (never changes displayed subtitles)."""
     s = (text or "").strip()
-    # Turn em-dash into ellipsis so autoregressive Qwen3-TTS inserts a genuine soft breath pause
+    if not s:
+        return s
+    # Remove trademark symbols & turn em-dash into ellipsis for a genuine soft breath pause
+    s = re.sub(r"[®™©]", "", s)
     s = s.replace("——", "……").replace("――", "……").replace("--", "……")
-    return s
+    # Convert shorthand hours/percent into natural spoken words for 0.6B & 1.7B stability
+    if str(lang).lower().startswith("ja"):
+        s = re.sub(r"(\d+(?:\.\d+)?)\s*[hH]\b", r"\1時間", s)
+        s = re.sub(r"(\d+(?:\.\d+)?)%", r"\1パーセント", s)
+    else:
+        s = re.sub(r"(\d+(?:\.\d+)?)\s*[hH]\b", r"\1小时", s)
+        s = re.sub(r"(\d+(?:\.\d+)?)%", r"百分之\1", s)
+    return " ".join(s.split())
+
+
+def warmup_worker_async() -> bool:
+    """Quietly start the local GPU worker and pre-capture Dual CUDAGraph + ZH/JA prompts in background."""
+    global _WARMUP_IN_FLIGHT
+    hw = detect_hardware_tier()
+    if not (hw["ready"] and hw["model_downloaded"]):
+        return False
+    if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+        return False
+    wh = _worker_health(timeout=0.35, use_cache=True)
+    if wh and wh.get("loaded") and wh.get("dual_graph") and str(wh.get("model_id") or "") == str(hw.get("model_id") or ""):
+        return True
+    with _WARMUP_LOCK:
+        if _WARMUP_IN_FLIGHT:
+            return True
+        _WARMUP_IN_FLIGHT = True
+
+    def _run_warm() -> None:
+        global _WARMUP_IN_FLIGHT
+        try:
+            if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+                return
+            if not ensure_worker_started():
+                return
+            if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+                return
+            zh_ref, zh_txt, _ = get_reference_anchor("zh")
+            ja_ref, ja_txt, _ = get_reference_anchor("ja")
+            ja_master = get_reference_audio_path()
+            _get_worker_http_client().post(
+                f"{WORKER_URL}/warmup",
+                json={
+                    "ref_audio": str(zh_ref.resolve()) if zh_ref.is_file() else "",
+                    "ref_text": zh_txt,
+                    "spk_ref_audio": str(ja_master.resolve()) if ja_master.is_file() else "",
+                    "ref_audio_alt": str(ja_ref.resolve()) if ja_ref.is_file() else "",
+                    "ref_text_alt": ja_txt,
+                },
+                timeout=90.0,
+            )
+            _invalidate_worker_health_cache()
+            if baker._pause_for_game.is_set() or baker._is_game_running_fn():
+                unload_worker_vram()
+        except Exception:
+            pass
+        finally:
+            with _WARMUP_LOCK:
+                _WARMUP_IN_FLIGHT = False
+
+    threading.Thread(target=_run_warm, name="RinneVoiceWarmup", daemon=True).start()
+    return True
+
+
+_TTS_SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;…])\s*")
+_TTS_CLAUSE_SPLIT_RE = re.compile(r"(?<=[，,、：:])\s*")
+
+
+def _split_tts_chunks(text: str, lang: str, max_chars: int = 85) -> list[str]:
+    """Split long replies into natural sentence chunks that fit safely inside Qwen3-TTS Dual-CUDAGraph limits."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    limit = max(48, int(max_chars or 85))
+    if len(raw) <= limit + 10:
+        return [raw]
+
+    units: list[str] = []
+    for para in re.split(r"\n+", raw):
+        para = para.strip()
+        if not para:
+            continue
+        for sent in _TTS_SENT_SPLIT_RE.split(para):
+            sent = sent.strip()
+            if not sent:
+                continue
+            if len(sent) <= limit:
+                units.append(sent)
+            else:
+                cur_c = ""
+                for cl in _TTS_CLAUSE_SPLIT_RE.split(sent):
+                    cl = cl.strip()
+                    if not cl:
+                        continue
+                    if cur_c and len(cur_c) + len(cl) > limit:
+                        units.append(cur_c)
+                        cur_c = cl
+                    else:
+                        cur_c = f"{cur_c}{cl}" if cur_c else cl
+                if cur_c:
+                    while len(cur_c) > limit:
+                        units.append(cur_c[:limit])
+                        cur_c = cur_c[limit:]
+                    if cur_c:
+                        units.append(cur_c)
+
+    chunks: list[str] = []
+    buf = ""
+    for u in units:
+        if buf and len(buf) + len(u) > limit:
+            chunks.append(buf)
+            buf = u
+        else:
+            buf = f"{buf}{u}" if buf else u
+    if buf:
+        chunks.append(buf)
+    return chunks or [raw[:limit]]
+
+
+def _concat_wav_chunks(wav_list: list[bytes], pause_ms: int = 170) -> bytes | None:
+    """Concatenate multiple single-channel PCM WAV chunks with natural conversational breath pauses."""
+    valid = [w for w in wav_list if w and len(w) > 44]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return valid[0]
+
+    frames_out: list[bytes] = []
+    params = None
+    pause_bytes = b""
+    for idx, w in enumerate(valid):
+        try:
+            with wave.open(io.BytesIO(w), "rb") as wf:
+                p = (wf.getnchannels(), wf.getsampwidth(), wf.getframerate())
+                data = wf.readframes(wf.getnframes())
+            if not data:
+                continue
+            if params is None:
+                params = p
+                ch, sw, sr = params
+                pause_frames = max(0, int(round(sr * (pause_ms / 1000.0))))
+                pause_bytes = b"\x00" * (pause_frames * ch * sw)
+            elif p != params:
+                continue
+            if frames_out and pause_bytes:
+                frames_out.append(pause_bytes)
+            frames_out.append(data)
+        except Exception:
+            continue
+
+    if not frames_out or params is None:
+        return valid[0]
+    out_buf = io.BytesIO()
+    ch, sw, sr = params
+    with wave.open(out_buf, "wb") as out_wf:
+        out_wf.setnchannels(ch)
+        out_wf.setsampwidth(sw)
+        out_wf.setframerate(sr)
+        out_wf.writeframes(b"".join(frames_out))
+    return out_buf.getvalue()
+
+
+def synthesize_realtime_via_local_clone(
+    text: str,
+    lang: str,
+    mood: str = "warm",
+    line_id: int | str | None = None,
+    timeout: float = 24.0,
+    persist_to_pool: bool = True,
+) -> tuple[bytes, str] | None:
+    """Real-time Dual-CUDAGraph speech synthesis (~1.2–1.7s/chunk) with automatic sentence chunking for long
+    chat replies, superseding cancellation, and optional pool caching.
+
+    Strictly yields to active PC games (0 MB VRAM held while gaming) and static baking.
+    When `persist_to_pool=False` (interactive free chat), returns live audio without cluttering the random library pool.
+    """
+    global _REALTIME_SEQ
+    lang_k = "ja" if str(lang or "").lower().startswith("ja") else "zh"
+    raw_text = (text or "").strip()
+    if not raw_text:
+        return None
+    if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+        return None
+    hw = detect_hardware_tier()
+    if not (hw["ready"] and hw["model_downloaded"]):
+        return None
+
+    with _REALTIME_SEQ_LOCK:
+        _REALTIME_SEQ += 1
+        my_seq = _REALTIME_SEQ
+
+    with _REALTIME_SYNTH_LOCK:
+        # Superseded by a newer rapid user click while waiting -> drop stale synthesis immediately!
+        if my_seq != _REALTIME_SEQ:
+            return None
+        if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+            return None
+        # Re-check disk cache in case an earlier call just finished baking the exact same text
+        if persist_to_pool:
+            hit = find_baked_audio(raw_text, lang_k, line_id=line_id)
+            if hit is not None:
+                return hit
+
+        chunks = _split_tts_chunks(raw_text, lang_k, max_chars=85 if lang_k == "zh" else 95)
+        if len(chunks) <= 1:
+            wav = synthesize_via_local_clone(chunks[0] if chunks else raw_text, lang_k, seed=None, timeout=timeout)
+        else:
+            wav_parts: list[bytes] = []
+            per_chunk_timeout = max(20.0, min(32.0, float(timeout) / max(1.0, len(chunks) * 0.65)))
+            for chunk_txt in chunks[:8]:
+                if my_seq != _REALTIME_SEQ:
+                    return None
+                if baker._pause_for_game.is_set() or baker._is_game_running_fn() or baker._state.get("baking_static"):
+                    return None
+                part_wav = synthesize_via_local_clone(chunk_txt, lang_k, seed=None, timeout=per_chunk_timeout)
+                if part_wav:
+                    wav_parts.append(part_wav)
+            wav = _concat_wav_chunks(wav_parts, pause_ms=170) if wav_parts else None
+        if not wav:
+            return None
+        if my_seq != _REALTIME_SEQ:
+            return None
+
+        comp, ext = _wav_bytes_to_ogg_opus(wav)
+        mime = "audio/ogg" if ext == ".ogg" else "audio/wav"
+
+        # Persist dynamic/AI ambient lines to disk pool with full expiration metadata (skip for ephemeral 1-on-1 chat!)
+        if persist_to_pool:
+            try:
+                h = text_audio_hash(raw_text, lang_k)
+                _write_bytes_atomic(_dynamic_audio_path(h, lang_k, ext), comp)
+                lid_str = str(line_id or "").strip()
+                is_ai_line = lid_str.startswith("ai_")
+                tpl_id: int | None = int(lid_str) if (not is_ai_line and lid_str.isdigit()) else None
+                entry: dict[str, Any] = {
+                    "id": f"{'ai_rt' if is_ai_line else 'rt'}_{h}",
+                    "zh": raw_text if lang_k == "zh" else "",
+                    "ja": raw_text if lang_k == "ja" else "",
+                    "mood": mood or "warm",
+                    "cat": "live_ai" if is_ai_line else "dynamic",
+                    "source_type": "ai" if is_ai_line else "dynamic_tpl",
+                    "ephemeral": is_ai_line,
+                    "dynamic_baked": True,
+                    "baked_tier": str(hw.get("tier") or ""),
+                }
+                if tpl_id is not None:
+                    entry["template_id"] = tpl_id
+                baker._save_dynamic_pool_entry(entry)
+                invalidate_voice_pack_stats()
+            except Exception:
+                pass
+        return comp, mime
 
 
 def _organic_seed_for_text(text: str) -> int:
@@ -2127,6 +2528,9 @@ class RinneIdleBaker:
         self._is_game_running_fn = _is_game_running_cb_default
         self._idle_thread: threading.Thread | None = None
         self._pending_ai_queue: list[dict[str, Any]] = []
+        self._pool_cache_sig: tuple[int, int] | None = None
+        self._pool_cache_entries: list[dict[str, Any]] = []
+        self._pool_cache_hash_index: dict[str, dict[str, list[dict[str, Any]]]] = {"zh": {}, "ja": {}}
         self._last_prune_ts: float = 0.0
         self._last_prune_stats: dict[str, Any] = {
             "last_prune_at": 0.0,
@@ -2171,30 +2575,67 @@ class RinneIdleBaker:
 
     def enqueue_ai_lines(self, lines: list[dict[str, Any]]) -> None:
         """Queue freshly generated ephemeral AI/dynamic lines for quiet idle pre-baking (only on GPU >= 0.6B)."""
-        if not detect_hardware_tier()["ready"]:
+        hw = detect_hardware_tier()
+        if not (hw["ready"] and hw["model_downloaded"]):
             return
         now_ts = time.time()
         snap = _get_live_db_snapshot()
         with self._lock:
+            existing_keys = {
+                (str(q.get("zh") or "").strip(), str(q.get("ja") or "").strip())
+                for q in self._pending_ai_queue
+            }
             for item in lines:
                 if item and ((item.get("zh") or "").strip() or (item.get("ja") or "").strip()):
                     enriched = enrich_dynamic_entry(item, snap=snap, now=now_ts)
+                    key = (enriched["zh"], enriched["ja"])
+                    if key in existing_keys:
+                        continue
                     expired, _ = evaluate_dynamic_entry_expiry(enriched, now=now_ts, snap=snap, require_audio=False)
                     if not expired:
                         self._pending_ai_queue.append(enriched)
+                        existing_keys.add(key)
             self._pending_ai_queue = self._pending_ai_queue[-24:]
 
-    def _read_dynamic_pool_raw(self) -> list[dict[str, Any]]:
+    def _load_dynamic_pool_cached(self) -> tuple[list[dict[str, Any]], dict[str, dict[str, list[dict[str, Any]]]]]:
+        """Load dynamic_baked_pool.json with in-memory (mtime_ns, size) cache + precomputed hash index."""
         with self._lock:
-            if not DYNAMIC_POOL_PATH.is_file():
-                return []
+            try:
+                st = DYNAMIC_POOL_PATH.stat()
+            except OSError:
+                self._pool_cache_sig = None
+                self._pool_cache_entries = []
+                self._pool_cache_hash_index = {"zh": {}, "ja": {}}
+                return self._pool_cache_entries, self._pool_cache_hash_index
+
+            sig = (int(st.st_mtime_ns), int(st.st_size))
+            if self._pool_cache_sig == sig:
+                return self._pool_cache_entries, self._pool_cache_hash_index
+
+            entries: list[dict[str, Any]] = []
             try:
                 raw = json.loads(DYNAMIC_POOL_PATH.read_text(encoding="utf-8"))
                 if isinstance(raw, list):
-                    return [x for x in raw if isinstance(x, dict)]
+                    entries = [x for x in raw if isinstance(x, dict)]
             except Exception:
-                pass
-            return []
+                entries = []
+
+            hash_index: dict[str, dict[str, list[dict[str, Any]]]] = {"zh": {}, "ja": {}}
+            for item in entries:
+                for lk in ("zh", "ja"):
+                    txt = str(item.get(lk) or "").strip()
+                    if txt:
+                        hash_index[lk].setdefault(text_audio_hash(txt, lk), []).append(item)
+
+            self._pool_cache_sig = sig
+            self._pool_cache_entries = entries
+            self._pool_cache_hash_index = hash_index
+            return entries, hash_index
+
+    def _read_dynamic_pool_raw(self) -> list[dict[str, Any]]:
+        with self._lock:
+            entries, _ = self._load_dynamic_pool_cached()
+            return [dict(x) for x in entries]
 
     def _write_dynamic_pool_raw(self, entries: list[dict[str, Any]]) -> None:
         with self._lock:
@@ -2205,6 +2646,7 @@ class RinneIdleBaker:
                 for attempt in range(3):
                     try:
                         os.replace(tmp, DYNAMIC_POOL_PATH)
+                        self._pool_cache_sig = None
                         return
                     except PermissionError:
                         if attempt == 2:
@@ -2218,27 +2660,29 @@ class RinneIdleBaker:
                         pass
 
     def is_dynamic_hash_expired(self, text_hash: str, lang_k: str) -> bool:
-        """Fast guard for find_baked_audio(): blocks serving expired dynamic/AI clips even before disk GC runs."""
+        """Fast O(1) guard for find_baked_audio(): blocks serving expired or orphaned dynamic/AI clips."""
         if text_hash in _PROTECTED_UI_HASHES.get(lang_k, set()):
             return False
-        entries = self._read_dynamic_pool_raw()
-        if not entries:
-            return False
+        with self._lock:
+            _entries, hash_index = self._load_dynamic_pool_cached()
+            matched = list(hash_index.get(lang_k, {}).get(text_hash) or ())
+        if not matched:
+            # Non-protected dynamic clip absent from manifest is orphaned/stale -> do not serve
+            return True
         now_ts = time.time()
         snap = _get_live_db_snapshot()
-        matched_any = False
-        for item in entries:
-            txt = str(item.get(lang_k) or "").strip()
-            if not txt:
-                continue
-            if text_audio_hash(txt, lang_k) == text_hash:
-                matched_any = True
-                expired, _ = evaluate_dynamic_entry_expiry(item, now=now_ts, snap=snap, require_audio=False)
-                if not expired:
-                    return False
-        return matched_any
+        for item in matched:
+            expired, _ = evaluate_dynamic_entry_expiry(item, now=now_ts, snap=snap, require_audio=False)
+            if not expired:
+                return False
+        return True
 
-    def prune_expired_dynamic_pool(self, force_disk_gc: bool = True, force_db: bool = False) -> dict[str, Any]:
+    def prune_expired_dynamic_pool(
+        self,
+        force_disk_gc: bool = True,
+        force_db: bool = False,
+        _allow_during_dynamic: bool = False,
+    ) -> dict[str, Any]:
         """Validate every dynamic/AI voice entry against TTL + live DB state and GC expired/orphan audio files.
 
         STRICTLY preserves the 5 built-in UI/greeting/audition clips (`_PROTECTED_UI_HASHES`) and static pack.
@@ -2304,7 +2748,11 @@ class RinneIdleBaker:
 
             # Disk garbage collection: delete expired / evicted / orphan clips in dynamic/{zh,ja}/
             deleted_files = 0
-            can_gc = force_disk_gc and not self._state["baking_static"] and not self._state["baking_dynamic"]
+            can_gc = (
+                force_disk_gc
+                and not self._state["baking_static"]
+                and (_allow_during_dynamic or not self._state["baking_dynamic"])
+            )
             if can_gc:
                 keep_hashes: dict[str, set[str]] = {
                     "zh": set(_PROTECTED_UI_HASHES["zh"]),
@@ -2589,6 +3037,8 @@ class RinneIdleBaker:
         hw = detect_hardware_tier(force=True)
         if not hw["ready"]:
             raise RuntimeError("当前设备未启用本地 Qwen3-TTS 引擎（需 ≥ 4 GB N 卡并完成本地环境安装）")
+        if not hw["model_downloaded"]:
+            raise RuntimeError("请先下载本地声线克隆模型权重，再启动静态语音库烘焙")
 
         target_langs = [l for l in (langs or ["zh", "ja"]) if l in ("zh", "ja")]
         if not target_langs:
@@ -2603,13 +3053,18 @@ class RinneIdleBaker:
         skipped = 0
         failed = 0
 
-        self._state.update({
-            "baking_static": True,
-            "total": total,
-            "done": 0,
-            "paused_reason": "",
-            "last_error": "",
-        })
+        with self._lock:
+            if self._state.get("baking_static"):
+                raise RuntimeError("静态语音库已在烘焙中")
+            if self._state.get("baking_dynamic"):
+                raise RuntimeError("专属语音正在生成中，请稍候再启动静态烘焙")
+            self._state.update({
+                "baking_static": True,
+                "total": total,
+                "done": 0,
+                "paused_reason": "",
+                "last_error": "",
+            })
         try:
             # First bake the 5 tiny UI/audition clips into the dynamic hash store (and bundled ZH audition)
             for _tag, u_zh, u_ja in extra_ui_clips:
@@ -2724,8 +3179,9 @@ class RinneIdleBaker:
                 if (cancel_event and cancel_event.is_set()) or self._stop_event.is_set():
                     break
         finally:
-            self._state["baking_static"] = False
-            self._state["paused_reason"] = ""
+            with self._lock:
+                self._state["baking_static"] = False
+                self._state["paused_reason"] = ""
             invalidate_voice_pack_stats()
             unload_worker_vram()
 
@@ -2753,10 +3209,7 @@ class RinneIdleBaker:
         When `auto_bootstrap=True` (explicit manual user trigger), automatically installs the isolated
         GPU venv and downloads the selected Qwen3-TTS model before pruning and baking in one seamless task.
         """
-        bake_start_pct = 0
-        bake_prefix = ""
-
-        if auto_bootstrap:
+        with self._lock:
             if self._stop_event.is_set():
                 return {"ok": False, "skipped_reason": "stopped", "baked_now": 0}
             if self._state.get("baking_static"):
@@ -2765,102 +3218,122 @@ class RinneIdleBaker:
                 return {"ok": False, "skipped_reason": "专属语音已在生成中", "baked_now": 0}
             if self._pause_for_game.is_set() or self._is_game_running_fn():
                 return {"ok": False, "skipped_reason": "正在游玩游戏，已自动暂停并释放显存", "baked_now": 0}
+            self._state["baking_dynamic"] = True
 
-            invalidate_hardware_cache(reset_gpu=False)
-            hw = detect_hardware_tier(force=False)
-            if not hw["can_local_clone"]:
-                return {"ok": False, "skipped_reason": "当前设备未检测到 ≥ 4 GB NVIDIA 显卡", "baked_now": 0}
-
-            need_env = not hw["env_installed"]
-            need_model = not hw["model_downloaded"]
-            if need_env or need_model:
-                if need_env and need_model:
-                    env_span = (0, 30)
-                    mdl_span = (30, 65)
-                    bake_start_pct = 65
-                    env_tag, mdl_tag, bake_prefix = "[1/3 环境] ", "[2/3 模型] ", "[3/3 生成] "
-                elif need_env:
-                    env_span = (0, 50)
-                    mdl_span = (50, 50)
-                    bake_start_pct = 50
-                    env_tag, mdl_tag, bake_prefix = "[1/2 环境] ", "", "[2/2 生成] "
-                else:
-                    env_span = (0, 0)
-                    mdl_span = (0, 55)
-                    bake_start_pct = 55
-                    env_tag, mdl_tag, bake_prefix = "", "[1/2 模型] ", "[2/2 生成] "
-
-                if need_env:
-                    if cancel_event and cancel_event.is_set():
-                        raise RuntimeError("已取消生成专属语音")
-
-                    def _env_prog(p: int, msg: str) -> None:
-                        if progress_cb:
-                            lo, hi = env_span
-                            mapped = lo + int(round((max(0, min(100, p)) / 100.0) * (hi - lo)))
-                            progress_cb(min(hi, mapped), f"{env_tag}{msg}")
-
-                    ensure_local_tts_env(progress_cb=_env_prog, cancel_event=cancel_event)
-
-                if need_model:
-                    if cancel_event and cancel_event.is_set():
-                        raise RuntimeError("已取消生成专属语音")
-
-                    def _mdl_prog(p: int, msg: str) -> None:
-                        if progress_cb:
-                            lo, hi = mdl_span
-                            mapped = lo + int(round((max(0, min(100, p)) / 100.0) * (hi - lo)))
-                            progress_cb(min(hi, mapped), f"{mdl_tag}{msg}")
-
-                    download_local_model(
-                        model_id=str(hw.get("model_id") or ""),
-                        tier=str(hw.get("tier") or ""),
-                        progress_cb=_mdl_prog,
-                        cancel_event=cancel_event,
-                    )
-
-                invalidate_hardware_cache(reset_gpu=False)
-                detect_hardware_tier(force=False)
-
-        def _emit_bake(raw_pct: int, msg: str) -> None:
-            if not progress_cb:
-                return
-            clamped = max(0, min(100, int(raw_pct)))
-            mapped = bake_start_pct + int(round((clamped / 100.0) * (100 - bake_start_pct)))
-            if clamped < 100:
-                mapped = min(99, mapped)
-            progress_cb(mapped, f"{bake_prefix}{msg}")
-
-        ok, reason = self._can_bake_now(require_idle=require_idle)
-        if not ok:
-            return {"ok": False, "skipped_reason": reason, "baked_now": 0}
-
-        # Step 1: Always clean expired / game-state-drifted entries & orphaned files before baking new ones
-        pruned = self.prune_expired_dynamic_pool(force_disk_gc=True, force_db=True)
-        if progress_cb and (pruned.get("removed_entries") or pruned.get("deleted_files")):
-            _emit_bake(
-                5,
-                f"已自动清理 {pruned.get('removed_entries', 0)} 条过期语音 / {pruned.get('deleted_files', 0)} 个旧音频，准备生成新语音...",
-            )
-
-        target_langs = [l for l in (langs or ["zh", "ja"]) if l in ("zh", "ja")]
-        now_ts = time.time()
-        snap = _get_live_db_snapshot()
-        with self._lock:
-            raw_ai_items = list(self._pending_ai_queue)
-            self._pending_ai_queue.clear()
-
-        ai_items: list[dict[str, Any]] = []
-        for ai_it in raw_ai_items:
-            enriched_ai = enrich_dynamic_entry(ai_it, snap=snap, now=now_ts)
-            exp, _ = evaluate_dynamic_entry_expiry(enriched_ai, now=now_ts, snap=snap, require_audio=False)
-            if not exp:
-                ai_items.append(enriched_ai)
-
-        candidates = ai_items + self._materialize_dynamic_candidates(limit=55)
-        baked_now = 0
-        self._state["baking_dynamic"] = True
+        used_worker = False
+        unprocessed_ai: list[dict[str, Any]] = []
         try:
+            bake_start_pct = 0
+            bake_prefix = ""
+
+            if auto_bootstrap:
+                invalidate_hardware_cache(reset_gpu=False)
+                hw = detect_hardware_tier(force=False)
+                if not hw["can_local_clone"]:
+                    return {"ok": False, "skipped_reason": "当前设备未检测到 ≥ 4 GB NVIDIA 显卡", "baked_now": 0}
+
+                need_env = not hw["env_installed"]
+                need_model = not hw["model_downloaded"]
+                if need_env or need_model:
+                    if need_env and need_model:
+                        env_span = (0, 30)
+                        mdl_span = (30, 65)
+                        bake_start_pct = 65
+                        env_tag, mdl_tag, bake_prefix = "[1/3 环境] ", "[2/3 模型] ", "[3/3 生成] "
+                    elif need_env:
+                        env_span = (0, 50)
+                        mdl_span = (50, 50)
+                        bake_start_pct = 50
+                        env_tag, mdl_tag, bake_prefix = "[1/2 环境] ", "", "[2/2 生成] "
+                    else:
+                        env_span = (0, 0)
+                        mdl_span = (0, 55)
+                        bake_start_pct = 55
+                        env_tag, mdl_tag, bake_prefix = "", "[1/2 模型] ", "[2/2 生成] "
+
+                    if need_env:
+                        if cancel_event and cancel_event.is_set():
+                            raise RuntimeError("已取消生成专属语音")
+
+                        def _env_prog(p: int, msg: str) -> None:
+                            if progress_cb:
+                                lo, hi = env_span
+                                mapped = lo + int(round((max(0, min(100, p)) / 100.0) * (hi - lo)))
+                                progress_cb(min(hi, mapped), f"{env_tag}{msg}")
+
+                        ensure_local_tts_env(progress_cb=_env_prog, cancel_event=cancel_event)
+
+                    if need_model:
+                        if cancel_event and cancel_event.is_set():
+                            raise RuntimeError("已取消生成专属语音")
+
+                        def _mdl_prog(p: int, msg: str) -> None:
+                            if progress_cb:
+                                lo, hi = mdl_span
+                                mapped = lo + int(round((max(0, min(100, p)) / 100.0) * (hi - lo)))
+                                progress_cb(min(hi, mapped), f"{mdl_tag}{msg}")
+
+                        download_local_model(
+                            model_id=str(hw.get("model_id") or ""),
+                            tier=str(hw.get("tier") or ""),
+                            progress_cb=_mdl_prog,
+                            cancel_event=cancel_event,
+                        )
+
+                    invalidate_hardware_cache(reset_gpu=False)
+                    detect_hardware_tier(force=False)
+
+            def _emit_bake(raw_pct: int, msg: str) -> None:
+                if not progress_cb:
+                    return
+                clamped = max(0, min(100, int(raw_pct)))
+                mapped = bake_start_pct + int(round((clamped / 100.0) * (100 - bake_start_pct)))
+                if clamped < 100:
+                    mapped = min(99, mapped)
+                progress_cb(mapped, f"{bake_prefix}{msg}")
+
+            ok, reason = self._can_bake_now(require_idle=require_idle, allow_during_dynamic=True)
+            if not ok:
+                return {"ok": False, "skipped_reason": reason, "baked_now": 0}
+
+            # Step 1: Always clean expired / game-state-drifted entries & orphaned files before baking new ones
+            pruned = self.prune_expired_dynamic_pool(
+                force_disk_gc=True,
+                force_db=True,
+                _allow_during_dynamic=True,
+            )
+            if progress_cb and (pruned.get("removed_entries") or pruned.get("deleted_files")):
+                _emit_bake(
+                    5,
+                    f"已自动清理 {pruned.get('removed_entries', 0)} 条过期语音 / {pruned.get('deleted_files', 0)} 个旧音频，准备生成新语音...",
+                )
+
+            target_langs = [l for l in (langs or ["zh", "ja"]) if l in ("zh", "ja")] or ["zh", "ja"]
+            now_ts = time.time()
+            snap = _get_live_db_snapshot()
+            with self._lock:
+                raw_ai_items = list(self._pending_ai_queue)
+                self._pending_ai_queue.clear()
+
+            ai_items: list[dict[str, Any]] = []
+            seen_ai_k: set[tuple[str, str]] = set()
+            for ai_it in raw_ai_items:
+                enriched_ai = enrich_dynamic_entry(ai_it, snap=snap, now=now_ts)
+                k_ai = (enriched_ai["zh"], enriched_ai["ja"])
+                if k_ai in seen_ai_k:
+                    continue
+                exp, _ = evaluate_dynamic_entry_expiry(enriched_ai, now=now_ts, snap=snap, require_audio=False)
+                if not exp:
+                    ai_items.append(enriched_ai)
+                    seen_ai_k.add(k_ai)
+
+            n_ai = len(ai_items)
+            candidates = ai_items + self._materialize_dynamic_candidates(limit=55)
+            baked_now = 0
+            # Track unprocessed AI items so early cap/cancel/game-pause never drops them from the queue!
+            unprocessed_ai = list(ai_items)
+            processed_ai_idx: set[int] = set()
+
             for idx, item in enumerate(candidates):
                 if baked_now >= max_new:
                     break
@@ -2874,7 +3347,15 @@ class RinneIdleBaker:
 
                 any_ready = False
                 baked_this_item = False
+                interrupted_mid_item = False
                 for lang_k in target_langs:
+                    if (cancel_event and cancel_event.is_set()) or self._stop_event.is_set():
+                        interrupted_mid_item = True
+                        break
+                    if self._pause_for_game.is_set() or self._is_game_running_fn():
+                        interrupted_mid_item = True
+                        unload_worker_vram()
+                        break
                     txt = (item.get(lang_k) or "").strip()
                     if not txt:
                         continue
@@ -2882,6 +3363,7 @@ class RinneIdleBaker:
                     if any(_is_valid_audio_file(_dynamic_audio_path(h, lang_k, e)) for e in (".ogg", ".wav")):
                         any_ready = True
                         continue
+                    used_worker = True
                     wav = synthesize_via_local_clone(txt, lang_k, seed=None)
                     if wav:
                         comp, ext = _wav_bytes_to_ogg_opus(wav)
@@ -2901,10 +3383,29 @@ class RinneIdleBaker:
                             item["created_at"] = round(now_save, 1)
                             item["expires_at"] = round(now_save + ttl, 1)
                     self._save_dynamic_pool_entry(item)
+                if idx < n_ai and not interrupted_mid_item:
+                    processed_ai_idx.add(idx)
+
+            unprocessed_ai = [ai_items[i] for i in range(n_ai) if i not in processed_ai_idx]
         finally:
-            self._state["baking_dynamic"] = False
+            with self._lock:
+                if unprocessed_ai:
+                    merged_q: list[dict[str, Any]] = []
+                    seen_q: set[tuple[str, str]] = set()
+                    for q_it in (*unprocessed_ai, *self._pending_ai_queue):
+                        qk = (str(q_it.get("zh") or "").strip(), str(q_it.get("ja") or "").strip())
+                        if qk not in seen_q:
+                            seen_q.add(qk)
+                            merged_q.append(q_it)
+                    self._pending_ai_queue = merged_q[:24]
+                self._state["baking_dynamic"] = False
             invalidate_voice_pack_stats()
-            if require_idle:
+            if used_worker and (
+                require_idle
+                or get_voice_mode() != "realtime"
+                or self._pause_for_game.is_set()
+                or self._is_game_running_fn()
+            ):
                 unload_worker_vram()
 
         return {
@@ -2934,21 +3435,29 @@ class RinneIdleBaker:
                     self.prune_expired_dynamic_pool(force_disk_gc=True, force_db=False)
 
                 settings = db.get_all_settings()
+                saved_ach = settings.get("gc_unlocked_achievements") or {}
+                is_unlocked = bool(settings.get("rinne_unlocked", False)) or (
+                    isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window"))
+                )
+                is_enabled = settings.get("rinne_enabled", True) is not False
+                voice_on = bool(settings.get("rinne_voice_enabled", True))
                 auto_idle = bool(settings.get("rinne_idle_bake_enabled", True))
-                hw_idle = detect_hardware_tier()
                 if (
-                    auto_idle
+                    is_unlocked
+                    and is_enabled
+                    and voice_on
+                    and auto_idle
                     and not self._state["baking_static"]
                     and not self._state["baking_dynamic"]
-                    and hw_idle["ready"]
-                    and hw_idle["model_downloaded"]
                 ):
-                    ok, _ = self._can_bake_now(require_idle=True)
-                    if ok:
-                        pref_lang = "ja" if str(settings.get("rinne_voice_lang") or "zh").lower() == "ja" else "zh"
-                        other_lang = "zh" if pref_lang == "ja" else "ja"
-                        # Prioritize user's current language first (small batch of 6 lines per idle window)
-                        self.bake_dynamic_pool_batch(langs=[pref_lang, other_lang], max_new=6, require_idle=True)
+                    hw_idle = detect_hardware_tier()
+                    if hw_idle["ready"] and hw_idle["model_downloaded"]:
+                        ok, _ = self._can_bake_now(require_idle=True)
+                        if ok:
+                            pref_lang = "ja" if str(settings.get("rinne_voice_lang") or "zh").lower() == "ja" else "zh"
+                            other_lang = "zh" if pref_lang == "ja" else "ja"
+                            # Prioritize user's current language first (small batch of 6 lines per idle window)
+                            self.bake_dynamic_pool_batch(langs=[pref_lang, other_lang], max_new=6, require_idle=True)
             except Exception:
                 pass
             # Check again every 75 seconds
@@ -2970,6 +3479,7 @@ class RinneIdleBaker:
             "pack": get_voice_pack_stats(),
             "baker": dict(self._state),
             "idle_bake_enabled": bool(s.get("rinne_idle_bake_enabled", True)),
+            "voice_mode": get_voice_mode(s),
         }
 
 
@@ -2980,14 +3490,323 @@ baker = RinneIdleBaker()
 # Automatic Static Voice Pack ZIP Extraction & One-Click Release Installer
 # =============================================================================
 
+import zlib
+from datetime import datetime as _vp_datetime
+
 _VOICE_PACK_LINE_RE = re.compile(r"^(?:.*/)?(zh|ja)/(line_\d{4}\.(?:ogg|wav))$", re.IGNORECASE)
 _VOICE_PACK_ZIP_LOCK = threading.Lock()
+_MAX_ZIP_ENTRY_BYTES = 8 * 1024 * 1024           # 8 MB cap per audio clip
+_MAX_ZIP_TOTAL_BYTES = int(1.2 * 1024 * 1024 * 1024)  # 1.2 GB cap total extracted bytes
+VOICE_PACK_MANIFEST_PATH = VOICE_PACK_DIR / "static_pack_manifest.json"
 _ALLOWED_VOICE_PACK_HOSTS = {
     "github.com",
     "api.github.com",
+    "codeload.github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 }
+
+
+def _sanitize_voice_pack_repo(repo: str) -> str:
+    from app.version import DEFAULT_UPDATE_REPO
+
+    r = str(repo or "").strip()
+    r = re.sub(r"^https?://github\.com/", "", r, flags=re.IGNORECASE).strip("/").removesuffix(".git")
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", r):
+        return r
+    return DEFAULT_UPDATE_REPO
+
+
+def _parse_voice_semver(v: str) -> tuple[int, int, int, int, int]:
+    raw = str(v or "").strip()
+    if not raw:
+        return (0, 0, 0, 0, 0)
+    no_build = raw.split("+", 1)[0].strip()
+    core_part = no_build
+    is_pre = False
+    if "-" in no_build:
+        core_part, pre_part = no_build.split("-", 1)
+        if pre_part.strip():
+            is_pre = True
+    elif re.search(r"(?:alpha|beta|rc|pre|dev)", no_build, re.IGNORECASE):
+        is_pre = True
+        core_part = re.split(r"(?:alpha|beta|rc|pre|dev)", no_build, maxsplit=1, flags=re.IGNORECASE)[0]
+    cleaned = re.sub(r"^[^0-9]*", "", core_part.strip())
+    nums = [int(x) for x in re.findall(r"\d+", cleaned)[:4]]
+    if not nums:
+        return (0, 0, 0, 0, 0)
+    while len(nums) < 4:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2], nums[3], 0 if is_pre else 1)
+
+
+def _is_allowed_voice_pack_url(url: str, expected_repo: str = "") -> bool:
+    try:
+        parsed = urllib.parse.urlparse(str(url or "").strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https":
+            return False
+        if not (host in _ALLOWED_VOICE_PACK_HOSTS or host.endswith(".githubusercontent.com")):
+            return False
+        if expected_repo:
+            repo_low = _sanitize_voice_pack_repo(expected_repo).lower()
+            path_low = (parsed.path or "").lower()
+            if host in ("github.com", "codeload.github.com"):
+                return path_low.startswith(f"/{repo_low}/")
+            if host == "api.github.com":
+                return path_low.startswith(f"/repos/{repo_low}/")
+            if host in ("objects.githubusercontent.com", "release-assets.githubusercontent.com"):
+                return True
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _file_sha256_hex(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(131072), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _file_crc32(path: Path) -> int:
+    crc = 0
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(65536), b""):
+            crc = zlib.crc32(chunk, crc)
+    return crc & 0xFFFFFFFF
+
+
+def _read_voice_pack_manifest() -> dict[str, Any]:
+    if not VOICE_PACK_MANIFEST_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(VOICE_PACK_MANIFEST_PATH.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_voice_pack_manifest(meta: dict[str, Any]) -> None:
+    VOICE_PACK_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = VOICE_PACK_DIR / f".static_pack_manifest.{os.getpid()}.{threading.get_ident()}.tmp"
+    payload = json.dumps(meta, ensure_ascii=False, indent=2)
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, VOICE_PACK_MANIFEST_PATH)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def has_local_voice_pack() -> bool:
+    """Return True if the user has ever installed/downloaded/baked the static voice pack locally."""
+    if VOICE_PACK_MANIFEST_PATH.is_file():
+        return True
+    for lang_k in ("zh", "ja"):
+        d = VOICE_PACK_DIR / "static" / lang_k
+        if not d.is_dir():
+            continue
+        try:
+            with os.scandir(d) as it:
+                for ent in it:
+                    if ent.is_file() and ent.name.startswith("line_") and ent.name.endswith((".ogg", ".wav")):
+                        return True
+        except OSError:
+            continue
+    return False
+
+
+def get_static_voice_pack_summary(force: bool = False) -> dict[str, Any]:
+    """Fast local-only summary of the installed static voice pack (zero network calls)."""
+    stats = get_voice_pack_stats(force=force)
+    zh = int(stats.get("static_zh_baked") or 0)
+    ja = int(stats.get("static_ja_baked") or 0)
+    total = int(stats.get("static_total") or 1000)
+    manifest = _read_voice_pack_manifest()
+    local_zips = find_local_voice_pack_zips()
+    installed = bool(zh > 0 or ja > 0 or bool(manifest))
+    complete = bool(total > 0 and zh >= total and ja >= total)
+    return {
+        "installed": installed,
+        "complete": complete,
+        "static_zh_baked": zh,
+        "static_ja_baked": ja,
+        "static_total": total,
+        "installed_clips": zh + ja,
+        "total_clips": total * 2,
+        "local_zip_available": bool(local_zips),
+        "local_zip_name": local_zips[0].name if local_zips else "",
+        "installed_version": str(manifest.get("release_tag") or "").strip(),
+        "manifest": manifest,
+    }
+
+
+def _voice_pack_route_configs() -> list[tuple[str, dict[str, Any]]]:
+    settings = db.get_all_settings()
+    proxy = _normalize_proxy_url(settings.get("ai_proxy"))
+    sys_has_proxy = False
+    try:
+        import urllib.request as _ur
+        sys_has_proxy = bool(_ur.getproxies())
+    except Exception:
+        sys_has_proxy = False
+    route_cfgs: list[tuple[str, dict[str, Any]]] = []
+    if proxy:
+        route_cfgs.append(("应用代理", {"proxy": proxy, "trust_env": False}))
+    if sys_has_proxy:
+        route_cfgs.append(("系统代理", {"trust_env": True}))
+    route_cfgs.append(("直连", {"trust_env": False}))
+    return route_cfgs
+
+
+def _extract_voice_asset_from_release(rel: dict[str, Any], repo: str) -> dict[str, Any] | None:
+    if not isinstance(rel, dict) or rel.get("draft"):
+        return None
+    rel_tag = str(rel.get("tag_name") or "").strip()
+    for asset in (rel.get("assets") or []):
+        an = str(asset.get("name") or "").lower()
+        au = str(asset.get("browser_download_url") or "").strip()
+        if not (an.endswith(".zip") and "rinne" in an and "voice" in an and au):
+            continue
+        if not _is_allowed_voice_pack_url(au, expected_repo=repo):
+            continue
+        raw_an = Path(str(asset.get("name") or "rinne-voice-pack.zip")).name
+        safe_an = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_an).strip("._") or "rinne-voice-pack.zip"
+        if not safe_an.lower().endswith(".zip"):
+            safe_an += ".zip"
+        size_b = int(asset.get("size") or 0)
+        return {
+            "repo": repo,
+            "release_tag": rel_tag,
+            "published_at": str(rel.get("published_at") or "")[:10],
+            "asset_id": int(asset.get("id") or 0),
+            "asset_name": safe_an[:100],
+            "size": size_b,
+            "size_mb": round(size_b / (1024 * 1024), 1) if size_b > 0 else 0.0,
+            "updated_at": str(asset.get("updated_at") or ""),
+            "digest": str(asset.get("digest") or "").strip(),
+            "download_url": au,
+            "release_url": str(rel.get("html_url") or f"https://github.com/{repo}/releases"),
+        }
+    return None
+
+
+def pick_voice_pack_from_releases(
+    rels: list[dict[str, Any]],
+    repo: str,
+    target_tag: str = "",
+) -> dict[str, Any] | None:
+    """Choose the best voice-pack asset from a GitHub releases list (matching `target_tag` if given)."""
+    candidates: list[dict[str, Any]] = []
+    for rel in rels or []:
+        item = _extract_voice_asset_from_release(rel, repo)
+        if item:
+            candidates.append(item)
+    if not candidates:
+        return None
+    tgt = str(target_tag or "").strip()
+    if tgt:
+        tgt_norm = tgt.lstrip("vV").lower()
+        for c in candidates:
+            if c["release_tag"].lstrip("vV").lower() == tgt_norm:
+                return c
+        tgt_sem = _parse_voice_semver(tgt)
+        if any(tgt_sem[:4]):
+            eligible = [c for c in candidates if _parse_voice_semver(c["release_tag"]) <= tgt_sem]
+            if eligible:
+                eligible.sort(key=lambda c: _parse_voice_semver(c["release_tag"]), reverse=True)
+                return eligible[0]
+    candidates.sort(key=lambda c: (_parse_voice_semver(c["release_tag"]), c.get("updated_at") or ""), reverse=True)
+    return candidates[0]
+
+
+def find_remote_voice_pack_asset(
+    repo_override: str = "",
+    target_tag: str = "",
+    releases_override: list[dict[str, Any]] | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any] | None:
+    """Resolve the newest (or `target_tag`-aligned) static voice pack ZIP asset from GitHub Releases."""
+    settings = db.get_all_settings()
+    repo = _sanitize_voice_pack_repo(repo_override or str(settings.get("update_repo") or ""))
+
+    if releases_override is not None:
+        return pick_voice_pack_from_releases(releases_override, repo, target_tag=target_tag)
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "GameChronicle-VoicePack/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    api_url = f"https://api.github.com/repos/{repo}/releases?per_page=15"
+
+    if client is not None:
+        try:
+            resp = client.get(api_url)
+            if resp.status_code == 200:
+                return pick_voice_pack_from_releases(resp.json() or [], repo, target_tag=target_tag)
+        except Exception:
+            return None
+        return None
+
+    for _r_label, r_cfg in _voice_pack_route_configs():
+        try:
+            with httpx.Client(timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=True, headers=headers, **r_cfg) as cli:
+                resp = cli.get(api_url)
+                if resp.status_code == 200:
+                    return pick_voice_pack_from_releases(resp.json() or [], repo, target_tag=target_tag)
+        except Exception:
+            continue
+    return None
+
+
+def needs_voice_pack_update(
+    remote: dict[str, Any] | None,
+    local_summary: dict[str, Any] | None = None,
+    *,
+    strict_untracked: bool = True,
+    current_app_version: str = "",
+) -> tuple[bool, str]:
+    """Compare remote voice-pack asset metadata against local install/manifest."""
+    if not remote:
+        return False, "当前仓库 Releases 暂未发现语音包附件"
+    loc = local_summary if local_summary is not None else get_static_voice_pack_summary()
+    r_tag = str(remote.get("release_tag") or "").strip() or "最新"
+    if not loc.get("installed"):
+        return True, "本地尚未安装离线语音包"
+    if not loc.get("complete"):
+        return True, f"本地语音包不完整（{loc.get('installed_clips', 0)}/{loc.get('total_clips', 2000)} 句）"
+
+    manifest = loc.get("manifest") or {}
+    r_digest = str(remote.get("digest") or "").strip().lower()
+    m_digest = str(manifest.get("digest") or "").strip().lower()
+    m_sha = str(manifest.get("zip_sha256") or "").strip().lower()
+    if r_digest:
+        if m_digest == r_digest or (m_sha and f"sha256:{m_sha}" == r_digest):
+            return False, f"本地语音包已是最新（{r_tag}）"
+    r_id = int(remote.get("asset_id") or 0)
+    m_id = int(manifest.get("asset_id") or 0)
+    if r_id and m_id and r_id == m_id:
+        if (
+            str(manifest.get("updated_at") or "") == str(remote.get("updated_at") or "")
+            and int(manifest.get("size") or 0) == int(remote.get("size") or 0)
+        ):
+            return False, f"本地语音包已是最新（{r_tag}）"
+
+    has_fingerprint = bool(m_digest or m_sha or m_id)
+    if not has_fingerprint:
+        if not strict_untracked and current_app_version:
+            if _parse_voice_semver(r_tag) <= _parse_voice_semver(current_app_version):
+                return False, f"本地语音包已完整就绪（远程最新 {r_tag}）"
+        return True, f"将与远程语音包 {r_tag} 增量校验并同步更新"
+
+    return True, f"发现新版语音包 {r_tag}"
 
 
 def find_local_voice_pack_zips() -> list[Path]:
@@ -3020,6 +3839,9 @@ def extract_static_voice_pack_zip(
     zip_path: Path,
     progress_cb: Any = None,
     cancel_event: Any = None,
+    *,
+    overwrite: bool = False,
+    manifest_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Safely extract validated `line_XXXX.ogg/wav` clips from a voice-pack ZIP into `data/rinne_voice_pack/static/`."""
     zp = Path(zip_path)
@@ -3047,7 +3869,11 @@ def extract_static_voice_pack_zip(
 
             total = len(matched)
             extracted = 0
+            added = 0
+            updated = 0
             skipped = 0
+            cancelled = False
+            total_extracted_bytes = 0
             zh_dir = VOICE_PACK_DIR / "static" / "zh"
             ja_dir = VOICE_PACK_DIR / "static" / "ja"
             zh_dir.mkdir(parents=True, exist_ok=True)
@@ -3058,37 +3884,119 @@ def extract_static_voice_pack_zip(
 
             for idx, (info, lang_k, fname) in enumerate(matched, start=1):
                 if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
                     break
-                dst = (zh_dir if lang_k == "zh" else ja_dir) / fname
-                if dst.is_file() and dst.stat().st_size == info.file_size and info.file_size > 256:
+                if info.file_size > _MAX_ZIP_ENTRY_BYTES:
+                    raise ValueError(f"语音包内单条音频 {fname} 体积超过 8 MB 安全上限")
+                lang_dir = zh_dir if lang_k == "zh" else ja_dir
+                dst = lang_dir / fname
+                existed_before = dst.is_file()
+                same_content = False
+                if not overwrite and existed_before and info.file_size > 256:
+                    try:
+                        if dst.stat().st_size == info.file_size and _file_crc32(dst) == (info.CRC & 0xFFFFFFFF):
+                            same_content = True
+                    except OSError:
+                        same_content = False
+
+                if same_content:
                     skipped += 1
                 else:
-                    tmp = dst.with_suffix(dst.suffix + ".tmp")
-                    with zf.open(info, "r") as src_f, tmp.open("wb") as out_f:
-                        shutil.copyfileobj(src_f, out_f, length=65536)
-                    tmp.replace(dst)
-                    extracted += 1
+                    tmp = dst.parent / f".{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    cancelled_mid = False
+                    try:
+                        entry_bytes = 0
+                        with zf.open(info, "r") as src_f, tmp.open("wb") as out_f:
+                            while True:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    cancelled_mid = True
+                                    break
+                                buf = src_f.read(65536)
+                                if not buf:
+                                    break
+                                entry_bytes += len(buf)
+                                total_extracted_bytes += len(buf)
+                                if entry_bytes > _MAX_ZIP_ENTRY_BYTES:
+                                    raise ValueError(f"语音包内单条音频 {fname} 解压体积超过 8 MB 安全上限")
+                                if total_extracted_bytes > _MAX_ZIP_TOTAL_BYTES:
+                                    raise ValueError("语音包解压总体积超过 1.2 GB 安全上限")
+                                out_f.write(buf)
+                        if cancelled_mid:
+                            cancelled = True
+                            break
+                        tmp.replace(dst)
+                        # Clean up superseded sibling extension (.wav <-> .ogg) so new clip always takes effect
+                        alt_ext = ".wav" if fname.endswith(".ogg") else ".ogg"
+                        alt_dst = lang_dir / f"{fname[:-4]}{alt_ext}"
+                        if alt_dst.is_file():
+                            try:
+                                alt_dst.unlink()
+                            except OSError:
+                                pass
+                        extracted += 1
+                        if existed_before:
+                            updated += 1
+                        else:
+                            added += 1
+                    finally:
+                        if tmp.exists():
+                            try:
+                                tmp.unlink()
+                            except OSError:
+                                pass
                 if progress_cb and (idx % 100 == 0 or idx == total):
                     pct = 5 + int(idx / max(1, total) * 94)
-                    progress_cb(pct, f"正在解压语音包：{idx}/{total}（新解压 {extracted}，跳过已有 {skipped}）")
+                    progress_cb(pct, f"正在解压语音包：{idx}/{total}（新增 {added}，更新 {updated}，跳过未变 {skipped}）")
 
         invalidate_voice_pack_stats()
         stats = get_voice_pack_stats(force=True)
+        if cancelled:
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("语音包解压已取消")
+
+        # Record local manifest so future app updates know the exact installed voice-pack fingerprint
+        try:
+            meta: dict[str, Any] = dict(manifest_meta or {})
+            zip_sha = str(meta.get("zip_sha256") or "").strip().lower()
+            if not zip_sha:
+                zip_sha = _file_sha256_hex(zp)
+            meta.setdefault("source", "local_zip")
+            meta.setdefault("asset_name", zp.name)
+            meta["size"] = int(meta.get("size") or zp.stat().st_size)
+            meta["zip_sha256"] = zip_sha
+            if not meta.get("digest"):
+                meta["digest"] = f"sha256:{zip_sha}"
+            meta["installed_at"] = _vp_datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            meta["static_zh_baked"] = int(stats["static_zh_baked"])
+            meta["static_ja_baked"] = int(stats["static_ja_baked"])
+            meta["static_total"] = int(stats["static_total"])
+            _write_voice_pack_manifest(meta)
+        except Exception:
+            pass
+
         if progress_cb:
             progress_cb(
                 100,
                 f"凛音静态语音包就绪：中 {stats['static_zh_baked']}/{stats['static_total']} · 日 {stats['static_ja_baked']}/{stats['static_total']}",
             )
+        change_desc = (
+            f"新增 {added} / 更新 {updated} 条"
+            if updated > 0
+            else f"新解压 {extracted} 条"
+        )
         return {
             "ok": True,
+            "updated": extracted > 0,
             "zip_name": zp.name,
             "matched": total,
             "extracted": extracted,
+            "added": added,
+            "updated_clips": updated,
             "skipped": skipped,
             "static_zh_baked": stats["static_zh_baked"],
             "static_ja_baked": stats["static_ja_baked"],
             "static_total": stats["static_total"],
-            "summary_text": f"凛音语音包解压完成（新解压 {extracted} 条，共就绪中 {stats['static_zh_baked']} / 日 {stats['static_ja_baked']} 句）",
+            "summary_text": f"凛音语音包就绪（{change_desc}，共中 {stats['static_zh_baked']} / 日 {stats['static_ja_baked']} 句）",
         }
 
 
@@ -3111,7 +4019,7 @@ def auto_extract_local_voice_pack_if_needed(verbose: bool = False) -> dict[str, 
     if verbose:
         print(f"[GameChronicle] 检测到凛音语音包 {target_zip.name}，正在自动解压 2,000 句语音...", flush=True)
     try:
-        res = extract_static_voice_pack_zip(target_zip)
+        res = extract_static_voice_pack_zip(target_zip, manifest_meta={"source": "auto_local_zip", "asset_name": target_zip.name})
         if verbose:
             print(f"[GameChronicle] {res['summary_text']}", flush=True)
         return res
@@ -3121,88 +4029,81 @@ def auto_extract_local_voice_pack_if_needed(verbose: bool = False) -> dict[str, 
         return {"ok": False, "error": str(exc), "zip_name": target_zip.name}
 
 
-def install_static_voice_pack(progress_cb: Any = None, cancel_event: Any = None) -> dict[str, Any]:
-    """Install the 2,000-line static voice pack: auto-extract local ZIP if found, else download from GitHub Releases (dual-route Proxy <-> Direct)."""
-    from app.version import DEFAULT_UPDATE_REPO
-
-    local_zips = find_local_voice_pack_zips()
-    if local_zips:
-        if progress_cb:
-            progress_cb(3, f"发现本地语音压缩包 {local_zips[0].name}，直接解压安装...")
-        return extract_static_voice_pack_zip(local_zips[0], progress_cb=progress_cb, cancel_event=cancel_event)
+def install_static_voice_pack(
+    progress_cb: Any = None,
+    cancel_event: Any = None,
+    *,
+    prefer_local: bool = True,
+    repo_override: str = "",
+    target_tag: str = "",
+    remote_asset: dict[str, Any] | None = None,
+    skip_if_up_to_date: bool = False,
+) -> dict[str, Any]:
+    """Install or update the 2,000-line static voice pack (optional local ZIP fast-path or GitHub Releases dual-route download)."""
+    if prefer_local and not target_tag and not remote_asset:
+        local_zips = find_local_voice_pack_zips()
+        if local_zips:
+            if progress_cb:
+                progress_cb(3, f"发现本地语音压缩包 {local_zips[0].name}，直接解压安装...")
+            return extract_static_voice_pack_zip(
+                local_zips[0],
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+                manifest_meta={"source": "local_zip", "asset_name": local_zips[0].name},
+            )
 
     settings = db.get_all_settings()
-    proxy = _normalize_proxy_url(settings.get("ai_proxy"))
-    repo = str(settings.get("update_repo") or DEFAULT_UPDATE_REPO).strip() or DEFAULT_UPDATE_REPO
-    repo = re.sub(r"^https?://github\.com/", "", repo, flags=re.IGNORECASE).strip("/").removesuffix(".git")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        repo = DEFAULT_UPDATE_REPO
-
-    sys_has_proxy = False
-    try:
-        import urllib.request as _ur
-        sys_has_proxy = bool(_ur.getproxies())
-    except Exception:
-        sys_has_proxy = False
-
-    route_cfgs: list[tuple[str, dict[str, Any]]] = []
-    if proxy:
-        route_cfgs.append(("代理", {"proxy": proxy, "trust_env": False}))
-    elif sys_has_proxy:
-        route_cfgs.append(("系统代理", {"trust_env": True}))
-    route_cfgs.append(("直连", {"trust_env": False}))
-
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "GameChronicle-VoicePack/1.0",
-    }
+    repo = _sanitize_voice_pack_repo(repo_override or str(settings.get("update_repo") or ""))
+    route_cfgs = _voice_pack_route_configs()
 
     if progress_cb:
-        progress_cb(2, "正在连接 GitHub Releases 查找凛音语音包...")
+        progress_cb(2, "正在连接 GitHub Releases 查找离线语音包...")
 
-    dl_url = ""
-    asset_name = ""
-    asset_size = 0
-    last_err = ""
-    api_url = f"https://api.github.com/repos/{repo}/releases?per_page=8"
-    for r_label, r_cfg in route_cfgs:
-        try:
-            with httpx.Client(timeout=httpx.Timeout(15.0, connect=8.0), follow_redirects=True, headers=headers, **r_cfg) as cli:
-                resp = cli.get(api_url)
-                if resp.status_code != 200:
-                    last_err = f"{r_label} HTTP {resp.status_code}"
-                    continue
-                rels = resp.json() or []
-                for rel in rels:
-                    for asset in (rel.get("assets") or []):
-                        an = str(asset.get("name") or "").lower()
-                        au = str(asset.get("browser_download_url") or "").strip()
-                        if an.endswith(".zip") and "rinne" in an and "voice" in an and au:
-                            parsed = urllib.parse.urlparse(au)
-                            host = (parsed.hostname or "").lower()
-                            if parsed.scheme == "https" and (host in _ALLOWED_VOICE_PACK_HOSTS or host.endswith(".githubusercontent.com")):
-                                dl_url = au
-                                asset_name = str(asset.get("name") or "rinne-voice-pack.zip")
-                                asset_size = int(asset.get("size") or 0)
-                                break
-                    if dl_url:
-                        break
-            if dl_url:
-                break
-        except Exception as exc:
-            last_err = f"{r_label}: {exc}"
+    asset = remote_asset
+    if not asset:
+        asset = find_remote_voice_pack_asset(repo_override=repo, target_tag=target_tag)
 
-    if not dl_url:
-        raise RuntimeError(f"未在 GitHub Releases 找到凛音语音包（{last_err or '可能尚未上传附件'}），可手动下载后放进程序目录重启自动解压")
+    if not asset or not asset.get("download_url"):
+        raise RuntimeError("未在 GitHub Releases 找到凛音语音包（可能尚未上传附件或网络连接受限），可手动下载后导入 ZIP")
+
+    dl_url = str(asset["download_url"]).strip()
+    if not _is_allowed_voice_pack_url(dl_url, expected_repo=repo):
+        raise RuntimeError("语音包下载地址未通过受信任 GitHub 域名校验")
+
+    asset_name = str(asset.get("asset_name") or "rinne-voice-pack.zip")
+    asset_size = int(asset.get("size") or 0)
+    r_tag = str(asset.get("release_tag") or "").strip()
+
+    if skip_if_up_to_date:
+        need_upd, reason = needs_voice_pack_update(asset, strict_untracked=True)
+        if not need_upd:
+            if progress_cb:
+                progress_cb(100, reason)
+            loc = get_static_voice_pack_summary()
+            return {
+                "ok": True,
+                "updated": False,
+                "already_up_to_date": True,
+                "release_tag": r_tag,
+                "asset_name": asset_name,
+                "static_zh_baked": loc["static_zh_baked"],
+                "static_ja_baked": loc["static_ja_baked"],
+                "static_total": loc["static_total"],
+                "summary_text": reason,
+            }
 
     tmp_dir = DATA_DIR / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    tmp_zip = tmp_dir / f"dl_{asset_name}"
+    tmp_zip = (tmp_dir / f"dl_{secrets.token_hex(4)}_{asset_name}").resolve()
+    if not tmp_zip.is_relative_to(tmp_dir.resolve()):
+        raise RuntimeError("语音包临时路径校验失败")
 
     downloaded_ok = False
+    last_err = ""
     for r_label, r_cfg in route_cfgs:
         if cancel_event is not None and cancel_event.is_set():
-            raise RuntimeError("任务已取消")
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("语音包下载已取消")
         if progress_cb:
             progress_cb(6, f"正在通过{r_label}下载 {asset_name}...")
         try:
@@ -3216,7 +4117,8 @@ def install_static_voice_pack(progress_cb: Any = None, cancel_event: Any = None)
                     with tmp_zip.open("wb") as fp:
                         for chunk in r.iter_bytes(chunk_size=131072):
                             if cancel_event is not None and cancel_event.is_set():
-                                raise RuntimeError("任务已取消")
+                                from app.task_manager import TaskCancelledError
+                                raise TaskCancelledError("语音包下载已取消")
                             fp.write(chunk)
                             got += len(chunk)
                             now_t = time.monotonic()
@@ -3230,6 +4132,13 @@ def install_static_voice_pack(progress_cb: Any = None, cancel_event: Any = None)
                 downloaded_ok = True
                 break
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    if tmp_zip.exists():
+                        tmp_zip.unlink()
+                except OSError:
+                    pass
+                raise
             last_err = f"{r_label}: {exc}"
             try:
                 if tmp_zip.exists():
@@ -3241,11 +4150,36 @@ def install_static_voice_pack(progress_cb: Any = None, cancel_event: Any = None)
         raise RuntimeError(f"语音包下载失败（直连与代理均不可用：{last_err}）")
 
     try:
+        actual_sha = _file_sha256_hex(tmp_zip)
+        expected_digest = str(asset.get("digest") or "").strip().lower()
+        if expected_digest.startswith("sha256:"):
+            exp_hex = expected_digest.split(":", 1)[1].strip()
+            if exp_hex and actual_sha != exp_hex:
+                raise RuntimeError(f"语音包 SHA-256 校验不一致（文件可能下载不完整），请重试")
+
         def _ext_cb(p: int, d: str) -> None:
             if progress_cb:
                 progress_cb(75 + int(max(0, min(100, p)) * 0.25), d)
 
-        res = extract_static_voice_pack_zip(tmp_zip, progress_cb=_ext_cb, cancel_event=cancel_event)
+        manifest_meta = {
+            "source": "github_release",
+            "repo": repo,
+            "release_tag": r_tag,
+            "asset_name": asset_name,
+            "asset_id": int(asset.get("asset_id") or 0),
+            "size": int(tmp_zip.stat().st_size),
+            "digest": expected_digest or f"sha256:{actual_sha}",
+            "zip_sha256": actual_sha,
+            "updated_at": str(asset.get("updated_at") or ""),
+        }
+        res = extract_static_voice_pack_zip(
+            tmp_zip,
+            progress_cb=_ext_cb,
+            cancel_event=cancel_event,
+            manifest_meta=manifest_meta,
+        )
+        res["release_tag"] = r_tag
+        res["asset_name"] = asset_name
         return res
     finally:
         try:

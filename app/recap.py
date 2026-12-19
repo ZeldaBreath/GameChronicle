@@ -83,38 +83,51 @@ def resolve_period_bounds(
         today_iso = today.isoformat()
         cands_mn: list[str] = []
         cands_mx: list[str] = []
+        hide_demos_all = bool(db.get_all_settings().get("hide_demo_games", True))
         with db.get_db() as conn:
-            row = conn.execute(
-                f"SELECT MIN(started_at) AS mn, MAX(started_at) AS mx FROM sessions WHERE {src_where}",
+            demo_ids_all: set[int] = set()
+            if hide_demos_all:
+                for gr in conn.execute("SELECT id, name FROM games").fetchall():
+                    if is_demo_or_trial_game(str(gr["name"] or "")):
+                        demo_ids_all.add(int(gr["id"]))
+            for r in conn.execute(
+                f"SELECT game_id, MIN(started_at) AS mn, MAX(started_at) AS mx FROM sessions WHERE {src_where} GROUP BY game_id",
                 src_params or [],
-            ).fetchone()
-            for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
-                v = str(row[col] or "")[:10]
-                if len(v) == 10 and "2000-01-01" <= v <= today_iso:
-                    bag.append(v)
-            pdp_r = conn.execute(
-                "SELECT MIN(play_date) AS mn, MAX(play_date) AS mx FROM platform_daily_plays WHERE seconds > 0"
-            ).fetchone()
-            for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
-                v = str(pdp_r[col] or "")[:10]
-                if len(v) == 10 and "2000-01-01" <= v <= today_iso:
-                    bag.append(v)
+            ).fetchall():
+                if int(r["game_id"]) in demo_ids_all:
+                    continue
+                for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
+                    v = str(r[col] or "")[:10]
+                    if len(v) == 10 and "2000-01-01" <= v <= today_iso:
+                        bag.append(v)
+            for pdp_r in conn.execute(
+                "SELECT game_id, MIN(play_date) AS mn, MAX(play_date) AS mx FROM platform_daily_plays WHERE seconds > 0 GROUP BY game_id"
+            ).fetchall():
+                if int(pdp_r["game_id"]) in demo_ids_all:
+                    continue
+                for col, bag in (("mn", cands_mn), ("mx", cands_mx)):
+                    v = str(pdp_r[col] or "")[:10]
+                    if len(v) == 10 and "2000-01-01" <= v <= today_iso:
+                        bag.append(v)
             # Include real multi-platform first/last played dates (Switch / PlayStation / Steam / Xbox)
-            gm_r = conn.execute(
+            for gm_r in conn.execute(
                 """
-                SELECT MIN(CASE WHEN length(platform_first_played) >= 10 AND substr(platform_first_played,1,10) >= '2000-01-01' THEN substr(platform_first_played,1,10) END) AS fp_mn,
-                       MIN(CASE WHEN length(platform_last_played)  >= 10 AND substr(platform_last_played,1,10)  >= '2000-01-01' THEN substr(platform_last_played,1,10)  END) AS lp_mn,
-                       MAX(CASE WHEN length(platform_last_played)  >= 10 AND substr(platform_last_played,1,10)  <= ?            THEN substr(platform_last_played,1,10)  END) AS lp_mx
+                SELECT id,
+                       substr(platform_first_played, 1, 10) AS fp,
+                       substr(platform_last_played, 1, 10) AS lp
                 FROM games
                 WHERE platform_playtime_seconds >= 60
-                """,
-                (today_iso,),
-            ).fetchone()
-            for v in (gm_r["fp_mn"], gm_r["lp_mn"]):
-                if v and "2000-01-01" <= v <= today_iso:
-                    cands_mn.append(v)
-            if gm_r["lp_mx"] and "2000-01-01" <= gm_r["lp_mx"] <= today_iso:
-                cands_mx.append(gm_r["lp_mx"])
+                """
+            ).fetchall():
+                if int(gm_r["id"]) in demo_ids_all:
+                    continue
+                fp_v = str(gm_r["fp"] or "")
+                lp_v = str(gm_r["lp"] or "")
+                if len(fp_v) == 10 and "2000-01-01" <= fp_v <= today_iso:
+                    cands_mn.append(fp_v)
+                if len(lp_v) == 10 and "2000-01-01" <= lp_v <= today_iso:
+                    cands_mn.append(lp_v)
+                    cands_mx.append(lp_v)
         mn = min(cands_mn) if cands_mn else today_iso
         mx = max(cands_mx) if cands_mx else today_iso
         return (
@@ -127,6 +140,7 @@ def resolve_period_bounds(
 
     # Default: year
     yr = int(start_date[:4]) if (start_date and len(start_date) >= 4 and start_date[:4].isdigit()) else today.year
+    yr = max(1970, min(2100, yr))
     s = date(yr, 1, 1)
     e = date(yr, 12, 31)
     return (
@@ -144,7 +158,18 @@ def _prev_bounds(period_type: str, s_str: str, e_str: str) -> tuple[str, str] | 
     s = date.fromisoformat(s_str)
     e = date.fromisoformat(e_str)
     if period_type == "year":
-        return (date(s.year - 1, 1, 1).isoformat(), date(s.year - 1, 12, 31).isoformat())
+        py = max(1970, s.year - 1)
+        return (date(py, 1, 1).isoformat(), date(py, 12, 31).isoformat())
+    if period_type == "month":
+        py, pm = (s.year - 1, 12) if s.month == 1 else (s.year, s.month - 1)
+        return (date(py, pm, 1).isoformat(), date(py, pm, calendar.monthrange(py, pm)[1]).isoformat())
+    if period_type == "quarter":
+        q_start = ((s.month - 1) // 3) * 3 + 1
+        if q_start == 1:
+            py, pm_s, pm_e = s.year - 1, 10, 12
+        else:
+            py, pm_s, pm_e = s.year, q_start - 3, q_start - 1
+        return (date(py, pm_s, 1).isoformat(), date(py, pm_e, calendar.monthrange(py, pm_e)[1]).isoformat())
     span = (e - s).days + 1
     pe = s - timedelta(days=1)
     ps = pe - timedelta(days=span - 1)
@@ -266,7 +291,10 @@ def _build_time_buckets(
         elif mode == "month":
             k = d_str[:7]
         else:
-            sd = date.fromisoformat(d_str)
+            try:
+                sd = date.fromisoformat(d_str)
+            except ValueError:
+                continue
             w_idx = (sd - s_dt).days // 7 + 1
             k = f"W{w_idx}"
         if k in bucket_secs:
@@ -414,7 +442,7 @@ def compute_recap(
 ) -> dict[str, Any]:
     """Compute complete Steam-Replay-Strip analytics for any chosen date window & directory sources."""
     settings = db.get_all_settings()
-    all_games = db.list_games()
+    all_games = db.list_games(slim=True)
     game_map = {g["id"]: g for g in all_games}
     all_sources = db.list_screenshot_sources()
     src_where, src_params, active_src_ids, active_src_labels = _build_source_clause(source_ids, all_sources)
@@ -449,16 +477,29 @@ def compute_recap(
         ).fetchall()
         first_play_map = {r["game_id"]: r["first_at"] for r in first_rows}
 
-        shot_stats = conn.execute(
+        shot_stat_rows = conn.execute(
             f"""
-            SELECT COUNT(*) AS total_shots,
+            SELECT game_id,
+                   COUNT(*) AS total_shots,
                    SUM(CASE WHEN is_highlight = 1 THEN 1 ELSE 0 END) AS total_highlights,
                    SUM(CASE WHEN is_ai_picked = 1 THEN 1 ELSE 0 END) AS total_ai_picked
             FROM screenshots
             WHERE captured_at >= ? AND captured_at <= ? AND {src_where}
+            GROUP BY game_id
             """,
             [start_ts, end_ts, *src_params],
-        ).fetchone()
+        ).fetchall()
+        shot_stats = {
+            "total_shots": 0,
+            "total_highlights": 0,
+            "total_ai_picked": 0,
+        }
+        for sr in shot_stat_rows:
+            if hide_demos and is_demo_or_trial_game(str(game_map.get(int(sr["game_id"]), {}).get("name") or "")):
+                continue
+            shot_stats["total_shots"] += int(sr["total_shots"] or 0)
+            shot_stats["total_highlights"] += int(sr["total_highlights"] or 0)
+            shot_stats["total_ai_picked"] += int(sr["total_ai_picked"] or 0)
 
         top_shots_raw = conn.execute(
             f"""
@@ -518,20 +559,22 @@ def compute_recap(
             if not (hide_demos and is_demo_or_trial_game(str(game_map.get(int(r["game_id"]), {}).get("name") or "")))
         }
 
-        # Best fallback screenshot per game (so games from historical folders also show real covers!)
+        # Best fallback screenshot per game (window function fetches only 1 row per game instead of scanning all rows into Python)
         game_shot_rows = conn.execute(
             f"""
-            SELECT sc.id, sc.game_id, sc.file_path, sc.external_path
-            FROM screenshots sc
-            WHERE sc.captured_at >= ? AND sc.captured_at <= ? AND {sc_where}
-            ORDER BY sc.is_highlight DESC, sc.is_ai_picked DESC, sc.captured_at DESC
+            SELECT id, game_id, file_path, external_path FROM (
+                SELECT sc.id, sc.game_id, sc.file_path, sc.external_path,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY sc.game_id
+                           ORDER BY sc.is_highlight DESC, sc.is_ai_picked DESC, sc.captured_at DESC, sc.id DESC
+                       ) AS rn
+                FROM screenshots sc
+                WHERE sc.captured_at >= ? AND sc.captured_at <= ? AND {sc_where}
+            ) WHERE rn = 1
             """,
             [start_ts, end_ts, *sc_params],
         ).fetchall()
-        fallback_shot_map: dict[int, dict[str, Any]] = {}
-        for r in game_shot_rows:
-            if r["game_id"] not in fallback_shot_map:
-                fallback_shot_map[r["game_id"]] = dict(r)
+        fallback_shot_map: dict[int, dict[str, Any]] = {int(r["game_id"]): dict(r) for r in game_shot_rows}
 
         period_rev_rows = [
             r for r in conn.execute(
@@ -595,7 +638,7 @@ def compute_recap(
                     prev_game_sec[pgid] += extra_p
             # Include 100%-contained multi-platform games inside [prev[0], prev[1]] for true apples-to-apples YoY!
             prev_cross_gids: set[int] = set()
-            prev_start_yr = int(prev[0][:4])
+            prev_end_yr = int(prev[1][:4])
             for g in all_games:
                 pgid = int(g["id"])
                 if hide_demos and is_demo_or_trial_game(str(g.get("name") or "")):
@@ -603,7 +646,7 @@ def compute_recap(
                 eff_tot = int(g.get("total_seconds") or 0)
                 if eff_tot < 60:
                     continue
-                lp_d = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
+                lp_d = str(g.get("last_played_at") or g.get("platform_last_played") or "")[:10]
                 if not (len(lp_d) == 10 and prev[0] <= lp_d <= prev[1]):
                     continue
                 fp_c = [str(g.get("platform_first_played") or "")[:10]]
@@ -614,7 +657,12 @@ def compute_recap(
                 fp_c = [x for x in fp_c if len(x) == 10]
                 fp_d = min(fp_c) if fp_c else ""
                 ry = g.get("release_year")
-                rel_in = isinstance(ry, int) and ry == prev_start_yr and pt in ("year", "custom")
+                rel_in = (
+                    isinstance(ry, int)
+                    and prev[0] <= f"{ry:04d}-01-01"
+                    and ry <= prev_end_yr
+                    and pt in ("year", "custom")
+                )
                 if (fp_d and prev[0] <= fp_d <= prev[1]) or (not fp_d and rel_in):
                     if eff_tot > prev_game_sec[pgid]:
                         prev_game_sec[pgid] = eff_tot
@@ -626,11 +674,15 @@ def compute_recap(
             if prev_game_sec:
                 best_pgid = max(prev_game_sec.items(), key=lambda kv: kv[1])[0]
                 prev_top_game = str(game_map.get(best_pgid, {}).get("name") or "")
-            p_shot_row = conn.execute(
-                f"SELECT COUNT(*) FROM screenshots WHERE captured_at >= ? AND captured_at <= ? AND {src_where}",
+            p_shot_rows = conn.execute(
+                f"SELECT game_id, COUNT(*) AS cnt FROM screenshots WHERE captured_at >= ? AND captured_at <= ? AND {src_where} GROUP BY game_id",
                 [p_start_ts, p_end_ts, *src_params],
-            ).fetchone()
-            prev_shots_count = int(p_shot_row[0] or 0)
+            ).fetchall()
+            prev_shots_count = sum(
+                int(pr["cnt"] or 0)
+                for pr in p_shot_rows
+                if not (hide_demos and is_demo_or_trial_game(str(game_map.get(int(pr["game_id"]), {}).get("name") or "")))
+            )
 
     # Per-game aggregation: local sessions + authentic daily platform logs + 100%-contained multi-platform games
     per_game_sec: dict[int, int] = defaultdict(int)
@@ -670,7 +722,7 @@ def compute_recap(
     cross_period_active_gids: set[int] = set()
     first_in_period_gids: set[int] = set()
     unattributed_bucket_sec = 0
-    start_year = int(s_str[:4])
+    end_year = int(e_str[:4])
 
     for g in all_games:
         gid = int(g["id"])
@@ -688,7 +740,7 @@ def compute_recap(
                 fp_candidates.append(efp)
         fp_candidates = [x for x in fp_candidates if len(x) == 10]
         fp_date = min(fp_candidates) if fp_candidates else ""
-        lp_date = str(g.get("platform_last_played") or g.get("last_played_at") or "")[:10]
+        lp_date = str(g.get("last_played_at") or g.get("platform_last_played") or "")[:10]
         ry = g.get("release_year")
 
         if pt == "all":
@@ -719,7 +771,12 @@ def compute_recap(
         if not (len(lp_date) == 10 and s_str <= lp_date <= e_str):
             continue
 
-        released_in_window = isinstance(ry, int) and ry >= start_year and pt in ("year", "custom")
+        released_in_window = (
+            isinstance(ry, int)
+            and s_str <= f"{ry:04d}-01-01"
+            and ry <= end_year
+            and pt in ("year", "custom")
+        )
 
         if (fp_date and s_str <= fp_date <= e_str) or (not fp_date and released_in_window):
             # 100% of this game's official playtime occurred inside [s_str, e_str] — mathematically exact!
@@ -1337,6 +1394,15 @@ def compute_recap(
     else:
         default_persona = "跨界冒险收藏家"
 
+    story_moments, memory_notes = _build_story_moments(
+        sessions=sessions,
+        game_map=game_map,
+        top_games=top_games,
+        fallback_shot_map=fallback_shot_map,
+        cov_prio=cov_prio,
+        top_shots=top_shots,
+    )
+
     result = {
         "period_type": pt,
         "start_date": s_str,
@@ -1383,6 +1449,8 @@ def compute_recap(
         "buckets_unattributed_hours": round(unattributed_bucket_sec / 3600.0, 1),
         "peak_bucket": peak_bucket,
         "highlight_shots": [dict(s) for s in top_shots],
+        "story_moments": story_moments,
+        "memory_notes": memory_notes,
         "active_source_ids": active_src_ids,
         "active_source_labels": active_src_labels,
     }
@@ -1390,47 +1458,325 @@ def compute_recap(
     return result
 
 
+def _parse_dt(raw: Any) -> datetime | None:
+    s = str(raw or "").strip().replace("T", " ")[:19]
+    for fmt, n in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16)):
+        if len(s) < n:
+            continue
+        try:
+            return datetime.strptime(s[:n], fmt)
+        except Exception:
+            continue
+    return None
+
+
+_COZY_GENRE_KW = ("模拟", "经营", "解谜", "休闲", "派对", "养成", "音乐", "卡牌", "童趣", "平台跳跃", "农场", "生活")
+_INTENSE_GENRE_KW = ("动作", "射击", "格斗", "恐怖", "生存", "魂", "刷宝", "电竞", "moba", "竞技", "犯罪", "战争")
+
+
+def _genre_mood(genres: Any) -> int:
+    """Return -1 for cozy, +1 for intense, 0 for neutral based on genre keywords."""
+    txt = " ".join(str(x) for x in (genres or [])).lower()
+    cozy = any(k in txt for k in _COZY_GENRE_KW)
+    intense = any(k in txt for k in _INTENSE_GENRE_KW)
+    if intense and not cozy:
+        return 1
+    if cozy and not intense:
+        return -1
+    return 0
+
+
+def _build_story_moments(
+    sessions: list[dict[str, Any]],
+    game_map: dict[int, dict[str, Any]],
+    top_games: list[dict[str, Any]],
+    fallback_shot_map: dict[int, Any],
+    cov_prio: list[str],
+    top_shots: list[Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mine dramatic, personal story slices (latest night, taste contrast, era span, streak) + real player notes."""
+    moments: list[dict[str, Any]] = []
+    _auto_note_re = ("来自历史目录", "来自目录", "录像解析", "截图目录", "导入", "同步自", "云端同步", "校准", "自动追踪", "自动截图", "手动补录", "Game Bar", "高光抓拍", ".mp4", ".webm", ".mkv")
+
+    def _is_real_note(t: str) -> bool:
+        return len(t) >= 4 and not any(k in t for k in _auto_note_re)
+
+    def _cover(gid: int) -> tuple[str, int | None]:
+        g = game_map.get(gid) or {}
+        return _resolve_game_cover(g, fallback_shot_map.get(gid), cov_prio)
+
+    # 1. 最上头的一晚: session ending deepest into the night (00:00-05:59), else the longest single session
+    best_night: tuple[float, dict[str, Any], datetime, datetime] | None = None
+    best_long: tuple[int, dict[str, Any], datetime, datetime] | None = None
+    for s in sessions:
+        dur = int(s.get("duration_seconds") or 0)
+        if dur < 20 * 60:
+            continue
+        st = _parse_dt(s.get("started_at"))
+        if not st:
+            continue
+        en = _parse_dt(s.get("ended_at")) or (st + timedelta(seconds=dur))
+        if best_long is None or dur > best_long[0]:
+            best_long = (dur, s, st, en)
+        end_h = en.hour + en.minute / 60.0
+        if en.date() > st.date() or end_h < 6.0 or st.hour >= 23:
+            # Map clock time onto a continuous "night depth" scale: 18:00 -> 18 ... 23:59 -> 24, 03:00 -> 27
+            lateness = end_h + 24.0 if end_h < 12.0 else end_h
+            if best_night is None or lateness > best_night[0]:
+                best_night = (lateness, s, st, en)
+    chosen: tuple[Any, dict[str, Any], datetime, datetime] | None = best_night or best_long
+    if chosen:
+        _, s_obj, st, en = chosen
+        gid = int(s_obj["game_id"])
+        g = game_map.get(gid) or {}
+        cov, sid = _cover(gid)
+        shot_id: int | None = None
+        try:
+            with db.get_db() as conn:
+                row = conn.execute(
+                    "SELECT id FROM screenshots WHERE session_id = ? ORDER BY is_highlight DESC, is_ai_picked DESC, captured_at DESC LIMIT 1",
+                    [int(s_obj["id"])],
+                ).fetchone()
+                if row:
+                    shot_id = int(row["id"])
+        except Exception:
+            shot_id = None
+        dur_h = round(int(s_obj.get("duration_seconds") or 0) / 3600.0, 1)
+        is_night = best_night is not None
+        moments.append({
+            "id": "latest_night" if is_night else "marathon",
+            "kicker": "最上头的一晚" if is_night else "最长的一口气",
+            "game_id": gid,
+            "game_name": g.get("name", ""),
+            "date": st.strftime("%Y-%m-%d"),
+            "start_time": st.strftime("%H:%M"),
+            "end_time": en.strftime("%H:%M"),
+            "hours": dur_h,
+            "headline": (
+                f"{st.month} 月 {st.day} 日 {en.strftime('%H:%M')}，你还在《{g.get('name', '')}》里不肯睡"
+                if is_night
+                else f"{st.month} 月 {st.day} 日，你在《{g.get('name', '')}》里一口气待了 {dur_h} 小时"
+            ),
+            "cover_path": cov,
+            "cover_shot_id": sid,
+            "shot_id": shot_id,
+            "note": (lambda t: t if _is_real_note(t) else "")(" ".join(str(s_obj.get("user_note") or "").split())[:80]),
+        })
+
+    # 2. 口味反差萌: most contrasting pair among top played games
+    cands = [g for g in top_games[:10] if float(g.get("hours") or 0) >= 1.0]
+    best_pair: tuple[float, dict[str, Any], dict[str, Any]] | None = None
+    for i in range(len(cands)):
+        for j in range(i + 1, len(cands)):
+            a, b = cands[i], cands[j]
+            ga = {str(x) for x in (a.get("genres") or [])}
+            gb = {str(x) for x in (b.get("genres") or [])}
+            union = ga | gb
+            jacc = (len(ga & gb) / len(union)) if union else 1.0
+            mood_gap = abs(_genre_mood(a.get("genres")) - _genre_mood(b.get("genres"))) / 2.0
+            ya, yb = a.get("release_year"), b.get("release_year")
+            year_gap = min(1.0, abs(int(ya) - int(yb)) / 20.0) if isinstance(ya, int) and isinstance(yb, int) else 0.0
+            score = (1.0 - jacc) * 0.8 + mood_gap * 1.4 + year_gap * 0.5
+            if best_pair is None or score > best_pair[0]:
+                best_pair = (score, a, b)
+    if best_pair and best_pair[0] >= 1.2:
+        _, a, b = best_pair
+        ma, mb = _genre_mood(a.get("genres")), _genre_mood(b.get("genres"))
+        if ma > mb:
+            a, b = b, a
+            ma, mb = mb, ma
+        if ma < 0 and mb > 0:
+            tc_head = f"一边在《{a['name']}》里慢慢来，一边在《{b['name']}》里杀红了眼"
+        elif mb > 0:
+            tc_head = f"一边沉浸在《{a['name']}》的世界，一边在《{b['name']}》里肾上腺素飙升"
+        elif ma < 0:
+            tc_head = f"一边在《{a['name']}》里松弛漫游，一边在《{b['name']}》里全情投入"
+        else:
+            tc_head = f"从《{a['name']}》切到《{b['name']}》，你的口味跨度直接拉满"
+        moments.append({
+            "id": "taste_contrast",
+            "kicker": "口味反差萌",
+            "headline": tc_head,
+            "games": [
+                {"id": a["id"], "name": a["name"], "hours": a["hours"], "genres": list(a.get("genres") or [])[:2],
+                 "cover_path": a["cover_path"], "cover_shot_id": a["cover_shot_id"]},
+                {"id": b["id"], "name": b["name"], "hours": b["hours"], "genres": list(b.get("genres") or [])[:2],
+                 "cover_path": b["cover_path"], "cover_shot_id": b["cover_shot_id"]},
+            ],
+        })
+
+    # 3. 时空穿越跨度: oldest vs newest release year actually played
+    dated = [g for g in top_games if isinstance(g.get("release_year"), int) and 1975 <= g["release_year"] <= 2100 and float(g.get("hours") or 0) >= 0.3]
+    if len(dated) >= 2:
+        old_g = min(dated, key=lambda x: (x["release_year"], -x["seconds"]))
+        new_g = max(dated, key=lambda x: (x["release_year"], x["seconds"]))
+        span = int(new_g["release_year"]) - int(old_g["release_year"])
+        if span >= 5 and old_g["id"] != new_g["id"]:
+            moments.append({
+                "id": "era_span",
+                "kicker": "时空穿越",
+                "headline": f"从 {old_g['release_year']} 到 {new_g['release_year']}，你在 {span} 年的游戏史里来回穿梭",
+                "span_years": span,
+                "games": [
+                    {"id": old_g["id"], "name": old_g["name"], "year": old_g["release_year"], "hours": old_g["hours"],
+                     "cover_path": old_g["cover_path"], "cover_shot_id": old_g["cover_shot_id"]},
+                    {"id": new_g["id"], "name": new_g["name"], "year": new_g["release_year"], "hours": new_g["hours"],
+                     "cover_path": new_g["cover_path"], "cover_shot_id": new_g["cover_shot_id"]},
+                ],
+            })
+
+    # 4. 连续打卡: longest consecutive-day streak with locally recorded sessions
+    day_game_sec: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for s in sessions:
+        d_str = str(s.get("started_at") or "")[:10]
+        if len(d_str) == 10:
+            day_game_sec[d_str][int(s["game_id"])] += int(s.get("duration_seconds") or 0)
+    days_sorted: list[date] = []
+    for d_str in day_game_sec:
+        try:
+            days_sorted.append(date.fromisoformat(d_str))
+        except Exception:
+            pass
+    days_sorted.sort()
+    best_run: tuple[int, date, date] | None = None
+    run_start: date | None = None
+    prev_d: date | None = None
+    for d in days_sorted:
+        if prev_d is not None and (d - prev_d).days == 1:
+            pass
+        else:
+            run_start = d
+        prev_d = d
+        if run_start is not None:
+            length = (d - run_start).days + 1
+            if best_run is None or length > best_run[0]:
+                best_run = (length, run_start, d)
+    if best_run and best_run[0] >= 3:
+        length, rs, re_ = best_run
+        agg: dict[int, int] = defaultdict(int)
+        cur = rs
+        while cur <= re_:
+            for gid, sec in day_game_sec.get(cur.isoformat(), {}).items():
+                agg[gid] += sec
+            cur += timedelta(days=1)
+        main_gid = max(agg.items(), key=lambda kv: kv[1])[0] if agg else 0
+        mg = game_map.get(main_gid) or {}
+        cov, sid = _cover(main_gid) if main_gid else ("", None)
+        moments.append({
+            "id": "streak",
+            "kicker": "连续打卡",
+            "headline": f"连续 {length} 天没断过，主角是《{mg.get('name', '')}》",
+            "days": length,
+            "start": rs.isoformat(),
+            "end": re_.isoformat(),
+            "game_id": main_gid,
+            "game_name": mg.get("name", ""),
+            "cover_path": cov,
+            "cover_shot_id": sid,
+        })
+
+    # Real player memory notes (session notes + screenshot captions) for de-templated AI writing
+    notes: list[dict[str, Any]] = []
+    seen_txt: set[str] = set()
+    for s in sorted(sessions, key=lambda x: int(x.get("duration_seconds") or 0), reverse=True):
+        txt = " ".join(str(s.get("user_note") or "").split())
+        if _is_real_note(txt) and txt not in seen_txt:
+            seen_txt.add(txt)
+            g = game_map.get(int(s["game_id"])) or {}
+            notes.append({"game_name": g.get("name", ""), "date": str(s.get("started_at") or "")[:10], "text": txt[:90], "kind": "note"})
+        if len(notes) >= 6:
+            break
+    for sh in top_shots:
+        shd = dict(sh)
+        cap = " ".join(str(shd.get("caption") or "").split())
+        if _is_real_note(cap) and cap not in seen_txt:
+            seen_txt.add(cap)
+            notes.append({"game_name": shd.get("game_name", ""), "date": str(shd.get("captured_at") or "")[:10], "text": cap[:90], "kind": "caption"})
+        if len(notes) >= 10:
+            break
+    return moments, notes
+
+
 def get_year_heatmap(year: int | None = None) -> dict[str, Any]:
-    """Daily playtime seconds for a full year (GitHub-style dashboard heatmap)."""
-    yr = year or date.today().year
+    """Daily playtime seconds for a full year (GitHub-style dashboard heatmap), deduplicated per (game_id, day)."""
+    yr = max(1970, min(2100, int(year or date.today().year)))
     start_ts = f"{yr}-01-01 00:00:00"
     end_ts = f"{yr}-12-31 23:59:59"
+    hide_demos = bool(db.get_all_settings().get("hide_demo_games", True))
     with db.get_db() as conn:
-        rows = conn.execute(
+        demo_ids: set[int] = set()
+        if hide_demos:
+            for gr in conn.execute("SELECT id, name FROM games").fetchall():
+                if is_demo_or_trial_game(str(gr["name"] or "")):
+                    demo_ids.add(int(gr["id"]))
+        sess_rows = conn.execute(
             """
-            SELECT substr(started_at, 1, 10) AS day,
+            SELECT game_id,
+                   substr(started_at, 1, 10) AS day,
                    COALESCE(SUM(duration_seconds), 0) AS seconds,
                    COUNT(*) AS sessions
             FROM sessions
             WHERE started_at >= ? AND started_at <= ?
-            GROUP BY day
+            GROUP BY game_id, day
             """,
             (start_ts, end_ts),
         ).fetchall()
         pdp_rows = conn.execute(
             """
-            SELECT play_date AS day, COALESCE(SUM(seconds), 0) AS seconds, COUNT(*) AS entries
+            SELECT game_id, play_date AS day, COALESCE(SUM(seconds), 0) AS seconds, COUNT(*) AS entries
             FROM platform_daily_plays
             WHERE play_date >= ? AND play_date <= ?
-            GROUP BY play_date
+            GROUP BY game_id, play_date
             """,
             (f"{yr}-01-01", f"{yr}-12-31"),
         ).fetchall()
         yr_rows = conn.execute(
-            "SELECT DISTINCT CAST(substr(started_at, 1, 4) AS INTEGER) AS y FROM sessions WHERE length(started_at) >= 4 ORDER BY y DESC"
+            """
+            SELECT DISTINCT CAST(substr(started_at, 1, 4) AS INTEGER) AS y FROM sessions WHERE length(started_at) >= 4
+            UNION
+            SELECT DISTINCT CAST(substr(play_date, 1, 4) AS INTEGER) AS y FROM platform_daily_plays WHERE length(play_date) >= 4 AND seconds > 0
+            ORDER BY y DESC
+            """
         ).fetchall()
-    days: dict[str, dict[str, int]] = {r["day"]: {"seconds": int(r["seconds"]), "sessions": int(r["sessions"])} for r in rows}
+
+    days: dict[str, dict[str, int]] = {}
+    local_gd: dict[tuple[int, str], int] = defaultdict(int)
+    for r in sess_rows:
+        gid = int(r["game_id"])
+        if gid in demo_ids:
+            continue
+        d = str(r["day"] or "")
+        if len(d) != 10:
+            continue
+        sec = int(r["seconds"] or 0)
+        cnt = int(r["sessions"] or 0)
+        local_gd[(gid, d)] += sec
+        slot = days.setdefault(d, {"seconds": 0, "sessions": 0})
+        slot["seconds"] += sec
+        slot["sessions"] += cnt
+
     for pr in pdp_rows:
-        d = pr["day"]
+        gid = int(pr["game_id"])
+        if gid in demo_ids:
+            continue
+        d = str(pr["day"] or "")
+        if len(d) != 10:
+            continue
         psec = int(pr["seconds"] or 0)
         if psec <= 0:
             continue
-        if d in days:
-            days[d]["seconds"] = max(days[d]["seconds"], psec)
-        else:
-            days[d] = {"seconds": psec, "sessions": int(pr["entries"] or 1)}
+        extra = max(0, psec - local_gd.get((gid, d), 0))
+        if extra > 0:
+            slot = days.setdefault(d, {"seconds": 0, "sessions": 0})
+            slot["seconds"] += extra
+            if local_gd.get((gid, d), 0) == 0:
+                slot["sessions"] += int(pr["entries"] or 1)
+
     cur_yr = date.today().year
-    avail_years = sorted({cur_yr, cur_yr - 1, cur_yr - 2, *[int(r["y"]) for r in yr_rows if r["y"]]}, reverse=True)
+    avail_years = sorted(
+        {cur_yr, cur_yr - 1, cur_yr - 2, *[int(r["y"]) for r in yr_rows if r["y"] and 1970 <= int(r["y"]) <= 2100]},
+        reverse=True,
+    )
     return {
         "year": yr,
         "years": avail_years,

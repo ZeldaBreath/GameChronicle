@@ -122,6 +122,9 @@ def _stopword_root_key(name: str) -> str:
 
 
 def _extract_json_payload(raw_text: str) -> Any:
+    parsed = ai_service._extract_json(raw_text or "")
+    if parsed is not None:
+        return parsed
     txt = (raw_text or "").strip()
     if txt.startswith("```"):
         txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.I)
@@ -130,7 +133,6 @@ def _extract_json_payload(raw_text: str) -> Any:
         return json.loads(txt)
     except Exception:
         pass
-    # Fallback: find outermost JSON object or array
     m = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", txt)
     if m:
         return json.loads(m.group(1))
@@ -202,42 +204,76 @@ class _UnionFind:
 
 
 def _discover_local_clusters(games: list[dict[str, Any]]) -> list[list[int]]:
-    """Fast local candidate clustering across ALL platforms (PC, Console, Handheld, Emulator)."""
+    """Fast local candidate clustering across ALL platforms (including same-platform cross-language / PSN Trophy duplicates)."""
     uf = _UnionFind()
     by_root: dict[str, list[dict[str, Any]]] = {}
     by_stop: dict[str, list[dict[str, Any]]] = {}
     by_strict: dict[str, list[dict[str, Any]]] = {}
+    by_ext_norm: dict[str, list[dict[str, Any]]] = {}
+    by_pt_lp: dict[tuple[str, str, int, str], list[dict[str, Any]]] = {}
+    by_en_plat: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     for g in games:
-        rk = _discovery_root_key(g.get("name") or "")
-        stk = _stopword_root_key(g.get("name") or "")
-        sk = _strict_canon_key(g.get("name") or "")
-        if len(sk) >= 2 and sk not in _GENERIC_SKIP_KEYS:
-            by_strict.setdefault(sk, []).append(g)
-        if len(rk) >= 2 and rk not in _GENERIC_SKIP_KEYS:
-            by_root.setdefault(rk, []).append(g)
-        if len(stk) >= 4 and stk not in _GENERIC_SKIP_KEYS:
-            by_stop.setdefault(stk, []).append(g)
+        names_to_index = [g.get("name") or ""]
+        if g.get("en_name"):
+            names_to_index.append(g.get("en_name") or "")
+        for nm in names_to_index:
+            rk = _discovery_root_key(nm)
+            stk = _stopword_root_key(nm)
+            sk = _strict_canon_key(nm)
+            if len(sk) >= 2 and sk not in _GENERIC_SKIP_KEYS:
+                by_strict.setdefault(sk, []).append(g)
+            if len(rk) >= 2 and rk not in _GENERIC_SKIP_KEYS:
+                by_root.setdefault(rk, []).append(g)
+            if len(stk) >= 4 and stk not in _GENERIC_SKIP_KEYS:
+                by_stop.setdefault(stk, []).append(g)
 
-    def _link_group(items: list[dict[str, Any]]) -> None:
-        if len(items) < 2 or len(items) > 16:
+        # Normalized external_id match (e.g. gog:1454587428 vs gog_1454587428, psn_CUSA03023_00 dupes)
+        ext = str(g.get("external_id") or "").strip().lower().replace(":", "_")
+        if ext.startswith("xboxone_"):
+            ext = "xbox_" + ext[8:]
+        if ext:
+            by_ext_norm.setdefault(ext, []).append(g)
+
+        # Exact same (platform, sub_platform, playtime >= 60s, last_played) -> certain duplicate (e.g. ELDEN RING vs 艾尔登法环)
+        pt = int(g.get("platform_playtime_seconds") or 0)
+        lp = str(g.get("platform_last_played") or "").strip()
+        if pt >= 60 and lp:
+            by_pt_lp.setdefault((str(g.get("platform") or "").lower(), str(g.get("sub_platform") or "").lower(), pt, lp), []).append(g)
+
+        # Same-platform identical en_name (e.g. PS5 ELDEN RING™ vs 艾尔登法环, PS4 女神异闻录 vs 女神異聞錄)
+        en_k = _strict_canon_key(g.get("en_name") or "")
+        if len(en_k) >= 3 and en_k not in _GENERIC_SKIP_KEYS:
+            by_en_plat.setdefault((str(g.get("platform") or "").lower(), en_k), []).append(g)
+
+    def _link_group(items: list[dict[str, Any]], allow_same_slot: bool = False) -> None:
+        # Deduplicate game objects by ID
+        uniq: dict[int, dict[str, Any]] = {}
+        for x in items:
+            uniq[int(x["id"])] = x
+        u_items = list(uniq.values())
+        if len(u_items) < 2 or len(u_items) > 16:
             return
-        # Require at least 2 distinct platform slots (e.g. Steam vs PS, Switch vs 3DS, PS2 vs Steam, 掌机实机 vs PSP)
-        # OR exact strict duplicate names on the same platform
-        slots = {_platform_slot(x) for x in items}
-        strict_keys = {_strict_canon_key(x.get("name") or "") for x in items}
-        if len(slots) < 2 and len(strict_keys) >= len(items):
+        slots = {_platform_slot(x) for x in u_items}
+        strict_keys = {_strict_canon_key(x.get("name") or "") for x in u_items}
+        if not allow_same_slot and len(slots) < 2 and len(strict_keys) >= len(u_items):
             return
-        first_id = int(items[0]["id"])
-        for x in items[1:]:
+        first_id = int(u_items[0]["id"])
+        for x in u_items[1:]:
             uf.union(first_id, int(x["id"]))
 
+    for items in by_ext_norm.values():
+        _link_group(items, allow_same_slot=True)
+    for items in by_pt_lp.values():
+        _link_group(items, allow_same_slot=True)
+    for items in by_en_plat.values():
+        _link_group(items, allow_same_slot=True)
     for items in by_strict.values():
-        _link_group(items)
+        _link_group(items, allow_same_slot=True)
     for items in by_root.values():
-        _link_group(items)
+        _link_group(items, allow_same_slot=False)
     for items in by_stop.values():
-        _link_group(items)
+        _link_group(items, allow_same_slot=False)
 
     # Also detect close prefix pairs where one title is a known edition/remaster/remake of another across platforms
     # e.g., "Persona 3" (PS2) vs "Persona 3 Reload" (Steam), "Final Fantasy X" (PS2) vs "FINAL FANTASY X_X-2 HD Remaster"
@@ -495,12 +531,24 @@ def _adjudicate_batch(
         + json.dumps(clusters_desc, ensure_ascii=False)
     )
 
-    res = ai_service._call_llm(
-        cfg,
-        [{"type": "text", "text": prompt}],
-        expect_json=True,
-        temperature=0.1,
-    )
+    last_exc: Exception | None = None
+    res = None
+    for attempt in range(2):
+        try:
+            res = ai_service._call_llm(
+                cfg,
+                [{"type": "text", "text": prompt}],
+                expect_json=True,
+                temperature=0.1,
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+            if ai_service._is_non_retryable_ai_error(exc) or attempt >= 1:
+                raise
+            time.sleep(1.2)
+    if res is None:
+        raise last_exc or RuntimeError("AI 多平台分析请求失败")
     parsed = _extract_json_payload(res["text"])
     if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
         return parsed["results"]
@@ -609,10 +657,15 @@ def _make_blocked_entry(
 
 
 def load_cached_analysis() -> dict[str, Any] | None:
-    if not CACHE_PATH.exists():
-        return None
+    with _MERGE_STATE_LOCK:
+        if not CACHE_PATH.exists():
+            return None
+        try:
+            raw_text = CACHE_PATH.read_text(encoding="utf-8")
+        except Exception:
+            return None
     try:
-        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        data = json.loads(raw_text)
         if not isinstance(data, dict):
             return None
         # Hydrate against current DB & active exclusions so deleted/merged/independent pairs never resurface!
@@ -819,6 +872,8 @@ def run_ai_merge_analysis(
     settings = db.get_all_settings()
     cfg = ai_service._resolve_provider(settings, tier="vision")
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
+        cfg = ai_service._resolve_provider(settings, tier="writer")
+    if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」页面配置后再使用 AI 多平台分析。")
 
     def _prog(pct: int, msg: str) -> None:
@@ -943,6 +998,7 @@ def run_ai_merge_analysis(
 
     eff_workers = max(1, min(6, len(batches)))
     completed_batches: list[tuple[list[tuple[int, list[dict[str, Any]]]], list[dict[str, Any]]]] = []
+    batch_errors: list[Exception] = []
     if batches:
         _prog(32, f"AI ({cfg['model']} · {eff_workers}路并发) 正在甄别移植/复刻与重制版（共 {len(batches)} 批，待判 {len(clusters_for_ai)} 组）...")
         done_b = 0
@@ -955,22 +1011,36 @@ def run_ai_merge_analysis(
                         f.cancel()
                     raise RuntimeError("用户已取消 AI 多平台分析")
                 b_idx, batch = futs[fut]
-                batch_results = fut.result()
-                completed_batches.append((batch, batch_results))
+                try:
+                    batch_results = fut.result()
+                    completed_batches.append((batch, batch_results))
+                except Exception as exc:
+                    if ai_service._is_non_retryable_ai_error(exc):
+                        for f in futs:
+                            f.cancel()
+                        raise
+                    batch_errors.append(exc)
                 done_b += 1
                 pct = 32 + int((done_b / max(1, len(batches))) * 60)
                 _prog(pct, f"AI ({cfg['model']} · {eff_workers}路并发) 已完成 {done_b}/{len(batches)} 批（待判 {len(clusters_for_ai)} 组）...")
         finally:
             ex.shutdown(wait=False, cancel_futures=True)
+        if not completed_batches and batch_errors:
+            raise batch_errors[-1]
 
+    claimed_merge_gids: set[int] = set()
     for batch, batch_results in completed_batches:
         cluster_member_ids = {cid: {int(m["id"]) for m in ms} for cid, ms in batch}
 
         for item in batch_results:
             if not isinstance(item, dict):
                 continue
-            cid = item.get("cluster_id")
-            allowed_ids = cluster_member_ids.get(cid) if isinstance(cid, int) else None
+            raw_cid = item.get("cluster_id")
+            try:
+                cid = int(raw_cid) if raw_cid is not None else None
+            except (TypeError, ValueError):
+                cid = None
+            allowed_ids = cluster_member_ids.get(cid) if cid is not None else None
 
             for mg in (item.get("merge_groups") or []):
                 if not isinstance(mg, dict):
@@ -1013,11 +1083,16 @@ def run_ai_merge_analysis(
                         )
                 if len(kept_gids) < 2:
                     continue
+                # Prevent overlapping game_ids across multiple merge suggestions (would collide on batch apply)
+                kept_gids = [gid for gid in kept_gids if gid not in claimed_merge_gids]
+                if len(kept_gids) < 2:
+                    continue
                 gids = kept_gids
                 key = tuple(gids)
                 if key in seen_merge_keys:
                     continue
                 seen_merge_keys.add(key)
+                claimed_merge_gids.update(gids)
                 members = [games_by_id[gid] for gid in gids]
                 rel = str(mg.get("relation") or "same_game").strip().lower()
                 if rel not in ("same_game", "port_remaster"):
@@ -1325,24 +1400,44 @@ def reset_merged_multiplat_games(
                     "name": new_name,
                     "platform": ed_plat,
                     "sub_platform": ed_sub,
+                    "steam_appid": str(origin.get("steam_appid") or "") if ed_plat == "Steam" else "",
                     "status": ed.get("status") or origin.get("status") or "playing",
                     "genres": origin.get("genres") or [],
                     "release_year": origin.get("release_year"),
-                    "auto_capture": False if ed_plat in ("PlayStation", "Switch / NS2") else bool(origin.get("auto_capture", False)),
+                    "auto_capture": False if ed_plat in ("PlayStation", "Switch / NS2", "Xbox 主机") else bool(origin.get("auto_capture", False)),
                     "notes": ed.get("progress_note") or "",
                 }
             )
             new_gid = int(new_game["id"])
+            ed_cov = str(ed.get("cover_path") or "").strip()
             with db.get_db() as conn:
-                if ed_pt > 0 or clean_src or ed.get("last_played"):
-                    conn.execute(
-                        """
-                        UPDATE games
-                        SET platform_playtime_seconds = ?, playtime_source = ?, platform_last_played = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (ed_pt, clean_src, str(ed.get("last_played") or ""), ts, new_gid),
-                    )
+                conn.execute(
+                    """
+                    UPDATE games
+                    SET platform_playtime_seconds = ?, playtime_source = ?, platform_last_played = ?,
+                        online_cover_path = CASE WHEN ? != '' THEN ? ELSE online_cover_path END,
+                        en_name = ?, aliases = ?, custom_tags = ?, auto_tags = ?, tag_source = ?,
+                        description = ?, official_intro = ?, official_intro_source = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ed_pt,
+                        clean_src,
+                        str(ed.get("last_played") or ""),
+                        ed_cov,
+                        ed_cov,
+                        str(origin.get("en_name") or ""),
+                        json.dumps(origin.get("aliases") or [], ensure_ascii=False),
+                        json.dumps(origin.get("custom_tags") or [], ensure_ascii=False),
+                        json.dumps(origin.get("auto_tags") or [], ensure_ascii=False),
+                        str(origin.get("tag_source") or ""),
+                        str(origin.get("description") or ""),
+                        str(origin.get("official_intro") or ""),
+                        str(origin.get("official_intro_source") or ""),
+                        ts,
+                        new_gid,
+                    ),
+                )
                 # Reassign any sessions/screenshots explicitly tagged to this edition (subquery avoids 999 variable limit)
                 conn.execute(
                     "UPDATE screenshots SET game_id = ? WHERE session_id IN (SELECT id FROM sessions WHERE edition_id = ?)",

@@ -146,6 +146,16 @@ def _run_dialog_in_process(mode: str, title: str = "", initial_dir: str = "", dr
             set_title(dlg, title or "选择游戏历史截图 / 录像目录")
             set_ok = _vtable_fn(dlg, 18, ctypes.c_long, wt.LPCWSTR)
             set_ok(dlg, "选择此文件夹")
+        elif mode == "rofl":
+            new_opts = opts.value | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST
+            set_opts(dlg, new_opts)
+            set_title(dlg, title or "选择《英雄联盟》本地回放文件 (.rofl，支持多选)")
+            specs = (COMDLG_FILTERSPEC * 2)(
+                COMDLG_FILTERSPEC("英雄联盟回放文件 (*.rofl)", "*.rofl"),
+                COMDLG_FILTERSPEC("所有文件 (*.*)", "*.*"),
+            )
+            set_types = _vtable_fn(dlg, 4, ctypes.c_long, wt.UINT, ctypes.POINTER(COMDLG_FILTERSPEC))
+            set_types(dlg, 2, specs)
         else:
             new_opts = opts.value | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST
             set_opts(dlg, new_opts)
@@ -244,6 +254,10 @@ def pick_modern_folder(title: str = "选择游戏历史截图 / 录像目录", i
 
 def pick_modern_videos(title: str = "选择已保存的游戏录像（支持多选）", initial_dir: str = "") -> list[str]:
     return _invoke_subprocess("videos", title=title, initial_dir=initial_dir)
+
+
+def pick_modern_rofl_files(title: str = "选择《英雄联盟》本地回放文件 (.rofl，支持多选)", initial_dir: str = "") -> list[str]:
+    return _invoke_subprocess("rofl", title=title, initial_dir=initial_dir)
 
 
 if __name__ == "__main__":

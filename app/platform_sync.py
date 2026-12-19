@@ -30,6 +30,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -76,9 +77,9 @@ _GENRE_MAP_RULES: list[tuple[tuple[str, ...], str]] = [
 
 def _platform_family(plat: str) -> str:
     p = (plat or "").strip().lower()
-    if "playstation" in p or "ps" in p:
+    if "playstation" in p or re.search(r"\bps(?:[1-5v]|p|n)?\b", p):
         return "psn"
-    if "switch" in p or "ns" in p:
+    if "switch" in p or re.search(r"\bns2?\b", p) or "nintendo" in p:
         return "nintendo"
     if "xbox" in p or "xgp" in p:
         return "xbox"
@@ -90,13 +91,342 @@ def _platform_family(plat: str) -> str:
         return "epic"
     if "ubisoft" in p or "uplay" in p:
         return "ubisoft"
-    return "pc"
+    if p == "ea" or "ea " in p or "origin" in p:
+        return "ea"
+    if "battle" in p or "暴雪" in p or "战网" in p:
+        return "battlenet"
+    if "wegame" in p:
+        return "wegame"
+    if "模拟" in p or "emulator" in p:
+        return "emulator"
+    if "掌机" in p or "handheld" in p:
+        return "handheld"
+    if p in ("", "windows", "pc", "pc / windows", "windows pc", "独立", "其它", "独立 / 其它"):
+        return "windows"
+    return f"other:{p}"
 
 
 def _canon_key(name: str) -> str:
-    s = (name or "").strip().lower()
+    s = unicodedata.normalize("NFKC", str(name or "")).strip().lower()
     s = s.replace("™", "").replace("®", "").replace("©", "")
-    return re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）/\\]+", "", s)
+    # Fold Latin diacritics (e.g. ABZÛ -> abzu, Ōkami -> okami) while preserving CJK/Kana
+    out_chars: list[str] = []
+    for ch in s:
+        if ord(ch) < 0x0300 or (0x00C0 <= ord(ch) <= 0x024F) or (0x1E00 <= ord(ch) <= 0x1EFF):
+            decomposed = unicodedata.normalize("NFKD", ch)
+            out_chars.extend(c for c in decomposed if not unicodedata.combining(c))
+        else:
+            out_chars.append(ch)
+    s = "".join(out_chars)
+    return re.sub(r"[\s_\-:：·'’\".,!?()\[\]【】（）《》/\\+&]+", "", s)
+
+
+_TROPHY_EDITION_NOISE_RE = re.compile(
+    r"(?:\s*[-:：/·|]?\s*(?:"
+    r"奖杯组|獎盃組|奖杯|獎盃|trophy\s+set|trophies|trophy|"
+    r"\((?:chn|kor|jpn?|asia|eng|us|eu|hk|tw|en|zh)[\s,/&a-z]*\)|"
+    r"ps4\s*[&和/+]\s*ps5|ps[1-5]\s*版|"
+    r"playstation\s*\(?r?\)?\s*[345]\s*(?:edition|版)|playstation\s*\(?r?\)?\s*vita\s*(?:edition|版)|"
+    r"console\s+edition|主机版|主機版|一般版|通常版|标准版|標準版|"
+    r"classic\s+edition|经典版|經典版|definitive\s+edition|决定版|決定版|"
+    r"complete\s+edition|完全版|完整版|game\s+of\s+the\s+year(?:\s+edition)?|goty(?:\s+edition)?|"
+    r"ultimate\s+edition|终极版|終極版|remastered|重制版|重製版|复刻版|復刻版|高清版|hd"
+    r"))+$",
+    re.IGNORECASE,
+)
+
+
+def _strip_trophy_edition_key(name: str) -> str:
+    """Normalized key with trailing PSN trophy / edition noise removed for reliable duplicate reconciliation."""
+    s = unicodedata.normalize("NFKC", str(name or "")).strip()
+    s = s.replace("™", "").replace("®", "").replace("©", "").replace("《", " ").replace("》", " ")
+    for _ in range(3):
+        ns = _TROPHY_EDITION_NOISE_RE.sub("", s).strip(" -_:：·/|")
+        if ns == s:
+            break
+        s = ns
+    return _canon_key(s)
+
+
+def _norm_ext_id(ext: str) -> str:
+    """Normalize external_id across connector formats (`gog:123` == `gog_123`, `xboxone_123` == `xbox_123`)."""
+    s = str(ext or "").strip().lower()
+    if not s:
+        return ""
+    s = s.replace(":", "_")
+    if s.startswith("xboxone_"):
+        s = "xbox_" + s[8:]
+    elif s.startswith("uplay_"):
+        s = "ubi_" + s[6:]
+    return s
+
+
+def _ext_id_namespace(norm_ext: str) -> str:
+    """Return strict platform-ID namespace for conflict detection (empty if cross-mergeable)."""
+    if not norm_ext:
+        return ""
+    if norm_ext.startswith("steam_"):
+        return "steam"
+    if norm_ext.startswith("epic_"):
+        return "epic"
+    if norm_ext.startswith("gog_"):
+        return "gog"
+    if norm_ext.startswith("nintendo_hac_"):
+        return "nintendo_hac"
+    if norm_ext.startswith("nintendo_bee_"):
+        return "nintendo_bee"
+    if norm_ext.startswith("psn_ppsa"):
+        return "psn_ppsa"
+    if norm_ext.startswith("psn_cusa"):
+        return "psn_cusa"
+    # Note: psn_npwr* (Trophy ID) intentionally returns "" so it CAN merge with psn_ppsa*/psn_cusa*!
+    return ""
+
+
+def _ext_ids_conflict(ext_a: str, ext_b: str, aid_a: str = "", aid_b: str = "") -> bool:
+    """Return True if two records carry distinct non-empty IDs in the same strict namespace
+    (prevents fuzzy/alias merges of different games like Halo: Spartan Strike vs Assault or ASTRO BOT vs PLAYROOM)."""
+    if aid_a and aid_b and str(aid_a).strip() != str(aid_b).strip():
+        return True
+    na = _norm_ext_id(ext_a)
+    nb = _norm_ext_id(ext_b)
+    if not na or not nb or na == nb:
+        return False
+    nsa = _ext_id_namespace(na)
+    nsb = _ext_id_namespace(nb)
+    return bool(nsa and nsa == nsb)
+
+
+def _extract_edition_label_title(label: str) -> str:
+    """Extract embedded original title from edition_label like 'PlayStation · 火影忍者 疾风传 终极风暴4'."""
+    s = str(label or "").strip()
+    if "·" in s:
+        tail = s.split("·", 1)[1].strip()
+        if tail and tail not in ("原版", "版") and not tail.endswith(" 版"):
+            return tail
+    return ""
+
+
+def _build_existing_game_index(existing_games: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build multi-key matching index across existing games + their merged multi-platform editions."""
+    by_appid: dict[str, dict[str, Any]] = {}
+    by_ext: dict[str, dict[str, Any]] = {}
+    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_alias_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_loose_plat: dict[tuple[str, str], dict[str, Any]] = {}
+    by_canon_all: dict[str, list[dict[str, Any]]] = {}
+    by_edition_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    by_edition_alias_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    by_edition_pt_lp: dict[tuple[str, str, int, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    by_pt_lp: dict[tuple[str, str, int, str], dict[str, Any]] = {}
+
+    for g in existing_games:
+        pfam = _platform_family(g.get("platform") or "")
+        aid = str(g.get("steam_appid") or "").strip()
+        if aid and (g.get("platform") or "") in ("Steam", "Windows", ""):
+            by_appid[aid] = g
+        elif aid and any(_platform_family(e.get("platform") or "") == "steam" for e in (g.get("editions") or [])):
+            by_appid.setdefault(aid, g)
+
+        ext_k = _norm_ext_id(g.get("external_id") or "")
+        if ext_k:
+            by_ext[ext_k] = g
+
+        pt = int(g.get("platform_playtime_seconds") or 0)
+        lp = str(g.get("platform_last_played") or "").strip()
+        sub_l = str(g.get("sub_platform") or "").strip().lower()
+        if pt >= 60 and lp:
+            by_pt_lp.setdefault((pfam, sub_l, pt, lp), g)
+            if sub_l:
+                by_pt_lp.setdefault((pfam, "", pt, lp), g)
+
+        ck_main = _canon_key(g.get("name") or "")
+        ck_en = _canon_key(g.get("en_name") or "")
+        ck_loose = _strip_trophy_edition_key(g.get("name") or "")
+        alias_cks: list[str] = []
+        for a in (g.get("aliases") or []):
+            ak = _canon_key(str(a or ""))
+            if ak and ak not in (ck_main, ck_en):
+                alias_cks.append(ak)
+
+        if ck_main:
+            by_canon_plat[(ck_main, pfam)] = g
+            by_canon_all.setdefault(ck_main, []).append(g)
+        if ck_en:
+            by_canon_plat.setdefault((ck_en, pfam), g)
+            by_canon_all.setdefault(ck_en, []).append(g)
+        if ck_loose and len(ck_loose) >= 3:
+            by_loose_plat.setdefault((ck_loose, pfam), g)
+        for ak in alias_cks:
+            if len(ak) >= 2:
+                by_alias_plat.setdefault((ak, pfam), g)
+
+        for ed in (g.get("editions") or []):
+            ed_pf = _platform_family(ed.get("platform") or "")
+            if not ed_pf:
+                continue
+            ed_lbl_title = _extract_edition_label_title(ed.get("edition_label") or "")
+            ed_ck = _canon_key(ed_lbl_title)
+            ed_pt = int(ed.get("playtime_seconds") or 0)
+            ed_lp = str(ed.get("last_played") or "").strip()
+            ed_sub_l = str(ed.get("sub_platform") or "").strip().lower()
+            if ed_pt >= 60 and ed_lp:
+                by_edition_pt_lp.setdefault((ed_pf, ed_sub_l, ed_pt, ed_lp), (g, ed))
+                if ed_sub_l:
+                    by_edition_pt_lp.setdefault((ed_pf, "", ed_pt, ed_lp), (g, ed))
+            for k in (ck_main, ck_en, ed_ck):
+                if k:
+                    by_edition_plat.setdefault((k, ed_pf), (g, ed))
+            for ak in alias_cks:
+                if len(ak) >= 2:
+                    by_edition_alias_plat.setdefault((ak, ed_pf), (g, ed))
+            if ed_lbl_title:
+                ed_loose = _strip_trophy_edition_key(ed_lbl_title)
+                if ed_loose and len(ed_loose) >= 3:
+                    by_edition_alias_plat.setdefault((ed_loose, ed_pf), (g, ed))
+            if ck_loose and len(ck_loose) >= 3:
+                by_edition_alias_plat.setdefault((ck_loose, ed_pf), (g, ed))
+
+    return {
+        "by_appid": by_appid,
+        "by_ext": by_ext,
+        "by_canon_plat": by_canon_plat,
+        "by_alias_plat": by_alias_plat,
+        "by_loose_plat": by_loose_plat,
+        "by_canon_all": by_canon_all,
+        "by_edition_plat": by_edition_plat,
+        "by_edition_alias_plat": by_edition_alias_plat,
+        "by_edition_pt_lp": by_edition_pt_lp,
+        "by_pt_lp": by_pt_lp,
+    }
+
+
+def _match_existing_edition(idx: dict[str, Any], rec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Match an incoming platform record against an existing merged multi-platform game's explicit edition."""
+    nm = str(rec.get("name") or "").strip()
+    ck = _canon_key(nm)
+    ck_loose = _strip_trophy_edition_key(nm)
+    pfam = _platform_family(rec.get("platform") or "")
+    sub_l = str(rec.get("sub_platform") or "").strip().lower()
+    pt = int(rec.get("playtime_seconds") or 0)
+    lp = str(rec.get("last_played") or "").strip()
+    aid = str(rec.get("steam_appid") or "").strip()
+    ext = str(rec.get("external_id") or "").strip()
+
+    hit = None
+    # 1. Exact edition (platform, sub_platform, playtime, last_played) match
+    if pt >= 60 and lp:
+        hit = idx["by_edition_pt_lp"].get((pfam, sub_l, pt, lp)) or idx["by_edition_pt_lp"].get((pfam, "", pt, lp))
+    # 2. Steam AppID bound to a multi-platform game whose primary platform isn't Steam
+    if not hit and aid and pfam == "steam":
+        g_aid = idx["by_appid"].get(aid)
+        if g_aid:
+            ed_s = next((e for e in (g_aid.get("editions") or []) if _platform_family(e.get("platform") or "") == "steam"), None)
+            if ed_s is not None:
+                hit = (g_aid, ed_s)
+    # 3. Title / alias / trophy-stripped edition match
+    if not hit and (ck or ck_loose):
+        hit = idx["by_edition_plat"].get((ck, pfam)) if ck else None
+        if not hit and ck:
+            hit = idx["by_edition_alias_plat"].get((ck, pfam))
+        if not hit and ck_loose and len(ck_loose) >= 3:
+            hit = idx["by_edition_plat"].get((ck_loose, pfam)) or idx["by_edition_alias_plat"].get((ck_loose, pfam))
+    if not hit:
+        return None
+    g_hit, ed_hit = hit
+    # Guard against merging distinct same-namespace platform IDs into the primary game (e.g. Halo Strike vs Assault)
+    if _platform_family(g_hit.get("platform") or "") == pfam:
+        if _ext_ids_conflict(ext, g_hit.get("external_id") or "", aid, g_hit.get("steam_appid") or ""):
+            return None
+    # If game has multiple editions in pfam, prefer the one matching rec's sub_platform
+    if sub_l:
+        ed_sub = str(ed_hit.get("sub_platform") or "").strip().lower()
+        if ed_sub and ed_sub != sub_l:
+            alt_ed = next(
+                (
+                    e for e in (g_hit.get("editions") or [])
+                    if _platform_family(e.get("platform") or "") == pfam
+                    and str(e.get("sub_platform") or "").strip().lower() in (sub_l, "")
+                ),
+                None,
+            )
+            if alt_ed is not None:
+                ed_hit = alt_ed
+            elif pfam in ("nintendo", "psn"):
+                # Distinct console generation (e.g. Switch vs NS2, PS4 vs PS5) — don't overwrite the other console's edition
+                return None
+    return (g_hit, ed_hit)
+
+
+def _match_existing_game(idx: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any] | None:
+    """Match an incoming platform record against an existing game row using AppID, normalized external_id,
+    exact name / en_name / aliases, trophy/edition-stripped key, and exact (platform, playtime, last_played)."""
+    aid = str(rec.get("steam_appid") or "").strip()
+    ext_raw = str(rec.get("external_id") or "").strip()
+    ext_k = _norm_ext_id(ext_raw)
+    nm = str(rec.get("name") or "").strip()
+    ck = _canon_key(nm)
+    ck_loose = _strip_trophy_edition_key(nm)
+    pfam = _platform_family(rec.get("platform") or "")
+    pt = int(rec.get("playtime_seconds") or 0)
+    lp = str(rec.get("last_played") or "").strip()
+    sub_l = str(rec.get("sub_platform") or "").strip().lower()
+
+    # Exact ID matches first (never blocked by conflict check)
+    target = (idx["by_appid"].get(aid) if aid else None) or (idx["by_ext"].get(ext_k) if ext_k else None)
+    exact_id_hit = target is not None
+    if not target and pt >= 60 and lp:
+        target = idx["by_pt_lp"].get((pfam, sub_l, pt, lp)) or idx["by_pt_lp"].get((pfam, "", pt, lp))
+    if not target:
+        cand = (
+            (idx["by_canon_plat"].get((ck, pfam)) if ck else None)
+            or (idx["by_alias_plat"].get((ck, pfam)) if ck else None)
+            or (idx["by_loose_plat"].get((ck_loose, pfam)) if (ck_loose and len(ck_loose) >= 3) else None)
+        )
+        if cand is not None:
+            t_sub_l = str(cand.get("sub_platform") or "").strip().lower()
+            sub_conflict = bool(sub_l and t_sub_l and sub_l != t_sub_l and pfam in ("nintendo", "psn"))
+            if not sub_conflict and not _ext_ids_conflict(ext_raw, cand.get("external_id") or "", aid, cand.get("steam_appid") or ""):
+                target = cand
+    if not target and ck and pfam == "windows":
+        cands = [x for x in (idx["by_canon_all"].get(ck) or []) if _platform_family(x.get("platform") or "") == "windows"]
+        if len(cands) == 1 and not _ext_ids_conflict(ext_raw, cands[0].get("external_id") or "", aid, cands[0].get("steam_appid") or ""):
+            target = cands[0]
+    if target:
+        t_pfam = _platform_family(target.get("platform") or "")
+        # Allow match if same platform family, generic Windows/Steam, OR target already holds an edition in pfam
+        has_ed_pf = any(_platform_family(e.get("platform") or "") == pfam for e in (target.get("editions") or []))
+        if not exact_id_hit and t_pfam != pfam and not has_ed_pf and not ({t_pfam, pfam} <= {"windows", "steam"}):
+            return None
+        if exact_id_hit and t_pfam != pfam and not has_ed_pf and not ({t_pfam, pfam} <= {"windows", "steam"}):
+            # Guard against legacy cross-platform polluted external_id (e.g. PS5 game with stale xboxone_ id)
+            return None
+    return target
+
+
+def _index_new_or_updated_game(idx: dict[str, Any], g: dict[str, Any]) -> None:
+    """Keep incremental sync index fresh after creating/updating a game."""
+    pfam = _platform_family(g.get("platform") or "")
+    aid = str(g.get("steam_appid") or "").strip()
+    if aid and (g.get("platform") or "") in ("Steam", "Windows", ""):
+        idx["by_appid"][aid] = g
+    ext_k = _norm_ext_id(g.get("external_id") or "")
+    if ext_k:
+        idx["by_ext"][ext_k] = g
+    ck = _canon_key(g.get("name") or "")
+    if ck:
+        idx["by_canon_plat"][(ck, pfam)] = g
+        idx["by_canon_all"].setdefault(ck, []).append(g)
+    ck_en = _canon_key(g.get("en_name") or "")
+    if ck_en:
+        idx["by_canon_plat"].setdefault((ck_en, pfam), g)
+    ck_loose = _strip_trophy_edition_key(g.get("name") or "")
+    if ck_loose and len(ck_loose) >= 3:
+        idx["by_loose_plat"].setdefault((ck_loose, pfam), g)
+    for a in (g.get("aliases") or []):
+        ak = _canon_key(str(a or ""))
+        if ak and len(ak) >= 2:
+            idx["by_alias_plat"].setdefault((ak, pfam), g)
 
 
 def _map_genres(raw_list: list[str]) -> list[str]:
@@ -855,7 +1185,7 @@ def _collect_steam_api(
             rec for rec in records
             if rec["playtime_seconds"] > 0 and (rec["steam_appid"] in matched_appids_hint or not matched_appids_hint)
         ]
-        ach_targets.sort(key=lambda x: x["playtime_seconds"], reverse=True)
+        ach_targets.sort(key=lambda x: (x.get("last_played") or "", x["playtime_seconds"]), reverse=True)
         ach_targets = ach_targets[:45]
 
         def _fetch_one_ach(rec: dict[str, Any]) -> None:
@@ -1057,7 +1387,8 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
             # Step 3: Fetch PS4/PS5 game list with exact playDuration (up to 3,000 titles)!
             if progress_cb:
                 progress_cb("正在拉取 PS4 / PS5 真实游玩时长...")
-            titles_by_key: dict[str, dict[str, Any]] = {}
+            titles_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+            ck_to_gl_keys: dict[str, list[tuple[str, str]]] = {}
             offset = 0
             for _ in range(15):
                 gl_resp = client.get(
@@ -1073,6 +1404,12 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                         "message": f"PSN 登录凭证已失效 (HTTP {gl_resp.status_code})，请重新登录 PlayStation 获取新的 npsso",
                     }
                 if gl_resp.status_code != 200:
+                    if offset == 0:
+                        return [], {
+                            "ok": False,
+                            "source": "PlayStation",
+                            "message": f"PSN 游戏列表拉取失败 (HTTP {gl_resp.status_code})，请稍后重试或检查网络代理",
+                        }
                     break
                 data = gl_resp.json() or {}
                 items = data.get("titles") or []
@@ -1104,26 +1441,93 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                         "is_platinum": False,
                     }
                     ck = _canon_key(nm)
-                    if ck in titles_by_key:
-                        prev_rec = titles_by_key[ck]
+                    tkey = (ck, sub_p)
+                    if tkey in titles_by_key:
+                        prev_rec = titles_by_key[tkey]
                         prev_rec["playtime_seconds"] += sec
-                        better_sub = _pick_better_sub_platform(prev_rec.get("sub_platform") or "", sub_p, "PlayStation")
-                        if better_sub != (prev_rec.get("sub_platform") or ""):
-                            prev_rec["sub_platform"] = better_sub
-                            if tid and "PPSA" in tid.upper():
-                                prev_rec["external_id"] = f"psn_{tid}"
+                        if tid and "PPSA" in tid.upper():
+                            prev_rec["external_id"] = f"psn_{tid}"
                         if rec["last_played"] > prev_rec["last_played"]:
                             prev_rec["last_played"] = rec["last_played"]
                         if rec["first_played"] and (not prev_rec.get("first_played") or rec["first_played"] < prev_rec["first_played"]):
                             prev_rec["first_played"] = rec["first_played"]
                     else:
-                        titles_by_key[ck] = rec
+                        titles_by_key[tkey] = rec
+                        ck_to_gl_keys.setdefault(ck, []).append(tkey)
                 nxt = data.get("nextOffset")
                 if not nxt or len(items) < 200:
                     break
                 offset = int(nxt)
 
             # Step 4: Fetch trophies (earned/total + Platinum detection!)
+            # Build loose-key + existing DB alias bridge so PSN Trophy titles (different language / "奖杯" / "Trophies")
+            # merge cleanly into Step 3's GameList records instead of emitting duplicate `psn_NPWR...` entries!
+            loose_to_gl_keys: dict[str, list[tuple[str, str]]] = {}
+            for gl_k, gl_rec in titles_by_key.items():
+                lk = _strip_trophy_edition_key(gl_rec.get("name") or "")
+                if lk and len(lk) >= 3:
+                    loose_to_gl_keys.setdefault(lk, []).append(gl_k)
+
+            alias_to_gl_keys: dict[str, list[tuple[str, str]]] = {}
+            try:
+                for db_g in db.list_games(slim=True):
+                    if _platform_family(db_g.get("platform") or "") != "psn" and not any(
+                        _platform_family(e.get("platform") or "") == "psn" for e in (db_g.get("editions") or [])
+                    ):
+                        continue
+                    g_keys: set[str] = set()
+                    for raw_t in (db_g.get("name") or "", db_g.get("en_name") or "", *(db_g.get("aliases") or [])):
+                        k1 = _canon_key(str(raw_t or ""))
+                        k2 = _strip_trophy_edition_key(str(raw_t or ""))
+                        if k1 and len(k1) >= 2:
+                            g_keys.add(k1)
+                        if k2 and len(k2) >= 3:
+                            g_keys.add(k2)
+                    matched_list: list[tuple[str, str]] = []
+                    for k in g_keys:
+                        if k in ck_to_gl_keys:
+                            matched_list.extend(ck_to_gl_keys[k])
+                        elif k in loose_to_gl_keys:
+                            matched_list.extend(loose_to_gl_keys[k])
+                    if matched_list:
+                        dedup_ml = list(dict.fromkeys(matched_list))
+                        for k in g_keys:
+                            alias_to_gl_keys.setdefault(k, dedup_ml)
+            except Exception:
+                pass
+
+            def _pick_psn_trophy_target(ck_val: str, lk_val: str, tr_plat_raw: str, tr_sub_val: str) -> tuple[str, str] | None:
+                tp_toks = {t.strip().upper() for t in re.split(r"[,;/\s]+", tr_plat_raw or "") if t.strip()}
+                if "PSVITA" in tp_toks or "VITA" in tp_toks:
+                    tp_toks.add("PSV")
+                cands: list[tuple[str, str]] = []
+                if ck_val in ck_to_gl_keys:
+                    cands.extend(ck_to_gl_keys[ck_val])
+                if lk_val and lk_val in loose_to_gl_keys:
+                    cands.extend(loose_to_gl_keys[lk_val])
+                if ck_val in alias_to_gl_keys:
+                    cands.extend(alias_to_gl_keys[ck_val])
+                if lk_val and lk_val in alias_to_gl_keys:
+                    cands.extend(alias_to_gl_keys[lk_val])
+                cands = list(dict.fromkeys(cands))
+                if not cands:
+                    return None
+                if tr_sub_val:
+                    for c in cands:
+                        if c[1] == tr_sub_val:
+                            return c
+                if tp_toks:
+                    for c in cands:
+                        if c[1] and c[1].upper() in tp_toks:
+                            return c
+                for c in cands:
+                    if not c[1]:
+                        return c
+                # Don't merge PS3/PSV trophies into a PS5/PS4 gamelist record when generations disagree
+                if tr_sub_val and all(c[1] and c[1] != tr_sub_val for c in cands):
+                    return None
+                return cands[0]
+
             if progress_cb:
                 progress_cb("正在拉取 PlayStation 奖杯与白金进度...")
             t_off = 0
@@ -1151,16 +1555,19 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                     tr_plat = str(it.get("trophyTitlePlatform") or "").strip()
                     tr_sub = _infer_psn_sub_platform(trophy_platform=tr_plat)
                     ck = _canon_key(nm)
-                    if ck in titles_by_key:
-                        rec = titles_by_key[ck]
+                    lk = _strip_trophy_edition_key(nm)
+                    target_key = _pick_psn_trophy_target(ck, lk, tr_plat, tr_sub)
+                    if target_key and target_key in titles_by_key:
+                        rec = titles_by_key[target_key]
                         rec["achievements_unlocked"] = max(rec["achievements_unlocked"], earned)
                         rec["achievements_total"] = max(rec["achievements_total"], tot)
                         rec["rare_achievements"] = max(rec["rare_achievements"], rare_t)
                         rec["is_platinum"] = rec["is_platinum"] or has_plat
-                        if tr_sub:
-                            rec["sub_platform"] = _pick_better_sub_platform(rec.get("sub_platform") or "", tr_sub, "PlayStation")
+                        if tr_sub and not rec.get("sub_platform"):
+                            rec["sub_platform"] = tr_sub
                     else:
-                        titles_by_key[ck] = {
+                        new_key = (ck, tr_sub)
+                        titles_by_key[new_key] = {
                             "name": nm,
                             "platform": "PlayStation",
                             "sub_platform": tr_sub,
@@ -1178,6 +1585,9 @@ def _collect_psn(npsso: str, progress_cb: Callable[[str], None] | None = None) -
                             "cover_url": str(it.get("trophyTitleIconUrl") or "").strip(),
                             "is_platinum": has_plat,
                         }
+                        ck_to_gl_keys.setdefault(ck, []).append(new_key)
+                        if lk and len(lk) >= 3:
+                            loose_to_gl_keys.setdefault(lk, []).append(new_key)
                 nxt = tdata.get("nextOffset")
                 if not nxt or len(t_items) < 200:
                     break
@@ -1504,7 +1914,11 @@ def run_platform_sync(
 
     settings = db.get_all_settings()
     if not sources:
-        sources = ["steam_local", "gog_local"]
+        sources = []
+        if steam_import.find_steam_path():
+            sources.append("steam_local")
+        if GOG_GALAXY_DB_PATH.exists():
+            sources.append("gog_local")
         if settings.get("sync_steam_api_key"):
             sources.append("steam_api")
         if settings.get("sync_psn_npsso"):
@@ -1517,30 +1931,16 @@ def run_platform_sync(
             sources.append("exophase")
         if settings.get("sync_nintendo_session_token"):
             sources.append("nintendo")
+        if not sources:
+            sources = ["steam_local"]
 
     src_labels = [_SOURCE_DISPLAY_LABELS.get(s, s) for s in sources]
     _rep(5, f"正在并发校验凭证并连接 {len(sources)} 个平台（{' / '.join(src_labels) or '本地库'}）...")
 
     existing_games = db.list_games()
-    # Strictly isolate Steam AppID index to Steam/generic Windows games so Steam NEVER overwrites Xbox/PS/Switch/Epic!
-    by_appid = {
-        str(g["steam_appid"]).strip(): g
-        for g in existing_games
-        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
-    }
-    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
-    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
-    by_canon_all: dict[str, list[dict[str, Any]]] = {}
-    by_edition_plat: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
-    for g in existing_games:
-        ck_g = _canon_key(g["name"])
-        if ck_g:
-            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
-            by_canon_all.setdefault(ck_g, []).append(g)
-            for ed in (g.get("editions") or []):
-                ed_pf = _platform_family(ed.get("platform") or "")
-                if ed_pf:
-                    by_edition_plat[(ck_g, ed_pf)] = (g, ed)
+    idx_map = _build_existing_game_index(existing_games)
+    by_appid = idx_map["by_appid"]
+    by_canon_all = idx_map["by_canon_all"]
 
     all_records: list[dict[str, Any]] = []
     source_reports: list[dict[str, Any]] = []
@@ -1645,7 +2045,8 @@ def run_platform_sync(
         if aid_l and nm_l and not nm_l.startswith("Steam App "):
             steam_names_lookup.setdefault(aid_l, nm_l)
 
-    # Merge multi-source records per (game + platform_family) so Steam & PlayStation editions of the same title stay distinct
+    # Merge multi-source records per (game + platform_family + sub_platform for multi-gen consoles)
+    # while folding untagged sub_platform records (e.g. GOG Galaxy / Exophase) into matching console records.
     merged_map: dict[str, dict[str, Any]] = {}
     for raw_rec in all_records:
         rec = dict(raw_rec)
@@ -1655,9 +2056,32 @@ def run_platform_sync(
         ck = _canon_key(rec.get("name") or "")
         ext = str(rec.get("external_id") or "").strip().lower()
         pfam = _platform_family(rec.get("platform") or "")
-        key = f"steam:{aid}" if aid else (f"name:{ck}:{pfam}" if ck else f"ext:{ext}")
+        sub_k = str(rec.get("sub_platform") or "").strip().lower() if pfam in ("nintendo", "psn", "xbox") else ""
+        if aid:
+            key = f"steam:{aid}"
+        elif ck:
+            if sub_k:
+                key = f"name:{ck}:{pfam}:{sub_k}"
+                blank_key = f"name:{ck}:{pfam}:"
+                if blank_key in merged_map and key not in merged_map:
+                    merged_map[key] = merged_map.pop(blank_key)
+            else:
+                # Fold empty-sub record into an existing specific console generation record if present
+                prefix = f"name:{ck}:{pfam}:"
+                existing_sub_keys = [k for k in merged_map if k.startswith(prefix) and k != prefix]
+                if existing_sub_keys:
+                    existing_sub_keys.sort(
+                        key=lambda k: _MODERN_SUB_RANK.get(str(merged_map[k].get("sub_platform") or ""), 0),
+                        reverse=True,
+                    )
+                    key = existing_sub_keys[0]
+                else:
+                    key = prefix
+        else:
+            key = f"ext:{ext}"
         if not key or key.endswith(":"):
-            continue
+            if not (ck and not aid):
+                continue
 
         prev = merged_map.get(key)
         if prev is None:
@@ -1716,12 +2140,13 @@ def run_platform_sync(
 
     for rec in merged_map.values():
         aid = str(rec.get("steam_appid") or "").strip()
-        ext = str(rec.get("external_id") or "").strip().lower()
+        ext_raw = str(rec.get("external_id") or "").strip()
+        ext = ext_raw.lower()
         ck = _canon_key(rec.get("name") or "")
         pfam = _platform_family(rec.get("platform") or "")
 
         # First check if a merged multi-platform game already owns an explicit edition on this exact platform
-        ed_hit = by_edition_plat.get((ck, pfam)) if ck else None
+        ed_hit = _match_existing_edition(idx_map, rec)
         if ed_hit:
             ed_game, ed_row = ed_hit
             new_pt = int(rec.get("playtime_seconds") or 0)
@@ -1759,22 +2184,7 @@ def run_platform_sync(
             if _platform_family(ed_game.get("platform") or "") != pfam:
                 continue
 
-        target = (
-            (by_appid.get(aid) if aid else None)
-            or (by_ext.get(ext) if ext else None)
-            or (by_canon_plat.get((ck, pfam)) if ck else None)
-        )
-        if not target and ck and pfam in ("pc", "windows"):
-            # Only fall back to cross-name match within generic PC/Steam rows — NEVER overwrite Xbox/PS/Switch/Epic!
-            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
-            if len(cands) == 1:
-                target = cands[0]
-
-        if target:
-            # Guard: if target was matched by ext/appid, verify platform family never crosses incompatible consoles
-            t_pfam = _platform_family(target.get("platform") or "")
-            if t_pfam != pfam and not ({t_pfam, pfam} <= {"pc", "windows", "steam"}):
-                target = None
+        target = _match_existing_game(idx_map, rec)
 
         if target:
             patch: dict[str, Any] = {}
@@ -1832,8 +2242,8 @@ def run_platform_sync(
                 if better_sub and better_sub != cur_sub:
                     patch["sub_platform"] = better_sub
                     meta_changed = True
-            if ext and (not target.get("external_id") or ("PPSA" in ext.upper() and "PPSA" not in str(target.get("external_id") or "").upper())):
-                patch["external_id"] = ext
+            if ext_raw and (not target.get("external_id") or ("PPSA" in ext_raw.upper() and "PPSA" not in str(target.get("external_id") or "").upper())):
+                patch["external_id"] = ext_raw
                 meta_changed = True
             if rec.get("dlcs"):
                 merged_d = list(target.get("dlcs") or [])
@@ -1853,12 +2263,7 @@ def run_platform_sync(
                 updated = db.update_game(target["id"], patch)
                 if updated:
                     games_calibrated += 1
-                    if aid:
-                        by_appid[aid] = updated
-                    if ext:
-                        by_ext[ext] = updated
-                    if ck:
-                        by_canon_plat[(ck, _platform_family(updated.get("platform") or ""))] = updated
+                    _index_new_or_updated_game(idx_map, updated)
         elif not existing_only:
             nm = (rec.get("name") or "").strip()
             pt_sec = int(rec.get("playtime_seconds") or 0)
@@ -1910,13 +2315,7 @@ def run_platform_sync(
                 },
             ) or created
             games_imported += 1
-            if aid:
-                by_appid[aid] = created
-            if ext:
-                by_ext[ext] = created
-            if ck:
-                by_canon_plat[(ck, _platform_family(created.get("platform") or ""))] = created
-                by_canon_all.setdefault(ck, []).append(created)
+            _index_new_or_updated_game(idx_map, created)
 
     try:
         db.cleanup_and_merge_dlc_games()
@@ -2025,43 +2424,15 @@ def _rehydrate_catalog_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Refresh in_library / matched_game_id / installed_locally on cached catalog items against live DB (<20ms)."""
     existing_games = db.list_games()
     installed_steam_ids = _get_installed_steam_appids()
-    by_appid = {
-        str(g["steam_appid"]).strip(): g
-        for g in existing_games
-        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
-    }
-    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
-    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
-    by_canon_all: dict[str, list[dict[str, Any]]] = {}
-    by_edition_plat: dict[tuple[str, str], dict[str, Any]] = {}
-    for g in existing_games:
-        ck_g = _canon_key(g["name"])
-        if ck_g:
-            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
-            by_canon_all.setdefault(ck_g, []).append(g)
-            for ed in (g.get("editions") or []):
-                ed_pf = _platform_family(ed.get("platform") or "")
-                if ed_pf:
-                    by_edition_plat[(ck_g, ed_pf)] = g
+    idx_map = _build_existing_game_index(existing_games)
 
     not_local_count = 0
     not_in_lib_count = 0
     items = payload.get("items") or []
     for it in items:
         aid = str(it.get("steam_appid") or "").strip()
-        ext = str(it.get("external_id") or "").strip().lower()
-        ck = _canon_key(it.get("name") or "")
-        pfam = _platform_family(it.get("platform") or "")
-        matched = (
-            (by_appid.get(aid) if aid else None)
-            or (by_ext.get(ext) if ext else None)
-            or (by_edition_plat.get((ck, pfam)) if ck else None)
-            or (by_canon_plat.get((ck, pfam)) if ck else None)
-        )
-        if not matched and ck and pfam in ("pc", "windows"):
-            cands = [x for x in (by_canon_all.get(ck) or []) if _platform_family(x.get("platform") or "") in ("pc", "windows")]
-            if len(cands) == 1:
-                matched = cands[0]
+        ed_hit = _match_existing_edition(idx_map, it)
+        matched = ed_hit[0] if ed_hit else _match_existing_game(idx_map, it)
         is_local = False
         if aid and aid in installed_steam_ids:
             is_local = True
@@ -2243,8 +2614,29 @@ def preview_platform_catalog(
         ck = _canon_key(nm)
         ext = str(rec.get("external_id") or "").strip().lower()
         pfam = _platform_family(rec.get("platform") or "")
-        key = f"steam:{aid}" if aid else (f"name:{ck}:{pfam}" if ck else f"ext:{ext}")
-        if not key or key.endswith(":"):
+        sub_k = str(rec.get("sub_platform") or "").strip().lower() if pfam in ("nintendo", "psn", "xbox") else ""
+        if aid:
+            key = f"steam:{aid}"
+        elif ck:
+            if sub_k:
+                key = f"name:{ck}:{pfam}:{sub_k}"
+                blank_key = f"name:{ck}:{pfam}:"
+                if blank_key in merged_map and key not in merged_map:
+                    merged_map[key] = merged_map.pop(blank_key)
+            else:
+                prefix = f"name:{ck}:{pfam}:"
+                existing_sub_keys = [k for k in merged_map if k.startswith(prefix) and k != prefix]
+                if existing_sub_keys:
+                    existing_sub_keys.sort(
+                        key=lambda k: _MODERN_SUB_RANK.get(str(merged_map[k].get("sub_platform") or ""), 0),
+                        reverse=True,
+                    )
+                    key = existing_sub_keys[0]
+                else:
+                    key = prefix
+        else:
+            key = f"ext:{ext}"
+        if not key or (key.endswith(":") and not (ck and not aid)):
             continue
 
         prev = merged_map.get(key)
@@ -2357,17 +2749,7 @@ def import_platform_catalog_items(
     if progress_cb:
         progress_cb(2, "正在读取现有游戏库索引...")
     existing_games = db.list_games()
-    by_appid = {
-        str(g["steam_appid"]).strip(): g
-        for g in existing_games
-        if g.get("steam_appid") and (g.get("platform") or "") in ("Steam", "Windows", "")
-    }
-    by_ext = {str(g["external_id"]).strip().lower(): g for g in existing_games if g.get("external_id")}
-    by_canon_plat: dict[tuple[str, str], dict[str, Any]] = {}
-    for g in existing_games:
-        ck_g = _canon_key(g["name"])
-        if ck_g:
-            by_canon_plat[(ck_g, _platform_family(g.get("platform") or ""))] = g
+    idx_map = _build_existing_game_index(existing_games)
 
     now_ts = db.now_iso()
     created_count = 0
@@ -2387,7 +2769,6 @@ def import_platform_catalog_items(
             continue
         plat = str(rec.get("platform") or "Windows").strip()
         ext = str(rec.get("external_id") or "").strip()
-        ck = _canon_key(nm)
         pfam = _platform_family(plat)
 
         pt_sec = max(0, int(rec.get("playtime_seconds") or 0))
@@ -2400,14 +2781,40 @@ def import_platform_catalog_items(
         rel_yr = rec.get("release_year")
         genres = rec.get("genres") if isinstance(rec.get("genres"), list) else []
 
-        target = (
-            (by_appid.get(aid) if aid else None)
-            or (by_ext.get(ext.lower()) if ext else None)
-            or (by_canon_plat.get((ck, pfam)) if ck else None)
-        )
+        # 1. Check if this platform version ALREADY exists as an edition inside a merged multi-platform game!
+        ed_hit = _match_existing_edition(idx_map, rec)
+        if ed_hit:
+            ed_game, ed_row = ed_hit
+            ed_patch: dict[str, Any] = {}
+            if pt_sec > int(ed_row.get("playtime_seconds") or 0):
+                ed_patch["playtime_seconds"] = pt_sec
+                ed_patch["source_label"] = src_lbl
+            if lp and lp > str(ed_row.get("last_played") or ""):
+                ed_patch["last_played"] = lp
+            rec_sub = str(rec.get("sub_platform") or "").strip()
+            if rec_sub:
+                cur_ed_sub = str(ed_row.get("sub_platform") or "").strip()
+                better_ed_sub = _pick_better_sub_platform(cur_ed_sub, rec_sub, str(ed_row.get("platform") or ""))
+                if better_ed_sub and better_ed_sub != cur_ed_sub:
+                    ed_patch["sub_platform"] = better_ed_sub
+            if is_plat and ed_row.get("status") != "perfect":
+                ed_patch["status"] = "perfect"
+            if ed_patch:
+                db.update_game_edition(int(ed_row["id"]), ed_patch)
+                updated_count += 1
+            if nm and nm.lower() != str(ed_game.get("name") or "").lower():
+                try:
+                    db.add_game_aliases(int(ed_game["id"]), [nm])
+                except Exception:
+                    pass
+            imported_ids.append(int(ed_game["id"]))
+            if _platform_family(ed_game.get("platform") or "") != pfam:
+                continue
+
+        target = _match_existing_game(idx_map, rec)
         if target:
             patch: dict[str, Any] = {}
-            if pt_sec > int(target.get("platform_playtime_seconds") or 0) and target.get("playtime_source") != "手动校准":
+            if pt_sec > int(target.get("platform_playtime_seconds") or 0) and target.get("playtime_source") not in ("手动校准", "多平台合计"):
                 patch["platform_playtime_seconds"] = pt_sec
                 patch["playtime_source"] = src_lbl
                 patch["playtime_synced_at"] = now_ts
@@ -2423,18 +2830,27 @@ def import_platform_catalog_items(
                 patch["release_year"] = int(rel_yr)
             if genres and not (target.get("genres") or []):
                 patch["genres"] = genres
-            if aid and not target.get("steam_appid"):
+            if aid and not target.get("steam_appid") and _platform_family(target.get("platform") or "") in ("steam", "pc", "windows"):
                 patch["steam_appid"] = aid
             rec_sub = str(rec.get("sub_platform") or "").strip()
-            if rec_sub:
+            if rec_sub and _platform_family(target.get("platform") or "") == pfam:
                 cur_sub = str(target.get("sub_platform") or "").strip()
                 better_sub = _pick_better_sub_platform(cur_sub, rec_sub, str(target.get("platform") or ""))
                 if better_sub and better_sub != cur_sub:
                     patch["sub_platform"] = better_sub
-            if ext and (not target.get("external_id") or ("PPSA" in ext.upper() and "PPSA" not in str(target.get("external_id") or "").upper())):
+            if ext and _platform_family(target.get("platform") or "") == pfam and (
+                not target.get("external_id")
+                or (any(k in ext.upper() for k in ("PPSA", "CUSA")) and "NPWR" in str(target.get("external_id") or "").upper())
+            ):
                 patch["external_id"] = ext
+            if nm and nm.lower() != str(target.get("name") or "").lower():
+                try:
+                    db.add_game_aliases(int(target["id"]), [nm])
+                except Exception:
+                    pass
             if patch:
-                db.update_game(target["id"], patch)
+                updated_g = db.update_game(target["id"], patch) or target
+                _index_new_or_updated_game(idx_map, updated_g)
                 updated_count += 1
             imported_ids.append(int(target["id"]))
         else:
@@ -2471,12 +2887,7 @@ def import_platform_catalog_items(
             ) or created
             created_count += 1
             imported_ids.append(int(created["id"]))
-            if aid:
-                by_appid[aid] = created
-            if ext:
-                by_ext[ext.lower()] = created
-            if ck:
-                by_canon_plat[(ck, pfam)] = created
+            _index_new_or_updated_game(idx_map, created)
 
     summary = f"云端平台库入库完成：新增 {created_count} 款 · 更新 {updated_count} 款"
     if progress_cb:
@@ -3291,6 +3702,13 @@ def _collect_epic_direct(
                     timeout=14.0,
                 )
                 if rl.status_code != 200:
+                    if not cursor:
+                        return [], {
+                            "ok": False,
+                            "source": "Epic Games",
+                            "auth_expired": rl.status_code in (401, 403),
+                            "message": f"Epic 游戏库拉取失败 (HTTP {rl.status_code}){'，请重新登录 Epic 授权' if rl.status_code in (401, 403) else ''}",
+                        }
                     break
                 ld = rl.json() or {}
                 recs_page = ld.get("records") or []
@@ -3340,10 +3758,11 @@ def _collect_epic_direct(
                 if progress_cb:
                     progress_cb(f"正在并发补全 {len(missing_jobs)} 组 Epic 游戏名称与封面...")
 
-                def _fetch_epic_ns(ns_arg: str, chunk_arg: list[str]) -> list[tuple[str, str, dict[str, Any]]]:
-                    out_rows: list[tuple[str, str, dict[str, Any]]] = []
-                    try:
-                        with _build_client(timeout=10.0) as c_sub:
+                cache_dirty = False
+                with _build_client(timeout=10.0) as c_sub:
+                    def _fetch_epic_ns(ns_arg: str, chunk_arg: list[str]) -> list[tuple[str, str, dict[str, Any]]]:
+                        out_rows: list[tuple[str, str, dict[str, Any]]] = []
+                        try:
                             rc = c_sub.get(
                                 f"https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace/{urllib.parse.quote(ns_arg)}/bulk/items",
                                 params=[("id", c) for c in chunk_arg] + [("includeDLCDetails", "false"), ("country", "US"), ("locale", "zh-CN")],
@@ -3366,18 +3785,17 @@ def _collect_epic_direct(
                                                 "creationDate": meta_v.get("creationDate") or "",
                                             }
                                             out_rows.append((ns_arg, cid_k, slim))
-                    except Exception:
-                        pass
-                    return out_rows
+                        except Exception:
+                            pass
+                        return out_rows
 
-                cache_dirty = False
-                with ThreadPoolExecutor(max_workers=12, thread_name_prefix="gc-epic-meta") as epool:
-                    efuts = [epool.submit(_fetch_epic_ns, ns_j, ch_j) for ns_j, ch_j in missing_jobs]
-                    for ef in as_completed(efuts):
-                        for ns_r, cid_r, slim_r in ef.result():
-                            cat_meta[(ns_r, cid_r)] = slim_r
-                            disk_cache[f"{ns_r}:{cid_r}"] = slim_r
-                            cache_dirty = True
+                    with ThreadPoolExecutor(max_workers=12, thread_name_prefix="gc-epic-meta") as epool:
+                        efuts = [epool.submit(_fetch_epic_ns, ns_j, ch_j) for ns_j, ch_j in missing_jobs]
+                        for ef in as_completed(efuts):
+                            for ns_r, cid_r, slim_r in ef.result():
+                                cat_meta[(ns_r, cid_r)] = slim_r
+                                disk_cache[f"{ns_r}:{cid_r}"] = slim_r
+                                cache_dirty = True
                 if cache_dirty:
                     try:
                         _atomic_write_json(EPIC_META_CACHE_FILE, disk_cache)
@@ -3607,8 +4025,10 @@ def parse_switch_playtime_file(filename: str, content: bytes) -> dict[str, Any]:
                 try:
                     if isinstance(row.get("summary"), dict) and row["summary"].get("playtime") is not None:
                         hrs = float(row["summary"]["playtime"] or 0) / 3600.0
+                    elif row.get("playtime_seconds") is not None:
+                        hrs = float(row.get("playtime_seconds") or 0) / 3600.0
                     else:
-                        raw_p = float(row.get("playtime_seconds") or row.get("playtime") or 0)
+                        raw_p = float(row.get("playtime") or 0)
                         hrs = raw_p / 3600.0 if raw_p > 500 else raw_p / 60.0
                 except Exception:
                     hrs = 0.0
@@ -3653,13 +4073,20 @@ def apply_switch_playtime_records(
 ) -> dict[str, Any]:
     """Apply parsed Switch / NS2 playtime records: calibrate existing games & optionally import non-local Switch games."""
     now_ts = db.now_iso()
-    existing = db.list_games()
+    existing = db.list_games(slim=True)
     by_id = {int(g["id"]): g for g in existing}
-    by_canon: dict[str, dict[str, Any]] = {}
+    by_canon_ns: dict[str, dict[str, Any]] = {}
+    by_canon_ns_ed: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     for g in existing:
         ck = _canon_key(g["name"])
-        if ck and (ck not in by_canon or (g.get("platform") or "") == "Switch / NS2"):
-            by_canon[ck] = g
+        if not ck:
+            continue
+        if _platform_family(g.get("platform") or "") == "nintendo":
+            by_canon_ns.setdefault(ck, g)
+        else:
+            ns_ed = next((e for e in (g.get("editions") or []) if _platform_family(e.get("platform") or "") == "nintendo"), None)
+            if ns_ed is not None:
+                by_canon_ns_ed.setdefault(ck, (g, ns_ed))
 
     updated = 0
     created = 0
@@ -3674,18 +4101,42 @@ def apply_switch_playtime_records(
             pt_sec = max(0, int(round(float(it.get("hours") or 0.0) * 3600)))
         except Exception:
             pt_sec = 0
+        ck = _canon_key(nm)
         mid = it.get("matched_game_id")
-        target = by_id.get(int(mid)) if mid else by_canon.get(_canon_key(nm))
-        if target:
-            patch: dict[str, Any] = {
-                "platform_playtime_seconds": pt_sec,
-                "playtime_source": "Switch / NS 记录",
-                "playtime_synced_at": now_ts,
-            }
-            if pt_sec > 0 and target.get("status") == "wishlist":
-                patch["status"] = "playing"
-            db.update_game(target["id"], patch)
-            updated += 1
+        target = by_id.get(int(mid)) if mid else by_canon_ns.get(ck)
+        ed_pair = None
+        if target and _platform_family(target.get("platform") or "") != "nintendo":
+            ns_ed = next((e for e in (target.get("editions") or []) if _platform_family(e.get("platform") or "") == "nintendo"), None)
+            if ns_ed is not None:
+                ed_pair = (target, ns_ed)
+                target = None
+            elif not mid:
+                target = None
+        if not target and not ed_pair and ck in by_canon_ns_ed:
+            ed_pair = by_canon_ns_ed[ck]
+
+        if ed_pair:
+            _, ed_row = ed_pair
+            if pt_sec > 0:
+                ed_patch: dict[str, Any] = {
+                    "playtime_seconds": pt_sec,
+                    "source_label": "Switch / NS 记录",
+                }
+                if ed_row.get("status") == "wishlist":
+                    ed_patch["status"] = "playing"
+                db.update_game_edition(int(ed_row["id"]), ed_patch)
+                updated += 1
+        elif target:
+            patch: dict[str, Any] = {}
+            if pt_sec > 0 and target.get("playtime_source") not in ("手动校准", "多平台合计"):
+                patch["platform_playtime_seconds"] = pt_sec
+                patch["playtime_source"] = "Switch / NS 记录"
+                patch["playtime_synced_at"] = now_ts
+                if target.get("status") == "wishlist":
+                    patch["status"] = "playing"
+            if patch:
+                db.update_game(target["id"], patch)
+                updated += 1
         elif import_missing:
             g_obj, is_new = db.find_or_create_game(
                 {
@@ -3696,14 +4147,15 @@ def apply_switch_playtime_records(
                     "notes": f"由 Switch / NS2 游玩记录导入{('（' + str(it.get('note')) + '）') if it.get('note') else ''}",
                 }
             )
-            db.update_game(
-                g_obj["id"],
-                {
-                    "platform_playtime_seconds": pt_sec,
-                    "playtime_source": "Switch / NS 记录",
-                    "playtime_synced_at": now_ts,
-                },
-            )
+            if pt_sec > 0 and g_obj.get("playtime_source") not in ("手动校准", "多平台合计"):
+                db.update_game(
+                    g_obj["id"],
+                    {
+                        "platform_playtime_seconds": pt_sec,
+                        "playtime_source": "Switch / NS 记录",
+                        "playtime_synced_at": now_ts,
+                    },
+                )
             if is_new:
                 created += 1
             else:

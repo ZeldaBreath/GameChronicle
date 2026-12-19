@@ -65,7 +65,7 @@
 
 .pf-ach-card.rare {
   border-color: rgba(245, 158, 11, 0.45);
-  background: color-mix(in srgb, #f59e0b 7%, var(--surface, var(--bg-card)));
+  background: color-mix(in srgb, #f59e0b 7%, var(--bg-card));
 }
 
 .pf-ach-icon {
@@ -416,7 +416,7 @@ html[data-theme-mode="light"] .mr-time { color: var(--accent-dim); }
   max-width: 360px;
   z-index: 60;
   border-radius: 12px;
-  background: var(--bg-modal, var(--bg-elevated, #151e30));
+  background: var(--bg-elev, #151e30);
   border: 1px solid var(--border-strong, var(--border));
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
   overflow: hidden;
@@ -569,7 +569,7 @@ html[data-theme-mode="light"] .gc-lp-manage { color: var(--accent-dim, var(--acc
   min-width: 340px;
   z-index: 220;
   border-radius: 12px;
-  background: var(--bg-modal, var(--bg-elevated, #151e30));
+  background: var(--bg-elev, #151e30);
   border: 1px solid var(--border-strong, var(--border));
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
   overflow: hidden;
@@ -829,15 +829,20 @@ html:not([data-theme-mode="light"]) .lol-safety-pill {
 }
 .lol-match-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 13px;
   border-radius: 11px;
   border: 1px solid var(--border);
   border-left-width: 4px;
   background: var(--bg-inset);
+}
+.lol-mc-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .lol-match-card.win {
   border-left-color: #16a34a;
@@ -895,6 +900,265 @@ html:not([data-theme-mode="light"]) .lol-safety-pill {
   border: 1px solid var(--border);
   background: var(--bg-card-2);
   color: var(--text-muted);
+}
+.lol-tactical-drawer {
+  border-top: 1px dashed var(--border);
+  padding-top: 7px;
+}
+.lol-tactical-drawer > summary {
+  cursor: pointer;
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--text-muted);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.lol-tactical-drawer[open] > summary {
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+.lol-tactical-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lol-persp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.lol-persp-select {
+  font-size: 11.8px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  max-width: 280px;
+}
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+}
+.lol-tact-box {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.lol-tact-title {
+  font-size: 11.8px;
+  font-weight: 800;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.lol-rune-row,
+.lol-adv-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lol-adv-row {
+  margin-top: 5px;
+}
+.lol-rune-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text);
+}
+.lol-rune-chip.primary {
+  border-color: rgba(var(--accent-rgb), 0.45);
+  background: rgba(var(--accent-rgb), 0.1);
+}
+.lol-rune-chip.skill {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.1);
+}
+.lol-build-flow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lol-build-arrow {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.lol-build-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text);
+}
+.lol-build-node.kind-core {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.1);
+  font-weight: 700;
+}
+.lol-build-node.kind-boots {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.08);
+}
+.lol-build-t {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.lol-tact-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+.lol-curve-svg {
+  width: 100%;
+  max-height: 118px;
+  display: block;
+  color: var(--text);
+}
+.lol-curve-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+.lol-curve-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--border);
+}
+.lol-curve-chip.pos {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.1);
+  border-color: rgba(22, 163, 74, 0.32);
+}
+.lol-curve-chip.neg {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.09);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+html:not([data-theme-mode="light"]) .lol-curve-chip.pos { color: #4ade80; }
+html:not([data-theme-mode="light"]) .lol-curve-chip.neg { color: #f87171; }
+.lol-cmp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lol-cmp-row {
+  display: grid;
+  grid-template-columns: 34px 44px 1fr 44px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.lol-cmp-lbl { color: var(--text-muted); }
+.lol-cmp-val { text-align: right; font-weight: 700; }
+.lol-cmp-val.pos { color: #16a34a; }
+.lol-cmp-val.neg { color: #ef4444; }
+html:not([data-theme-mode="light"]) .lol-cmp-val.pos { color: #4ade80; }
+html:not([data-theme-mode="light"]) .lol-cmp-val.neg { color: #f87171; }
+.lol-cmp-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.25);
+  overflow: hidden;
+}
+.lol-cmp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #16a34a;
+}
+.lol-cmp-fill.neg {
+  background: #f59e0b;
+}
+.lol-map-wrap {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.lol-minimap-svg {
+  flex: 0 0 150px;
+  border-radius: 10px;
+}
+.lol-death-list {
+  flex: 1 1 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 152px;
+  overflow-y: auto;
+  font-size: 11.5px;
+}
+.lol-death-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+}
+.lol-sb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+}
+.lol-sb-team {
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.lol-sb-head {
+  font-size: 11px;
+  font-weight: 800;
+  margin-bottom: 5px;
+  color: var(--text-muted);
+}
+.lol-sb-team.ally .lol-sb-head { color: #3b82f6; }
+.lol-sb-team.enemy .lol-sb-head { color: #ef4444; }
+.lol-sb-row {
+  display: grid;
+  grid-template-columns: 1.35fr 0.9fr 58px 46px 42px;
+  gap: 4px;
+  align-items: center;
+  padding: 2.5px 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.lol-sb-row.is-me {
+  background: rgba(var(--accent-rgb), 0.14);
+  font-weight: 700;
+}
+.lol-sb-row.is-opp {
+  background: rgba(239, 68, 68, 0.08);
+}
+.lol-sb-champ,
+.lol-sb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lol-sb-kda,
+.lol-sb-num {
+  text-align: right;
 }
 .session-match-strip {
   display: flex;

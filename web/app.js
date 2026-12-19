@@ -103,6 +103,20 @@ const state = {
 };
 window.state = state;
 
+let _ensureGamesProm = null;
+window.gcEnsureGamesLoaded = async () => {
+  if (Array.isArray(state.games) && state.games.length > 0) return state.games;
+  if (_ensureGamesProm) return _ensureGamesProm;
+  _ensureGamesProm = api("/api/games?slim=1")
+    .then((rows) => {
+      if (Array.isArray(rows)) state.games = rows;
+      return state.games;
+    })
+    .catch(() => state.games || [])
+    .finally(() => { _ensureGamesProm = null; });
+  return _ensureGamesProm;
+};
+
 const THEME_PRESETS = [
   {
     id: "kyoto-sakura",
@@ -347,7 +361,8 @@ function applyThemeConfig(cfg) {
     bgEl.style.setProperty("--theme-bg-opacity", String(opa));
     bgEl.style.setProperty("--theme-bg-blur", `${blur}px`);
     if (bgFile) {
-      bgEl.style.backgroundImage = `url("${coverUrl(bgFile)}")`;
+      const safeBgUrl = coverUrl(bgFile).replace(/["'()\\\r\n]/g, encodeURIComponent);
+      bgEl.style.backgroundImage = `url("${safeBgUrl}")`;
       bgEl.classList.add("active");
     } else {
       bgEl.style.backgroundImage = "";
@@ -879,9 +894,12 @@ function handleTaskCompletion(task) {
     if (gm && gm.classList.contains("open") && window.openGlobalAchievementsModal) window.openGlobalAchievementsModal();
   } else if (task.kind === "rinne_model_dl" || task.kind === "rinne_voice_bake" || task.kind === "rinne_dynamic_bake" || task.kind === "rinne_voice_pack_install") {
     if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
+    if (typeof window.refreshSettingsVoicePackCard === "function") window.refreshSettingsVoicePackCard(false);
     return;
   } else if ((task.kind === "app_update" || task.kind === "app_rollback") && task.status === "done") {
     if (typeof window.refreshDbBackups === "function") window.refreshDbBackups();
+    if (typeof window.refreshSettingsVoicePackCard === "function") window.refreshSettingsVoicePackCard(false);
+    if (typeof window.gcRefreshRinneVoicePack === "function") window.gcRefreshRinneVoicePack();
   } else if (task.refresh_hint === "arcade_library" && task.status === "done") {
     const tid = task.result && task.result.track_id;
     if (typeof window.saRefreshMusicLibrary === "function") window.saRefreshMusicLibrary(tid);
@@ -1665,6 +1683,8 @@ window.addEventListener("popstate", (ev) => {
   const mGame = /^game\/(\d+)$/.exec(h);
   if (mGame) {
     openGameDetail(Number(mGame[1]), { fromPopState: true, savedScrollY });
+  } else if (h === "settings-update") {
+    switchView("settings", { fromPopState: true, savedScrollY });
   } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(h)) {
     switchView(h, { fromPopState: true, savedScrollY });
   } else {
@@ -1672,14 +1692,36 @@ window.addEventListener("popstate", (ev) => {
   }
 });
 
+const _modalStack = [];
+function _restackOpenModals() {
+  for (let i = _modalStack.length - 1; i >= 0; i--) {
+    const el = document.getElementById(_modalStack[i]);
+    if (!el || !el.classList.contains("open")) _modalStack.splice(i, 1);
+  }
+  _modalStack.forEach((mid, idx) => {
+    const el = document.getElementById(mid);
+    if (!el) return;
+    if (mid === "confirmModal") el.style.zIndex = "";
+    else el.style.zIndex = _modalStack.length > 1 ? String(1800 + idx * 10) : "";
+  });
+}
 function openModal(id) {
   const el = id ? document.getElementById(id) : null;
-  if (el) el.classList.add("open");
+  if (!el) return;
+  el.classList.add("open");
+  const pos = _modalStack.indexOf(id);
+  if (pos !== -1) _modalStack.splice(pos, 1);
+  _modalStack.push(id);
+  _restackOpenModals();
 }
 function closeModal(id) {
   const el = id ? document.getElementById(id) : null;
   if (!el) return;
   el.classList.remove("open");
+  el.style.zIndex = "";
+  const pos = _modalStack.indexOf(id);
+  if (pos !== -1) _modalStack.splice(pos, 1);
+  _restackOpenModals();
   if (id === "confirmModal" && _confirmResolve) {
     const fn = _confirmResolve;
     _confirmResolve = null;
@@ -1690,6 +1732,10 @@ function closeModal(id) {
   } else if (id === "themeModal") {
     applyThemeConfig(state.settings);
     syncBrandAvatar(state.settings.user_avatar || "");
+  } else if (id === "aiMergeModal") {
+    _stopAiMergePolling();
+  } else if (id === "platformCatalogModal") {
+    _stopPcPolling();
   }
 }
 
@@ -1703,6 +1749,8 @@ function setLiveRightHtml(sig, html) {
 function renderStatus(st) {
   state.status = st;
   if (window.gcOnTrackerStatusUpdate) window.gcOnTrackerStatusUpdate();
+  if (window.gcRinneOnTrackerStatus) window.gcRinneOnTrackerStatus(st);
+  if (window.gcRinneCheckTrackerUpdate) window.gcRinneCheckTrackerUpdate(st);
   const dot = $("#sbDot");
   const lDot = $("#liveDot");
   const lBar = $("#liveBar");
@@ -1820,10 +1868,13 @@ function renderStatus(st) {
   renderUnmatchedEmuBanner(st);
 }
 
-function populateEmuBindOptions(filterText = "") {
+function _buildGameSearchKey(g) {
+  return `${g.name || ""} ${g.en_name || ""} ${g.platform || ""} ${g.sub_platform || ""} ${(g.sub_platforms || []).join(" ")} ${(g.aliases || []).join(" ")}`.toLowerCase();
+}
+
+function populateEmuBindOptions() {
   const sel = $("#emuBindSelect");
   if (!sel) return;
-  const q = (filterText || "").trim().toLowerCase();
   const emu = state.unmatchedEmuCurrent || {};
   const wantSub = (emu.sub_platform || "").toLowerCase();
   const opts = [];
@@ -1833,25 +1884,17 @@ function populateEmuBindOptions(filterText = "") {
     return aMatch - bMatch;
   });
   for (const g of sortedGames) {
-    if (q) {
-      if (window.gcMatchGameQuery) {
-        if (!window.gcMatchGameQuery(g, q)) continue;
-      } else {
-        const hay = `${g.name} ${g.platform} ${g.sub_platform || ""} ${(g.sub_platforms || []).join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) continue;
-      }
-    }
+    const sk = esc(_buildGameSearchKey(g));
     const eds = g.editions || [];
     if (eds.length > 0) {
       for (const ed of eds) {
-        opts.push(`<option value="${g.id}:${ed.id}">${esc(g.name)} · [${esc(ed.edition_label || ed.sub_platform || ed.platform)}]</option>`);
+        opts.push(`<option value="${g.id}:${ed.id}" data-search="${sk}">${esc(g.name)} · [${esc(ed.edition_label || ed.sub_platform || ed.platform)}]</option>`);
       }
     } else {
-      opts.push(`<option value="${g.id}:">${esc(g.name)} (${esc(g.sub_platform || g.platform)})</option>`);
+      opts.push(`<option value="${g.id}:" data-search="${sk}">${esc(g.name)} (${esc(g.sub_platform || g.platform)})</option>`);
     }
-    if (opts.length >= 160) break;
   }
-  sel.innerHTML = opts.length ? opts.join("") : `<option value="">未匹配到游戏（请清空搜索词）</option>`;
+  sel.innerHTML = opts.length ? opts.join("") : `<option value="">游戏库暂无可绑定游戏</option>`;
 }
 
 function renderUnmatchedEmuBanner(st) {
@@ -1869,8 +1912,7 @@ function renderUnmatchedEmuBanner(st) {
   const subTxt = emu.sub_platform ? ` · ${emu.sub_platform}` : "";
   $("#emuBindTitle").textContent = `检测到 ${emu.emulator_label}${subTxt}（${(emu.title || "").slice(0, 42)}）正在窗口运行，自动识别未命中，可直接绑定记录：`;
   if (changed) {
-    $("#emuBindSearch").value = "";
-    populateEmuBindOptions("");
+    populateEmuBindOptions();
   }
 }
 
@@ -1917,19 +1959,15 @@ window.takeoverManualSession = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-function _populateManualTrackGames(filterText = "", preferGameId = null) {
+function _populateManualTrackGames(preferGameId = null) {
   const sel = $("#mtGameSelect");
   if (!sel) return;
-  const q = (filterText || "").trim().toLowerCase();
-  const list = (state.games || []).filter((g) => {
-    if (!q) return true;
-    const hay = `${g.name || ""} ${g.en_name || ""} ${g.platform || ""} ${g.sub_platform || ""} ${(g.aliases || []).join(" ")}`.toLowerCase();
-    return hay.includes(q);
-  }).slice(0, 120);
+  const list = state.games || [];
   sel.innerHTML = list.map((g) => {
     const plat = g.sub_platform ? `${g.platform}/${g.sub_platform}` : (g.platform || "");
-    return `<option value="${g.id}">${esc(g.name)} (${esc(plat)})</option>`;
-  }).join("") || `<option value="">未找到匹配游戏</option>`;
+    const sk = esc(_buildGameSearchKey(g));
+    return `<option value="${g.id}" data-search="${sk}">${esc(g.name)} (${esc(plat)})</option>`;
+  }).join("") || `<option value="">游戏库暂无游戏</option>`;
   const targetId = preferGameId || (state.activeView === "game-detail" ? state.activeGameId : null);
   if (targetId && list.some((g) => Number(g.id) === Number(targetId))) {
     sel.value = String(targetId);
@@ -1974,20 +2012,12 @@ window.openManualTrackModal = async (preferGameId = null) => {
   if (!(state.games || []).length) {
     try { state.games = await api("/api/games"); } catch { }
   }
-  const inp = $("#mtGameSearch");
-  if (inp) {
-    inp.value = "";
-    if (!inp.dataset.bound) {
-      inp.dataset.bound = "1";
-      inp.addEventListener("input", () => _populateManualTrackGames(inp.value));
-    }
-  }
   const sel = $("#mtGameSelect");
   if (sel && !sel.dataset.bound) {
     sel.dataset.bound = "1";
     sel.addEventListener("change", _syncManualTrackEditions);
   }
-  _populateManualTrackGames("", preferGameId);
+  _populateManualTrackGames(preferGameId);
   openModal("manualTrackModal");
   refreshManualTrackWindows();
 };
@@ -2043,7 +2073,7 @@ function syncCachedGame(updated) {
   if (idx >= 0) {
     const prev = state.games[idx];
     const next = { ...prev, ...updated };
-    const sig = (g) => `${g.name}|${g.status}|${g.platform}|${g.sub_platform || ""}|${g.cover_path || ""}|${g.online_cover_path || ""}|${g.cover_source || ""}|${g.total_seconds || 0}|${g.session_count || 0}|${g.screenshot_count || 0}|${g.rating ?? ""}|${g.gc_rarity || ""}|${g.gc_score ?? ""}|${(g.custom_tags || []).join(",")}|${g.achievements_unlocked || 0}/${g.achievements_total || 0}|${g.edition_count || 0}|${g.release_year || ""}`;
+    const sig = (g) => `${g.name}|${g.status}|${g.platform}|${g.sub_platform || ""}|${g.cover_path || ""}|${g.online_cover_path || ""}|${g.cover_source || ""}|${g.total_seconds || 0}|${g.session_count || 0}|${g.screenshot_count || 0}|${g.rating ?? ""}|${g.gc_rarity || ""}|${g.gc_score ?? ""}|${(g.custom_tags || []).join(",")}|${g.achievements_unlocked || 0}/${g.achievements_total || 0}|${g.edition_count || 0}|${g.release_year || ""}|${g.installed_local ? 1 : 0}|${g.installed_pc ? 1 : 0}|${g.installed_rom ? 1 : 0}`;
     const changed = sig(prev) !== sig(next);
     state.games[idx] = next;
     if (changed) {
@@ -2351,7 +2381,7 @@ function renderDashboardOverview() {
       rightBodyEl.innerHTML = `<div class="dash-rank-list">${ranked.map((it, idx) => {
         const g = it.game;
         const cov = resolveGameCoverUrl(g, null, 240, activePlat);
-        const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
+        const covHtml = cov ? `<img src="${esc(cov)}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
         const barW = Math.max(4, (it.seconds / topMax) * 100);
         const rankCls = idx === 0 ? "r1" : idx === 1 ? "r2" : idx === 2 ? "r3" : "";
         const platStrip = renderPlatformStripHtml(it.breakdown, { compact: true, activePlatform: activePlat });
@@ -2386,7 +2416,7 @@ function renderDashboardOverview() {
       rightBodyEl.innerHTML = `<div class="dash-rank-list">${recent.map((it) => {
         const g = it.game;
         const cov = resolveGameCoverUrl(g, null, 240, activePlat);
-        const covHtml = cov ? `<img src="${cov}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
+        const covHtml = cov ? `<img src="${esc(cov)}" loading="lazy" decoding="async" alt="" />` : `<span>${esc(g.name.slice(0, 2))}</span>`;
         const platStrip = renderPlatformStripHtml(it.breakdown, { compact: true, activePlatform: activePlat });
         const dTxt = (it.lastPlayed || "").slice(0, 10);
         return `
@@ -2538,9 +2568,24 @@ window.updateFilmstripNav = (strip) => {
   if (next) next.classList.toggle("visible", maxScroll > 8 && strip.scrollLeft < maxScroll - 8);
 };
 
+function _onFilmstripWheel(e) {
+  const strip = e.currentTarget;
+  if (!strip || strip.scrollWidth <= strip.clientWidth + 4) return;
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    e.preventDefault();
+    strip.scrollLeft += e.deltaY * 1.15;
+  }
+}
+
 function refreshAllFilmstrips(root = document) {
   requestAnimationFrame(() => {
-    root.querySelectorAll(".filmstrip").forEach((s) => window.updateFilmstripNav(s));
+    root.querySelectorAll(".filmstrip").forEach((s) => {
+      if (!s.dataset.wheelBound) {
+        s.dataset.wheelBound = "1";
+        s.addEventListener("wheel", _onFilmstripWheel, { passive: false });
+      }
+      window.updateFilmstripNav(s);
+    });
   });
 }
 
@@ -2821,7 +2866,7 @@ function renderDashboardSessions() {
     const firstShot = grp.preview_shots[0]?.sh || null;
     const covSrc = getGameCoverThumb(grp.game_id, firstShot);
     const covHtml = covSrc
-      ? `<img src="${covSrc}" loading="lazy" decoding="async" alt="" />`
+      ? `<img src="${esc(covSrc)}" loading="lazy" decoding="async" alt="" />`
       : `<span>${esc(grp.game_name.slice(0, 2))}</span>`;
     const headerClick = state.dashMergeMode
       ? `toggleDashMergeSelect(${grp.game_id})`
@@ -2918,9 +2963,12 @@ window.toggleGameGroup = (gid) => {
   refreshAllFilmstrips(card);
 };
 
+let _heatmapSeq = 0;
 async function renderHeatmap(year) {
+  const seq = ++_heatmapSeq;
   try {
     const data = await api(`/api/heatmap?year=${year}`);
+    if (seq !== _heatmapSeq) return;
     const sel = $("#heatmapYear");
     if (sel && Array.isArray(data.years) && data.years.length) {
       const curVal = String(data.year);
@@ -2984,7 +3032,7 @@ function renderShotThumbHtml(sh, sid) {
   state.shotMap[sh.id] = sh;
   return `
     <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="openLightboxById(${sh.id}, ${sid})">
-      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
+      <img src="${esc(shotThumbUrl(sh, 360))}" loading="lazy" decoding="async" alt="" />
       ${sh.is_highlight ? `<span class="shot-tag">★ 高光</span>` : (sh.is_ai_picked ? `<span class="shot-tag">AI精选</span>` : "")}
       <span class="shot-time">${esc((sh.captured_at || "").slice(11, 16))}</span>
     </div>
@@ -2997,7 +3045,7 @@ function renderVideoPreviewThumbHtml(sh, sid, durSec, clipIdx = 0) {
     <div class="shot-thumb is-video-thumb" data-vsid="${sid}"
          onmouseenter="startHoverVideo(this, ${sid}, ${clipIdx})" onmouseleave="stopHoverVideo(this)"
          onclick="openVideoPlayer(${sid}, ${clipIdx})" title="悬停静音预览 · 点击大屏播放视频">
-      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
+      <img src="${esc(shotThumbUrl(sh, 360))}" loading="lazy" decoding="async" alt="" />
       <span class="shot-vid-badge">▶ 录像</span>
       <span class="shot-play-pill">▶</span>
       <span class="shot-time">${fmtDuration(durSec)}</span>
@@ -3010,7 +3058,7 @@ function renderVideoKeyframeThumbHtml(sh, sid, seekSec, clipIdx = 0, showClipNum
   const clipTag = showClipNum ? `#${clipIdx + 1} · ` : "";
   return `
     <div class="shot-thumb ${sh.is_highlight ? "hl" : ""}" onclick="playInlineVideo(${sid}, ${seekSec}, ${clipIdx})" title="点击跳转到片段 ${clipIdx + 1} 约 ${fmtDuration(seekSec)} 处播放">
-      <img src="${shotThumbUrl(sh, 360)}" loading="lazy" decoding="async" alt="" />
+      <img src="${esc(shotThumbUrl(sh, 360))}" loading="lazy" decoding="async" alt="" />
       <button type="button" class="shot-zoom-btn" onclick="event.stopPropagation();openLightboxById(${sh.id}, ${sid})" title="放大查看此帧原图">⤢</button>
       <span class="shot-time">▶ ${clipTag}${fmtDuration(seekSec)}</span>
     </div>
@@ -3182,7 +3230,7 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
         <div class="inline-video-layout">
           <div class="iv-left-col">
             <div class="inline-video-stage" id="iv-stage-${s.id}" onclick="playInlineVideo(${s.id}, 0, state.sessionActiveClip[${s.id}] || 0)">
-              ${posterShot ? `<img class="iv-poster" src="${shotThumbUrl(posterShot, 640)}" loading="lazy" decoding="async" alt="" />` : ""}
+              ${posterShot ? `<img class="iv-poster" src="${esc(shotThumbUrl(posterShot, 640))}" loading="lazy" decoding="async" alt="" />` : ""}
               <div class="iv-overlay">
                 <div class="iv-play-circle">▶</div>
                 <div class="iv-overlay-label">${videos.length > 1 ? `点击播放（共 ${videos.length} 段录像）` : "点击直接在页内播放"}</div>
@@ -3240,12 +3288,14 @@ function renderSessionCards(containerSel, sessions, showGameName = false) {
           const csPerMin = me.cs != null ? (Number(me.cs) / mins).toFixed(1) : "";
           const dmgTxt = me.damage_to_champions ? ` · 伤害 ${(Number(me.damage_to_champions) / 1000).toFixed(1)}k${me.damage_share ? `(${me.damage_share}%)` : ""}` : "";
           const kpTxt = me.kill_participation ? ` · 参团 ${me.kill_participation}%` : "";
-          const srcTag = m.source === "lcu" ? "LCU" : "2999实时";
+          const srcTag = m.source === "lcu+rofl" ? "LCU+ROFL" : (m.source === "lcu" ? "LCU" : (m.source === "rofl" ? "ROFL回放" : "2999实时"));
+          const ksChip = (me.runes && me.runes.keystone) ? `<span class="badge" style="font-size:10px">${esc(me.runes.keystone)}</span>` : "";
           return `
             <div class="session-match-strip ${resCls}">
               <span class="mr-result ${resCls}">${resTxt}</span>
               <strong>${esc(me.champion || "英雄")}</strong>
               ${me.position ? `<span class="badge" style="font-size:10.5px">${esc(me.position)}</span>` : ""}
+              ${ksChip}
               <span class="muted">${esc(m.game_mode || "")}</span>
               <span><strong>${me.kills ?? 0}/${me.deaths ?? 0}/${me.assists ?? 0}</strong></span>
               ${csPerMin ? `<span>补刀 ${me.cs} (${csPerMin}/分)</span>` : ""}
@@ -3339,6 +3389,7 @@ window.reviewSession = async (sid, btn) => {
 function renderMatchReviewHtml(s) {
   const rv = s.ai_review_data || {};
   const grade = rv.grade || "";
+  const safeGradeCls = String(grade).replace(/[^A-Za-z0-9_-]/g, "");
   const resCls = /胜/.test(rv.result || "") ? "win" : (/败/.test(rv.result || "") ? "lose" : "");
   const phaseLabels = { early: "前期 / 对线", mid: "中期 / 资源", teamfight: "团战 / 关键对拼", macro: "运营与决策" };
   const phases = Object.entries(rv.phases || {}).filter(([, v]) => v);
@@ -3349,7 +3400,7 @@ function renderMatchReviewHtml(s) {
   return `
     <details class="match-review">
       <summary class="mr-head">
-        ${grade ? `<span class="mr-grade g-${grade}">${esc(grade)}</span>` : ""}
+        ${grade ? `<span class="mr-grade g-${safeGradeCls}">${esc(grade)}</span>` : ""}
         <span class="mr-title">🎯 赛后复盘</span>
         ${rv.result ? `<span class="mr-result ${resCls}">${esc(rv.result)}</span>` : ""}
         <span class="mr-oneliner">${esc(rv.one_liner || "")}</span>
@@ -3397,6 +3448,7 @@ async function saveSessionNoteModal() {
     state.sessionNoteMap[sid] = note;
     if (payload.started_at) state.sessionStartedMap[sid] = payload.started_at;
     closeModal("noteModal");
+    _markViewsDirty("dashboard", "games", "recap");
     toast("历程时间与笔记已保存");
     if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
     else loadDashboard();
@@ -3412,6 +3464,7 @@ window.clearSessionAI = async (sid) => {
   if (!ok) return;
   try {
     await api(`/api/sessions/${sid}/clear-ai`, { method: "POST" });
+    _markViewsDirty("dashboard", "games", "recap");
     toast("已清空 AI 总结，可随时重新生成");
     if (state.activeView === "game-detail" && state.activeGameId) openGameDetail(state.activeGameId);
     else loadDashboard();
@@ -4012,7 +4065,18 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
 
   const fPlat = meta.filterPlatform || "";
   const fSub = meta.filterSubPlatform || "";
+  const fInst = meta.filterInstalled || "";
+  const instCnt = Number(meta.installedCount ?? -1);
   const multiPlatCnt = Number(meta.multiPlatCount || 0);
+  const instChecked = fInst === "local" || fInst === "pc" || fInst === "rom";
+  const instLbl = fInst === "pc" ? "仅看本机 PC" : (fInst === "rom" ? "仅看本机 ROM" : "仅看已安装");
+  const instToggleHtml = `
+    <label class="pager-merge-toggle" title="仅显示本机已安装（含 PC 安装目录与本机模拟器 ROM），与上方「本机与云端」筛选同步">
+      <input type="checkbox" ${instChecked ? "checked" : ""} onchange="toggleLibInstalledOnly(this.checked)" />
+      <span>💾 ${instLbl}</span>
+      ${instCnt >= 0 ? `<span class="pager-merge-cnt">${instCnt} 款</span>` : ""}
+    </label>
+  `;
   let platModeControlHtml = "";
   if (fPlat) {
     const pm = getPlatformMeta(fPlat, fSub);
@@ -4032,6 +4096,7 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
   const topHtml = `
     <div class="pager-info">
       共 <strong>${totalItems.toLocaleString()}</strong> 款游戏 · 当前显示 ${rangeTxt}${totalPages > 1 ? `（第 ${curPage} / ${totalPages} 页）` : ""}
+      ${instToggleHtml}
       ${platModeControlHtml}
     </div>
     <div class="pager-controls">
@@ -4074,6 +4139,45 @@ function renderGamesPagers(totalItems, pageSize, curPage, totalPages, startIdx, 
   }
 }
 
+window.toggleLibInstalledOnly = (checked) => {
+  const el = document.getElementById("gameFilterInstalled");
+  if (el) {
+    el.value = checked ? "local" : "";
+    if (window.gcRefreshPrettySelects) window.gcRefreshPrettySelects();
+  }
+  state.gamesPage = 1;
+  renderGamesGrid();
+};
+
+const _PC_STORE_PLATFORMS = new Set(["Steam", "Epic Games", "GOG", "Windows", "Xbox / XGP", "Ubisoft", "EA App", "WeGame", "Battle.net"]);
+const _CONSOLE_ONLY_PLATFORMS = new Set(["PlayStation", "Switch / NS2", "Xbox 主机"]);
+
+window.gcGameMatchesInstalledFilter = function gcGameMatchesInstalledFilter(g, fInst, fPlat = "") {
+  if (!fInst) return true;
+  const hasPc = g.installed_pc !== undefined
+    ? Boolean(g.installed_pc)
+    : Boolean((g.install_dir || "").trim() || ((g.launch_cmd || "").trim() && !/^[a-z]+:\/\//i.test(g.launch_cmd.trim())));
+  const hasRom = g.installed_rom !== undefined
+    ? Boolean(g.installed_rom)
+    : Boolean((g.editions || []).some((e) => (e.rom_path || "").trim()));
+  const hasLocal = g.installed_local !== undefined ? Boolean(g.installed_local) : (hasPc || hasRom);
+
+  if (fInst === "pc") return hasPc;
+  if (fInst === "rom") return hasRom;
+
+  let isLocalForPlat = hasLocal;
+  if (fPlat === "模拟器") {
+    isLocalForPlat = hasRom || (g.platform === "模拟器" && hasLocal);
+  } else if (fPlat && _PC_STORE_PLATFORMS.has(fPlat)) {
+    isLocalForPlat = hasPc;
+  } else if (fPlat && _CONSOLE_ONLY_PLATFORMS.has(fPlat)) {
+    isLocalForPlat = hasRom;
+  }
+  if (fInst === "local") return isLocalForPlat;
+  if (fInst === "cloud") return !isLocalForPlat;
+  return true;
+};
+
 function updateLibFilterResetState() {
   const btn = $("#btnResetLibFilters");
   if (!btn) return;
@@ -4082,6 +4186,7 @@ function updateLibFilterResetState() {
     ($("#gameSearch")?.value || "").trim()
     || ($("#gameFilterStatus")?.value || "")
     || ($("#gameFilterPlatform")?.value || "")
+    || ($("#gameFilterInstalled")?.value || "")
     || (state.libFilterSubPlatform || "")
     || ($("#gameFilterTag")?.value || "")
     || ($("#gameFilterRarity")?.value || "")
@@ -4099,6 +4204,7 @@ window.resetLibraryFilters = () => {
     ($("#gameSearch")?.value || "").trim()
     || ($("#gameFilterStatus")?.value || "")
     || ($("#gameFilterPlatform")?.value || "")
+    || ($("#gameFilterInstalled")?.value || "")
     || (state.libFilterSubPlatform || "")
     || ($("#gameFilterTag")?.value || "")
     || ($("#gameFilterRarity")?.value || "")
@@ -4107,7 +4213,7 @@ window.resetLibraryFilters = () => {
     || (window.pfHasActiveCollectionOrTag && window.pfHasActiveCollectionOrTag())
   );
   if ($("#gameSearch")) $("#gameSearch").value = "";
-  ["gameFilterStatus", "gameFilterPlatform", "gameFilterTag", "gameFilterRarity", "gameSortKey"].forEach((id) => {
+  ["gameFilterStatus", "gameFilterPlatform", "gameFilterInstalled", "gameFilterTag", "gameFilterRarity", "gameSortKey"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.value = "";
   });
@@ -4131,12 +4237,15 @@ window.resetLibraryFilters = () => {
 
 window.gcGetFilteredLibraryBaseGames = function gcGetFilteredLibraryBaseGames(opts = {}) {
   const includeTag = opts.includeTag !== false;
+  const includeInstalled = opts.includeInstalled !== false;
   const qEl = $("#gameSearch");
   const stEl = $("#gameFilterStatus");
   const plEl = $("#gameFilterPlatform");
+  const instEl = $("#gameFilterInstalled");
   const q = ((qEl && qEl.value) || "").trim().toLowerCase();
   const fStatus = (stEl && stEl.value) || "";
   const fPlat = (plEl && plEl.value) || "";
+  const fInst = includeInstalled ? ((instEl && instEl.value) || "") : "";
   const fSub = (fPlat === "模拟器" || _MODERN_SUB_PRESETS[fPlat]) ? (state.libFilterSubPlatform || "") : "";
   const hideDemos = shouldHideDemoGames();
   return (state.games || []).filter((g) => {
@@ -4151,6 +4260,7 @@ window.gcGetFilteredLibraryBaseGames = function gcGetFilteredLibraryBaseGames(op
       if (fPlat === "模拟器" && !subs.length) subs.push("Atari / 其它");
       if (!subs.includes(fSub)) return false;
     }
+    if (fInst && !window.gcGameMatchesInstalledFilter(g, fInst, fPlat)) return false;
     if (includeTag && window.matchGameAgainstActiveTagOnly && !window.matchGameAgainstActiveTagOnly(g)) return false;
     if (window.gcLibRarityPass && !window.gcLibRarityPass(g)) return false;
     if (q) {
@@ -4172,6 +4282,7 @@ function renderGamesGrid() {
   const q = ($("#gameSearch").value || "").trim().toLowerCase();
   const fStatus = $("#gameFilterStatus").value;
   const fPlat = $("#gameFilterPlatform").value;
+  const fInst = ($("#gameFilterInstalled")?.value || "");
   const fSub = (fPlat === "模拟器" || _MODERN_SUB_PRESETS[fPlat]) ? (state.libFilterSubPlatform || "") : "";
   const defIv = state.settings.default_capture_interval || 20;
   const exclSet = _buildAiExclusionSet();
@@ -4186,6 +4297,13 @@ function renderGamesGrid() {
   const filteredRaw = window.matchGameAgainstActiveCollectionOnly
     ? baseWithTag.filter((g) => window.matchGameAgainstActiveCollectionOnly(g))
     : baseWithTag;
+  // Compute accurate installed count within the current scope (excluding the installed filter itself)
+  const scopeBeforeInst = window.gcGetFilteredLibraryBaseGames({ includeTag: true, includeInstalled: false });
+  const scopeColBeforeInst = window.matchGameAgainstActiveCollectionOnly
+    ? scopeBeforeInst.filter((g) => window.matchGameAgainstActiveCollectionOnly(g))
+    : scopeBeforeInst;
+  const instCountMode = (fInst === "pc" || fInst === "rom") ? fInst : "local";
+  const installedCount = scopeColBeforeInst.filter((g) => window.gcGameMatchesInstalledFilter(g, instCountMode, fPlat)).length;
 
   // Pre-build cross-platform canonical map across ALL games so single-platform views still show all owned platform icons
   const allByCanon = new Map();
@@ -4405,7 +4523,12 @@ function renderGamesGrid() {
   const grid = $("#gamesGrid");
   if (state._gamesObs) { state._gamesObs.disconnect(); state._gamesObs = null; }
   if (!displayList.length) {
-    renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0, { filterPlatform: fPlat, filterSubPlatform: fSub });
+    renderGamesPagers(0, state.gamesPageSize, 1, 1, 0, 0, {
+      filterPlatform: fPlat,
+      filterSubPlatform: fSub,
+      filterInstalled: fInst,
+      installedCount,
+    });
     if (!(state.games && state.games.length)) {
       grid.innerHTML = `
         <div class="empty-state" style="grid-column:1/-1">
@@ -4441,17 +4564,17 @@ function renderGamesGrid() {
     const g = item.primary;
     const covSrc = resolveGameCoverUrl(item.coverGame, null, 360, fPlat, fSub);
     const cov = covSrc
-      ? `<img src="${covSrc}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
+      ? `<img src="${esc(covSrc)}" alt="${esc(g.name)}" loading="lazy" decoding="async" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
     const cardStatus = item.focusStatus || g.status;
     const stLabel = state.presets.status_labels[cardStatus] || cardStatus;
     const isCloudNonLocal = item.members.every((m) =>
-      !m.auto_capture
+      !m.installed_local
+      && !m.auto_capture
       && !(m.process_names && m.process_names.length)
-      && !(m.editions && m.editions.length)
       && (Boolean(m.playtime_source)
         || (m.notes || "").includes("云端")
-        || ["PlayStation", "Switch / NS2", "Xbox 主机"].includes(m.platform)
+        || ["PlayStation", "Switch / NS2", "Xbox 主机", "Steam", "Epic Games", "GOG", "Ubisoft", "EA App"].includes(m.platform)
         || (m.platform === "Xbox / XGP" && ["XSX", "Xbox One", "Xbox 360", "Xbox Series"].includes(m.sub_platform || "")))
     );
     const ivText = isCloudNonLocal
@@ -4539,6 +4662,30 @@ function renderGamesGrid() {
   };
 
   const prevGridY = (state.activeView === "games" && !_isRestoringScroll) ? _getScrollY() : 0;
+  const isShelfMode = typeof window.gcGetLibViewMode === "function" && window.gcGetLibViewMode() === "shelf" && typeof window.gcRenderPhysicalShelf === "function";
+  if (isShelfMode) {
+    window.gcRenderPhysicalShelf(pageSlice, {
+      fPlat,
+      fSub,
+      libMergeMode: state.libMergeMode,
+      libMergeSelected: state.libMergeSelected,
+    });
+    state._lastGamesCardIds = [];
+    state._lastGamesCardHtmls = [];
+    renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
+      filterPlatform: fPlat,
+      filterSubPlatform: fSub,
+      filterInstalled: fInst,
+      installedCount,
+      multiPlatCount,
+    });
+    if (prevGridY > 0 && state.activeView === "games" && !_isRestoringScroll) {
+      const afterY = _getScrollY();
+      if (Math.abs(afterY - prevGridY) > 4) _setScrollY(prevGridY);
+    }
+    return;
+  }
+  grid.classList.remove("vnext-shelf-active");
   const nextIds = pageSlice.map((it) => String(it.primary.id));
   const nextHtmls = pageSlice.map(renderOneGameCard);
   const prevIds = state._lastGamesCardIds || [];
@@ -4569,6 +4716,8 @@ function renderGamesGrid() {
   renderGamesPagers(displayList.length, pageSize, state.gamesPage, totalPages, startIdx, endIdx, {
     filterPlatform: fPlat,
     filterSubPlatform: fSub,
+    filterInstalled: fInst,
+    installedCount,
     multiPlatCount,
   });
   if (prevGridY > 0 && state.activeView === "games" && !_isRestoringScroll) {
@@ -4750,7 +4899,12 @@ function _watchAiMergeTask(taskId) {
   if (runBtn) runBtn.disabled = true;
   let tickBusy = false;
   const tick = async () => {
-    if (tickBusy) return;
+    const modalEl = $("#aiMergeModal");
+    if (!modalEl || !modalEl.classList.contains("open")) {
+      _stopAiMergePolling();
+      return;
+    }
+    if (document.hidden || tickBusy) return;
     tickBusy = true;
     try {
       const tr = await api("/api/tasks");
@@ -4927,8 +5081,8 @@ function renderAiMergeModal() {
         );
         return `
           <label class="aim-member-row ${isTarget ? "is-target" : ""}">
-            <input type="radio" name="aim_tgt_${esc(grp.id)}" value="${gm.id}" ${isTarget ? "checked" : ""}
-              onchange="setAiMergeGroupTarget('${esc(grp.id)}', ${gm.id})" />
+            <input type="radio" name="aim_tgt_${esc(grp.id)}" value="${Number(gm.id)}" ${isTarget ? "checked" : ""}
+              data-grp-id="${esc(grp.id)}" onchange="setAiMergeGroupTarget(this.dataset.grpId, Number(this.value))" />
             ${pBadge}
             <span class="aim-member-name" title="${esc(gm.name)}">${esc(gm.name)}</span>
             <span class="muted aim-member-meta">⏱ ${Number(gm.hours || 0).toFixed(1)}h${gm.session_count ? ` · ${gm.session_count}次` : ""}${gm.release_year ? ` · ${gm.release_year}` : ""}</span>
@@ -4941,7 +5095,7 @@ function renderAiMergeModal() {
         <div class="aim-card ${checked ? "selected" : ""}">
           <div class="aim-card-head">
             <label class="aim-chk-label">
-              <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleAiMergeGroupSelect('${esc(grp.id)}', this.checked)" />
+              <input type="checkbox" ${checked ? "checked" : ""} data-grp-id="${esc(grp.id)}" onchange="toggleAiMergeGroupSelect(this.dataset.grpId, this.checked)" />
               <strong>${esc(grp.suggested_name || (grp.games[0] && grp.games[0].name) || "")}</strong>
             </label>
             <span class="badge ${relCls}">${esc(grp.relation_label || "同作多平台")}</span>
@@ -4949,7 +5103,7 @@ function renderAiMergeModal() {
             ${grp.confidence && grp.confidence !== "high" ? `<span class="badge badge-gold">⚠ 置信度中 · 请复核</span>` : ""}
             <span class="muted">汇总约 ${sumHrs.toFixed(1)}h</span>
             <div class="spacer"></div>
-            <button type="button" class="btn btn-sm btn-ghost" onclick='excludeAiMergeGroup(${JSON.stringify(grp.game_ids)}, "${esc(grp.id)}")' title="若你认为这组不应合并（如重制版），点击记入防误合并规则">设为独立</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-gids="${esc(JSON.stringify((grp.game_ids || []).map(Number)))}" data-grp-id="${esc(grp.id)}" onclick="excludeAiMergeGroup(JSON.parse(this.dataset.gids || '[]'), this.dataset.grpId)" title="若你认为这组不应合并（如重制版），点击记入防误合并规则">设为独立</button>
           </div>
           <div class="aim-reason">💡 AI 判定：${esc(grp.reason || "")}</div>
           <div class="aim-members">${memberRows}</div>
@@ -4969,7 +5123,7 @@ function renderAiMergeModal() {
           { platform: gm.platform, sub_platform: gm.sub_platform || "", seconds: gm.total_seconds || 0 },
           { showName: true, useFullLabel: true, compact: true }
         );
-        return `<div class="aim-blocked-item">${pBadge} <a href="javascript:void(0)" class="aim-blocked-name" onclick="closeModal('aiMergeModal');openGameDetail(${gm.id})" title="查看该游戏详情">${esc(gm.name)}</a> <span class="muted">(${Number(gm.hours || 0).toFixed(1)}h${gm.release_year ? ` · ${gm.release_year}` : ""})</span></div>`;
+        return `<div class="aim-blocked-item">${pBadge} <a href="javascript:void(0)" class="aim-blocked-name" onclick="closeModal('aiMergeModal');openGameDetail(${Number(gm.id)})" title="查看该游戏详情">${esc(gm.name)}</a> <span class="muted">(${Number(gm.hours || 0).toFixed(1)}h${gm.release_year ? ` · ${gm.release_year}` : ""})</span></div>`;
       }).join("");
       return `
         <div class="aim-card aim-card-blocked">
@@ -4977,7 +5131,7 @@ function renderAiMergeModal() {
             <span class="badge ${catCls}">${isUser ? "👤" : "🚫"} ${esc(blk.category_label || "不可合并")}</span>
             <span class="muted">${(blk.games || []).length} 款保持独立</span>
             <div class="spacer"></div>
-            <button type="button" class="btn btn-sm btn-ghost" onclick='unexcludeAiMergeGroup(${JSON.stringify(blk.game_ids)}, "${esc(blk.id)}")' title="移除该组防合并规则，下次分析或手动合并时可重新归并">解除拦截</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-gids="${esc(JSON.stringify((blk.game_ids || []).map(Number)))}" data-blk-id="${esc(blk.id)}" onclick="unexcludeAiMergeGroup(JSON.parse(this.dataset.gids || '[]'), this.dataset.blkId)" title="移除该组防合并规则，下次分析或手动合并时可重新归并">解除拦截</button>
           </div>
           <div class="aim-reason">${isUser ? "📌 独立规则：" : "🛡 AI 拦截理由："}${esc(blk.reason || "")}</div>
           <div class="aim-blocked-list">${memberChips}</div>
@@ -5202,7 +5356,7 @@ window.openGameDetail = async (gameId, opts = {}) => {
       : (siblings.find((s) => resolveGameCoverUrl(s, null, 640)) || g);
     const covSrc = resolveGameCoverUrl(covOwner, null, 640);
     const covHtml = covSrc
-      ? `<img src="${covSrc}" decoding="async" alt="${esc(g.name)}" />`
+      ? `<img src="${esc(covSrc)}" decoding="async" alt="${esc(g.name)}" />`
       : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`;
 
     const hasCalTime = g.use_platform_playtime && Number(g.platform_playtime_seconds || 0) > Number(g.recorded_seconds || 0);
@@ -5353,23 +5507,44 @@ function isLolClientGame(g) {
   return /英雄联盟|league\s*of\s*legends/.test(nm) || /league\s*of\s*legends|leagueclient/.test(procs);
 }
 
+function lolFmtMmss(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function lolSigned(v) {
+  const n = Math.round(Number(v || 0));
+  return n > 0 ? `+${n}` : `${n}`;
+}
+
+function lolSourceBadge(src) {
+  if (src === "lcu+rofl") return "LCU+ROFL";
+  if (src === "lcu") return "LCU";
+  if (src === "rofl") return "ROFL回放";
+  return "2999实时";
+}
+
 window.refreshLolLcuStatus = async (gameId) => {
   const bar = $("#lolLcuStatusBar");
   if (!bar) return;
   bar.classList.remove("connected");
-  bar.innerHTML = `<span class="muted">🔍 正在检测《英雄联盟》官方客户端大厅（LCU 只读接口）...</span>`;
+  bar.innerHTML = `<span class="muted">🔍 正在检测《英雄联盟》官方客户端大厅（LCU 只读接口）与本地 .rofl 回放...</span>`;
   try {
     const st = await api(`/api/lol/lcu-status?game_id=${gameId}`);
+    const roflCount = Number(st.rofl_count || 0);
+    const roflTag = roflCount > 0
+      ? `<span class="badge badge-cyan" title="${esc(st.rofl_default_dir || "")}">📁 本机 Replays：${roflCount} 场 .rofl</span>`
+      : `<span class="muted" style="font-size:11.5px">支持导入任意 .rofl 回放文件</span>`;
     if (st.lcu_connected) {
       bar.classList.add("connected");
       bar.innerHTML = `
         <span>🟢 <strong>${esc(st.message)}</strong>${st.live_in_match ? ` <span class="badge badge-gold">对局进行中</span>` : ""}</span>
-        <span class="muted" style="font-size:11.5px">本地只读端口 127.0.0.1:${esc(st.port)} · 零注入</span>
+        <span class="row-inline" style="gap:8px;flex-wrap:wrap">${roflTag}<span class="muted" style="font-size:11.5px">本地只读 127.0.0.1:${esc(st.port)} · 零注入</span></span>
       `;
     } else {
       bar.innerHTML = `
         <span>⚪ ${esc(st.message || "未检测到运行中的《英雄联盟》客户端大厅")}</span>
-        <span class="muted" style="font-size:11.5px">打开国服 WeGame 或国际服大厅即可一键拉取</span>
+        <span class="row-inline" style="gap:8px;flex-wrap:wrap">${roflTag}</span>
       `;
     }
   } catch (e) {
@@ -5382,7 +5557,7 @@ window.syncLolMatches = async (gameId, btn) => {
   if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在拉取官方战绩..."; }
   try {
     const res = await api(`/api/games/${gameId}/lol/sync-matches?limit=15`, { method: "POST" });
-    toast(`已安全同步「${res.summoner_name || "召唤师"}」近 ${res.fetched} 场战绩（新增 ${res.imported} 场 · 关联补充 ${res.updated} 场 · 去重跳过 ${res.skipped} 场）`);
+    toast(`已安全同步「${res.summoner_name || "召唤师"}」近 ${res.fetched} 场战绩（新增 ${res.imported} 场 · 升级/关联 ${res.updated} 场 · 去重跳过 ${res.skipped} 场）`);
     await openGameDetail(gameId, { keepScroll: true });
   } catch (e) {
     toast(e.message, true);
@@ -5391,6 +5566,358 @@ window.syncLolMatches = async (gameId, btn) => {
     if (btn) { btn.disabled = false; btn.textContent = old; }
   }
 };
+
+window.importLolRoflPicker = async (gameId, btn) => {
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 选择回放中..."; }
+  try {
+    const picked = await api("/api/lol/pick-rofl", { method: "POST" });
+    if (!picked.ok || !(picked.paths || []).length) return;
+    if (btn) btn.textContent = `⏳ 解析 ${picked.paths.length} 个 .rofl...`;
+    const res = await api(`/api/games/${gameId}/lol/import-rofl`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_paths: picked.paths, limit: Math.max(20, picked.paths.length) }),
+    });
+    const errTip = (res.errors || []).length ? `（${res.errors.length} 个跳过/无元数据）` : "";
+    toast(`已解析 ${res.parsed} 场 .rofl 回放：新增 ${res.imported} 场 · 融合补充 ${res.updated} 场 · 去重跳过 ${res.skipped} 场${errTip}`);
+    await openGameDetail(gameId, { keepScroll: true });
+  } catch (e) {
+    toast("导入 .rofl 失败：" + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+};
+
+window.scanLolLocalRofl = async (gameId, btn) => {
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 扫描解析本机 Replays..."; }
+  try {
+    const res = await api(`/api/games/${gameId}/lol/import-rofl`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scan_default: true, limit: 20 }),
+    });
+    const errTip = (res.errors || []).length ? `（${res.errors.length} 个旧版/无元数据略过）` : "";
+    toast(`已扫描解析近 ${res.parsed} 场 .rofl 回放：新增 ${res.imported} 场 · 融合补充 ${res.updated} 场 · 去重跳过 ${res.skipped} 场${errTip}`);
+    await openGameDetail(gameId, { keepScroll: true });
+  } catch (e) {
+    toast("扫描本地 Replays 失败：" + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+};
+
+window.switchLolPerspective = async (sessionId, gameId, btn) => {
+  const matchId = btn ? (btn.dataset.matchId || "") : "";
+  const wrap = btn ? btn.closest(".lol-persp-row") : null;
+  const sel = wrap ? wrap.querySelector("select") : null;
+  if (!sel || !sel.value) return;
+  const opt = sel.options[sel.selectedIndex];
+  const playerName = opt ? (opt.dataset.name || sel.value) : sel.value;
+  const playerPuuid = opt ? (opt.dataset.puuid || "") : "";
+  const old = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "切换中..."; }
+  try {
+    const res = await api(`/api/sessions/${sessionId}/lol/set-perspective`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        match_id: matchId || "",
+        player_name: playerName,
+        player_puuid: playerPuuid,
+        save_default: true,
+      }),
+    });
+    const extra = res.also_updated ? `（并自动修正同游戏其余 ${res.also_updated} 场 .rofl 视角）` : "";
+    toast(`已切换视角为「${res.summoner_name || playerName}」并设为默认${extra}`);
+    await openGameDetail(gameId, { keepScroll: true });
+  } catch (e) {
+    toast("切换视角失败：" + e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+};
+
+function renderLolCurveSvg(curve) {
+  if (!Array.isArray(curve) || curve.length < 2) return "";
+  const hasLaneDiff = curve.some((pt) => pt.gold_diff != null);
+  const vals = curve.map((pt) => Number(hasLaneDiff ? (pt.gold_diff || 0) : (pt.team_gold_diff || 0)));
+  const teamVals = curve.map((pt) => Number(pt.team_gold_diff || 0));
+  const maxAbs = Math.max(800, ...vals.map((v) => Math.abs(v)), ...(hasLaneDiff ? teamVals.map((v) => Math.abs(v) * 0.5) : []));
+  const W = 360, H = 112, padL = 34, padR = 12, padT = 12, padB = 20;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const midY = padT + plotH / 2;
+  const minM = Number(curve[0].m || 1);
+  const maxM = Math.max(minM + 1, Number(curve[curve.length - 1].m || 20));
+  const xOf = (m) => padL + ((Number(m) - minM) / (maxM - minM)) * plotW;
+  const yOf = (v) => midY - (Math.max(-maxAbs, Math.min(maxAbs, Number(v || 0))) / maxAbs) * (plotH / 2);
+
+  const pts = curve.map((pt) => {
+    const v = hasLaneDiff ? Number(pt.gold_diff || 0) : Number(pt.team_gold_diff || 0);
+    return { x: xOf(pt.m), y: yOf(v), v, pt };
+  });
+  const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${pts[pts.length - 1].x.toFixed(1)},${midY.toFixed(1)} L${pts[0].x.toFixed(1)},${midY.toFixed(1)} Z`;
+  const lastVal = pts[pts.length - 1].v;
+  const strokeCol = lastVal >= 0 ? "#16a34a" : "#ef4444";
+  const fillCol = lastVal >= 0 ? "rgba(22,163,74,0.16)" : "rgba(239,68,68,0.15)";
+
+  let teamLine = "";
+  if (hasLaneDiff && teamVals.some((v) => v !== 0)) {
+    const tD = curve.map((pt, i) => `${i === 0 ? "M" : "L"}${xOf(pt.m).toFixed(1)},${yOf(Number(pt.team_gold_diff || 0) * 0.5).toFixed(1)}`).join(" ");
+    teamLine = `<path d="${tD}" fill="none" stroke="rgba(56,189,248,0.55)" stroke-width="1.3" stroke-dasharray="3 3" />`;
+  }
+
+  const dots = pts.map((p) => {
+    const c = p.v >= 0 ? "#16a34a" : "#ef4444";
+    const tip = `@${p.pt.m}分 · 补刀 ${p.pt.cs}${p.pt.cs_diff != null ? ` (${lolSigned(p.pt.cs_diff)})` : ""} · 经济 ${(Number(p.pt.gold || 0) / 1000).toFixed(1)}k${p.pt.gold_diff != null ? ` (${lolSigned(p.pt.gold_diff)})` : ""}${p.pt.team_gold_diff != null ? ` · 队差 ${lolSigned(p.pt.team_gold_diff)}` : ""}`;
+    return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="${c}" stroke="var(--bg-card)" stroke-width="1.2"><title>${esc(tip)}</title></circle>`;
+  }).join("");
+
+  const keyMins = curve.filter((pt, idx) => [5, 10, 14, 15, 20, 25, 30].includes(Number(pt.m)) || idx === curve.length - 1).slice(0, 6);
+  const chips = keyMins.map((pt) => {
+    const gd = pt.gold_diff != null ? Number(pt.gold_diff) : Number(pt.team_gold_diff || 0);
+    const cls = gd >= 0 ? "pos" : "neg";
+    return `<span class="lol-curve-chip ${cls}">@${pt.m}m 刀${pt.cs}${pt.cs_diff != null ? `(${lolSigned(pt.cs_diff)})` : ""} 经${lolSigned(gd)}</span>`;
+  }).join("");
+
+  return `
+    <div class="lol-tact-box">
+      <div class="lol-tact-title">📈 ${hasLaneDiff ? "对位经济 / 补刀差曲线" : "团队经济差曲线"}${hasLaneDiff ? `<span class="muted" style="font-weight:500">（虚线为团队经济差×0.5）</span>` : ""}</div>
+      <svg class="lol-curve-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+        <line x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}" stroke="currentColor" stroke-opacity="0.22" stroke-dasharray="3 3" />
+        <text x="4" y="${padT + 4}" font-size="9" fill="currentColor" opacity="0.55">+${(maxAbs / 1000).toFixed(1)}k</text>
+        <text x="12" y="${midY + 3}" font-size="9" fill="currentColor" opacity="0.55">0</text>
+        <text x="4" y="${H - padB + 3}" font-size="9" fill="currentColor" opacity="0.55">-${(maxAbs / 1000).toFixed(1)}k</text>
+        <path d="${areaD}" fill="${fillCol}" />
+        ${teamLine}
+        <path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+        ${dots}
+        <text x="${padL}" y="${H - 4}" font-size="9" fill="currentColor" opacity="0.55">${minM}m</text>
+        <text x="${W - padR - 18}" y="${H - 4}" font-size="9" fill="currentColor" opacity="0.55">${maxM}m</text>
+      </svg>
+      <div class="lol-curve-chips">${chips}</div>
+    </div>
+  `;
+}
+
+function renderLolLaneCompare(me, opp) {
+  if (!opp || !opp.champion) return "";
+  const rows = [
+    { lbl: "补刀", a: Number(me.cs || 0), b: Number(opp.cs || 0), fmt: (v) => `${v}` },
+    { lbl: "经济", a: Number(me.gold || 0), b: Number(opp.gold || 0), fmt: (v) => `${(v / 1000).toFixed(1)}k` },
+    { lbl: "伤害", a: Number(me.damage_to_champions || 0), b: Number(opp.damage_to_champions || 0), fmt: (v) => `${(v / 1000).toFixed(1)}k` },
+    { lbl: "视野", a: Number(me.ward_score || 0), b: Number(opp.ward_score || 0), fmt: (v) => `${v}` },
+  ];
+  const bars = rows.map((r) => {
+    const tot = Math.max(1, r.a + r.b);
+    const pct = Math.max(8, Math.min(92, Math.round((r.a / tot) * 100)));
+    const diff = r.a - r.b;
+    const cls = diff >= 0 ? "pos" : "neg";
+    return `
+      <div class="lol-cmp-row">
+        <span class="lol-cmp-lbl">${r.lbl}</span>
+        <span class="lol-cmp-val ${cls}">${r.fmt(r.a)}</span>
+        <div class="lol-cmp-track"><div class="lol-cmp-fill ${cls}" style="width:${pct}%"></div></div>
+        <span class="lol-cmp-val muted">${r.fmt(r.b)}</span>
+      </div>`;
+  }).join("");
+  return `
+    <div class="lol-tact-box">
+      <div class="lol-tact-title">⚔️ 同分路对位对比 · 我方 ${esc(me.champion || "")} vs 敌方 ${esc(opp.champion || "")}（${opp.kills ?? 0}/${opp.deaths ?? 0}/${opp.assists ?? 0}）</div>
+      <div class="lol-cmp-list">${bars}</div>
+    </div>
+  `;
+}
+
+function renderLolMinimapSvg(combatPositions, mapId) {
+  if (!Array.isArray(combatPositions) || !combatPositions.length) return "";
+  const isSR = !mapId || Number(mapId) === 11;
+  const deaths = combatPositions.filter((cp) => cp.type === "death");
+  const kills = combatPositions.filter((cp) => cp.type === "kill");
+  const assists = combatPositions.filter((cp) => cp.type === "assist");
+
+  let svgHtml = "";
+  if (isSR) {
+    const toX = (nx) => (8 + Math.max(0, Math.min(1, Number(nx || 0))) * 144).toFixed(1);
+    const toY = (ny) => (8 + (1 - Math.max(0, Math.min(1, Number(ny || 0)))) * 144).toFixed(1);
+    const aDots = assists.map((cp) => {
+      const tip = `${lolFmtMmss(cp.t)} 助攻 · ${cp.zone || ""} · 击杀 ${cp.actor || ""}`;
+      return `<circle cx="${toX(cp.nx)}" cy="${toY(cp.ny)}" r="2.6" fill="#38bdf8" fill-opacity="0.72"><title>${esc(tip)}</title></circle>`;
+    }).join("");
+    const kDots = kills.map((cp) => {
+      const tip = `${lolFmtMmss(cp.t)} 击杀 · ${cp.zone || ""} · ${cp.actor || ""}`;
+      return `<circle cx="${toX(cp.nx)}" cy="${toY(cp.ny)}" r="3.6" fill="#22c55e" stroke="#052e16" stroke-width="1"><title>${esc(tip)}</title></circle>`;
+    }).join("");
+    const dMarks = deaths.map((cp) => {
+      const cx = Number(toX(cp.nx)), cy = Number(toY(cp.ny));
+      const ctx = Number(cp.enemies_involved || 1) <= 1 ? "单杀" : `${cp.enemies_involved}人围杀`;
+      const tip = `${lolFmtMmss(cp.t)} 阵亡 · ${cp.zone || ""} (${cp.x},${cp.y}) · 被${cp.actor || "敌方"}(${ctx})`;
+      return `<g class="lol-death-x"><line x1="${(cx - 4).toFixed(1)}" y1="${(cy - 4).toFixed(1)}" x2="${(cx + 4).toFixed(1)}" y2="${(cy + 4).toFixed(1)}" stroke="#ef4444" stroke-width="2.1" stroke-linecap="round"/><line x1="${(cx + 4).toFixed(1)}" y1="${(cy - 4).toFixed(1)}" x2="${(cx - 4).toFixed(1)}" y2="${(cy + 4).toFixed(1)}" stroke="#ef4444" stroke-width="2.1" stroke-linecap="round"/><title>${esc(tip)}</title></g>`;
+    }).join("");
+    svgHtml = `
+      <svg class="lol-minimap-svg" viewBox="0 0 160 160" width="150" height="150">
+        <rect x="2" y="2" width="156" height="156" rx="10" fill="#0f172a" stroke="rgba(148,163,184,0.35)" />
+        <path d="M18,142 L18,18 L142,18" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" />
+        <path d="M18,142 L142,142 L142,18" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" />
+        <line x1="20" y1="140" x2="140" y2="20" stroke="rgba(148,163,184,0.24)" stroke-width="5" stroke-linecap="round" />
+        <line x1="28" y1="28" x2="132" y2="132" stroke="rgba(56,189,248,0.26)" stroke-width="10" stroke-linecap="round" />
+        <circle cx="56" cy="50" r="8" fill="rgba(168,85,247,0.22)" stroke="rgba(192,132,252,0.55)" stroke-width="1"><title>大龙 / 峡谷先锋坑</title></circle>
+        <circle cx="104" cy="110" r="8" fill="rgba(245,158,11,0.2)" stroke="rgba(251,191,36,0.55)" stroke-width="1"><title>小龙坑</title></circle>
+        <circle cx="18" cy="142" r="7" fill="rgba(59,130,246,0.45)" stroke="#60a5fa" stroke-width="1.2"><title>蓝方基地</title></circle>
+        <circle cx="142" cy="18" r="7" fill="rgba(239,68,68,0.45)" stroke="#f87171" stroke-width="1.2"><title>红方基地</title></circle>
+        ${aDots}${kDots}${dMarks}
+      </svg>
+    `;
+  }
+
+  const deathRows = deaths.length
+    ? deaths.slice(0, 10).map((dp) => {
+        const ctx = Number(dp.enemies_involved || 1) <= 1 ? "单杀" : `${dp.enemies_involved}人围杀`;
+        return `<div class="lol-death-row"><span class="mr-time">${lolFmtMmss(dp.t)}</span><strong>${esc(dp.zone || "未知区域")}</strong><span class="muted">被 ${esc(dp.actor || "敌方")} · ${ctx}</span></div>`;
+      }).join("")
+    : `<div class="muted" style="font-size:11.5px">本局零阵亡！仅标出击杀/助攻点位。</div>`;
+
+  return `
+    <div class="lol-tact-box">
+      <div class="lol-tact-title">🗺 阵亡 / 击杀热区图 <span class="muted" style="font-weight:500">（<span style="color:#ef4444">✕</span> 阵亡 ${deaths.length} · <span style="color:#22c55e">●</span> 击杀 ${kills.length}）</span></div>
+      <div class="lol-map-wrap">
+        ${svgHtml}
+        <div class="lol-death-list">${deathRows}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLolDetailDrawer(session, match, gameId) {
+  const me = match.me || {};
+  const allPlayers = [...(match.my_team || []), ...(match.enemy_team || [])];
+  const runes = me.runes || {};
+  const sk = match.skill_order || {};
+  const bo = match.build_order || [];
+  const curve = match.timeline_curve || [];
+  const cpos = match.combat_positions || [];
+  const opp = match.lane_opponent || {};
+
+  // 1. Perspective selector (critical for .rofl or multi-account inspection)
+  const perspWarn = (match.source === "rofl" && match.me_inferred === false)
+    ? `<span class="badge badge-gold" style="font-size:10.5px">未自动匹配召唤师，请选择你的视角</span>`
+    : "";
+  const perspBar = allPlayers.length >= 2
+    ? `
+      <div class="lol-persp-row">
+        <span class="muted" style="font-size:11.5px">👁 当前视角：</span>
+        <select class="lol-persp-select">
+          ${allPlayers.map((p) => {
+            const isCur = (p.name === me.name && p.champion === me.champion);
+            const side = p.team === "ORDER" ? "蓝" : "红";
+            return `<option value="${esc(p.name || "")}" data-name="${esc(p.name || "")}" data-puuid="${esc(p.puuid || "")}" ${isCur ? "selected" : ""}>[${side}] ${esc(p.champion || "?")} · ${esc(p.name || "?")} (${p.kills ?? 0}/${p.deaths ?? 0}/${p.assists ?? 0})</option>`;
+          }).join("")}
+        </select>
+        <button type="button" class="btn btn-xs btn-outline" data-match-id="${esc(match.match_id || "")}" onclick="switchLolPerspective(${session.id}, ${gameId}, this)">设为我的视角</button>
+        ${perspWarn}
+      </div>
+    `
+    : "";
+
+  // 2. Runes + Skill Order + Advanced efficiency pills
+  const runeChips = [];
+  if (runes.primary_style) runeChips.push(`<span class="lol-rune-chip primary">${esc(runes.primary_style)}：${esc((runes.primary || []).join(" / "))}</span>`);
+  if (runes.sub_style) runeChips.push(`<span class="lol-rune-chip sub">${esc(runes.sub_style)}：${esc((runes.sub || []).join(" / "))}</span>`);
+  if ((runes.shards || []).length) runeChips.push(`<span class="lol-rune-chip shard">碎片：${esc(runes.shards.join(" / "))}</span>`);
+  if (sk.max_order) runeChips.push(`<span class="lol-rune-chip skill">加点：${esc(sk.max_order)}${(sk.first_6 || []).length ? ` (${esc(sk.first_6.join("-"))})` : ""}</span>`);
+
+  const advPills = [];
+  if (me.time_spent_dead) {
+    const pct = Math.round((Number(me.time_spent_dead) * 1000) / Math.max(1, Number(match.duration_sec || 1))) / 10;
+    advPills.push(`💀 黑屏 ${lolFmtMmss(me.time_spent_dead)} (${pct}%)`);
+  }
+  if (me.longest_living) advPills.push(`🛡 最长存活 ${lolFmtMmss(me.longest_living)}`);
+  if (me.control_wards) advPills.push(`👁 真眼 ${me.control_wards}`);
+  if (me.turret_plates) advPills.push(`🏰 塔皮 ${me.turret_plates}`);
+  if (me.damage_to_turrets) advPills.push(`🗼 推塔伤 ${(Number(me.damage_to_turrets) / 1000).toFixed(1)}k`);
+  if (me.damage_to_objectives) advPills.push(`🐉 战略点伤 ${(Number(me.damage_to_objectives) / 1000).toFixed(1)}k`);
+  if (me.cc_time) advPills.push(`❄ 控制 ${me.cc_time}s`);
+  if (match.game_version) advPills.push(`v${match.game_version}`);
+
+  const runesSection = (runeChips.length || advPills.length)
+    ? `
+      <div class="lol-tact-box">
+        <div class="lol-tact-title">🔮 符文配置与进阶指标</div>
+        ${runeChips.length ? `<div class="lol-rune-row">${runeChips.join("")}</div>` : ""}
+        ${advPills.length ? `<div class="lol-adv-row">${advPills.map((t) => `<span class="lol-item-chip">${esc(t)}</span>`).join("")}</div>` : ""}
+      </div>
+    `
+    : "";
+
+  // 3. Build Order Timeline
+  const buildSection = bo.length
+    ? `
+      <div class="lol-tact-box">
+        <div class="lol-tact-title">🛡 出装顺序时间轴</div>
+        <div class="lol-build-flow">
+          ${bo.map((b, i) => `${i > 0 ? `<span class="lol-build-arrow">→</span>` : ""}<span class="lol-build-node kind-${esc(b.kind || "core")}"><span class="lol-build-t">${lolFmtMmss(b.t)}</span>${esc(b.item || "")}</span>`).join("")}
+        </div>
+      </div>
+    `
+    : "";
+
+  // 4. Analytics Grid (Curve or Lane Compare + Death Minimap)
+  const leftChart = curve.length >= 2 ? renderLolCurveSvg(curve) : renderLolLaneCompare(me, opp);
+  const rightMap = cpos.length ? renderLolMinimapSvg(cpos, match.map_id) : "";
+  const analyticsGrid = (leftChart || rightMap)
+    ? `<div class="lol-tact-grid">${leftChart}${rightMap}</div>`
+    : "";
+
+  // 5. Compact 10-Player Scoreboard
+  const fmtTeamTable = (title, players, sideCls) => {
+    if (!players || !players.length) return "";
+    return `
+      <div class="lol-sb-team ${sideCls}">
+        <div class="lol-sb-head">${title}</div>
+        ${players.map((p) => {
+          const isMe = (p.name === me.name && p.champion === me.champion);
+          const isOpp = (opp.name && p.name === opp.name && p.champion === opp.champion);
+          const ks = (p.runes && p.runes.keystone) ? `<span class="muted" style="font-size:10px">[${esc(p.runes.keystone)}]</span>` : "";
+          return `
+            <div class="lol-sb-row ${isMe ? "is-me" : (isOpp ? "is-opp" : "")}">
+              <span class="lol-sb-champ">${esc(p.champion || "?")}${p.position ? ` <small class="muted">${esc(p.position)}</small>` : ""} ${ks}</span>
+              <span class="lol-sb-name muted" title="${esc(p.name || "")}">${esc(p.name || "")}</span>
+              <span class="lol-sb-kda">${p.kills ?? 0}/${p.deaths ?? 0}/${p.assists ?? 0}</span>
+              <span class="lol-sb-num">${p.cs ?? 0}刀</span>
+              <span class="lol-sb-num">${p.damage_to_champions ? `${(Number(p.damage_to_champions) / 1000).toFixed(1)}k` : "-"}</span>
+            </div>`;
+        }).join("")}
+      </div>`;
+  };
+  const sbSection = (match.my_team || []).length || (match.enemy_team || []).length
+    ? `<div class="lol-sb-grid">${fmtTeamTable("我方阵容", match.my_team, "ally")}${fmtTeamTable("敌方阵容", match.enemy_team, "enemy")}</div>`
+    : "";
+
+  const tags = [];
+  if (runes.keystone) tags.push("符文");
+  if (curve.length >= 2) tags.push("对位曲线");
+  else if (opp.champion) tags.push("对位对比");
+  if (bo.length) tags.push("出装轴");
+  if (cpos.length) tags.push("阵亡坐标");
+  if (allPlayers.length) tags.push(`${allPlayers.length}人战绩`);
+  const summaryLabel = tags.length ? `📊 战术明细（${tags.join(" · ")}）` : "📊 展开对局明细";
+
+  return `
+    <details class="lol-tactical-drawer">
+      <summary>${summaryLabel}${perspWarn ? ` ${perspWarn}` : ""}</summary>
+      <div class="lol-tactical-body">
+        ${perspBar}
+        ${runesSection}
+        ${buildSection}
+        ${analyticsGrid}
+        ${sbSection}
+      </div>
+    </details>
+  `;
+}
 
 function renderLolMatchPanel(g, sessions) {
   const panel = $("#detailLolMatchPanel");
@@ -5440,7 +5967,7 @@ function renderLolMatchPanel(g, sessions) {
       </div>
     `;
 
-    listHtml = `<div class="lol-match-list">${items.slice(0, 15).map(({ session, match }) => {
+    listHtml = `<div class="lol-match-list">${items.slice(0, 25).map(({ session, match }) => {
       const me = match.me || {};
       const resCls = match.result === "Win" ? "win" : (match.result === "Lose" ? "lose" : "remake");
       const resTxt = match.result === "Win" ? "胜利" : (match.result === "Lose" ? "失败" : "重开");
@@ -5450,35 +5977,48 @@ function renderLolMatchPanel(g, sessions) {
       const csMin = me.cs != null ? (Number(me.cs) / mins).toFixed(1) : "0.0";
       const kdaVal = ((Number(me.kills || 0) + Number(me.assists || 0)) / Math.max(1, Number(me.deaths || 0))).toFixed(1);
       const hasRev = session.ai_review_status === "done" && session.ai_review_data && (session.ai_review_data.one_liner || (session.ai_review_data.mistakes || []).length);
+      const srcLabel = lolSourceBadge(match.source);
+      const ksName = (me.runes && me.runes.keystone) ? me.runes.keystone : "";
       const itemsRow = (me.items || []).length
         ? `<div class="lol-mc-items">${me.items.slice(0, 6).map((it) => `<span class="lol-item-chip">${esc(it)}</span>`).join("")}</div>`
         : "";
+      const diff10Badge = (me.gold_diff_at_10 != null)
+        ? `<span class="badge" style="font-size:10px;color:${Number(me.gold_diff_at_10) >= 0 ? "#16a34a" : "#ef4444"}">@10m ${lolSigned(me.gold_diff_at_10)}金</span>`
+        : "";
+      const drawerHtml = renderLolDetailDrawer(session, match, g.id);
+
       return `
         <div class="lol-match-card ${resCls}">
-          <div class="lol-mc-left">
-            <div class="lol-mc-champ">
-              <span class="mr-result ${resCls}">${resTxt}</span>
-              <span>${esc(me.champion || "未知英雄")}</span>
-              ${me.position ? `<span class="badge" style="font-size:10.5px">${esc(me.position)}</span>` : ""}
-              ${me.multi_kill ? `<span class="badge badge-gold" style="font-size:10.5px">${esc(me.multi_kill)}</span>` : ""}
+          <div class="lol-mc-main">
+            <div class="lol-mc-left">
+              <div class="lol-mc-champ">
+                <span class="mr-result ${resCls}">${resTxt}</span>
+                <span>${esc(me.champion || "未知英雄")}</span>
+                ${me.position ? `<span class="badge" style="font-size:10.5px">${esc(me.position)}</span>` : ""}
+                ${ksName ? `<span class="badge" style="font-size:10px">${esc(ksName)}</span>` : ""}
+                ${me.multi_kill ? `<span class="badge badge-gold" style="font-size:10.5px">${esc(me.multi_kill)}</span>` : ""}
+                ${diff10Badge}
+                <span class="badge badge-cyan" style="font-size:10px">${srcLabel}</span>
+              </div>
+              <div class="lol-mc-sub">${esc(match.game_mode || "经典模式")} · ${durMin}:${String(durSec).padStart(2, "0")} · ${esc((match.started_at || session.started_at || "").slice(5, 16))}${match.game_version ? ` · v${esc(match.game_version)}` : ""}</div>
+              ${itemsRow}
             </div>
-            <div class="lol-mc-sub">${esc(match.game_mode || "经典模式")} · ${durMin}:${String(durSec).padStart(2, "0")} · ${esc((match.started_at || session.started_at || "").slice(5, 16))}</div>
-            ${itemsRow}
+            <div class="lol-mc-stats">
+              <div><div class="lol-mc-kda">${me.kills ?? 0} / <span style="color:#ef4444">${me.deaths ?? 0}</span> / ${me.assists ?? 0}</div><div class="lol-mc-sub">KDA ${kdaVal}${me.kill_participation ? ` · 参团 ${me.kill_participation}%` : ""}</div></div>
+              <div><strong>${me.cs ?? 0} 刀</strong><div class="lol-mc-sub">${csMin}/分</div></div>
+              ${me.damage_to_champions ? `<div><strong>${(Number(me.damage_to_champions) / 1000).toFixed(1)}k 伤</strong><div class="lol-mc-sub">${me.damage_share ? `占比 ${me.damage_share}%` : "对英雄"}</div></div>` : ""}
+              ${me.gold ? `<div><strong>${(Number(me.gold) / 1000).toFixed(1)}k 金</strong><div class="lol-mc-sub">视野 ${me.ward_score ?? 0}${me.control_wards ? ` · 真眼${me.control_wards}` : ""}</div></div>` : ""}
+            </div>
+            <div class="row-inline" style="gap:6px">
+              <button type="button" class="btn btn-sm ${hasRev ? "btn-outline" : "btn-accent"}" onclick="reviewSession(${session.id}, this)" title="基于本局完整 10 人数据、符文、对位曲线、出装节奏与阵亡坐标生成 AI 教练复盘">${hasRev ? "↻ 重新 AI 复盘" : "🎯 AI 深度复盘"}</button>
+            </div>
           </div>
-          <div class="lol-mc-stats">
-            <div><div class="lol-mc-kda">${me.kills ?? 0} / <span style="color:#ef4444">${me.deaths ?? 0}</span> / ${me.assists ?? 0}</div><div class="lol-mc-sub">KDA ${kdaVal}${me.kill_participation ? ` · 参团 ${me.kill_participation}%` : ""}</div></div>
-            <div><strong>${me.cs ?? 0} 刀</strong><div class="lol-mc-sub">${csMin}/分</div></div>
-            ${me.damage_to_champions ? `<div><strong>${(Number(me.damage_to_champions) / 1000).toFixed(1)}k 伤</strong><div class="lol-mc-sub">${me.damage_share ? `占比 ${me.damage_share}%` : "对英雄"}</div></div>` : ""}
-            ${me.gold ? `<div><strong>${(Number(me.gold) / 1000).toFixed(1)}k 金</strong><div class="lol-mc-sub">视野 ${me.ward_score ?? 0}</div></div>` : ""}
-          </div>
-          <div class="row-inline" style="gap:6px">
-            <button type="button" class="btn btn-sm ${hasRev ? "btn-outline" : "btn-accent"}" onclick="reviewSession(${session.id}, this)" title="基于本局完整 10 人数据、出装、伤害与时间线生成 AI 教练复盘">${hasRev ? "↻ 重新 AI 复盘" : "🎯 AI 深度复盘"}</button>
-          </div>
+          ${drawerHtml}
         </div>
       `;
     }).join("")}</div>`;
   } else {
-    listHtml = `<div class="muted" style="font-size:12.5px;padding:6px 2px">暂无已拉取的结构化战绩。打开《英雄联盟》客户端大厅后，点击右上角 <strong>「🔄 拉取近期战绩」</strong> 即可导入最近 15 场详细 KDA / 伤害 / 视野 / 出装与时间线并一键 AI 教练复盘；对局中也会自动通过官方 2999 实时接口静默采集。</div>`;
+    listHtml = `<div class="muted" style="font-size:12.5px;padding:6px 2px">暂无已导入的战绩。你可以：1) 打开《英雄联盟》客户端大厅后点击 <strong>「🔄 拉取近期战绩」</strong>（含符文、对位曲线、出装顺序与阵亡坐标）；2) 离线直接点击 <strong>「📂 导入 .rofl 回放」</strong> 或 <strong>「⚡ 扫描本机 Replays」</strong> 解析本地录像文件并一键 AI 复盘。</div>`;
   }
 
   panel.innerHTML = `
@@ -5486,12 +6026,14 @@ function renderLolMatchPanel(g, sessions) {
       <div>
         <div class="row-inline" style="gap:8px;flex-wrap:wrap">
           <h3 style="margin:0">⚔️ 《英雄联盟》官方战绩中心与 AI 复盘</h3>
-          <span class="lol-safety-pill" title="仅调用拳头官方客户端本地只读 REST 接口（LCU lockfile 与 127.0.0.1:2999），不读内存、不注入 DLL、不触碰游戏主进程，对 Vanguard 与腾讯 ACE 反作弊 100% 安全">🛡 零注入 · 反作弊 100% 安全</span>
+          <span class="lol-safety-pill" title="仅调用拳头官方客户端本地只读 REST 接口（LCU 与 2999）及离线读取本地 .rofl 文件，不读内存、不注入 DLL、不触碰游戏进程，对 Vanguard 与腾讯 ACE 反作弊 100% 安全">🛡 零注入 · 反作弊 100% 安全</span>
         </div>
-        <span class="muted">通过拳头官方本地只读接口（LCU + 2999）获取 10 人完整 KDA / 伤害 / 经济 / 视野 / 关键时间线，支持国服 WeGame 与国际服，喂给 AI 做专业复盘</span>
+        <span class="muted">支持 LCU 官方时间线（符文 / 对位经济补刀曲线 / 出装轴 / 阵亡坐标）、2999 实时采集与本地 .rofl 回放解析，喂给 AI 教练深度复盘</span>
       </div>
-      <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+      <div class="row-inline" style="gap:6px;flex-wrap:wrap">
         <button type="button" class="btn btn-sm btn-ghost" onclick="refreshLolLcuStatus(${g.id})">🔍 检测大厅</button>
+        <button type="button" class="btn btn-sm btn-outline" onclick="scanLolLocalRofl(${g.id}, this)" title="自动扫描本机 Documents\\League of Legends\\Replays 目录下的 .rofl 回放文件">⚡ 扫描本机 Replays</button>
+        <button type="button" class="btn btn-sm btn-outline" onclick="importLolRoflPicker(${g.id}, this)" title="手动选择一个或多个本地 .rofl 回放文件（支持 ROFL v1/v2）">📂 导入 .rofl 回放</button>
         <button type="button" class="btn btn-sm btn-accent" onclick="syncLolMatches(${g.id}, this)">🔄 拉取近期战绩 (15场)</button>
       </div>
     </div>
@@ -5947,7 +6489,9 @@ function buildDonutSvg(era) {
 }
 
 function renderReplayStrip(data) {
-  const quote = ($("#recapQuoteInput").value || "").trim() || data.default_quote || "";
+  const stage = $("#replayStripStage");
+  if (!stage) return;
+  const quote = ($("#recapQuoteInput") ? $("#recapQuoteInput").value : "").trim() || data.default_quote || "";
   const top = data.top_games || [];
   const top3 = top.slice(0, 3);
   const top4_10 = top.slice(3, 10);
@@ -5956,12 +6500,12 @@ function renderReplayStrip(data) {
     ? Array.from({ length: 6 }, (_, i) => {
       const g = mosaicSrc[i % mosaicSrc.length];
       const u = topGameCoverUrl(g);
-      return u ? `<img src="${u}" loading="lazy" decoding="async" alt=""/>` : `<div style="background:#183322"></div>`;
+      return u ? `<img src="${esc(u)}" loading="lazy" decoding="async" alt=""/>` : `<div style="background:#183322"></div>`;
     }).join("")
     : "";
 
   const avHtml = data.user_avatar
-    ? `<img src="${coverUrl(data.user_avatar)}" loading="lazy" decoding="async" alt=""/>`
+    ? `<img src="${esc(coverUrl(data.user_avatar))}" loading="lazy" decoding="async" alt=""/>`
     : `<div style="width:34px;height:34px;border-radius:8px;background:#7cf24e;color:#07140b;display:grid;place-items:center;font-weight:900">${esc((data.user_nickname || "P").slice(0, 1))}</div>`;
 
   const ach = Number(data.achievements_unlocked || 0);
@@ -5977,7 +6521,7 @@ function renderReplayStrip(data) {
   const maxBucketSec = Math.max(...(data.buckets || []).map((b) => b.seconds || 0), 1);
   const favBuckets = (data.buckets || []).filter((b) => b.seconds > 0 || (data.buckets || []).length <= 12).slice(0, 12);
 
-  $("#replayStripStage").innerHTML = `
+  stage.innerHTML = `
     <div class="strip">
       <div class="strip-header">
         <div class="strip-mosaic">${mosaicHtml}</div>
@@ -6013,7 +6557,7 @@ function renderReplayStrip(data) {
     const u = topGameCoverUrl(g);
     return `
               <div class="strip-t3-card">
-                ${u ? `<img src="${u}" loading="lazy" decoding="async" alt="${esc(g.name)}"/>` : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`}
+                ${u ? `<img src="${esc(u)}" loading="lazy" decoding="async" alt="${esc(g.name)}"/>` : `<div class="game-cover-fallback">${esc(g.name.slice(0, 2))}</div>`}
                 <span class="badge badge-green" style="position:absolute;top:8px;left:8px">#${i + 1}</span>
                 <span class="badge" style="position:absolute;top:8px;right:8px">${g.hours}h</span>
                 <div class="strip-t3-scrim">
@@ -6036,7 +6580,7 @@ function renderReplayStrip(data) {
     return `
               <div class="strip-rank-row">
                 <span class="strip-rk">${String(idx + 4).padStart(2, "0")}</span>
-                ${u ? `<img class="strip-thumb" src="${u}" loading="lazy" decoding="async" alt=""/>` : `<div class="strip-thumb"></div>`}
+                ${u ? `<img class="strip-thumb" src="${esc(u)}" loading="lazy" decoding="async" alt=""/>` : `<div class="strip-thumb"></div>`}
                 <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(g.name)}</strong>
                 <strong style="text-align:right">${g.share_pct}%</strong>
                 <span class="muted" style="text-align:right">${g.sessions} 次</span>
@@ -6471,7 +7015,7 @@ function renderExportedPosters(list) {
   const box = $("#exportedPostersList");
   if (!box) return;
   if (!list || !list.length) {
-    box.innerHTML = `<div class="muted" style="grid-column:1/-1">点击「导出高清风格海报 (PNG)」即可生成并自动归档当前风格的纪念海报。</div>`;
+    box.innerHTML = `<div class="muted" style="grid-column:1/-1">点击「🖼 导出海报」即可生成并自动归档当前风格的纪念海报。</div>`;
     return;
   }
   box.innerHTML = list.map((r) => `
@@ -6602,16 +7146,24 @@ function fillSettingsForm() {
   $("#setMaxGrids").value = s.ai_max_grid_images ?? 40;
   $("#setMaxRaw").value = s.ai_max_raw_images ?? 40;
   $("#setPack2x2").checked = Boolean(s.ai_pack_2x2_grid);
+  if ($("#setAiWebSearch")) $("#setAiWebSearch").checked = s.ai_web_search_enabled !== false;
   $("#setWriterProvider").value = s.ai_writer_provider_type || "";
   $("#setWriterKey").value = s.ai_writer_api_key || "";
   $("#setWriterBaseUrl").value = s.ai_writer_base_url || "";
+  if ($("#setChatModel")) $("#setChatModel").value = s.ai_chat_model || "";
+  if ($("#setChatThinking")) $("#setChatThinking").value = s.ai_chat_thinking_level ?? "LOW";
+  if ($("#setChatProvider")) $("#setChatProvider").value = s.ai_chat_provider_type || "";
+  if ($("#setChatKey")) $("#setChatKey").value = s.ai_chat_api_key || "";
+  if ($("#setChatBaseUrl")) $("#setChatBaseUrl").value = s.ai_chat_base_url || "";
   if (typeof window.refreshAiProviderUi === "function") window.refreshAiProviderUi();
   if ($("#setUpdateAutoCheck")) $("#setUpdateAutoCheck").checked = s.update_auto_check !== false;
   if ($("#setUpdateRepo")) $("#setUpdateRepo").value = s.update_repo || "ZeldaBreath/GameChronicle";
   if ($("#setUpdateChannel")) $("#setUpdateChannel").value = "release";
   const rinneRow = $("#settingsRinneRow");
   const rinneChk = $("#setRinneEnabled");
-  const isRinneUnlocked = Boolean(s.rinne_unlocked) || Boolean((s.gc_unlocked_achievements || {}).ach_rinne_window);
+  const isRinneUnlocked = Boolean(s.rinne_unlocked)
+    || Boolean((s.gc_unlocked_achievements || {}).ach_rinne_window)
+    || Boolean(window.gcIsRinneUnlocked && window.gcIsRinneUnlocked());
   if (rinneRow) rinneRow.style.display = isRinneUnlocked ? "" : "none";
   if (rinneChk) rinneChk.checked = s.rinne_enabled !== false;
   _setSettingsDirtyState(false);
@@ -6650,11 +7202,17 @@ function collectSettingsPatch() {
     ai_writer_model: $("#setWriterModel").value.trim(),
     ai_writer_thinking_level: $("#setWriterThinking").value,
     ai_max_grid_images: Math.max(1, Number($("#setMaxGrids").value || 40)),
-    ai_max_raw_images: Math.max(1, Number($("#setMaxRaw").value || 40)),
+    ai_max_raw_images: Math.max(4, Number($("#setMaxRaw").value || 40)),
     ai_pack_2x2_grid: $("#setPack2x2").checked,
+    ai_web_search_enabled: $("#setAiWebSearch") ? $("#setAiWebSearch").checked : true,
     ai_writer_provider_type: $("#setWriterProvider").value,
     ai_writer_api_key: $("#setWriterKey").value.trim(),
     ai_writer_base_url: $("#setWriterBaseUrl").value.trim(),
+    ai_chat_model: $("#setChatModel") ? $("#setChatModel").value.trim() : "",
+    ai_chat_thinking_level: $("#setChatThinking") ? $("#setChatThinking").value : "LOW",
+    ai_chat_provider_type: $("#setChatProvider") ? $("#setChatProvider").value : "",
+    ai_chat_api_key: $("#setChatKey") ? $("#setChatKey").value.trim() : "",
+    ai_chat_base_url: $("#setChatBaseUrl") ? $("#setChatBaseUrl").value.trim() : "",
     fx_particles: $("#setFxParticles") ? $("#setFxParticles").checked : true,
     fx_particle_density: $("#setFxParticleDensity") ? $("#setFxParticleDensity").value : "medium",
     fx_card_holo: $("#setFxCardHolo") ? $("#setFxCardHolo").checked : true,
@@ -6663,9 +7221,6 @@ function collectSettingsPatch() {
     fx_countup: $("#setFxCountup") ? $("#setFxCountup").checked : true,
     fx_sound: $("#setFxSound") ? $("#setFxSound").checked : false,
     fx_sound_pack: $("#setFxSoundPack") ? $("#setFxSoundPack").value : "switch",
-    fx_mascot: $("#setFxMascot") ? $("#setFxMascot").checked : true,
-    fx_mascot_name: $("#setFxMascotName") ? ($("#setFxMascotName").value.trim() || "星璃") : "星璃",
-    fx_mascot_preset: $("#setFxMascotPreset") ? ($("#setFxMascotPreset").value || "lapwing_3d") : "lapwing_3d",
     rinne_enabled: $("#setRinneEnabled") ? $("#setRinneEnabled").checked : true,
     update_auto_check: $("#setUpdateAutoCheck") ? $("#setUpdateAutoCheck").checked : true,
     update_repo: ($("#setUpdateRepo")?.value || "ZeldaBreath/GameChronicle").trim(),
@@ -6930,6 +7485,8 @@ function bindEvents() {
   });
   $("#gameFilterStatus").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   $("#gameFilterPlatform").addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
+  const instFilterEl = $("#gameFilterInstalled");
+  if (instFilterEl) instFilterEl.addEventListener("change", () => { state.gamesPage = 1; renderGamesGrid(); });
   const btnResetLib = $("#btnResetLibFilters");
   if (btnResetLib) btnResetLib.addEventListener("click", () => window.resetLibraryFilters());
   $("#btnOpenAddGame").addEventListener("click", openAddGameModal);
@@ -7716,7 +8273,12 @@ function bindEvents() {
         _setPcProgress(true, res.task.progress || 8, res.task.detail || "正在并发拉取各平台...");
         let checkBusy = false;
         const checkOnce = async () => {
-          if (checkBusy) return;
+          const pcModalEl = $("#platformCatalogModal");
+          if (!pcModalEl || !pcModalEl.classList.contains("open")) {
+            _stopPcPolling();
+            return;
+          }
+          if (document.hidden || checkBusy) return;
           checkBusy = true;
           try {
             const tr = await api("/api/tasks");
@@ -8251,15 +8813,19 @@ function bindEvents() {
         if (covRes && covRes.game) latestGame = covRes.game;
       }
       syncCachedGame(latestGame);
+      _markViewsDirty("dashboard", "games", "recap", "reviews");
       closeModal("gameModal");
       toast(id ? "游戏设置已更新" : `已添加《${saved.name}》`);
       if (window.triggerAchievementUnlock && payload.status !== prevStatus) {
         if (payload.status === "perfect") {
           window.triggerAchievementUnlock(`白金达成 · 《${saved.name}》`, "完美制霸！该游戏已晋升为 SSR 全息闪卡 ✨", "👑", "PLATINUM UNLOCKED");
+          if (window.gcRinneOnMilestone) window.gcRinneOnMilestone(saved.name, "perfect", saved.id);
         } else if (payload.status === "completed") {
           window.triggerAchievementUnlock(`恭喜通关 · 《${saved.name}》`, "又一段难忘的冒险画上圆满句号！", "🏆", "GAME COMPLETED");
+          if (window.gcRinneOnMilestone) window.gcRinneOnMilestone(saved.name, "completed", saved.id);
         }
         if (window.gcCheckAchievements) window.gcCheckAchievements();
+        if (window.gcRefreshDashboardWeeklyFlag) window.gcRefreshDashboardWeeklyFlag();
       }
       if (state.activeView === "game-detail" && state.activeGameId === saved.id) openGameDetail(saved.id);
       else loadGames();
@@ -8576,13 +9142,26 @@ function bindEvents() {
   }));
 
   // Standalone Reviews Hub Composer (direct from folder OR existing game!)
+  const _syncHubRevDeepScanState = () => {
+    const ds = $("#hubRevDeepScan");
+    const imgChk = $("#hubRevGameImages");
+    if (!ds) return;
+    const allow = state.hubRevMode === "folder" || !imgChk || imgChk.checked;
+    ds.disabled = !allow;
+    if (!allow) ds.checked = false;
+  };
   $$("#hubRevModePills .pill").forEach((p) => p.addEventListener("click", () => {
     $$("#hubRevModePills .pill").forEach((x) => x.classList.remove("active"));
     p.classList.add("active");
     state.hubRevMode = p.dataset.mode;
     $("#hubRevFolderBox").style.display = state.hubRevMode === "folder" ? "block" : "none";
     $("#hubRevGameBox").style.display = state.hubRevMode === "game" ? "block" : "none";
+    _syncHubRevDeepScanState();
   }));
+  if ($("#hubRevGameImages")) {
+    $("#hubRevGameImages").addEventListener("change", _syncHubRevDeepScanState);
+  }
+  _syncHubRevDeepScanState();
 
   $$("#hubRevStyleGrid .style-card").forEach((c) => c.addEventListener("click", () => {
     $$("#hubRevStyleGrid .style-card").forEach((x) => x.classList.remove("active"));
@@ -8650,7 +9229,7 @@ function bindEvents() {
             style: state.hubRevStyle,
             custom_prompt: $("#hubRevCustomPrompt").value.trim(),
             include_images: $("#hubRevGameImages").checked,
-            deep_scan: $("#hubRevDeepScan").checked,
+            deep_scan: $("#hubRevGameImages").checked && $("#hubRevDeepScan").checked,
             include_web_reviews: $("#hubRevIncludeWeb").checked,
           }),
         });
@@ -8728,16 +9307,7 @@ function bindEvents() {
     });
   }, true);
 
-  // Smooth horizontal wheel scroll on filmstrips & responsive resize recalculation
-  document.addEventListener("wheel", (e) => {
-    const strip = e.target.closest && e.target.closest(".filmstrip");
-    if (!strip) return;
-    if (strip.scrollWidth <= strip.clientWidth + 4) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      e.preventDefault();
-      strip.scrollLeft += e.deltaY * 1.15;
-    }
-  }, { passive: false });
+  // Responsive filmstrip nav recalculation on resize (wheel listener is scoped per .filmstrip in refreshAllFilmstrips)
   let _resizeFilmstripRaf = 0;
   window.addEventListener("resize", () => {
     if (_resizeFilmstripRaf) return;
@@ -8753,6 +9323,14 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if ($("#confirmModal").classList.contains("open")) { _finishConfirm(false); return; }
+      for (let i = _modalStack.length - 1; i >= 0; i--) {
+        const mid = _modalStack[i];
+        const mEl = document.getElementById(mid);
+        if (mEl && mEl.classList.contains("open")) {
+          closeModal(mid);
+          return;
+        }
+      }
       const openBackdrop = $$(".modal-backdrop.open").pop();
       if (openBackdrop) {
         if (openBackdrop.id) closeModal(openBackdrop.id);
@@ -8964,25 +9542,10 @@ function bindEvents() {
       syncBrandAvatar(res.user_avatar);
       toast("头像已更新！");
     } catch (err) { toast(err.message, true); }
+    finally { e.target.value = ""; }
   });
 
   // Provider switching is handled universally by web/model_picker.js for all 13 LLM providers.
-
-  // Settings: Custom Storage Folders
-  $("#btnBrowseShotsDir").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/sources/browse", { method: "POST" });
-      if (res.ok && res.path) $("#setCustomShotsDir").value = res.path;
-    } catch (e) { toast(e.message, true); }
-  });
-  $("#btnBrowseExportsDir").addEventListener("click", async () => {
-    try {
-      const res = await api("/api/sources/browse", { method: "POST" });
-      if (res.ok && res.path) $("#setCustomExportsDir").value = res.path;
-    } catch (e) { toast(e.message, true); }
-  });
-  $("#btnOpenShotsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=screenshots", { method: "POST" }).catch((e) => toast(e.message, true)));
-  $("#btnOpenExportsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=exports", { method: "POST" }).catch((e) => toast(e.message, true)));
 
   const _markSettingsDirty = (dirty, savedDone = false) => {
     _setSettingsDirtyState(dirty);
@@ -8991,12 +9554,36 @@ function bindEvents() {
       hint.textContent = "✓ 全部设置已同步保存（特效开关切换即自动生效）";
     }
   };
+
+  // Settings: Custom Storage Folders
+  $("#btnBrowseShotsDir").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) {
+        $("#setCustomShotsDir").value = res.path;
+        _markSettingsDirty(true);
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnBrowseExportsDir").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/sources/browse", { method: "POST" });
+      if (res.ok && res.path) {
+        $("#setCustomExportsDir").value = res.path;
+        _markSettingsDirty(true);
+      }
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#btnOpenShotsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=screenshots", { method: "POST" }).catch((e) => toast(e.message, true)));
+  $("#btnOpenExportsDir").addEventListener("click", () => api("/api/settings/open-folder?kind=exports", { method: "POST" }).catch((e) => toast(e.message, true)));
+
   const settingsViewEl = $("#view-settings");
   const _isInstantOrNonSavedSetting = (el) => Boolean(
     !el
     || el.closest("#settingsFxPanel")
     || el.id === "setUpdateAutoCheck"
     || el.id === "updReleaseSelect"
+    || el.id === "setVoicePackZipInput"
   );
   if (settingsViewEl) {
     settingsViewEl.addEventListener("input", (ev) => {
@@ -9033,15 +9620,28 @@ function bindEvents() {
       if (state.dashSessions && state.dashSessions.length) renderDashboardSessions();
       _markSettingsDirty(false, true);
       if (typeof window.gcRefreshOnboardingAiState === "function") window.gcRefreshOnboardingAiState();
+      if (typeof window.gcRefreshRinneChatModel === "function") window.gcRefreshRinneChatModel();
       toast("全部设置已保存生效！");
       pollStatus(true);
     } catch (e) { toast(e.message, true); }
     finally { if (btn) { btn.disabled = false; btn.textContent = oldTxt; } }
   });
 
+  window.openRinneChatModelSettings = () => {
+    switchView("settings", { fromNavClick: true });
+    setTimeout(() => {
+      const row = $("#settingsChatAiRow") || $("#setChatModel");
+      if (row && typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      const inp = $("#setChatModel");
+      if (inp) setTimeout(() => inp.focus(), 220);
+    }, 120);
+  };
+
   async function _runAiConnTest(tier = "vision") {
     const out = $("#aiTestResult");
-    const label = tier === "writer" ? "写作模型" : "主/视觉模型";
+    const label = tier === "writer" ? "写作模型" : (tier === "chat" ? "实时聊天模型" : "主/视觉模型");
     out.style.color = "var(--text-muted)";
     out.textContent = `正在测试${label}连接...`;
     try {
@@ -9065,14 +9665,9 @@ function bindEvents() {
   }
   $("#btnTestAi").addEventListener("click", () => _runAiConnTest("vision"));
   if ($("#btnTestWriterAi")) $("#btnTestWriterAi").addEventListener("click", () => _runAiConnTest("writer"));
+  if ($("#btnTestChatAi")) $("#btnTestChatAi").addEventListener("click", () => _runAiConnTest("chat"));
 
   // Non-Fullscreen Unmatched Emulator Quick Manual Bind Banner
-  const _debEmuBind = debounce((val) => populateEmuBindOptions(val), 120);
-  $("#emuBindSearch").addEventListener("input", (e) => {
-    const v = e.target.value;
-    if (!v) populateEmuBindOptions("");
-    else _debEmuBind(v);
-  });
   $("#btnEmuBindStart").addEventListener("click", async () => {
     const emu = state.unmatchedEmuCurrent;
     const rawVal = ($("#emuBindSelect").value || "").trim();
@@ -9162,13 +9757,43 @@ function bindEvents() {
       const res = await api("/api/emulators/roots");
       state.emuRoots = res.roots || [];
       renderEmuRootsList();
-      $("#emuScanCatSummary").textContent = res.catalog_count
+      const pegList = res.pegasus_installs || [];
+      const pegHint = pegList.length
+        ? ` · 已检测到天马启动器：${pegList[0].exe || pegList[0].root}`
+        : "";
+      $("#emuScanCatSummary").textContent = (res.catalog_count
         ? `当前已建索引：天马 ROM 图鉴共 ${res.catalog_count.toLocaleString()} 款去重 ROM（更新于 ${res.catalog_updated_at || "刚刚"}）`
-        : "首次扫描时将自动构建天马 G 完整 ROM 图鉴索引，之后秒开秒搜。";
+        : "首次扫描时将自动构建天马 G 完整 ROM 图鉴索引，之后秒开秒搜。") + pegHint;
     } catch (e) { toast(e.message, true); }
   }
 
   $("#btnOpenEmuScan").addEventListener("click", openEmuScanModal);
+  const _btnLinkPegasus = $("#btnLinkPegasusLauncher");
+  if (_btnLinkPegasus) {
+    _btnLinkPegasus.addEventListener("click", async () => {
+      const oldTxt = _btnLinkPegasus.textContent;
+      _btnLinkPegasus.disabled = true;
+      _btnLinkPegasus.textContent = "关联扫描中...";
+      try {
+        const res = await api("/api/emulators/link-pegasus", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prefer_pegasus_default: false }),
+        });
+        toast(res.summary_text || `已完成天马启动器关联（共 ${res.total_pegasus_ready || 0} 款游戏就绪）`);
+        if (typeof loadGames === "function") await loadGames();
+        if (state.activeGameId && typeof window.refreshDetailLaunchButtons === "function") {
+          window.refreshDetailLaunchButtons(state.activeGameId);
+        }
+        await openEmuScanModal();
+      } catch (e) {
+        toast("关联天马启动器失败：" + e.message, true);
+      } finally {
+        _btnLinkPegasus.disabled = false;
+        _btnLinkPegasus.textContent = oldTxt;
+      }
+    });
+  }
   $("#btnEmuBrowseRoot").addEventListener("click", async () => {
     try {
       const res = await api("/api/sources/browse", { method: "POST" });
@@ -9515,6 +10140,14 @@ function bindEvents() {
   if ($("#btnCloseThemeX")) $("#btnCloseThemeX").addEventListener("click", closeThemeModalRevert);
   if ($("#btnCancelTheme")) $("#btnCancelTheme").addEventListener("click", closeThemeModalRevert);
 
+  let _themePreviewRaf = 0;
+  const _scheduleThemePreviewApply = () => {
+    if (_themePreviewRaf) return;
+    _themePreviewRaf = requestAnimationFrame(() => {
+      _themePreviewRaf = 0;
+      applyThemeConfig(state.themeDraft);
+    });
+  };
   const onCustomColorChange = (changedField) => {
     let mode = $("#thCustomMode").value === "light" ? "light" : "dark";
     const acc = $("#thCustomAccent").value || "#ff7eb6";
@@ -9536,6 +10169,7 @@ function bindEvents() {
       }
     }
 
+    const wasCustom = state.themeDraft.ui_theme === "custom";
     state.themeDraft.ui_theme = "custom";
     state.themeDraft.ui_theme_custom = {
       mode,
@@ -9544,9 +10178,9 @@ function bindEvents() {
       bg,
       card_alpha: 0.84,
     };
-    renderThemePresetCards();
+    if (!wasCustom) renderThemePresetCards();
     updateThemePreviewBadge();
-    applyThemeConfig(state.themeDraft);
+    _scheduleThemePreviewApply();
   };
   $("#thCustomMode").addEventListener("change", () => onCustomColorChange("mode"));
   $("#thCustomAccent").addEventListener("input", () => onCustomColorChange("accent"));
@@ -9557,13 +10191,13 @@ function bindEvents() {
     const pct = Number($("#thBgOpacity").value || 28);
     $("#thBgOpacityVal").textContent = `${pct}%`;
     state.themeDraft.ui_theme_bg_opacity = pct / 100;
-    applyThemeConfig(state.themeDraft);
+    _scheduleThemePreviewApply();
   });
   $("#thBgBlur").addEventListener("input", () => {
     const px = Number($("#thBgBlur").value || 4);
     $("#thBgBlurVal").textContent = `${px}px`;
     state.themeDraft.ui_theme_bg_blur = px;
-    applyThemeConfig(state.themeDraft);
+    _scheduleThemePreviewApply();
   });
 
   $("#btnUploadThemeBg").addEventListener("click", () => $("#thBgFile").click());
@@ -9737,9 +10371,17 @@ async function init() {
       const initGid = Number(mInitGame[1]);
       try { window.history.replaceState({ view: "game-detail", gameId: initGid, prevView: "games", scrollY: 0, histIdx: 0 }, "", `#game/${initGid}`); } catch { }
       openGameDetail(initGid, { fromPopState: true });
+      setTimeout(() => { if (!state.games.length && window.gcEnsureGamesLoaded) window.gcEnsureGamesLoaded(); }, 350);
+    } else if (initHash === "settings-update") {
+      try { window.history.replaceState({ view: "settings", gameId: null, scrollY: 0, histIdx: 0 }, "", "#settings-update"); } catch { }
+      switchView("settings", { fromPopState: true });
+      setTimeout(() => { if (!state.games.length && window.gcEnsureGamesLoaded) window.gcEnsureGamesLoaded(); }, 250);
     } else if (["dashboard", "games", "recap", "reviews", "settings"].includes(initHash)) {
       try { window.history.replaceState({ view: initHash, gameId: null, scrollY: 0, histIdx: 0 }, "", `#${initHash}`); } catch { }
       switchView(initHash, { fromPopState: true });
+      if (!["dashboard", "games"].includes(initHash)) {
+        setTimeout(() => { if (!state.games.length && window.gcEnsureGamesLoaded) window.gcEnsureGamesLoaded(); }, 250);
+      }
     } else {
       try { window.history.replaceState({ view: "dashboard", gameId: null, scrollY: 0, histIdx: 0 }, "", "#dashboard"); } catch { }
       loadDashboard();

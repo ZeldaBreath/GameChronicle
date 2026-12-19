@@ -1,6 +1,6 @@
 /* =====================================================================
    GameChronicle · Anime FX, Sound Synth, Gacha, RPG Guild Card,
-   3x3 Hall of Fame, Cross-Era Museum & Mascot Companion Engine
+   3x3 Hall of Fame & Cross-Era Museum Engine
    ===================================================================== */
 (function () {
   "use strict";
@@ -15,7 +15,6 @@
       fx_confetti: false,
       fx_countup: false,
       fx_sound: false,
-      fx_mascot: false,
     },
     light: {
       fx_preset: "light",
@@ -26,7 +25,6 @@
       fx_confetti: true,
       fx_countup: true,
       fx_sound: false,
-      fx_mascot: true,
     },
     full: {
       fx_preset: "full",
@@ -37,7 +35,6 @@
       fx_confetti: true,
       fx_countup: true,
       fx_sound: true,
-      fx_mascot: true,
     },
   };
 
@@ -47,11 +44,6 @@
       try { return localStorage.getItem("gc_showcase_folded") === "1"; } catch { return false; }
     })(),
     hofPickSlot: 0,
-    mascotCollapsed: (() => {
-      try { return localStorage.getItem("gc_mascot_collapsed") === "1"; } catch { return false; }
-    })(),
-    mascotLineIdx: 0,
-    mascotAutoTimer: null,
     kpiAnimatedOnce: false,
     audioCtx: null,
     particleRaf: null,
@@ -229,7 +221,7 @@
   function _shouldParticlesRun() {
     if (!_fxFlag("fx_particles", true)) return false;
     if (document.hidden) return false;
-    if (window.state && window.state.status && window.state.status.tracking) return false;
+    if (window.state && window.state.status && (window.state.status.active_game || window.state.status.active_session_id)) return false;
     return true;
   }
 
@@ -587,11 +579,12 @@
 
   function _bindClickSparkle() {
     document.addEventListener("click", (ev) => {
+      if (window.gcIsRecapFilmOpen && window.gcIsRecapFilmOpen()) return;
       // Optional subtle click SFX on buttons / nav
       const btn = ev.target && ev.target.closest ? ev.target.closest("button, .nav-item, .seg-btn, .pill") : null;
       if (btn && _fxFlag("fx_sound", false)) {
         if (btn.classList.contains("nav-item")) window.playAnimeSfx("nav");
-        else if (!btn.classList.contains("gc-mascot-avatar-btn")) window.playAnimeSfx("click");
+        else window.playAnimeSfx("click");
       }
       if (!_fxFlag("fx_click_sparkle", true)) return;
       if (ev.clientX <= 0 && ev.clientY <= 0) return;
@@ -777,13 +770,25 @@
     el.textContent = `当前卡池：${pool.length} 款候选游戏`;
   }
 
-  window.openGachaModal = () => {
+  window.openGachaModal = async () => {
     const sel = document.getElementById("gachaPoolPlatform");
     if (sel && sel.options.length <= 1) {
       const plats = (window.state && window.state.presets && window.state.presets.platforms) || [];
       sel.innerHTML = `<option value="">全部平台</option>` + plats.map((p) => `<option value="${_esc(p)}">${_esc(p)}</option>`).join("");
     }
     if (typeof window.openModal === "function") window.openModal("gachaModal");
+    if (!(window.state && Array.isArray(window.state.games) && window.state.games.length)) {
+      const el = document.getElementById("gachaPoolCount");
+      if (el) el.textContent = "卡池加载中...";
+      if (typeof window.gcEnsureGamesLoaded === "function") {
+        await window.gcEnsureGamesLoaded();
+      } else {
+        try {
+          const rows = await fetch("/api/games?slim=1").then((r) => r.json());
+          if (Array.isArray(rows) && window.state) window.state.games = rows;
+        } catch { }
+      }
+    }
     _updateGachaPoolCount();
   };
 
@@ -878,8 +883,9 @@
         const tagCls = rarity ? rarity.toLowerCase() : "unrated";
         const tagTxt = rarity ? `${RAR_TAG[rarity] || rarity}${g.gc_score != null ? ` · ${Math.round(Number(g.gc_score))}` : ""}` : "未定级";
         const cov = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
+        const covCssUrl = cov ? cov.replace(/["'()\\\r\n]/g, (c) => encodeURIComponent(c)) : "";
         const covHtml = cov
-          ? `<div class="gacha-cov-bg" style="background-image:url(&quot;${_esc(cov)}&quot;)"></div><img class="gacha-cov-img" src="${_esc(cov)}" alt="" />`
+          ? `<div class="gacha-cov-bg" style="background-image:url(&quot;${_esc(covCssUrl)}&quot;)"></div><img class="gacha-cov-img" src="${_esc(cov)}" alt="" />`
           : `<span>${_esc((g.name || "?").slice(0, 2))}</span>`;
         const platHtml = typeof window.renderPlatformBadgeHtml === "function"
           ? window.renderPlatformBadgeHtml({ platform: g.platform, sub_platform: g.sub_platform || "", seconds: g.total_seconds || 0 }, { showName: true, useFullLabel: true, compact: true })
@@ -935,7 +941,7 @@
   };
 
   /* =====================================================================
-     6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 72 ACHIEVEMENTS
+     6. 🪪 RPG ADVENTURER GUILD CARD, 200-TITLE CODEX, AI TITLES & 75 ACHIEVEMENTS
      ===================================================================== */
   const _shownAchBannerIds = new Set();
   let _achBannerBusyUntil = 0;
@@ -966,6 +972,7 @@
     });
     _achBannerBusyUntil = now + baseDelay + fresh.length * 1450;
   }
+  window.gcHandleNewlyUnlocked = (list) => _enqueueUnlockedBanners(list);
 
   function _checkRinneSecretUnlockFromGuild(data) {
     if (!data || !data.ok) return;
@@ -1046,7 +1053,10 @@
 
     const totalHrs = totalSec / 3600;
     const gd = fxRuntime.guildData;
-    const swAchExp = gd ? Number(gd.achievements_exp || 0) : 0;
+    const fallbackFlagExp = Array.isArray(_s().gc_weekly_flag_history)
+      ? _s().gc_weekly_flag_history.reduce((acc, h) => acc + Number((h && h.exp_reward) || 120), 0)
+      : 0;
+    const swAchExp = gd ? Number(gd.achievements_exp || 0) : fallbackFlagExp;
     const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150 + swAchExp);
     const level = Math.max(1, Math.floor(Math.sqrt(xp / 18)) + 1);
     const curLvXp = 18 * Math.pow(level - 1, 2);
@@ -1155,7 +1165,7 @@
     const builtTot = gd ? gd.builtin_total : 200;
     const aiCnt = gd ? (gd.ai_titles || []).length : 0;
     const swUnl = gd ? gd.achievements_unlocked : 0;
-    const swTot = gd ? gd.achievements_total : 72;
+    const swTot = gd ? gd.achievements_total : 75;
 
     const tabsHtml = `
       <div class="guild-tabs-bar">
@@ -1266,30 +1276,12 @@
               <label class="checkbox-label" style="font-size:12px">
                 <input type="checkbox" ${onlyUnl ? "checked" : ""} onchange="toggleGuildTitleUnlockedOnly(this.checked)" /> 仅看已解锁 (${builtUnl}/${builtTot})
               </label>
-              <span class="muted" style="font-size:11.5px;margin-left:auto">当前展示 ${items.length} 个 · 点击已解锁称号即可佩戴</span>
+              <span class="muted" id="guildTitleCountLbl" style="font-size:11.5px;margin-left:auto">当前展示 ${items.length} 个 · 点击已解锁称号即可佩戴</span>
             </div>
           </div>
 
-          <div class="guild-codex-grid">
-            ${items.length ? items.map((t) => {
-              const isAct = t.label === p.activeTitle;
-              const isAiOrCustom = t.source === "ai" || t.source === "custom";
-              const rarCls = `rar-${(t.rarity || "R").toLowerCase()}`;
-              return `
-                <div class="guild-codex-item ${rarCls}${t.unlocked ? " unlocked" : " locked"}${isAct ? " active" : ""}"
-                     data-guild-title="${_esc(t.label)}"
-                     onclick="${t.unlocked ? "selectGuildTitle(this.dataset.guildTitle)" : ""}"
-                     title="${_esc(t.tip || "")}">
-                  <div class="gcx-top">
-                    <span class="gcx-rar ${rarCls}">${t.source === "ai" ? "AI " : ""}${_esc(t.rarity || "R")}</span>
-                    <span class="gcx-cat">${_esc(t.category || "")}</span>
-                    ${isAiOrCustom ? `<button type="button" class="gcx-del" data-guild-title="${_esc(t.label)}" onclick="event.stopPropagation();deleteGuildTitleItem(this.dataset.guildTitle)" title="删除此称号">×</button>` : (t.unlocked ? (isAct ? `<span class="gcx-eq">佩戴中</span>` : "") : `<span class="gcx-lock">🔒</span>`)}
-                  </div>
-                  <div class="gcx-label">${_esc(t.label)}</div>
-                  <div class="gcx-tip">${_esc(t.tip || "")}${!t.unlocked && t.target > 1 ? `（进度 ${t.current}/${t.target}）` : ""}</div>
-                </div>
-              `;
-            }).join("") : `<div class="empty-state">没有匹配的称号，换个关键词或取消「仅看已解锁」试试</div>`}
+          <div class="guild-codex-grid" id="guildCodexGrid">
+            ${_renderGuildTitleGridItems(items, p.activeTitle)}
           </div>
         `;
       }
@@ -1358,11 +1350,66 @@
     fxRuntime.guildTitleCat = cat || "ALL";
     _renderGuildCardModal();
   };
+  function _renderGuildTitleGridItems(items, activeTitle) {
+    return items.length ? items.map((t) => {
+      const isAct = t.label === activeTitle;
+      const isAiOrCustom = t.source === "ai" || t.source === "custom";
+      const rarCls = `rar-${(t.rarity || "R").toLowerCase()}`;
+      return `
+        <div class="guild-codex-item ${rarCls}${t.unlocked ? " unlocked" : " locked"}${isAct ? " active" : ""}"
+             data-guild-title="${_esc(t.label)}"
+             onclick="${t.unlocked ? "selectGuildTitle(this.dataset.guildTitle)" : ""}"
+             title="${_esc(t.tip || "")}">
+          <div class="gcx-top">
+            <span class="gcx-rar ${rarCls}">${t.source === "ai" ? "AI " : ""}${_esc(t.rarity || "R")}</span>
+            <span class="gcx-cat">${_esc(t.category || "")}</span>
+            ${isAiOrCustom ? `<button type="button" class="gcx-del" data-guild-title="${_esc(t.label)}" onclick="event.stopPropagation();deleteGuildTitleItem(this.dataset.guildTitle)" title="删除此称号">×</button>` : (t.unlocked ? (isAct ? `<span class="gcx-eq">佩戴中</span>` : "") : `<span class="gcx-lock">🔒</span>`)}
+          </div>
+          <div class="gcx-label">${_esc(t.label)}</div>
+          <div class="gcx-tip">${_esc(t.tip || "")}${!t.unlocked && t.target > 1 ? `（进度 ${t.current}/${t.target}）` : ""}</div>
+        </div>
+      `;
+    }).join("") : `<div class="empty-state">没有匹配的称号，换个关键词或取消「仅看已解锁」试试</div>`;
+  }
+
+  function _filterGuildTitlesForRender(gd) {
+    const aiList = gd.ai_titles || [];
+    const customList = gd.custom_titles || [];
+    const allBuilt = gd.builtin_titles || [];
+    const q = (fxRuntime.guildTitleQuery || "").trim().toLowerCase();
+    const curCat = fxRuntime.guildTitleCat || "ALL";
+    const onlyUnl = Boolean(fxRuntime.guildTitleOnlyUnlocked);
+    let items = [];
+    if (curCat === "ALL" || curCat === "AI_CUSTOM") {
+      for (const t of customList) items.push({ ...t, unlocked: true, category: "自定义", source: "custom" });
+      for (const t of aiList) items.push({ ...t, unlocked: true, category: "AI 专属", source: "ai" });
+    }
+    if (curCat !== "AI_CUSTOM") {
+      for (const t of allBuilt) {
+        if (curCat !== "ALL" && t.category !== curCat) continue;
+        if (onlyUnl && !t.unlocked) continue;
+        items.push(t);
+      }
+    }
+    if (q) {
+      items = items.filter((t) => (t.label || "").toLowerCase().includes(q) || (t.tip || "").toLowerCase().includes(q) || (t.category || "").toLowerCase().includes(q));
+    }
+    return items;
+  }
+
   window.setGuildTitleQuery = (val) => {
     fxRuntime.guildTitleQuery = val || "";
+    const gridEl = document.getElementById("guildCodexGrid");
+    const gd = fxRuntime.guildData;
+    if (gridEl && gd) {
+      const p = _computeGuildProfile();
+      const items = _filterGuildTitlesForRender(gd);
+      gridEl.innerHTML = _renderGuildTitleGridItems(items, p.activeTitle);
+      const cntEl = document.getElementById("guildTitleCountLbl");
+      if (cntEl) cntEl.textContent = `当前展示 ${items.length} 个 · 点击已解锁称号即可佩戴`;
+      return;
+    }
     _renderGuildCardModal();
-    const inp = document.getElementById("guildTitleSearch");
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   };
   window.toggleGuildTitleUnlockedOnly = (checked) => {
     fxRuntime.guildTitleOnlyUnlocked = Boolean(checked);
@@ -1442,6 +1489,9 @@
 
   window.openGuildCardModal = async (initialTab = "profile") => {
     fxRuntime.guildTab = initialTab || "profile";
+    if (!(window.state && Array.isArray(window.state.games) && window.state.games.length) && typeof window.gcEnsureGamesLoaded === "function") {
+      await window.gcEnsureGamesLoaded();
+    }
     _renderGuildCardModal();
     if (typeof window.openModal === "function") window.openModal("guildCardModal");
     await window.gcCheckAchievements();
@@ -1592,12 +1642,32 @@
     ctx.font = "600 15px 'Microsoft YaHei', sans-serif";
     ctx.fillText(`GameChronicle · 冒险者公会卡 · ${new Date().toISOString().slice(0, 10)}`, 64, h - 46);
 
-    const a = document.createElement("a");
-    a.href = cv.toDataURL("image/png");
-    a.download = `GameChronicle_GuildCard_${p.nickname}.png`;
-    a.click();
-    if (typeof window.toast === "function") window.toast("高清冒险者公会卡 PNG 已导出！");
-    if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
+    const safeNick = String(p.nickname || "player").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 32) || "player";
+    const fname = `GameChronicle_GuildCard_${safeNick}.png`;
+    const _triggerDl = (href, revokeAfter) => {
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = fname;
+      a.click();
+      if (revokeAfter) setTimeout(() => { try { URL.revokeObjectURL(href); } catch { } }, 10000);
+      if (typeof window.toast === "function") window.toast("高清冒险者公会卡 PNG 已导出！");
+      if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
+    };
+    try {
+      if (typeof cv.toBlob === "function") {
+        cv.toBlob((blob) => {
+          if (!blob) {
+            try { _triggerDl(cv.toDataURL("image/png"), false); } catch (e) { if (window.toast) window.toast("导出失败：" + (e.message || e), true); }
+            return;
+          }
+          _triggerDl(URL.createObjectURL(blob), true);
+        }, "image/png");
+      } else {
+        _triggerDl(cv.toDataURL("image/png"), false);
+      }
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast("导出失败：" + (e.message || e), true);
+    }
   };
 
   /* =====================================================================
@@ -1607,11 +1677,11 @@
     const yr = Number(g.release_year || 0);
     if (yr >= 1975 && yr <= 2035) return Math.floor(yr / 10) * 10;
     const sub = String(g.sub_platform || "").toUpperCase();
-    if (sub === "FC" || sub === "NES") return 1980;
-    if (["SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "街机 ARCADE"].includes(sub)) return 1990;
-    if (["PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII"].includes(sub)) return 2000;
+    if (sub === "FC" || sub === "NES" || sub === "ATARI / 其它") return 1980;
+    if (["SFC", "SNES", "MD", "PS1", "N64", "SS", "GB", "GBC", "GB / GBC", "PCE", "街机 ARCADE"].includes(sub)) return 1990;
+    if (["PS2", "DC", "NGC", "GBA", "NDS", "PSP", "WII", "XBOX / 360"].includes(sub)) return 2000;
     if (["3DS", "WII U", "PSV", "PS3", "PS4", "XBOX ONE", "XBOX 360"].includes(sub)) return 2010;
-    if (["PS5", "XSX", "NS2", "SWITCH", "PC XGP"].includes(sub)) return 2020;
+    if (["PS5", "XSX", "NS2", "SWITCH", "SWITCH 模拟", "PC XGP"].includes(sub)) return 2020;
     if (g.platform === "Switch / NS2") return 2020;
     return 0;
   }
@@ -1774,7 +1844,12 @@
           </div>
         `;
       }).join("");
-      body.innerHTML = `<div class="era-timeline-scroll">${cards}</div>`;
+      body.innerHTML = `
+        <div class="hof-toolbar" style="margin-bottom:10px">
+          <span class="muted" style="font-size:12px">按发售年代串联跨越 40 年的游戏足迹 · 查看「跨时空补课」重逢记录与平台/类型品味演变曲线</span>
+          <button type="button" class="btn btn-sm btn-accent" onclick="openDecadesGalaxyModal()">🌌 展开跨年代游戏人生星河</button>
+        </div>
+        <div class="era-timeline-scroll">${cards}</div>`;
     }
   };
 
@@ -1874,14 +1949,23 @@
 
     const loadImg = (url) => new Promise((resolve) => {
       if (!url) return resolve(null);
+      let done = false;
+      const finish = (res) => { if (!done) { done = true; clearTimeout(t); resolve(res); } };
+      const t = setTimeout(() => finish(null), 4000);
       const im = new Image();
       im.crossOrigin = "anonymous";
-      im.onload = () => resolve(im);
-      im.onerror = () => resolve(null);
+      im.onload = () => finish(im);
+      im.onerror = () => finish(null);
       im.src = url;
     });
 
     const cellW = 356, cellH = 236, gap = 22, startX = 44, startY = 132;
+    const loadedImgs = await Promise.all(slots.map((sid) => {
+      const g = sid ? byId.get(sid) : null;
+      if (!g) return Promise.resolve(null);
+      const url = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
+      return loadImg(url);
+    }));
     for (let i = 0; i < 9; i++) {
       const col = i % 3, row = Math.floor(i / 3);
       const x = startX + col * (cellW + gap);
@@ -1890,8 +1974,7 @@
       ctx.fillStyle = isLight ? "#ffffff" : "#151f33";
       ctx.fillRect(x, y, cellW, cellH);
       if (g) {
-        const url = typeof window.resolveGameCoverUrl === "function" ? window.resolveGameCoverUrl(g, null, 480) : "";
-        const im = await loadImg(url);
+        const im = loadedImgs[i];
         if (im) {
           const sr = im.width / im.height;
           const dr = cellW / cellH;
@@ -1931,350 +2014,42 @@
     ctx.font = "600 15px 'Microsoft YaHei', sans-serif";
     ctx.fillText(`Generated by GameChronicle · ${new Date().toISOString().slice(0, 10)}`, 44, H - 24);
 
-    const a = document.createElement("a");
-    a.href = cv.toDataURL("image/png");
-    a.download = `GameChronicle_3x3_${p.nickname}.png`;
-    a.click();
-    if (typeof window.toast === "function") window.toast("人生必玩 3×3 九宫格分享图已导出！");
-    if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
-  };
-
-  /* =====================================================================
-     8. 🐾 COLLAPSIBLE & FREELY DRAGGABLE 3D ANIME MASCOT COMPANION
-     ===================================================================== */
-  const MASCOT_POS_KEY = "gc_mascot_pos_v1";
-  const MASCOT_PRESETS = [
-    { id: "lapwing_3d", label: "凛音 3D · 紫发编发少女", url: "/static/mascots/lapwing_3d.webp" },
-    { id: "xingli_3d", label: "星璃 3D · 樱蓝猫耳", url: "/static/mascots/xingli_3d.webp" },
-    { id: "cozy_3d", label: "Lofi 3D · 深夜掌机", url: "/static/mascots/cozy_3d.webp" },
-    { id: "svg_chibi", label: "经典 Q 版矢量", url: "" },
-  ];
-  window.GC_MASCOT_PRESETS = MASCOT_PRESETS;
-
-  function _getMascotPreset(id) {
-    return MASCOT_PRESETS.find((p) => p.id === id) || MASCOT_PRESETS[0];
-  }
-
-  window.gcGetActiveMascotVisual = () => {
-    const name = (_s().fx_mascot_name || "星璃").trim() || "星璃";
-    const customImg = (_s().fx_mascot_image || "").trim();
-    if (customImg) {
-      const url = `/media/covers/${encodeURIComponent(customImg)}`;
-      return { name, imgUrl: url, html: `<img src="${url}" alt="${_esc(name)}" draggable="false" />`, presetLabel: "自定义立绘", isSvg: false };
-    }
-    const preset = _getMascotPreset((_s().fx_mascot_preset || "lapwing_3d").trim());
-    if (preset.url) {
-      return { name, imgUrl: preset.url, html: `<img src="${preset.url}" alt="${_esc(name)}" draggable="false" />`, presetLabel: preset.label, isSvg: false };
-    }
-    return { name, imgUrl: "", html: _buildDefaultChibiSvg("idle"), presetLabel: preset.label, isSvg: true };
-  };
-
-  function _updateMascotOrientation(dock) {
-    if (!dock) return;
-    const rect = dock.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const vw = window.innerWidth || 1280;
-    dock.classList.toggle("align-right", cx > vw * 0.56);
-    dock.classList.toggle("bubble-below", rect.top < 250);
-  }
-
-  function _clampMascotPos(dock, x, y) {
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 720;
-    const w = dock.offsetWidth || (fxRuntime.mascotCollapsed ? 46 : 82);
-    const h = dock.offsetHeight || (fxRuntime.mascotCollapsed ? 46 : 82);
-    const pad = 8;
-    return {
-      x: Math.max(pad, Math.min(vw - w - pad, Math.round(x))),
-      y: Math.max(pad, Math.min(vh - h - pad, Math.round(y))),
+    const safeNick = String(p.nickname || "player").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 32) || "player";
+    const fname = `GameChronicle_3x3_${safeNick}.png`;
+    const _dlHof = (href, revokeAfter) => {
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = fname;
+      a.click();
+      if (revokeAfter) setTimeout(() => { try { URL.revokeObjectURL(href); } catch { } }, 10000);
+      if (typeof window.toast === "function") window.toast("人生必玩 3×3 九宫格分享图已导出！");
+      if (window.gcRecordEvent) window.gcRecordEvent("exports", 1);
     };
-  }
-
-  function _applySavedMascotPosition(dock) {
-    if (!dock) return;
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(MASCOT_POS_KEY) || "null"); } catch { }
-    if (saved && typeof saved.x === "number" && typeof saved.y === "number") {
-      const pos = _clampMascotPos(dock, saved.x, saved.y);
-      dock.style.left = `${pos.x}px`;
-      dock.style.top = `${pos.y}px`;
-      dock.style.bottom = "auto";
-      dock.style.right = "auto";
-    } else {
-      dock.style.left = "";
-      dock.style.top = "";
-      dock.style.bottom = "";
-      dock.style.right = "";
-    }
-    requestAnimationFrame(() => _updateMascotOrientation(dock));
-  }
-
-  window.resetMascotPosition = () => {
-    try { localStorage.removeItem(MASCOT_POS_KEY); } catch { }
-    const dock = document.getElementById("gcMascotDock");
-    if (dock) {
-      dock.style.left = "";
-      dock.style.top = "";
-      dock.style.bottom = "";
-      dock.style.right = "";
-      dock.classList.remove("align-right", "bubble-below");
-    }
-    if (typeof window.toast === "function") window.toast("看板娘位置已复位到左下角");
-  };
-
-  window.cycleMascotPreset = async () => {
-    const curId = (_s().fx_mascot_preset || "lapwing_3d").trim();
-    const curIdx = MASCOT_PRESETS.findIndex((p) => p.id === curId);
-    const next = MASCOT_PRESETS[(curIdx + 1) % MASCOT_PRESETS.length];
-    if (window.state && window.state.settings) {
-      window.state.settings.fx_mascot_preset = next.id;
-      window.state.settings.fx_mascot_image = "";
-    }
-    await _patchSettings({ fx_mascot_preset: next.id, fx_mascot_image: "" });
-    window.playAnimeSfx("nav");
-    if (typeof window.gcRefreshOnboardingAvatar === "function") window.gcRefreshOnboardingAvatar();
-    if (typeof window.toast === "function") window.toast(`看板娘形象已切换：${next.label}`);
-  };
-
-  function _initDraggableMascot() {
-    const dock = document.getElementById("gcMascotDock");
-    const btn = document.getElementById("gcMascotAvatarBtn");
-    if (!dock || !btn || btn.dataset.gcDragBound) return;
-    btn.dataset.gcDragBound = "1";
-
-    let pointerId = null;
-    let startX = 0, startY = 0;
-    let origLeft = 0, origTop = 0;
-    let dragging = false;
-
-    // Prevent native HTML5 ghost drag on button/avatar
-    btn.addEventListener("dragstart", (e) => e.preventDefault());
-
-    // Suppress click (both onclick & Secret Arcade counter) immediately after a drag release
-    btn.addEventListener("click", (e) => {
-      if (fxRuntime._suppressClickUntil && Date.now() < fxRuntime._suppressClickUntil) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
-    }, true);
-
-    btn.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      const rect = dock.getBoundingClientRect();
-      pointerId = e.pointerId;
-      startX = e.clientX;
-      startY = e.clientY;
-      origLeft = rect.left;
-      origTop = rect.top;
-      dragging = false;
-      try { btn.setPointerCapture(pointerId); } catch { }
-    });
-
-    window.addEventListener("pointermove", (e) => {
-      if (pointerId === null || e.pointerId !== pointerId) return;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      if (!dragging) {
-        if (Math.hypot(dx, dy) < 6) return;
-        dragging = true;
-        dock.classList.add("is-dragging");
-      }
-      e.preventDefault();
-      const pos = _clampMascotPos(dock, origLeft + dx, origTop + dy);
-      dock.style.left = `${pos.x}px`;
-      dock.style.top = `${pos.y}px`;
-      dock.style.bottom = "auto";
-      dock.style.right = "auto";
-      _updateMascotOrientation(dock);
-    });
-
-    const endDrag = (e) => {
-      if (pointerId === null || (e && e.pointerId !== undefined && e.pointerId !== pointerId)) return;
-      try { btn.releasePointerCapture(pointerId); } catch { }
-      pointerId = null;
-      if (dragging) {
-        dragging = false;
-        dock.classList.remove("is-dragging");
-        fxRuntime._suppressClickUntil = Date.now() + 300;
-        const rect = dock.getBoundingClientRect();
-        const pos = _clampMascotPos(dock, rect.left, rect.top);
-        dock.style.left = `${pos.x}px`;
-        dock.style.top = `${pos.y}px`;
-        try { localStorage.setItem(MASCOT_POS_KEY, JSON.stringify(pos)); } catch { }
-        _updateMascotOrientation(dock);
-      }
-    };
-    window.addEventListener("pointerup", endDrag);
-    window.addEventListener("pointercancel", endDrag);
-
-    window.addEventListener("resize", () => {
-      if (dock.style.display !== "none") _applySavedMascotPosition(dock);
-    });
-  }
-
-  function _buildDefaultChibiSvg(mood = "idle") {
-    const mouth = mood === "cheer"
-      ? `<path d="M44 61 Q50 69 56 61 Z" fill="#ff7aa2" stroke="#4a2c38" stroke-width="1.6"/>`
-      : mood === "sleepy"
-        ? `<circle cx="50" cy="63" r="2.6" fill="#ff8fab"/>`
-        : `<path d="M44 61 Q50 66 56 61" fill="none" stroke="#4a2c38" stroke-width="2" stroke-linecap="round"/>`;
-    const eyes = mood === "sleepy"
-      ? `<path d="M34 52 Q39 56 44 52" fill="none" stroke="#2d223c" stroke-width="2.4" stroke-linecap="round"/>
-         <path d="M56 52 Q61 56 66 52" fill="none" stroke="#2d223c" stroke-width="2.4" stroke-linecap="round"/>`
-      : `<g class="gc-chibi-eye"><ellipse cx="39" cy="52" rx="4.6" ry="5.6" fill="#2b2140"/><circle cx="37.5" cy="49.8" r="1.8" fill="#fff"/><circle cx="40.6" cy="54" r="0.9" fill="#7dd3fc"/></g>
-         <g class="gc-chibi-eye"><ellipse cx="61" cy="52" rx="4.6" ry="5.6" fill="#2b2140"/><circle cx="59.5" cy="49.8" r="1.8" fill="#fff"/><circle cx="62.6" cy="54" r="0.9" fill="#7dd3fc"/></g>`;
-    return `
-      <svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true">
-        <defs>
-          <linearGradient id="gcHairG" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="var(--accent)"/>
-            <stop offset="100%" stop-color="var(--cyan)"/>
-          </linearGradient>
-        </defs>
-        <!-- Back Hair -->
-        <path d="M18 52 C14 26 32 14 50 14 C68 14 86 26 82 52 C84 74 75 88 64 90 L36 90 C25 88 16 74 18 52 Z" fill="url(#gcHairG)" opacity="0.92"/>
-        <!-- Headphones -->
-        <path d="M22 48 C22 22 78 22 78 48" fill="none" stroke="#1e293b" stroke-width="4.5" stroke-linecap="round"/>
-        <rect x="14" y="42" width="10" height="19" rx="5" fill="#1e293b" stroke="var(--accent)" stroke-width="1.5"/>
-        <rect x="76" y="42" width="10" height="19" rx="5" fill="#1e293b" stroke="var(--accent)" stroke-width="1.5"/>
-        <!-- Face -->
-        <ellipse cx="50" cy="54" rx="25" ry="23" fill="#fff1e8"/>
-        <!-- Blush -->
-        <ellipse cx="32" cy="58" rx="4.5" ry="2.4" fill="#ff9ebb" opacity="0.65"/>
-        <ellipse cx="68" cy="58" rx="4.5" ry="2.4" fill="#ff9ebb" opacity="0.65"/>
-        <!-- Front Bangs -->
-        <path d="M23 45 C26 24 74 24 77 45 C70 36 62 34 55 43 C51 35 45 35 40 43 C34 36 28 38 23 45 Z" fill="url(#gcHairG)"/>
-        <!-- Star Hairpin -->
-        <polygon points="69,30 71,35 76,35 72,38 73.5,43 69,40 64.5,43 66,38 62,35 67,35" fill="#fde047" stroke="#d97706" stroke-width="0.7"/>
-        ${eyes}
-        ${mouth}
-        <!-- Collar & Mini Gamepad -->
-        <path d="M35 76 Q50 85 65 76 L72 95 L28 95 Z" fill="#1e293b"/>
-        <path d="M44 77 L50 86 L56 77" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>
-      </svg>
-    `;
-  }
-
-  function _getMascotLines() {
-    const vis = _visGames();
-    const st = (window.state && window.state.status) || {};
-    const hr = new Date().getHours();
-    const lines = [];
-
-    if (st.tracking && st.game_name) {
-      lines.push(`正在为《${st.game_name}》全力打 Call 中！遇到名场面记得按 Ctrl+Alt+S 抓拍高光哦 ✨`);
-      lines.push(`《${st.game_name}》冒险进行中～粒子背景已自动为你静音休眠，绝不抢一丁点帧率！`);
-    }
-    if (hr >= 0 && hr < 5) {
-      lines.push(`已经凌晨 ${hr} 点多啦！打完这一关记得早点休息保护眼睛哦 🌙`);
-    } else if (hr >= 22) {
-      lines.push("夜深人静正是推剧情的好时光～要不要顺手给今天玩的游戏写篇 AI 评测？");
-    }
-    const topGames = [...vis].filter((g) => Number(g.total_seconds || 0) >= 7200).sort((a, b) => Number(b.total_seconds || 0) - Number(a.total_seconds || 0));
-    if (topGames.length) {
-      const g0 = topGames[0];
-      lines.push(`你的头号本命《${g0.name}》已经玩了 ${_fmtH(g0.total_seconds)} 小时啦，什么时候再回去重温一下？`);
-      if (topGames.length > 2) {
-        const pick = topGames[Math.min(topGames.length - 1, 1 + (fxRuntime.mascotLineIdx % Math.min(5, topGames.length - 1)))];
-        lines.push(`《${pick.name}》累计 ${_fmtH(pick.total_seconds)} 小时，要不要放进「3×3 生涯九宫格」陈列起来呀？`);
-      }
-    }
-    const backlogCnt = vis.filter((g) => g.status === "wishlist" || Number(g.total_seconds || 0) === 0).length;
-    if (backlogCnt > 10) {
-      lines.push(`库里还有 ${backlogCnt} 款宝藏游戏在等你翻牌～点下面「🎰 扭蛋」让我帮你选今晚玩什么吧！`);
-    }
-    lines.push("按住我的头像可以把我拖到屏幕任意角落哦～气泡也会自动躲开边缘，点「🎭 换形象」还能切换 3D 造型！");
-    lines.push("想重新了解全部功能？点「🧭 教程」或左侧栏的「新人导览教程」，我随时再带你逛一遍～");
-    lines.push("点击「🪪 公会卡」就能查看你的 RPG 冒险等级和六维能力雷达图，还能一键导出名片哦！");
-    lines.push("不喜欢某个动效？在「设置与 AI」最下方可以逐项开关，随时切「极速零特效」模式～");
-    return lines;
-  }
-
-  window.renderMascot = () => {
-    const dock = document.getElementById("gcMascotDock");
-    const fig = document.getElementById("gcMascotFigure");
-    const title = document.getElementById("gcMascotTitle");
-    const badge = document.getElementById("gcMascotMoodDot");
-    if (!dock || !fig) return;
-
-    if (!_fxFlag("fx_mascot", true)) {
-      dock.style.display = "none";
-      return;
-    }
-    dock.style.display = "block";
-    dock.classList.toggle("collapsed", fxRuntime.mascotCollapsed);
-    if (fxRuntime.mascotCollapsed) {
-      const b = document.getElementById("gcMascotBubble");
-      if (b) b.style.display = "none";
-    }
-
-    const name = (_s().fx_mascot_name || "星璃").trim() || "星璃";
-    if (title) title.textContent = name;
-    const st = (window.state && window.state.status) || {};
-    const hr = new Date().getHours();
-    const mood = st.tracking ? "cheer" : (hr >= 1 && hr < 6 ? "sleepy" : "idle");
-    if (badge) badge.textContent = mood === "cheer" ? "♪" : (mood === "sleepy" ? "z" : "✦");
-
-    const customImg = (_s().fx_mascot_image || "").trim();
-    if (customImg) {
-      fig.classList.remove("is-svg");
-      fig.innerHTML = `<img src="/media/covers/${encodeURIComponent(customImg)}" alt="${_esc(name)}" draggable="false" />`;
-    } else {
-      const preset = _getMascotPreset((_s().fx_mascot_preset || "lapwing_3d").trim());
-      if (preset.url) {
-        fig.classList.remove("is-svg");
-        fig.innerHTML = `<img src="${preset.url}" alt="${_esc(name)}" draggable="false" />`;
+    try {
+      if (typeof cv.toBlob === "function") {
+        cv.toBlob((blob) => {
+          if (!blob) {
+            try { _dlHof(cv.toDataURL("image/png"), false); } catch (e) { if (window.toast) window.toast("导出失败：" + (e.message || e), true); }
+            return;
+          }
+          _dlHof(URL.createObjectURL(blob), true);
+        }, "image/png");
       } else {
-        fig.classList.add("is-svg");
-        fig.innerHTML = _buildDefaultChibiSvg(mood);
+        _dlHof(cv.toDataURL("image/png"), false);
       }
+    } catch (e) {
+      if (typeof window.toast === "function") window.toast("导出失败：" + (e.message || e), true);
     }
-    _initDraggableMascot();
-    _applySavedMascotPosition(dock);
-  };
-
-  window.pokeMascot = () => {
-    const bubble = document.getElementById("gcMascotBubble");
-    const textEl = document.getElementById("gcMascotText");
-    if (!bubble || !textEl) return;
-    const lines = _getMascotLines();
-    const line = lines[fxRuntime.mascotLineIdx % lines.length];
-    fxRuntime.mascotLineIdx += 1;
-    textEl.textContent = line;
-    bubble.style.display = "block";
-    window.playAnimeSfx("mascot");
-    if (window.gcRecordEvent) window.gcRecordEvent("mascot_pokes", 1);
-  };
-
-  window.onMascotClick = () => {
-    if (fxRuntime.mascotCollapsed) {
-      fxRuntime.mascotCollapsed = false;
-      try { localStorage.setItem("gc_mascot_collapsed", "0"); } catch { }
-      window.renderMascot();
-    }
-    window.pokeMascot();
-  };
-
-  window.hideMascotBubble = () => {
-    const b = document.getElementById("gcMascotBubble");
-    if (b) b.style.display = "none";
-  };
-
-  window.toggleMascotCollapse = () => {
-    fxRuntime.mascotCollapsed = !fxRuntime.mascotCollapsed;
-    try { localStorage.setItem("gc_mascot_collapsed", fxRuntime.mascotCollapsed ? "1" : "0"); } catch { }
-    window.renderMascot();
   };
 
   /* =====================================================================
-     9. UNIFIED FX CONFIG SYNC & SETTINGS UI
+     8. UNIFIED FX CONFIG SYNC & SETTINGS UI
      ===================================================================== */
   window.applyAnimeFxConfig = (settingsObj) => {
     const s = settingsObj || _s();
     document.documentElement.classList.toggle("gc-fx-holo", s.fx_card_holo !== false);
     document.documentElement.classList.toggle("gc-fx-anim", s.fx_countup !== false);
     _syncParticles(true);
-    window.renderMascot();
     window.fillFxSettingsForm(s);
   };
 
@@ -2290,19 +2065,11 @@
     setChk("setFxConfetti", "fx_confetti", true);
     setChk("setFxCountup", "fx_countup", true);
     setChk("setFxSound", "fx_sound", false);
-    setChk("setFxMascot", "fx_mascot", true);
 
     const den = document.getElementById("setFxParticleDensity");
     if (den) den.value = s.fx_particle_density || "medium";
     const sp = document.getElementById("setFxSoundPack");
     if (sp) sp.value = s.fx_sound_pack || "switch";
-    const mn = document.getElementById("setFxMascotName");
-    if (mn) mn.value = s.fx_mascot_name || "星璃";
-    const mp = document.getElementById("setFxMascotPreset");
-    if (mp) mp.value = s.fx_mascot_preset || "lapwing_3d";
-    const activePreset = _getMascotPreset(s.fx_mascot_preset || "lapwing_3d");
-    const ms = document.getElementById("fxMascotImgStatus");
-    if (ms) ms.textContent = s.fx_mascot_image ? `已加载自定义立绘（${s.fx_mascot_image}）` : `当前内置形象：${activePreset.label}`;
 
     const preset = s.fx_preset || "light";
     document.querySelectorAll("#fxPresetRow .fx-preset-btn").forEach((b) => {
@@ -2346,15 +2113,6 @@
       if (el) el.addEventListener("change", _updateGachaPoolCount);
     });
 
-    // Mascot right-click quick collapse
-    const mBtn = document.getElementById("gcMascotAvatarBtn");
-    if (mBtn) {
-      mBtn.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        window.toggleMascotCollapse();
-      });
-    }
-
     // Settings FX live-save controls
     const liveToggleMap = [
       ["setFxParticles", "fx_particles"],
@@ -2363,7 +2121,6 @@
       ["setFxConfetti", "fx_confetti"],
       ["setFxCountup", "fx_countup"],
       ["setFxSound", "fx_sound"],
-      ["setFxMascot", "fx_mascot"],
     ];
     liveToggleMap.forEach(([id, key]) => {
       const el = document.getElementById(id);
@@ -2390,66 +2147,6 @@
       const labels = { switch: "Switch 清脆咔哒", anime: "日系治愈星铃", retro: "复古 8-bit 像素" };
       if (typeof window.toast === "function") window.toast(`音效风格已切换为：${labels[val] || val}`);
     });
-    const mn = document.getElementById("setFxMascotName");
-    if (mn) mn.addEventListener("change", async () => {
-      const val = mn.value.trim() || "星璃";
-      if (window.state && window.state.settings) window.state.settings.fx_mascot_name = val;
-      await _patchSettings({ fx_mascot_name: val });
-      if (typeof window.toast === "function") window.toast(`看板娘昵称已改为「${val}」`);
-    });
-    const mp = document.getElementById("setFxMascotPreset");
-    if (mp) mp.addEventListener("change", async () => {
-      const val = mp.value || "lapwing_3d";
-      if (window.state && window.state.settings) {
-        window.state.settings.fx_mascot_preset = val;
-        window.state.settings.fx_mascot_image = "";
-      }
-      await _patchSettings({ fx_mascot_preset: val, fx_mascot_image: "" });
-      const info = _getMascotPreset(val);
-      if (typeof window.gcRefreshOnboardingAvatar === "function") window.gcRefreshOnboardingAvatar();
-      if (typeof window.toast === "function") window.toast(`看板娘形象已切换为：${info.label}`);
-    });
-
-    // Custom Mascot Image Upload / Clear
-    const upBtn = document.getElementById("btnUploadMascotImg");
-    const fileEl = document.getElementById("fxMascotFile");
-    if (upBtn && fileEl) {
-      upBtn.addEventListener("click", () => fileEl.click());
-      fileEl.addEventListener("change", async () => {
-        const f = fileEl.files && fileEl.files[0];
-        if (!f) return;
-        const fd = new FormData();
-        fd.append("file", f);
-        try {
-          const r = await fetch("/api/settings/mascot-image", { method: "POST", body: fd });
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.detail || "上传失败");
-          if (window.state && window.state.settings) window.state.settings.fx_mascot_image = data.filename;
-          window.applyAnimeFxConfig();
-          if (typeof window.toast === "function") window.toast("自定义看板娘立绘已生效！");
-        } catch (e) {
-          if (typeof window.toast === "function") window.toast("上传立绘失败：" + e.message, true);
-        } finally {
-          fileEl.value = "";
-        }
-      });
-    }
-    const clrBtn = document.getElementById("btnClearMascotImg");
-    if (clrBtn) {
-      clrBtn.addEventListener("click", async () => {
-        try {
-          await window.api("/api/settings/mascot-image", { method: "DELETE" });
-          if (window.state && window.state.settings) {
-            window.state.settings.fx_mascot_image = "";
-            if (!window.state.settings.fx_mascot_preset) window.state.settings.fx_mascot_preset = "lapwing_3d";
-          }
-          window.applyAnimeFxConfig();
-          if (typeof window.toast === "function") window.toast("已恢复内置 3D 看板娘形象");
-        } catch (e) {
-          if (typeof window.toast === "function") window.toast(e.message, true);
-        }
-      });
-    }
 
     // Pause particles & confetti cleanly when tab hidden or resized
     document.addEventListener("visibilitychange", () => {
@@ -2472,7 +2169,7 @@
   // Expose live tracking pause sync hook called from renderStatus()
   window.gcOnTrackerStatusUpdate = () => {
     _syncParticles(false);
-    window.renderMascot();
+    if (typeof window.renderMascot === "function") window.renderMascot();
   };
 
   /* =====================================================================

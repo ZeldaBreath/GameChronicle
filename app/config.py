@@ -44,7 +44,7 @@ DEFAULT_SETTINGS = {
     # Custom storage paths (empty = use default <BASE_DIR>\data\...)
     "custom_screenshots_dir": "",
     "custom_exports_dir": "",
-    # AI Settings (Dual-tier: Vision summarizer + Flagship essay writer)
+    # AI Settings (Triple-tier: Vision summarizer + Flagship essay writer + Rinne real-time chat)
     "ai_provider_type": "gemini",            # "gemini" or "openai"
     "ai_api_key": "",
     "ai_base_url": "https://generativelanguage.googleapis.com",
@@ -56,6 +56,13 @@ DEFAULT_SETTINGS = {
     "ai_writer_base_url": "",                # empty = inherit ai_base_url
     "ai_writer_model": "gemini-4-neon",
     "ai_writer_thinking_level": "HIGH",      # "" (model default) / MINIMAL / LOW / MEDIUM / HIGH / XHIGH
+    "ai_chat_provider_type": "",             # empty = inherit ai_provider_type
+    "ai_chat_api_key": "",                   # empty = inherit ai_api_key
+    "ai_chat_base_url": "",                  # empty = inherit ai_base_url
+    "ai_chat_model": "",                     # empty = inherit ai_vision_model (or selected chat provider default)
+    "ai_chat_thinking_level": "LOW",         # "" (model default) / MINIMAL / LOW / MEDIUM / HIGH / XHIGH
+    "ai_web_search_enabled": True,           # enable universal live web search across all AI providers & tiers
+    "ai_chat_web_search": True,              # quick toggle for live web search in Rinne real-time chat
     "ai_pack_2x2_grid": True,                # pack 4 process frames into 1 2x2 grid image (4x cheaper, sends ALL frames!)
     "ai_max_grid_images": 40,                # up to 40 grids = 160 process frames + all highlights!
     "ai_send_all_frames": True,              # try to include all deduped frames up to max_grid_images*4
@@ -104,10 +111,6 @@ DEFAULT_SETTINGS = {
     "fx_countup": True,             # Smooth KPI count-up & entrance animations
     "fx_sound": False,              # Gentle WebAudio UI sound pack (off by default)
     "fx_sound_pack": "switch",      # "switch" | "anime"
-    "fx_mascot": True,              # Collapsible draggable 3D anime companion widget
-    "fx_mascot_name": "星璃",
-    "fx_mascot_preset": "lapwing_3d",  # "lapwing_3d" | "xingli_3d" | "cozy_3d" | "svg_chibi"
-    "fx_mascot_image": "",          # Custom PNG/GIF/WebP under data/covers/
     # Rinne (Hidden Winter-Window Companion) Voice, Unlock & Silent Grounded AI Mode
     "rinne_unlocked": False,        # Persisted once hard secret trial is completed
     "rinne_enabled": True,          # Toggleable in Settings once unlocked
@@ -115,6 +118,7 @@ DEFAULT_SETTINGS = {
     "rinne_voice_lang": "zh",       # "zh" | "ja"
     "rinne_voice_preset": "rinne_cool_muse_clone",  # Locked-timbre local static voice pack (zero API key needed)
     "rinne_local_model_tier": "auto",               # "auto" | "1.7B" | "0.6B" (hardware-adaptive Qwen3-TTS tier)
+    "rinne_voice_mode": "async_only",               # "realtime" (Dual-CUDAGraph live speech + async) | "async_only" (pre-baked only)
     "rinne_idle_bake_enabled": True,                # Quiet idle baking on >= 4 GB NVIDIA GPU
     "rinne_ai_mode": False,         # Optional silent low-frequency grounded AI dialogue
     "rinne_use_voicevox": False,
@@ -126,6 +130,10 @@ DEFAULT_SETTINGS = {
     "gc_unlocked_achievements": {}, # {achievement_id: unlocked_iso}
     "gc_ach_initialized": False,    # Prevents initial popup flood on historical achievements
     "gc_interaction_stats": {},     # {gacha_pulls, gacha_ssr, exports, mascot_pokes, theme_switches, ai_title_gens}
+    "lol_live_data_enabled": True,
+    "igdb_client_id": "",
+    "igdb_client_secret": "",
+    "opencritic_rapidapi_key": "",
     # Open-source Auto-Update (GitHub Releases + Git Fast-Forward)
     "update_auto_check": True,
     "update_repo": "ZeldaBreath/GameChronicle",
@@ -301,7 +309,12 @@ def is_anticheat_protected_game(
         return True
     for p in (process_names or []):
         pl = str(p).strip().lower()
-        if any(tag in pl for tag in ("eac", "battleye", "vanguard", "anticheat", "ace", "protected")):
+        stem = re.sub(r"\.exe$", "", pl)
+        tokens = set(re.split(r"[^a-z0-9]+", stem))
+        if (
+            any(tag in pl for tag in ("battleye", "vanguard", "anticheat", "easyanticheat", "protected"))
+            or bool(tokens & {"eac", "ace", "be", "sguard", "sguard64"})
+        ):
             return True
     return False
 
@@ -527,7 +540,7 @@ _DEMO_TRIAL_PATTERNS = (
     # Chinese (Simplified & Traditional)
     re.compile(r"(?:试玩版|試玩版|体验版|體驗版|体验会|體驗會|免费试玩|免費試玩|先行体验|先行體驗|测试版|測試版|公测版|内测版|封测版|网络测试|網路測試|测试服|測試服|体验服|體驗服|试玩|試玩|序章试玩|基准测试|跑分工具)"),
     # Japanese
-    re.compile(r"(?:体験版|体験会|試遊版|お試し版|おためし版|先行体験|無料体験|ベータ版|ベータテスト|βテスト|ネットワークテスト|テストサーバー|ベンチマーク|プロローグ版)"),
+    re.compile(r"(?:体験版|体験会|試遊版|お試し版|おためし版|先行体験|無料体験|ベータ版|ベータテスト|βテスト|ネットワークテスト|テストサーバー|ベンチマーク|プロローグ版|前夜祭|デモ版|デモ$)"),
     # Korean
     re.compile(r"(?:체험판|데모|시연판|무료\s*체험|베타\s*테스트|베타\s*버전|네트워크\s*테스트|테스트\s*서버)"),
     # European languages (French / German / Spanish / Portuguese / Italian / Russian / Polish)
@@ -632,10 +645,12 @@ EMULATOR_SUBPLATFORMS = [
     "PS1",
     "PS2",
     "PS3",
+    "PS4",
     "PSP",
     "PSV",
     "DC",
     "SS",
+    "PCE",
     "街机 Arcade",
     "Xbox / 360",
     "Switch 模拟",

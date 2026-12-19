@@ -9,14 +9,16 @@
   <link rel="stylesheet" href="/static/styles.css" />
   <link rel="stylesheet" href="/static/anime_fx.css" />
   <link rel="stylesheet" href="/static/recap_studio.css" />
+  <link rel="stylesheet" href="/static/recap_film.css" />
   <link rel="stylesheet" href="/static/secret_arcade.css" />
-  <link rel="stylesheet" href="/static/secret_3d_girl.css" />
+  <link rel="stylesheet" href="/static/secret_3d_girl.css?v=33" />
   <link rel="stylesheet" href="/static/power_features.css" />
   <link rel="stylesheet" href="/static/ratings_ui.css" />
   <link rel="stylesheet" href="/static/ux_extras.css" />
   <link rel="stylesheet" href="/static/pretty_select.css" />
   <link rel="stylesheet" href="/static/layout_editor.css" />
   <link rel="stylesheet" href="/static/emulator_center.css" />
+  <link rel="stylesheet" href="/static/vnext_features.css" />
   <script type="importmap">
     {
       "imports": {
@@ -68,13 +70,13 @@
 
       <div class="sidebar-fun-row">
         <button type="button" class="sidebar-fun-btn" onclick="openGachaModal()" title="吃灰救星：随机抽出一款今日命运游戏">🎰 命运扭蛋</button>
-        <button type="button" class="sidebar-fun-btn" onclick="openGuildCardModal()" title="查看你的 RPG 玩家等级、六维雷达图与称号名片">🪪 公会卡</button>
+        <button type="button" class="sidebar-fun-btn" id="btnSidebarGuild" onclick="openGuildCardModal()" title="查看你的 RPG 玩家等级、六维雷达图与称号名片">🪪 公会卡</button>
       </div>
       <div class="sidebar-secret-row" id="sidebarSecretRow" style="display:none">
         <button type="button" class="sidebar-fun-btn sidebar-secret-btn" id="btnSidebarSecretArcade" style="display:none" onclick="openSecretArcade()" title="打开 / 切换秘密街机厅">🕹 秘密街机</button>
         <button type="button" class="sidebar-fun-btn sidebar-secret-btn" id="btnSidebarSecret3D" style="display:none" onclick="toggleSecret3DCompanion()" title="开启 / 收起雪窗伙伴「凛音」">❄️ 雪窗</button>
       </div>
-      <button type="button" class="sidebar-tour-btn" id="btnSidebarOnboarding" onclick="startOnboarding()" title="随时重新进入由 3D 看板娘主持的完整新手教程">🧭 新人导览教程</button>
+      <button type="button" class="sidebar-tour-btn" id="btnSidebarOnboarding" onclick="startOnboarding()" title="随时重新进入完整新手导览教程">🧭 新人导览教程</button>
 
       <div class="sidebar-tracker" id="sidebarTracker">
         <div class="tracker-mode-switch" id="sbTrackModeSwitch" title="自动模式：自动识别已登记游戏启停；手动模式：完全由你手动开始/结束，绝不误录模拟器主界面或启动器">
@@ -109,8 +111,8 @@
           </div>
         </div>
         <div class="live-right" id="liveRight">
-          <button class="btn btn-accent" id="btnQuickAdd">+ 添加游戏</button>
-          <button class="btn btn-outline" id="btnQuickSteam">扫描全平台 PC 游戏</button>
+          <button class="btn btn-accent" id="btnQuickAdd" onclick="if(window.openGameModal)openGameModal()">+ 添加游戏</button>
+          <button class="btn btn-outline" id="btnQuickSteam" onclick="if(window.openSteamModal)openSteamModal()">扫描全平台 PC 游戏</button>
         </div>
       </header>
 
@@ -121,8 +123,7 @@
           <span id="emuBindTitle" class="emu-bind-title"></span>
         </div>
         <div class="emu-bind-controls">
-          <input type="text" id="emuBindSearch" class="input input-sm" placeholder="搜游戏名筛选..." style="width:160px" />
-          <select id="emuBindSelect" class="input input-sm" style="width:240px"></select>
+          <select id="emuBindSelect" class="input input-sm" style="width:300px" data-ps-placeholder="🔍 搜索游戏名 / 英文名 / 别名 / 平台..."></select>
           <button type="button" class="btn btn-sm btn-accent" id="btnEmuBindStart">▶ 立刻挂钩此窗口记录</button>
           <button type="button" class="btn btn-sm btn-ghost" id="btnEmuBindDismiss" title="本次暂不提示">忽略</button>
         </div>
@@ -223,6 +224,8 @@
                   </div>
                 </div>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-outline" onclick="openBacklogRescueModal()" title="反电子阳痿 · 挑选周末轻松通关的高分佳作并立下本周 Flag">🎯 轻通关计划</button>
+                  <button type="button" class="btn btn-sm btn-outline" onclick="openDecadesGalaxyModal()" title="展开跨年代游戏人生星河、跨时空补课高光与品味演变曲线">🌌 跨年代星河</button>
                   <button type="button" class="btn btn-sm btn-outline" onclick="openGachaModal()">🎰 命运扭蛋机</button>
                   <button type="button" class="btn btn-sm btn-outline" onclick="openGuildCardModal()">🪪 冒险者公会卡</button>
                   <button type="button" class="btn btn-sm btn-ghost" id="btnToggleShowcaseFold" onclick="toggleDashShowcaseFold()" title="折叠或展开此区域">收起 ▴</button>
@@ -293,6 +296,13 @@
             <select id="gameFilterPlatform" class="input" style="width:142px">
               <option value="">全部平台</option>
             </select>
+            <select id="gameFilterInstalled" class="input" style="width:132px" title="按本机安装状态筛选（自动检测本机安装目录与模拟器 ROM）">
+              <option value="">本机与云端</option>
+              <option value="local">本机已安装</option>
+              <option value="pc">仅本机 PC</option>
+              <option value="rom">仅本机 ROM</option>
+              <option value="cloud">未安装 / 云端</option>
+            </select>
             <select id="gameFilterTag" class="input" style="width:152px">
               <option value="">全部标签</option>
             </select>
@@ -326,6 +336,10 @@
               </svg>
             </button>
             <div class="spacer"></div>
+            <div class="seg-toggle" id="libViewModeToggle" title="切换网格卡片或实体卡带/光盘收藏展柜视图">
+              <button type="button" class="seg-btn active" data-vmode="grid">⊞ 网格</button>
+              <button type="button" class="seg-btn" data-vmode="shelf">🗄️ 展柜</button>
+            </div>
             <div class="gc-menu-wrap">
               <button type="button" class="btn btn-outline gc-menu-trigger" id="btnGamesImportMenu">📥 导入 ▾</button>
               <div class="gc-menu-panel">
@@ -383,6 +397,7 @@
             <div class="gc-launch-pop" id="detailLaunchPop" style="display:none"></div>
           </div>
           <button class="btn btn-sm btn-outline" id="btnDetailOpenDir" onclick="openActiveGameDir()" title="在资源管理器中定位安装目录或 ROM 文件">📂 定位目录</button>
+          <button class="btn btn-sm btn-outline" id="btnDetailTicketCard" onclick="openTicketCardModal()" title="一键生成无剧透通关纪念票根 / 35mm 胶片明信片">🎟️ 纪念票根</button>
           <button class="btn btn-sm btn-outline" id="btnDetailStartTrack">▶ 手动记录</button>
           <div class="gc-menu-wrap">
             <button type="button" class="btn btn-sm btn-ghost gc-menu-trigger">⋯ 更多 ▾</button>
@@ -523,9 +538,10 @@
               <button class="pill" data-period="custom">自定义日期</button>
             </div>
             <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleRecapLayoutEdit" title="拖拽自定义阶段回顾卡片顺序与列宽">🎛 拖拽排版</button>
-              <button type="button" class="btn btn-sm btn-outline" id="btnToggleRecapExports">📦 已导出海报 (<span id="rsExportCountBadge">0</span>)</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="btnRecapExportConfig" title="自定义导出包含的模块或使用经典引擎">⚙ 导出配置</button>
+              <button type="button" class="btn btn-sm btn-accent rs-film-btn" id="btnPlayRecapFilm" onclick="gcPlayRecapFilm()" title="全屏播放你的个人游戏年度短片">▶ 播放年度短片</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btnToggleRecapAppearance" title="布局、视觉风格、AI 口吻与金句">✨ 自定义外观</button>
+              <button class="btn btn-sm btn-outline" id="btnExportPoster">🖼 导出海报</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleRecapExports">📦 已导出 (<span id="rsExportCountBadge">0</span>)</button>
             </div>
           </div>
 
@@ -536,11 +552,12 @@
             <button class="btn btn-sm btn-accent" id="btnApplyCustom">应用区间</button>
           </div>
 
+          <div class="rs-appearance-drawer hidden" id="rsAppearanceDrawer">
           <div class="rs-toolbar-row">
             <div class="rs-seg-group" id="rsLayoutBar" role="group" aria-label="布局模式">
               <span class="rs-seg-label">布局</span>
               <button type="button" class="rs-seg-btn active" data-layout="bento">🍱 Bento 看板</button>
-              <button type="button" class="rs-seg-btn" data-layout="story">🎬 故事模式</button>
+              <button type="button" class="rs-seg-btn" data-layout="story">🎬 年度短片</button>
               <button type="button" class="rs-seg-btn" data-layout="magazine">📰 杂志特刊</button>
               <button type="button" class="rs-seg-btn" data-layout="strip">📱 经典长图</button>
             </div>
@@ -562,12 +579,16 @@
               <button type="button" class="rs-tone-pill" data-tone="chuuni">⚔️ 中二旁白</button>
               <button type="button" class="rs-tone-pill" data-tone="magazine">📰 编辑部总评</button>
             </div>
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm btn-ghost" id="btnToggleRecapLayoutEdit" title="拖拽自定义阶段回顾卡片顺序与列宽">🎛 拖拽排版</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="btnRecapExportConfig" title="自定义导出包含的模块或使用经典引擎">⚙ 导出配置</button>
+            </div>
           </div>
 
           <div class="rs-action-row">
             <input type="text" id="recapQuoteInput" class="input" placeholder="顶部金句（可手动改写，或点右侧让 AI 按选定口吻生成）" />
             <button class="btn btn-outline" id="btnGenRecapAI">✦ AI 生成 (温暖手账)</button>
-            <button class="btn btn-accent" id="btnExportPoster">🖼 导出高清风格海报 (PNG)</button>
+          </div>
           </div>
 
           <!-- Collapsible Exported Posters Drawer -->
@@ -613,7 +634,7 @@
               <div class="span-2">
                 <label class="field-label">快捷选择已登记目录，或直接浏览/输入任意本地截图文件夹 *</label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-                  <select id="hubRevSourceSelect" class="input input-sm" style="max-width:260px">
+                  <select id="hubRevSourceSelect" data-native-select="1" class="input input-sm" style="max-width:260px">
                     <option value="">-- 从已登记目录快捷填充 --</option>
                   </select>
                   <input type="text" id="hubRevFolderPath" class="input input-sm" style="flex:1;min-width:220px" placeholder="例如：D:\Pictures\Switch\塞尔达传说" />
@@ -637,7 +658,7 @@
           <div id="hubRevGameBox" style="display:none;margin-bottom:10px">
             <label class="field-label">选择游戏库里的游戏（自动汇总全部历程日志与截屏）</label>
             <div class="row-inline" style="gap:10px">
-              <select id="hubRevGameSelect" class="input" style="max-width:420px"></select>
+              <select id="hubRevGameSelect" data-native-select="1" class="input" style="max-width:420px"></select>
               <label class="checkbox-label">
                 <input type="checkbox" id="hubRevGameImages" checked /> 附带游戏历程截图供 AI 看图写作
               </label>
@@ -764,7 +785,7 @@
                   <option value="local,online">仅现成封面 &gt; 网络导入（不用截图顶替）</option>
                   <option value="local,screenshot">仅现成封面 &gt; 游戏截图（不用网络封面）</option>
                 </select>
-                <div class="field-hint">切换顺序后立即生效且不会丢失已下载的网络封面；可在游戏库点「一键联网补全封面」或单游戏页「联网换封面」。</div>
+                <div class="field-hint">切换顺序后立即生效且不会丢失已下载的网络封面；可在游戏库「整理 ▾ → 补全 / 刷新封面」或单游戏页「联网换封面」。</div>
               </div>
             </div>
 
@@ -862,13 +883,13 @@
           <div class="panel span-2">
             <div class="panel-head">
               <div>
-                <h3>三层 AI 模型与多图喂送配置</h3>
-                <span class="muted">视觉模型看图记历程 · 旗舰模型写长评 · 实时聊天模型专供凛音对话（支持独立配置服务商与低延迟模型）</span>
+                <h3>多层级 AI 模型与多图喂送配置</h3>
+                <span class="muted" id="settingsAiSubtitle">视觉模型看图记历程 · 旗舰模型写长评（支持独立配置服务商与思考深度）</span>
               </div>
               <div class="row-inline" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-sm btn-ghost" id="btnReplayOnboarding">新手引导</button>
                 <button class="btn btn-sm btn-outline" id="btnTestAi">🔌 测试主模型</button>
                 <button class="btn btn-sm btn-outline" id="btnTestWriterAi">✍️ 测试写作模型</button>
-                <button class="btn btn-sm btn-outline" id="btnTestChatAi">💬 测试聊天模型</button></div>
+                <button class="btn btn-sm btn-outline" id="btnTestChatAi" style="display:none">💬 测试聊天模型</button></div>
             </div>
 
             <div class="form-grid-2">
@@ -954,7 +975,7 @@
                 </select>
                 <div class="field-hint">写长评小作文与金句建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
               </div>
-              <div id="settingsChatAiRow">
+              <div id="settingsChatAiRow" style="display:none">
                 <label class="field-label">💬 凛音实时聊天模型（可单独指定快速对话模型，留空沿用主模型）</label>
                 <div class="gc-mp-wrap">
                   <div class="gc-mp-row">
@@ -965,7 +986,7 @@
                   <div class="gc-mp-pop" id="chatModelPop" style="display:none"></div>
                 </div>
               </div>
-              <div>
+              <div id="settingsChatThinkingRow" style="display:none">
                 <label class="field-label">💬 实时聊天模型思考深度</label>
                 <select id="setChatThinking" class="input">
                   <option value="">跟随模型官方默认</option>
@@ -993,6 +1014,11 @@
                 <input type="checkbox" id="setPack2x2" />
                 启用 2×2 拼图打包发送（把 4 张 20s 过程截图拼为 1 张带时间戳大图，视觉 Token 降为 1/4，手动高光仍发单独原图）
               </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="setAiWebSearch" checked />
+                🌐 全局启用 AI 联网搜索（全服务商通用：Gemini / Claude / 千问 / 智谱 / Grok / OpenRouter 走原生联网，GPT / DeepSeek / Kimi / 豆包 / Ollama 等自动走实时多源检索，实时聊天默认生效）
+              </label>
+              <div class="field-hint" style="margin-top:-2px">🛡️ 全部模型均已固定采用最低安全防护级别（Gemini 全 5 项安全阈值设为 OFF，兼容回落 BLOCK_NONE），不无端拦截成人向 / 动作 / 恐怖 / 暗黑奇幻题材游戏讨论。</div>
             </div>
 
             <details class="adv-details">
@@ -1032,7 +1058,7 @@
               </div>
             </details>
 
-            <details class="adv-details" id="settingsChatAdvDetails" style="margin-top:8px">
+            <details class="adv-details" id="settingsChatAdvDetails" style="display:none;margin-top:8px">
               <summary>高级：为「凛音实时聊天模型」单独配置不同的服务商 / API Key（如混搭 DeepSeek / Ollama / Flash，留空则复用主模型）</summary>
               <div class="form-grid-2" style="margin-top:12px">
                 <div>
@@ -1077,7 +1103,7 @@
           <div class="panel span-2" id="settingsFxPanel">
             <div class="panel-head" style="margin-bottom:12px">
               <div>
-                <h3>✨ 二次元视觉动效、音效与看板娘设置</h3>
+                <h3>✨ 二次元视觉动效与 UI 音效设置</h3>
                 <span class="muted">所有特效均即时生效且随时可关；切到后台或检测到游戏运行时粒子动画自动完全休眠（0% 占帧）</span>
               </div>
               <div class="row-inline" style="gap:8px;flex-wrap:wrap">
@@ -1089,15 +1115,15 @@
             <div class="fx-preset-row" id="fxPresetRow">
               <button type="button" class="fx-preset-btn" data-fxpreset="off" onclick="applyFxPreset('off')">
                 <strong>⚡ 极速零特效</strong>
-                <span>关闭全部粒子/3D/星芒/音效与看板娘，极致省电</span>
+                <span>关闭全部粒子/3D/星芒与音效，极致省电</span>
               </button>
               <button type="button" class="fx-preset-btn" data-fxpreset="light" onclick="applyFxPreset('light')">
                 <strong>✨ 轻盈动感（推荐）</strong>
-                <span>适中主题粒子 + 3D 闪卡 + 点击星芒 + 看板娘</span>
+                <span>适中主题粒子 + 3D 闪卡 + 点击星芒</span>
               </button>
               <button type="button" class="fx-preset-btn" data-fxpreset="full" onclick="applyFxPreset('full')">
                 <strong>🌸 满血二次元</strong>
-                <span>丰富粒子 + 3D SSR 闪卡 + 成就礼花 + 治愈音效 + 看板娘</span>
+                <span>丰富粒子 + 3D SSR 闪卡 + 成就礼花 + 治愈音效</span>
               </button>
             </div>
 
@@ -1171,29 +1197,13 @@
               </div>
             </div>
 
-            <div class="interval-box" style="margin-top:12px">
+            <div id="settingsRinneRow" class="interval-box" style="display:none;margin-top:12px">
               <div class="row-inline" style="gap:12px;flex-wrap:wrap;justify-content:space-between">
                 <label class="checkbox-label" style="font-weight:700">
-                  <input type="checkbox" id="setFxMascot" /> 🐾 启用可自由拖拽的 3D 二次元看板娘（支持 3D 形象切换、自定义立绘与一键折叠）
-                </label>
-                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
-                  <select id="setFxMascotPreset" class="input input-sm" style="width:185px" title="选择内置 3D 看板娘形象">
-                    <option value="lapwing_3d">🌸 凛音 3D · 紫发编发少女</option>
-                    <option value="xingli_3d">🎧 星璃 3D · 樱蓝猫耳</option>
-                    <option value="cozy_3d">🎮 Lofi 3D · 深夜掌机</option>
-                    <option value="svg_chibi">✨ 经典 Q 版矢量</option>
-                  </select>
-                  <input type="text" id="setFxMascotName" class="input input-sm" style="width:104px" placeholder="看板娘昵称" />
-                  <input type="file" id="fxMascotFile" accept="image/png,image/webp,image/gif,image/jpeg" style="display:none" />
-                  <button type="button" class="btn btn-sm btn-outline" id="btnUploadMascotImg">🖼 上传自定义立绘</button>
-                  <button type="button" class="btn btn-sm btn-ghost" id="btnClearMascotImg">恢复内置 3D</button>
-                  <button type="button" class="btn btn-sm btn-ghost" onclick="resetMascotPosition()" title="将拖拽后的看板娘放回左下角默认位置">↺ 复位位置</button>
-                  <span class="muted" id="fxMascotImgStatus" style="font-size:12px">当前使用内置 3D 形象</span>
-                </div>
-              </div>
-              <div id="settingsRinneRow" class="row-inline" style="display:none;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);gap:12px;flex-wrap:wrap;justify-content:space-between">
-                <label class="checkbox-label" style="font-weight:700">
                   <input type="checkbox" id="setRinneEnabled" checked /> ❄️ 启用隐藏雪窗伙伴「凛音」（关闭后隐藏浮窗与入口；开启时刷新页面自动保持上次状态）
+                </label>
+                <label class="checkbox-label" style="width:100%;font-size:12.5px;color:var(--muted)">
+                  <input type="checkbox" id="setRinnePassive" checked /> ✨ 开启「凛音 · 静默陪伴感应」（长局退出问候 / 通关白金祝贺 / 深夜 1 点后轻催睡，100% 纯只读无注入）
                 </label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn btn-sm btn-outline" onclick="toggleSecret3DCompanion()">🪟 打开 / 收起雪窗</button>
@@ -1237,6 +1247,28 @@
               <label class="checkbox-label">
                 <input type="checkbox" id="setUpdateAutoCheck" checked /> 启动时自动检测 GitHub 新版本并弹窗提示更新（关闭后仅手动检查）
               </label>
+            </div>
+
+            <div id="settingsVoicePackBox" class="gc-vp-settings-box">
+              <div class="row-inline" style="justify-content:space-between;gap:10px;flex-wrap:wrap">
+                <div style="min-width:0;flex:1">
+                  <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                    <strong style="font-size:13.5px">🎙️ 离线语音资源包（2,000 句中 / 日双语）</strong>
+                    <span id="setVpStatusBadge" class="badge">检测中...</span>
+                  </div>
+                  <div id="setVpStatusDesc" class="muted" style="font-size:12px;margin-top:4px;line-height:1.55">
+                    正在检测本地语音包状态...
+                  </div>
+                </div>
+                <div class="row-inline" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-sm btn-accent" id="btnSettingsDownloadVoicePack">📥 一键下载语音包</button>
+                  <button type="button" class="btn btn-sm btn-outline" id="btnSettingsImportVoicePack" title="选择本地已下载的 *-rinne-voice-pack.zip 手动导入解压">📂 导入本地 ZIP</button>
+                  <input type="file" id="setVoicePackZipInput" accept=".zip" style="display:none" />
+                </div>
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:6px;line-height:1.5;opacity:0.86">
+                💡 支持代理 ↔ 直连双通道下载并自动校验 SHA-256；若本地已安装过语音包，点击上方「一键安全更新」或「切换版本」时也会自动同步更新语音包（未安装则不会额外下载）。
+              </div>
             </div>
 
             <details id="updRollbackDrawer" style="margin-top:14px;border-top:1px dashed var(--border);padding-top:12px">
@@ -1515,7 +1547,7 @@
         <div class="form-grid-2">
           <div>
             <label class="field-label">归属游戏</label>
-            <select id="srcGameId" class="input">
+            <select id="srcGameId" data-native-select="1" class="input">
               <option value="">✨ 按子文件夹 / 文件名自动识别游戏</option>
             </select>
           </div>
@@ -1556,7 +1588,7 @@
         <div id="vidTargetBox" class="form-grid-2" style="display:none;margin-bottom:10px">
           <div>
             <label class="field-label">归属游戏（选已有游戏，或右侧填新游戏名）</label>
-            <select id="vidGameId" class="input input-sm">
+            <select id="vidGameId" data-native-select="1" class="input input-sm">
               <option value="">✨ 自动按右侧名称或所在文件夹名创建</option>
             </select>
           </div>
@@ -1723,7 +1755,7 @@
         <div class="muted" id="rebindSrcPath" style="margin-bottom:10px;word-break:break-all"></div>
         <div class="form-row">
           <label class="field-label">将该目录下的全部截图/录像归属到：</label>
-          <select id="rebindSrcGameId" class="input"></select>
+          <select id="rebindSrcGameId" data-native-select="1" class="input"></select>
           <div class="field-hint">支持多个文件夹绑定到同一款游戏；保存后会自动重新归类该目录</div>
         </div>
         <div class="form-row" style="margin-bottom:0">
@@ -2303,6 +2335,7 @@
       <div class="modal-foot">
         <span class="muted" style="font-size:12px">抽中后可直接开始记录或跳转详情页</span>
         <div class="spacer"></div>
+        <button type="button" class="btn btn-outline" onclick="closeModal('gachaModal');openBacklogRescueModal()">🎯 周末轻通关计划</button>
         <button type="button" class="btn btn-ghost" data-close="gachaModal">关闭</button>
       </div>
     </div>
@@ -2530,8 +2563,7 @@
         <p class="muted" style="margin-top:0;font-size:12.5px">手动记录完全由你控制启停，不会因模拟器切换窗口、启动器残留或全屏闪退而误停/误录。</p>
         <div class="form-row">
           <label class="field-label">1. 选择要记录的游戏</label>
-          <input type="text" id="mtGameSearch" class="input input-sm" placeholder="输入游戏名或平台快速筛选..." style="margin-bottom:6px" />
-          <select id="mtGameSelect" class="input input-sm"></select>
+          <select id="mtGameSelect" class="input input-sm" data-ps-placeholder="🔍 搜索游戏名 / 英文名 / 别名 / 平台..."></select>
         </div>
         <div class="form-row" id="mtEditionRow" style="display:none">
           <label class="field-label">2. 游玩版本（可选）</label>
@@ -2575,42 +2607,17 @@
     </div>
   </div>
 
-  <!-- COLLAPSIBLE & FREELY DRAGGABLE 3D ANIME MASCOT COMPANION DOCK -->
-  <aside id="gcMascotDock" class="gc-mascot-dock" style="display:none" aria-label="二次元看板娘小助手">
-    <div class="gc-mascot-bubble" id="gcMascotBubble" style="display:none">
-      <div class="gc-mascot-bubble-head">
-        <strong id="gcMascotTitle">星璃</strong>
-        <span class="gc-mascot-drag-tip">按住头像可任意拖动</span>
-        <button type="button" class="gc-mascot-mini-x" onclick="hideMascotBubble()" title="收起对话">✕</button>
-      </div>
-      <div class="gc-mascot-bubble-text" id="gcMascotText"></div>
-      <div class="gc-mascot-bubble-actions">
-        <button type="button" onclick="openGachaModal()">🎰 扭蛋</button>
-        <button type="button" onclick="openGuildCardModal()">🪪 公会卡</button>
-        <button type="button" id="btnMascotSecretArcade" style="display:none" onclick="openSecretArcade()">🕹 秘密街机</button>
-        <button type="button" id="btnMascotSecret3D" style="display:none" onclick="openSecret3DCompanion()" title="推开雪窗">❄️ 雪窗</button>
-        <button type="button" onclick="cycleMascotPreset()" title="快速切换内置 3D 二次元形象">🎭 换形象</button>
-        <button type="button" onclick="startOnboarding()" title="重新进入看板娘主持的系统导览">🧭 教程</button>
-        <button type="button" onclick="pokeMascot()">💬 换一句</button>
-        <button type="button" onclick="resetMascotPosition()" title="将看板娘放回默认位置">↺ 复位</button>
-        <button type="button" onclick="toggleMascotCollapse()" title="收成迷你小圆标">缩起</button>
-      </div>
-    </div>
-    <button type="button" class="gc-mascot-avatar-btn" id="gcMascotAvatarBtn" onclick="onMascotClick()" title="点击和看板娘互动 · 按住可任意拖动 · 右键缩起">
-      <div class="gc-mascot-figure" id="gcMascotFigure"></div>
-      <span class="gc-mascot-badge" id="gcMascotMoodDot" title="当前心情">✦</span>
-    </button>
-  </aside>
-
   <!-- Toast container -->
   <div id="toastStack" class="toast-stack"></div>
 
   <script src="/static/app.js"></script>
   <script src="/static/anime_fx.js"></script>
   <script src="/static/recap_studio.js"></script>
+  <script src="/static/recap_film.js"></script>
   <script src="/static/vocaloid_engine.js"></script>
+  <script src="/static/rhythm_dsp_engine.js"></script>
   <script src="/static/secret_arcade.js"></script>
-  <script type="module" src="/static/secret_3d_girl.js?v=9"></script>
+  <script type="module" src="/static/secret_3d_girl.js?v=34"></script>
   <script src="/static/power_features.js"></script>
   <script src="/static/ratings_ui.js"></script>
   <script src="/static/smart_organize.js"></script>
@@ -2620,6 +2627,7 @@
   <script src="/static/pretty_select.js"></script>
   <script src="/static/layout_editor.js"></script>
   <script src="/static/emulator_center.js"></script>
+  <script src="/static/vnext_features.js"></script>
 </body>
 
 </html>

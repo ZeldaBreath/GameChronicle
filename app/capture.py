@@ -148,18 +148,19 @@ def get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
 
 
 def _capture_via_printwindow(hwnd: int, width: int, height: int) -> Image.Image | None:
-    """Pure Win32 PrintWindow fallback (PW_RENDERFULLCONTENT=2)."""
+    """Pure Win32 PrintWindow fallback (PW_RENDERFULLCONTENT=2) with strict GDI handle cleanup."""
     hwnd_dc = None
     mfc_dc = None
     save_dc = None
     save_bitmap = None
+    old_bmp = None
     try:
         hwnd_dc = win32gui.GetWindowDC(hwnd)
         mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
         save_dc = mfc_dc.CreateCompatibleDC()
         save_bitmap = win32ui.CreateBitmap()
         save_bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
-        save_dc.SelectObject(save_bitmap)
+        old_bmp = save_dc.SelectObject(save_bitmap)
         PW_RENDERFULLCONTENT = 2
         res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), PW_RENDERFULLCONTENT)
         if res != 1:
@@ -179,17 +180,27 @@ def _capture_via_printwindow(hwnd: int, width: int, height: int) -> Image.Image 
     except Exception:
         return None
     finally:
-        try:
-            if save_bitmap:
+        # Strict Win32 GDI order: deselect bitmap -> delete bitmap -> delete compat DC -> release window DC
+        if save_dc is not None and old_bmp is not None:
+            try:
+                save_dc.SelectObject(old_bmp)
+            except Exception:
+                pass
+        if save_bitmap is not None:
+            try:
                 win32gui.DeleteObject(save_bitmap.GetHandle())
-            if save_dc:
+            except Exception:
+                pass
+        if save_dc is not None:
+            try:
                 save_dc.DeleteDC()
-            if mfc_dc:
-                mfc_dc.DeleteDC()
-            if hwnd_dc:
+            except Exception:
+                pass
+        if hwnd_dc:
+            try:
                 win32gui.ReleaseDC(hwnd, hwnd_dc)
-        except Exception:
-            pass
+            except Exception:
+                pass
 
 
 def apply_crop(img: Image.Image, crop: dict[str, Any] | None) -> Image.Image:
@@ -409,18 +420,13 @@ def _get_exe_name(pid: int) -> str:
         return ""
     now = time.monotonic()
     with _PID_MAP_LOCK:
-        # Refresh Toolhelp32 snapshot every 1.8s, or on cache miss if >=0.5s elapsed (avoids snapshot storms for exited PIDs)
-        if now - _PID_MAP_TS > 1.8 or (pid not in _PID_MAP_CACHE and now - _PID_MAP_TS > 0.5):
+        # Pure zero-OpenProcess Toolhelp32 snapshot (refreshed every 1.8s, or on cache miss after 0.35s)
+        if now - _PID_MAP_TS > 1.8 or (pid not in _PID_MAP_CACHE and now - _PID_MAP_TS > 0.35):
             snap = _snapshot_pid_names()
             if snap:
                 _PID_MAP_CACHE = snap
                 _PID_MAP_TS = now
-        if pid in _PID_MAP_CACHE:
-            return _PID_MAP_CACHE[pid]
-    try:
-        return psutil.Process(pid).name()
-    except Exception:
-        return ""
+        return _PID_MAP_CACHE.get(pid, "")
 
 
 def get_foreground_window_info() -> dict[str, Any] | None:

@@ -17,6 +17,7 @@ Security & Anti-Cheat Guarantee (Vanguard & Tencent ACE / WeGame 100% Safe):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -206,12 +207,76 @@ def is_live_in_match() -> bool:
 # ==============================================================================
 # Riot Official Data Dragon zh_CN Dictionary (Cached Locally for 14 Days)
 # ==============================================================================
+_DDRAGON_SCHEMA = 2
 _DDRAGON_MEM: dict[str, Any] | None = None
 _DDRAGON_LOCK = threading.Lock()
 
+_RUNE_STYLES_ZH: dict[str, str] = {
+    "8000": "精密",
+    "8100": "主宰",
+    "8200": "巫术",
+    "8300": "启迪",
+    "8400": "坚决",
+}
 
-def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
-    """Fetch & cache Riot official zh_CN champion, item, and summoner spell names."""
+_STAT_PERKS_ZH: dict[str, str] = {
+    "5008": "自适应之力",
+    "5005": "攻速",
+    "5007": "技能急速",
+    "5010": "移速",
+    "5011": "固定生命",
+    "5001": "成长生命",
+    "5013": "韧性/减速抗性",
+    "5002": "护甲",
+    "5003": "魔抗",
+}
+
+# Retired S10–S15 runes (kept so historical .rofl v1/v2 replays resolve cleanly in zh_CN)
+_LEGACY_RUNES_ZH: dict[str, str] = {
+    "8120": "幽灵魄罗",
+    "8124": "掠食者",
+    "8134": "灵性猎手",
+    "8136": "僵尸守卫",
+    "8138": "眼球收集器",
+    "8224": "无效化之法球",
+    "8316": "小兵去质器",
+    "8321": "未来市场",
+    "8352": "时间扭曲补药",
+    "8359": "行窃预兆",
+    "9101": "过量治疗",
+    "9105": "传说：韧性",
+}
+
+_STARTER_ITEM_IDS: set[str] = {
+    "1054", "1055", "1056", "1082", "1083", "1101", "1102", "1103",
+    "3865", "3070", "1036", "1052", "1029", "1033", "2051", "3112",
+}
+
+
+def _classify_item_meta(item_id: str, info: dict[str, Any]) -> dict[str, Any]:
+    gold_total = int(((info.get("gold") or {}).get("total")) or 0)
+    tags = {str(t) for t in (info.get("tags") or [])}
+    into = info.get("into") or []
+    depth = int(info.get("depth") or 1)
+    if item_id == "2055":
+        kind = "ward"
+    elif "Trinket" in tags:
+        kind = "trinket"
+    elif "Consumable" in tags:
+        kind = "consumable"
+    elif "Boots" in tags:
+        kind = "boots" if gold_total >= 900 else "boots_t1"
+    elif item_id in _STARTER_ITEM_IDS or (gold_total <= 500 and "Lane" in tags and not into):
+        kind = "starter"
+    elif (not into and gold_total >= 1500) or depth >= 3 or gold_total >= 2200:
+        kind = "core"
+    else:
+        kind = "component"
+    return {"g": gold_total, "k": kind}
+
+
+def _load_ddragon_zh_maps() -> dict[str, dict[str, Any]]:
+    """Fetch & cache Riot official zh_CN champion, item, spell, and rune dictionaries."""
     global _DDRAGON_MEM
     with _DDRAGON_LOCK:
         if _DDRAGON_MEM is not None:
@@ -222,11 +287,20 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
             try:
                 cached = json.loads(DDRAGON_CACHE_PATH.read_text(encoding="utf-8"))
                 fetched_ts = float(cached.get("fetched_at") or 0)
-                if time.time() - fetched_ts < 14 * 86400 and cached.get("champions"):
+                if (
+                    int(cached.get("schema") or 1) >= _DDRAGON_SCHEMA
+                    and time.time() - fetched_ts < 14 * 86400
+                    and cached.get("champions")
+                    and cached.get("runes")
+                ):
                     _DDRAGON_MEM = {
                         "champions": dict(cached.get("champions") or {}),
+                        "champions_by_id": dict(cached.get("champions_by_id") or {}),
                         "items": dict(cached.get("items") or {}),
+                        "item_meta": dict(cached.get("item_meta") or {}),
                         "spells": dict(cached.get("spells") or {}),
+                        "runes": dict(cached.get("runes") or {}),
+                        "rune_styles": {**_RUNE_STYLES_ZH, **dict(cached.get("rune_styles") or {})},
                     }
                     return _DDRAGON_MEM
             except Exception:
@@ -234,7 +308,7 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
 
         # Refresh from official Riot Data Dragon CDN
         try:
-            with httpx.Client(timeout=8.0, follow_redirects=True) as c:
+            with httpx.Client(timeout=9.0, follow_redirects=True) as c:
                 vr = c.get("https://ddragon.leagueoflegends.com/api/versions.json")
                 vr.raise_for_status()
                 versions = vr.json() or []
@@ -244,22 +318,36 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
                 ch_r = c.get(f"{base}/champion.json")
                 it_r = c.get(f"{base}/item.json")
                 sp_r = c.get(f"{base}/summoner.json")
+                rn_r = c.get(f"{base}/runesReforged.json")
 
                 champions: dict[str, str] = {}
+                champions_by_id: dict[str, str] = {}
                 if ch_r.status_code == 200:
                     for info in (ch_r.json().get("data") or {}).values():
                         key = str(info.get("key") or "").strip()
-                        nm = str(info.get("name") or info.get("id") or "").strip()
+                        cid = str(info.get("id") or "").strip()
+                        nm = str(info.get("name") or cid or "").strip()
                         title = str(info.get("title") or "").strip()
+                        label = f"{nm}" if not title else f"{nm}·{title}"
                         if key and nm:
-                            champions[key] = f"{nm}" if not title else f"{nm}·{title}"
+                            champions[key] = label
+                        if cid and nm:
+                            champions_by_id[cid.lower()] = label
+                            alnum = re.sub(r"[^a-z0-9]", "", cid.lower())
+                            if alnum:
+                                champions_by_id[alnum] = label
+                    if "monkeyking" in champions_by_id:
+                        champions_by_id.setdefault("wukong", champions_by_id["monkeyking"])
 
                 items: dict[str, str] = {}
+                item_meta: dict[str, dict[str, Any]] = {}
                 if it_r.status_code == 200:
                     for k, info in (it_r.json().get("data") or {}).items():
                         nm = re.sub(r"<[^>]+>", "", str(info.get("name") or "")).strip()
                         if nm:
-                            items[str(k)] = nm
+                            sk = str(k)
+                            items[sk] = nm
+                            item_meta[sk] = _classify_item_meta(sk, info)
 
                 spells: dict[str, str] = {}
                 if sp_r.status_code == 200:
@@ -269,13 +357,33 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
                         if key and nm:
                             spells[key] = nm
 
+                runes: dict[str, str] = {}
+                rune_styles: dict[str, str] = dict(_RUNE_STYLES_ZH)
+                if rn_r.status_code == 200:
+                    for tree in (rn_r.json() or []):
+                        tid = str(tree.get("id") or "").strip()
+                        tnm = str(tree.get("name") or "").strip()
+                        if tid and tnm:
+                            rune_styles[tid] = tnm
+                        for slot in (tree.get("slots") or []):
+                            for r_info in (slot.get("runes") or []):
+                                rid = str(r_info.get("id") or "").strip()
+                                rnm = str(r_info.get("name") or "").strip()
+                                if rid and rnm:
+                                    runes[rid] = rnm
+
                 if champions:
                     payload = {
+                        "schema": _DDRAGON_SCHEMA,
                         "version": ver,
                         "fetched_at": time.time(),
                         "champions": champions,
+                        "champions_by_id": champions_by_id,
                         "items": items,
+                        "item_meta": item_meta,
                         "spells": spells,
+                        "runes": runes,
+                        "rune_styles": rune_styles,
                     }
                     try:
                         DDRAGON_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -293,7 +401,15 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
                                     pass
                     except Exception:
                         pass
-                    _DDRAGON_MEM = {"champions": champions, "items": items, "spells": spells}
+                    _DDRAGON_MEM = {
+                        "champions": champions,
+                        "champions_by_id": champions_by_id,
+                        "items": items,
+                        "item_meta": item_meta,
+                        "spells": spells,
+                        "runes": runes,
+                        "rune_styles": rune_styles,
+                    }
                     return _DDRAGON_MEM
         except Exception:
             pass
@@ -302,11 +418,162 @@ def _load_ddragon_zh_maps() -> dict[str, dict[str, str]]:
         if cached.get("champions"):
             _DDRAGON_MEM = {
                 "champions": dict(cached.get("champions") or {}),
+                "champions_by_id": dict(cached.get("champions_by_id") or {}),
                 "items": dict(cached.get("items") or {}),
+                "item_meta": dict(cached.get("item_meta") or {}),
                 "spells": dict(cached.get("spells") or {}),
+                "runes": dict(cached.get("runes") or {}),
+                "rune_styles": {**_RUNE_STYLES_ZH, **dict(cached.get("rune_styles") or {})},
             }
             return _DDRAGON_MEM
-        return {"champions": {}, "items": {}, "spells": {}}
+        return {
+            "champions": {},
+            "champions_by_id": {},
+            "items": {},
+            "item_meta": {},
+            "spells": {},
+            "runes": {},
+            "rune_styles": dict(_RUNE_STYLES_ZH),
+        }
+
+
+def resolve_champion_name(dd: dict[str, dict[str, Any]], champion_id: Any = "", skin_id: str = "") -> str:
+    """Resolve zh_CN champion display name from numeric championId or ROFL SKIN internal id."""
+    cid = str(champion_id or "").strip()
+    if cid and cid != "0":
+        hit = (dd.get("champions") or {}).get(cid)
+        if hit:
+            return str(hit)
+    sid = str(skin_id or "").strip()
+    if sid:
+        by_id = dd.get("champions_by_id") or {}
+        low = sid.lower()
+        if low in by_id:
+            return str(by_id[low])
+        alnum = re.sub(r"[^a-z0-9]", "", low)
+        if alnum in by_id:
+            return str(by_id[alnum])
+        return sid
+    return f"英雄#{cid}" if cid else "未知英雄"
+
+
+def resolve_runes(
+    dd: dict[str, dict[str, Any]],
+    primary_style: Any = 0,
+    sub_style: Any = 0,
+    perk_ids: list[Any] | tuple[Any, ...] = (),
+    stat_ids: list[Any] | tuple[Any, ...] = (),
+) -> dict[str, Any]:
+    """Translate Riot rune & stat-shard IDs into clean zh_CN coaching structures."""
+    r_map = {**_LEGACY_RUNES_ZH, **(dd.get("runes") or {})}
+    s_map = {**_RUNE_STYLES_ZH, **(dd.get("rune_styles") or {})}
+
+    def _to_id(v: Any) -> str:
+        try:
+            iv = int(v or 0)
+            return str(iv) if iv > 0 else ""
+        except Exception:
+            return ""
+
+    ps_id = _to_id(primary_style)
+    ss_id = _to_id(sub_style)
+    clean_perks = [_to_id(x) for x in perk_ids]
+    clean_stats = [_to_id(x) for x in stat_ids]
+
+    primary_names = [r_map.get(pid, f"符文#{pid}") for pid in clean_perks[:4] if pid]
+    sub_names = [r_map.get(pid, f"符文#{pid}") for pid in clean_perks[4:6] if pid]
+    shard_names = [_STAT_PERKS_ZH.get(sid, f"碎片#{sid}") for sid in clean_stats[:3] if sid]
+
+    if not (ps_id or primary_names or sub_names or shard_names):
+        return {}
+    return {
+        "primary_style": s_map.get(ps_id, ""),
+        "sub_style": s_map.get(ss_id, ""),
+        "keystone": primary_names[0] if primary_names else "",
+        "primary": primary_names,
+        "sub": sub_names,
+        "shards": shard_names,
+    }
+
+
+def classify_sr_zone(x: int, y: int, my_team_id: int = 100, map_id: int = 11) -> str:
+    """Classify Summoner's Rift (0..14870) or Howling Abyss coordinates into readable Chinese tactical zones."""
+    if not x and not y:
+        return ""
+    if int(map_id or 11) == 12:
+        my_is_blue = int(my_team_id or 100) == 100
+        if x + y < 8600:
+            return "我方基地/塔下" if my_is_blue else "敌方基地/塔下"
+        if x + y > 16800:
+            return "敌方基地/塔下" if my_is_blue else "我方基地/塔下"
+        return "嚎哭深渊中段"
+    if int(map_id or 11) != 11:
+        return ""
+
+    my_is_blue = int(my_team_id or 100) == 100
+
+    def _side(is_blue_half: bool) -> str:
+        return "我方" if (is_blue_half == my_is_blue) else "敌方"
+
+    if (x <= 4200 and y <= 4200) or (x + y <= 6200):
+        return f"{_side(True)}基地高地"
+    if (x >= 10650 and y >= 10650) or (x + y >= 23500):
+        return f"{_side(False)}基地高地"
+
+    if math.hypot(x - 5000, y - 10470) <= 1550:
+        return "大龙/先锋坑"
+    if math.hypot(x - 9866, y - 4414) <= 1550:
+        return "小龙坑"
+
+    if (x <= 2650 and y >= 3800) or (y >= 12250 and x <= 11000):
+        if x <= 3400 and y >= 11400:
+            return "上路对线中段"
+        return f"上路{_side((x + y) < 14870)}半区"
+
+    if (y <= 2650 and x >= 3800) or (x >= 12250 and y <= 11000):
+        if x >= 11400 and y <= 3400:
+            return "下路对线中段"
+        return f"下路{_side((x + y) < 14870)}半区"
+
+    if abs(x - y) <= 1800:
+        if 6000 <= x <= 8850 and 6000 <= y <= 8850:
+            return "中路对线中段"
+        return f"中路{_side((x + y) < 14870)}半区"
+
+    if abs((x + y) - 14870) <= 1850:
+        return "上半河道" if x < 7435 else "下半河道"
+
+    is_blue_half = (x + y) < 14870
+    is_top_half = y > x
+    return f"{_side(is_blue_half)}{'上半' if is_top_half else '下半'}野区"
+
+
+def build_lane_opponent(me_dict: dict[str, Any], enemy_team: list[dict[str, Any]]) -> dict[str, Any]:
+    """Find the enemy player matching my position and compute end-game lane diffs."""
+    pos = str(me_dict.get("position") or "").strip()
+    if not pos or not enemy_team:
+        return {}
+    opp = next((p for p in enemy_team if str(p.get("position") or "").strip() == pos), None)
+    if not opp:
+        return {}
+    return {
+        "name": str(opp.get("name") or ""),
+        "champion": str(opp.get("champion") or ""),
+        "position": pos,
+        "level": int(opp.get("level") or 0),
+        "kills": int(opp.get("kills") or 0),
+        "deaths": int(opp.get("deaths") or 0),
+        "assists": int(opp.get("assists") or 0),
+        "cs": int(opp.get("cs") or 0),
+        "gold": int(opp.get("gold") or 0),
+        "damage_to_champions": int(opp.get("damage_to_champions") or 0),
+        "ward_score": float(opp.get("ward_score") or 0),
+        "keystone": str(((opp.get("runes") or {}).get("keystone")) or ""),
+        "cs_diff": int(me_dict.get("cs") or 0) - int(opp.get("cs") or 0),
+        "gold_diff": int(me_dict.get("gold") or 0) - int(opp.get("gold") or 0),
+        "dmg_diff": int(me_dict.get("damage_to_champions") or 0) - int(opp.get("damage_to_champions") or 0),
+        "lvl_diff": int(me_dict.get("level") or 0) - int(opp.get("level") or 0),
+    }
 
 
 # ==============================================================================
@@ -502,10 +769,334 @@ def _norm_pos(lane: str, role: str) -> str:
     return ""
 
 
+def _extract_lcu_perks(p: dict[str, Any], st: dict[str, Any], dd: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Extract runes from either LCU Match-V4 flat stats (perk0..5) or Match-V5 nested perks."""
+    nested = p.get("perks")
+    if isinstance(nested, dict) and nested.get("styles"):
+        styles = nested.get("styles") or []
+        p_style = styles[0] if len(styles) > 0 and isinstance(styles[0], dict) else {}
+        s_style = styles[1] if len(styles) > 1 and isinstance(styles[1], dict) else {}
+        p_ids = [sel.get("perk") for sel in (p_style.get("selections") or []) if isinstance(sel, dict)]
+        s_ids = [sel.get("perk") for sel in (s_style.get("selections") or []) if isinstance(sel, dict)]
+        sp = nested.get("statPerks") or {}
+        stat_ids = [sp.get("offense"), sp.get("flex"), sp.get("defense")]
+        return resolve_runes(
+            dd,
+            primary_style=p_style.get("style"),
+            sub_style=s_style.get("style"),
+            perk_ids=list(p_ids[:4]) + list(s_ids[:2]),
+            stat_ids=stat_ids,
+        )
+    perk_ids = [st.get(f"perk{i}") for i in range(6)]
+    stat_ids = [st.get("statPerk0"), st.get("statPerk1"), st.get("statPerk2")]
+    return resolve_runes(
+        dd,
+        primary_style=st.get("perkPrimaryStyle"),
+        sub_style=st.get("perkSubStyle"),
+        perk_ids=perk_ids,
+        stat_ids=stat_ids,
+    )
+
+
+def _extract_timeline_analytics(
+    timeline_obj: dict[str, Any] | None,
+    me_pid: int,
+    me_team_id: int,
+    opp_pid: int,
+    me_name: str,
+    parsed_players: list[tuple[int, int, dict[str, Any]]],
+    pid_to_label: dict[int, str],
+    dd: dict[str, dict[str, Any]],
+    map_id: int = 11,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, Any],
+    list[dict[str, Any]],
+    dict[str, Any],
+]:
+    """Parse LCU game-timelines frames into events, lane curves, build order, skill order & map positions."""
+    if not isinstance(timeline_obj, dict):
+        return [], [], [], {}, [], {}
+    frames = timeline_obj.get("frames") or ((timeline_obj.get("info") or {}).get("frames")) or []
+    if not isinstance(frames, list) or not frames:
+        return [], [], [], {}, [], {}
+
+    my_pids = {pid for pid, tid, _ in parsed_players if tid == me_team_id}
+    enemy_pids = {pid for pid, tid, _ in parsed_players if tid != me_team_id}
+    it_map = dd.get("items") or {}
+    it_meta = dd.get("item_meta") or {}
+
+    events: list[dict[str, Any]] = []
+    raw_curve: list[dict[str, Any]] = []
+    raw_buys: list[dict[str, Any]] = []
+    skill_slots: list[str] = []
+    combat_positions: list[dict[str, Any]] = []
+    turret_plates = 0
+    control_wards_bought = 0
+
+    slot_letters = {1: "Q", 2: "W", 3: "E", 4: "R"}
+
+    def _pframe(pframes: dict[str, Any], pid: int) -> dict[str, Any] | None:
+        if not pid or not isinstance(pframes, dict):
+            return None
+        pf = pframes.get(str(pid)) or pframes.get(pid)
+        return pf if isinstance(pf, dict) else None
+
+    for idx_fr, fr in enumerate(frames):
+        if not isinstance(fr, dict):
+            continue
+        ts_ms = int(fr.get("timestamp") or (idx_fr * 60000))
+        minute = max(0, round(ts_ms / 60000.0))
+        pframes = fr.get("participantFrames") or {}
+        if minute >= 1 and isinstance(pframes, dict) and pframes:
+            mpf = _pframe(pframes, me_pid)
+            if mpf:
+                m_cs = int(mpf.get("minionsKilled") or 0) + int(mpf.get("jungleMinionsKilled") or 0)
+                m_gold = int(mpf.get("totalGold") or 0)
+                m_xp = int(mpf.get("xp") or 0)
+                m_lvl = int(mpf.get("level") or 0)
+
+                my_team_g = sum(int((_pframe(pframes, pid) or {}).get("totalGold") or 0) for pid in my_pids)
+                en_team_g = sum(int((_pframe(pframes, pid) or {}).get("totalGold") or 0) for pid in enemy_pids)
+
+                pt: dict[str, Any] = {
+                    "m": minute,
+                    "cs": m_cs,
+                    "gold": m_gold,
+                    "xp": m_xp,
+                    "lvl": m_lvl,
+                    "team_gold_diff": my_team_g - en_team_g,
+                }
+                opf = _pframe(pframes, opp_pid) if opp_pid else None
+                if opf:
+                    o_cs = int(opf.get("minionsKilled") or 0) + int(opf.get("jungleMinionsKilled") or 0)
+                    o_gold = int(opf.get("totalGold") or 0)
+                    o_xp = int(opf.get("xp") or 0)
+                    o_lvl = int(opf.get("level") or 0)
+                    pt.update(
+                        {
+                            "opp_cs": o_cs,
+                            "cs_diff": m_cs - o_cs,
+                            "opp_gold": o_gold,
+                            "gold_diff": m_gold - o_gold,
+                            "opp_xp": o_xp,
+                            "xp_diff": m_xp - o_xp,
+                            "opp_lvl": o_lvl,
+                        }
+                    )
+                raw_curve.append(pt)
+
+        for ev in (fr.get("events") or []):
+            if not isinstance(ev, dict):
+                continue
+            etype = str(ev.get("type") or "")
+            ts_sec = int(int(ev.get("timestamp") or 0) / 1000)
+
+            if etype == "CHAMPION_KILL":
+                kpid = int(ev.get("killerId") or 0)
+                vpid = int(ev.get("victimId") or 0)
+                apids = [int(x) for x in (ev.get("assistingParticipantIds") or []) if x]
+                if me_pid in (kpid, vpid) or me_pid in apids:
+                    pos = ev.get("position") or {}
+                    px = int(pos.get("x") or 0)
+                    py = int(pos.get("y") or 0)
+                    zone = classify_sr_zone(px, py, me_team_id, map_id) if (px or py) else ""
+                    ev_item: dict[str, Any] = {
+                        "name": "ChampionKill",
+                        "t": ts_sec,
+                        "KillerName": me_name if kpid == me_pid else pid_to_label.get(kpid, "防御塔/野怪"),
+                        "VictimName": me_name if vpid == me_pid else pid_to_label.get(vpid, "未知"),
+                        "Assisters": [me_name if a == me_pid else pid_to_label.get(a, "") for a in apids if a],
+                    }
+                    if px or py:
+                        ev_item["x"] = px
+                        ev_item["y"] = py
+                    if zone:
+                        ev_item["zone"] = zone
+                    if vpid == me_pid:
+                        ev_item["enemies_involved"] = (1 if kpid in enemy_pids else 0) + sum(1 for a in apids if a in enemy_pids)
+                    events.append(ev_item)
+
+                    if px or py:
+                        ctype = "death" if vpid == me_pid else ("kill" if kpid == me_pid else "assist")
+                        nx = round(max(0.0, min(1.0, px / 14870.0)), 3) if int(map_id or 11) == 11 else 0.0
+                        ny = round(max(0.0, min(1.0, py / 14870.0)), 3) if int(map_id or 11) == 11 else 0.0
+                        combat_positions.append(
+                            {
+                                "type": ctype,
+                                "t": ts_sec,
+                                "x": px,
+                                "y": py,
+                                "nx": nx,
+                                "ny": ny,
+                                "zone": zone,
+                                "actor": ev_item["KillerName"] if ctype == "death" else ev_item["VictimName"],
+                                "assisters": ev_item["Assisters"][:4],
+                                "enemies_involved": ev_item.get("enemies_involved", 1),
+                                "allies_involved": (1 + len(apids)) if ctype != "death" else 1,
+                            }
+                        )
+
+            elif etype == "ELITE_MONSTER_KILL":
+                kpid = int(ev.get("killerId") or 0)
+                ktid = int(ev.get("killerTeamId") or 0)
+                mtype = str(ev.get("monsterType") or "")
+                msub = str(ev.get("monsterSubType") or "")
+                nm_map = {
+                    "DRAGON": "DragonKill",
+                    "BARON_NASHOR": "BaronKill",
+                    "RIFTHERALD": "HeraldKill",
+                    "HORDE": "HordeKill",
+                    "ATAKHAN": "AtakhanKill",
+                }
+                mapped = nm_map.get(mtype)
+                if mapped:
+                    is_my = (ktid == me_team_id) if ktid else (kpid in my_pids)
+                    item: dict[str, Any] = {"name": mapped, "t": ts_sec, "KillerName": me_name if is_my else "敌方"}
+                    if msub:
+                        item["DragonType"] = msub.replace("_DRAGON", "")
+                    events.append(item)
+
+            elif etype == "BUILDING_KILL":
+                btype = str(ev.get("buildingType") or "")
+                kpid = int(ev.get("killerId") or 0)
+                btid = int(ev.get("teamId") or 0)  # team that LOST the building
+                killer_is_my = (btid != me_team_id) if btid else (kpid in my_pids)
+                events.append(
+                    {
+                        "name": "InhibKilled" if "INHIBITOR" in btype else "TurretKilled",
+                        "t": ts_sec,
+                        "KillerName": me_name if killer_is_my else "敌方",
+                    }
+                )
+
+            elif etype == "TURRET_PLATE_DESTROYED":
+                kpid = int(ev.get("killerId") or 0)
+                if kpid == me_pid:
+                    turret_plates += 1
+
+            elif etype == "ITEM_PURCHASED" and int(ev.get("participantId") or 0) == me_pid:
+                iid = int(ev.get("itemId") or 0)
+                if iid == 2055:
+                    control_wards_bought += 1
+                elif iid > 0:
+                    sid = str(iid)
+                    meta = it_meta.get(sid) or {}
+                    raw_buys.append(
+                        {
+                            "t": ts_sec,
+                            "id": iid,
+                            "item": it_map.get(sid) or f"装备#{iid}",
+                            "kind": str(meta.get("k") or "component"),
+                            "gold": int(meta.get("g") or 0),
+                        }
+                    )
+
+            elif etype == "ITEM_UNDO" and int(ev.get("participantId") or 0) == me_pid:
+                before_id = int(ev.get("beforeId") or 0)
+                if before_id == 2055 and control_wards_bought > 0:
+                    control_wards_bought -= 1
+                elif before_id > 0:
+                    for bi in range(len(raw_buys) - 1, -1, -1):
+                        if raw_buys[bi]["id"] == before_id and ts_sec - raw_buys[bi]["t"] <= 120:
+                            raw_buys.pop(bi)
+                            break
+
+            elif etype == "SKILL_LEVEL_UP" and int(ev.get("participantId") or 0) == me_pid:
+                lv_type = str(ev.get("levelUpType") or "NORMAL").upper()
+                if lv_type in ("NORMAL", ""):
+                    sk = slot_letters.get(int(ev.get("skillSlot") or 0))
+                    if sk:
+                        skill_slots.append(sk)
+
+    # Condense timeline_curve to crisp key milestones (<= 14 points) while preserving @5/@10/@14/@15/@20/@25/@30 & final
+    timeline_curve: list[dict[str, Any]] = []
+    if raw_curve:
+        by_min = {pt["m"]: pt for pt in raw_curve}
+        max_m = max(by_min.keys())
+        step = 2 if max_m <= 22 else (3 if max_m <= 36 else 5)
+        keep_mins = {m for m in (5, 10, 14, 15, 20, 25, 30, 35, 40, max_m) if m in by_min}
+        for m in sorted(by_min.keys()):
+            if m % step == 0 or m in keep_mins:
+                timeline_curve.append(by_min[m])
+        if len(timeline_curve) > 15:
+            must = {5, 10, 14, 15, 20, 25, 30, 35, 40, max_m}
+            timeline_curve = [pt for pt in timeline_curve if pt["m"] in must or pt["m"] % 5 == 0][:15]
+
+    # Build clean build_order timeline (starter <= 120s, tier-2 boots, completed core items; fallback major components)
+    build_order: list[dict[str, Any]] = []
+    starters_kept = 0
+    for b in raw_buys:
+        kind = b["kind"]
+        if kind in ("consumable", "trinket", "ward"):
+            continue
+        if kind == "starter" and b["t"] <= 120 and starters_kept < 3:
+            build_order.append({"t": b["t"], "item": b["item"], "kind": "starter"})
+            starters_kept += 1
+        elif kind == "boots":
+            build_order.append({"t": b["t"], "item": b["item"], "kind": "boots"})
+        elif kind == "core" or b["gold"] >= 2200:
+            build_order.append({"t": b["t"], "item": b["item"], "kind": "core"})
+    # If short match with < 2 completed items, include major components (>= 1100g)
+    if sum(1 for x in build_order if x["kind"] in ("core", "boots")) < 2:
+        existing_keys = {(x["t"], x["item"]) for x in build_order}
+        for b in raw_buys:
+            if b["kind"] == "component" and b["gold"] >= 1100 and (b["t"], b["item"]) not in existing_keys:
+                build_order.append({"t": b["t"], "item": b["item"], "kind": "component"})
+        build_order.sort(key=lambda x: x["t"])
+    build_order = build_order[:14]
+
+    # Summarize skill_order
+    skill_order: dict[str, Any] = {}
+    if skill_slots:
+        counts = {"Q": 0, "W": 0, "E": 0}
+        maxed_at: dict[str, int] = {}
+        for idx_s, sk in enumerate(skill_slots, 1):
+            if sk in counts:
+                counts[sk] += 1
+                if counts[sk] == 5 and sk not in maxed_at:
+                    maxed_at[sk] = idx_s
+        ordered_basic = sorted(
+            ("Q", "W", "E"),
+            key=lambda s: (0 if s in maxed_at else 1, maxed_at.get(s, 999), -counts[s]),
+        )
+        skill_order = {
+            "max_order": " > ".join(ordered_basic),
+            "first_6": skill_slots[:6],
+            "sequence": "".join(skill_slots[:18]),
+        }
+
+    # Prioritize all deaths + kills first in combat_positions, then assists (capped at 40)
+    deaths_kills = [cp for cp in combat_positions if cp["type"] in ("death", "kill")]
+    assists_pos = [cp for cp in combat_positions if cp["type"] == "assist"]
+    combat_positions = (deaths_kills + assists_pos[: max(0, 40 - len(deaths_kills))])[:40]
+    combat_positions.sort(key=lambda cp: cp["t"])
+
+    extra: dict[str, Any] = {}
+    if turret_plates > 0:
+        extra["turret_plates"] = turret_plates
+    if control_wards_bought > 0:
+        extra["control_wards_bought"] = control_wards_bought
+    by_m_all = {pt["m"]: pt for pt in raw_curve}
+    if 10 in by_m_all:
+        extra["cs_at_10"] = by_m_all[10].get("cs")
+        extra["gold_at_10"] = by_m_all[10].get("gold")
+        if "cs_diff" in by_m_all[10]:
+            extra["cs_diff_at_10"] = by_m_all[10]["cs_diff"]
+            extra["gold_diff_at_10"] = by_m_all[10]["gold_diff"]
+    if 15 in by_m_all and "cs_diff" in by_m_all[15]:
+        extra["cs_diff_at_15"] = by_m_all[15]["cs_diff"]
+        extra["gold_diff_at_15"] = by_m_all[15]["gold_diff"]
+
+    return events, timeline_curve, build_order, skill_order, combat_positions, extra
+
+
 def _parse_lcu_match(
     game_obj: dict[str, Any],
     summoner: dict[str, Any],
-    dd: dict[str, dict[str, str]],
+    dd: dict[str, dict[str, Any]],
     timeline_obj: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     game_id = game_obj.get("gameId")
@@ -520,10 +1111,14 @@ def _parse_lcu_match(
     dt_end = dt_start + timedelta(seconds=max(0, dur_sec))
 
     queue_id = int(game_obj.get("queueId") or 0)
+    map_id = int(game_obj.get("mapId") or (12 if queue_id == 450 else 11))
     raw_mode = str(game_obj.get("gameMode") or "")
     game_mode = _QUEUE_NAMES_ZH.get(queue_id) or (
         {"CLASSIC": "召唤师峡谷", "ARAM": "极地大乱斗", "CHERRY": "斗魂竞技场", "URF": "无限火力"}.get(raw_mode.upper(), raw_mode or "经典模式")
     )
+    game_version = str(game_obj.get("gameVersion") or "").strip()
+    if game_version.count(".") >= 2:
+        game_version = ".".join(game_version.split(".")[:2])
 
     # Map participantId -> identity info
     id_map: dict[int, dict[str, Any]] = {}
@@ -538,7 +1133,6 @@ def _parse_lcu_match(
     my_aid = str(summoner.get("accountId") or "").strip()
     my_name_low = str(summoner.get("gameName") or summoner.get("displayName") or "").strip().lower()
 
-    ch_map = dd.get("champions") or {}
     it_map = dd.get("items") or {}
     sp_map = dd.get("spells") or {}
 
@@ -575,8 +1169,7 @@ def _parse_lcu_match(
             or f"玩家{pid}"
         ).strip()
 
-        cid = str(p.get("championId") or "")
-        champ_full = ch_map.get(cid) or f"英雄#{cid}"
+        champ_full = resolve_champion_name(dd, champion_id=p.get("championId"), skin_id=str(p.get("championName") or ""))
         champ_short = champ_full
 
         kills = int(st.get("kills") or 0)
@@ -589,6 +1182,14 @@ def _parse_lcu_match(
         v_score = round(float(st.get("visionScore") or 0), 1)
         w_placed = int(st.get("wardsPlaced") or 0)
         w_killed = int(st.get("wardsKilled") or 0)
+        ctrl_wards = int(st.get("visionWardsBoughtInGame") or 0)
+        dmg_obj = int(st.get("damageDealtToObjectives") or 0)
+        dmg_tur = int(st.get("damageDealtToTurrets") or 0)
+        dmg_mit = int(st.get("damageSelfMitigated") or 0)
+        cc_time = int(st.get("timeCCingOthers") or 0)
+        dead_sec = int(st.get("totalTimeSpentDead") or 0)
+        longest_live = int(st.get("longestTimeSpentLiving") or 0)
+
         tk = max(1, team_kills.get(tid, 1))
         td = max(1, team_dmg.get(tid, 1))
         kp = min(100, round((kills + assists) * 100.0 / tk))
@@ -616,8 +1217,11 @@ def _parse_lcu_match(
         elif int(st.get("doubleKills") or 0) > 0:
             multi = "双杀"
 
-        pos = _norm_pos(tl.get("lane") or p.get("teamPosition") or "", tl.get("role") or "")
-        pdata = {
+        pos = _norm_pos(tl.get("lane") or p.get("teamPosition") or p.get("individualPosition") or "", tl.get("role") or "")
+        runes = _extract_lcu_perks(p, st, dd)
+        p_puuid = str(ident.get("puuid") or p.get("puuid") or "").strip().lower()
+
+        pdata: dict[str, Any] = {
             "name": p_name,
             "champion": champ_short,
             "champion_full": champ_full,
@@ -642,11 +1246,29 @@ def _parse_lcu_match(
             "multi_kill": multi,
             "win": bool(st.get("win")),
         }
+        if runes:
+            pdata["runes"] = runes
+        if ctrl_wards > 0:
+            pdata["control_wards"] = ctrl_wards
+        if dmg_obj > 0:
+            pdata["damage_to_objectives"] = dmg_obj
+        if dmg_tur > 0:
+            pdata["damage_to_turrets"] = dmg_tur
+        if dmg_mit > 0:
+            pdata["damage_mitigated"] = dmg_mit
+        if cc_time > 0:
+            pdata["cc_time"] = cc_time
+        if dead_sec > 0:
+            pdata["time_spent_dead"] = dead_sec
+        if longest_live > 0:
+            pdata["longest_living"] = longest_live
+        if p_puuid:
+            pdata["puuid"] = p_puuid
+
         parsed_players.append((pid, tid, pdata))
         pid_to_label[pid] = f"{champ_short}({p_name})" if p_name else champ_short
 
         # Match current summoner by puuid / summonerId / accountId / name
-        p_puuid = str(ident.get("puuid") or "").strip().lower()
         p_sid = str(ident.get("summonerId") or "").strip()
         p_aid = str(ident.get("accountId") or "").strip()
         if (
@@ -659,7 +1281,6 @@ def _parse_lcu_match(
             me_team_id = tid
 
     if not me_pid:
-        # In single-player summary payload from LCU, participants has only 1 entry (me)
         me_pid, me_team_id, _ = parsed_players[0]
 
     me_dict = next((pd for pid, _, pd in parsed_players if pid == me_pid), parsed_players[0][2])
@@ -670,6 +1291,16 @@ def _parse_lcu_match(
         result = "Remake"
     else:
         result = "Win" if me_dict.get("win") else "Lose"
+
+    # Identify lane opponent participantId for timeline curve diff
+    opp_pid = 0
+    me_pos = str(me_dict.get("position") or "").strip()
+    if me_pos:
+        for pid, tid, pd in parsed_players:
+            if tid != me_team_id and str(pd.get("position") or "").strip() == me_pos:
+                opp_pid = pid
+                break
+    lane_opponent = build_lane_opponent(me_dict, enemy_team)
 
     # Team objectives from teams[]
     team_objectives: dict[str, int] = {}
@@ -683,60 +1314,30 @@ def _parse_lcu_match(
         team_objectives[f"{prefix}_barons"] = int(tm.get("baronKills") or 0)
         team_objectives[f"{prefix}_heralds"] = int(tm.get("riftHeraldKills") or 0)
 
-    # Extract concise key timeline events if timeline_obj provided
-    events: list[dict[str, Any]] = []
-    if isinstance(timeline_obj, dict):
-        my_pids = {pid for pid, tid, _ in parsed_players if tid == me_team_id}
-        me_name = me_dict["name"]
-        for fr in (timeline_obj.get("frames") or []):
-            for ev in (fr.get("events") or []):
-                etype = str(ev.get("type") or "")
-                ts_sec = int(int(ev.get("timestamp") or 0) / 1000)
-                if etype == "CHAMPION_KILL":
-                    kpid = int(ev.get("killerId") or 0)
-                    vpid = int(ev.get("victimId") or 0)
-                    apids = [int(x) for x in (ev.get("assistingParticipantIds") or [])]
-                    if me_pid in (kpid, vpid) or me_pid in apids:
-                        events.append({
-                            "name": "ChampionKill",
-                            "t": ts_sec,
-                            "KillerName": me_name if kpid == me_pid else pid_to_label.get(kpid, "防御塔/野怪"),
-                            "VictimName": me_name if vpid == me_pid else pid_to_label.get(vpid, "未知"),
-                            "Assisters": [me_name if a == me_pid else pid_to_label.get(a, "") for a in apids if a],
-                        })
-                elif etype == "ELITE_MONSTER_KILL":
-                    kpid = int(ev.get("killerId") or 0)
-                    mtype = str(ev.get("monsterType") or "")
-                    msub = str(ev.get("monsterSubType") or "")
-                    nm_map = {
-                        "DRAGON": "DragonKill",
-                        "BARON_NASHOR": "BaronKill",
-                        "RIFTHERALD": "HeraldKill",
-                        "HORDE": "HordeKill",
-                        "ATAKHAN": "AtakhanKill",
-                    }
-                    mapped = nm_map.get(mtype)
-                    if mapped:
-                        side_name = me_name if kpid in my_pids else "敌方"
-                        item = {"name": mapped, "t": ts_sec, "KillerName": side_name}
-                        if msub:
-                            item["DragonType"] = msub.replace("_DRAGON", "")
-                        events.append(item)
-                elif etype == "BUILDING_KILL":
-                    btype = str(ev.get("buildingType") or "")
-                    kpid = int(ev.get("killerId") or 0)
-                    btid = int(ev.get("teamId") or 0)  # team that LOST the building
-                    killer_is_my = (btid != me_team_id) if btid else (kpid in my_pids)
-                    events.append({
-                        "name": "InhibKilled" if "INHIBITOR" in btype else "TurretKilled",
-                        "t": ts_sec,
-                        "KillerName": me_name if killer_is_my else "敌方",
-                    })
+    events, timeline_curve, build_order, skill_order, combat_positions, tl_extra = _extract_timeline_analytics(
+        timeline_obj=timeline_obj,
+        me_pid=me_pid,
+        me_team_id=me_team_id,
+        opp_pid=opp_pid,
+        me_name=me_dict["name"],
+        parsed_players=parsed_players,
+        pid_to_label=pid_to_label,
+        dd=dd,
+        map_id=map_id,
+    )
+    if tl_extra.get("turret_plates"):
+        me_dict["turret_plates"] = tl_extra["turret_plates"]
+    if tl_extra.get("control_wards_bought") and not me_dict.get("control_wards"):
+        me_dict["control_wards"] = tl_extra["control_wards_bought"]
+    for k in ("cs_at_10", "gold_at_10", "cs_diff_at_10", "gold_diff_at_10", "cs_diff_at_15", "gold_diff_at_15"):
+        if tl_extra.get(k) is not None:
+            me_dict[k] = tl_extra[k]
 
-    return {
+    out: dict[str, Any] = {
         "match_id": f"lcu_{game_id}",
         "game_id": int(game_id),
         "source": "lcu",
+        "map_id": map_id,
         "started_at": dt_start.strftime("%Y-%m-%d %H:%M:%S"),
         "ended_at": dt_end.strftime("%Y-%m-%d %H:%M:%S"),
         "queue_id": queue_id,
@@ -749,6 +1350,19 @@ def _parse_lcu_match(
         "team_objectives": team_objectives,
         "events": events[:140],
     }
+    if game_version:
+        out["game_version"] = game_version
+    if lane_opponent:
+        out["lane_opponent"] = lane_opponent
+    if timeline_curve:
+        out["timeline_curve"] = timeline_curve
+    if build_order:
+        out["build_order"] = build_order
+    if skill_order:
+        out["skill_order"] = skill_order
+    if combat_positions:
+        out["combat_positions"] = combat_positions
+    return out
 
 
 def fetch_lcu_recent_matches(limit: int = 15, install_dir: str = "") -> dict[str, Any]:
@@ -806,6 +1420,8 @@ def fetch_lcu_recent_matches(limit: int = 15, install_dir: str = "") -> dict[str
     return {
         "ok": True,
         "summoner_name": summoner_label,
+        "game_name": gname,
+        "puuid": puuid,
         "summoner_level": int(summ.get("summonerLevel") or 0),
         "count": len(parsed),
         "matches": parsed,
@@ -823,8 +1439,25 @@ def _parse_ts(s: str) -> datetime | None:
     return None
 
 
+def _merge_rofl_extras_into_lcu(lcu_m: dict[str, Any], old_m: dict[str, Any]) -> dict[str, Any]:
+    """Preserve .rofl file linkage and any ROFL-only metrics when upgrading a match with LCU timeline."""
+    merged = dict(lcu_m)
+    if old_m.get("rofl_path"):
+        merged["rofl_path"] = old_m["rofl_path"]
+        merged["source"] = "lcu+rofl"
+    if old_m.get("game_version") and not merged.get("game_version"):
+        merged["game_version"] = old_m["game_version"]
+    old_me = old_m.get("me") or {}
+    new_me = dict(merged.get("me") or {})
+    for k in ("time_spent_dead", "longest_living", "turret_plates", "control_wards", "damage_to_objectives", "damage_to_turrets", "cc_time"):
+        if old_me.get(k) and not new_me.get(k):
+            new_me[k] = old_me[k]
+    merged["me"] = new_me
+    return merged
+
+
 def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
-    """Pull recent LCU matches and deduplicated-attach/import them into the LoL game's sessions."""
+    """Pull recent LCU matches and deduplicated-attach/import/enrich them into the LoL game's sessions."""
     from app import db
 
     game = db.get_game(game_id)
@@ -832,16 +1465,32 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
         raise ValueError("未找到该游戏档案")
 
     fetched = fetch_lcu_recent_matches(limit=limit, install_dir=str(game.get("install_dir") or ""))
+    # Remember connected summoner for automatic .rofl perspective detection
+    pref_patch: dict[str, Any] = {}
+    if fetched.get("game_name"):
+        pref_patch["lol_preferred_summoner"] = str(fetched["game_name"])
+    if fetched.get("puuid"):
+        pref_patch["lol_preferred_puuid"] = str(fetched["puuid"]).lower()
+    if pref_patch:
+        try:
+            db.update_settings(pref_patch)
+        except Exception:
+            pass
+
     matches = fetched.get("matches") or []
     existing_sessions = db.list_sessions(game_id=game_id, limit=300)
 
-    # Index already-imported match_ids to guarantee strict idempotency
-    known_match_ids: set[str] = set()
+    # Index existing matches by match_id AND numeric game_id for strict idempotency & cross-source upgrades
+    known_match_ids: dict[str, tuple[dict[str, Any], int]] = {}
+    known_by_gid: dict[int, tuple[dict[str, Any], int]] = {}
     for s in existing_sessions:
-        for m in (s.get("matches") or []):
+        for idx_m, m in enumerate(s.get("matches") or []):
             mid = str(m.get("match_id") or "")
             if mid:
-                known_match_ids.add(mid)
+                known_match_ids[mid] = (s, idx_m)
+            gid_int = int(m.get("game_id") or 0)
+            if gid_int > 0:
+                known_by_gid[gid_int] = (s, idx_m)
 
     imported = 0
     updated = 0
@@ -850,7 +1499,31 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
 
     for m in matches:
         mid = str(m.get("match_id") or "")
-        if mid and mid in known_match_ids:
+        gid_int = int(m.get("game_id") or 0)
+
+        # Case 1: Same match_id or same game_id already exists (either older LCU without deep fields, or ROFL-only)
+        existing_ref = known_match_ids.get(mid) or (known_by_gid.get(gid_int) if gid_int > 0 else None)
+        if existing_ref:
+            ex_sess, ex_idx = existing_ref
+            cur_list = list(ex_sess.get("matches") or [])
+            if 0 <= ex_idx < len(cur_list):
+                old_m = cur_list[ex_idx]
+                old_src = str(old_m.get("source") or "")
+                old_has_deep = bool(old_m.get("timeline_curve") or old_m.get("build_order") or old_m.get("combat_positions") or (old_m.get("me") or {}).get("runes"))
+                new_has_deep = bool(m.get("timeline_curve") or m.get("build_order") or m.get("combat_positions") or (m.get("me") or {}).get("runes"))
+                # Upgrade if previously ROFL-only, or if older LCU record lacked deep analytics
+                if old_src == "rofl" or (not old_has_deep and new_has_deep):
+                    upgraded = _merge_rofl_extras_into_lcu(m, old_m)
+                    cur_list[ex_idx] = upgraded
+                    db.update_session(ex_sess["id"], {"match_data": cur_list})
+                    ex_sess["matches"] = cur_list
+                    if mid:
+                        known_match_ids[mid] = (ex_sess, ex_idx)
+                    if gid_int > 0:
+                        known_by_gid[gid_int] = (ex_sess, ex_idx)
+                    updated += 1
+                    synced_rows.append({"session_id": ex_sess["id"], "match": upgraded, "action": "upgraded"})
+                    continue
             skipped += 1
             continue
 
@@ -860,7 +1533,7 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
         attached_sess = None
         if m_start:
             for s in existing_sessions:
-                if s.get("source") == "lcu_match":
+                if s.get("source") in ("lcu_match", "rofl_match"):
                     continue
                 s_start = _parse_ts(str(s.get("started_at") or ""))
                 s_end = _parse_ts(str(s.get("ended_at") or "")) or (
@@ -874,12 +1547,15 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
 
         if attached_sess:
             cur_list = list(attached_sess.get("matches") or [])
-            # Replace lower-detail live snapshot of same timeframe if present, else append
             cur_list = [x for x in cur_list if str(x.get("match_id") or "") != mid]
             cur_list.append(m)
             db.update_session(attached_sess["id"], {"match_data": cur_list})
             attached_sess["matches"] = cur_list
-            known_match_ids.add(mid)
+            new_idx = len(cur_list) - 1
+            if mid:
+                known_match_ids[mid] = (attached_sess, new_idx)
+            if gid_int > 0:
+                known_by_gid[gid_int] = (attached_sess, new_idx)
             updated += 1
             synced_rows.append({"session_id": attached_sess["id"], "match": m, "action": "updated"})
         else:
@@ -892,7 +1568,12 @@ def sync_lcu_matches_to_game(game_id: int, limit: int = 15) -> dict[str, Any]:
                 user_note="",
             )
             db.update_session(sess["id"], {"match_data": [m]})
-            known_match_ids.add(mid)
+            sess["matches"] = [m]
+            existing_sessions.append(sess)
+            if mid:
+                known_match_ids[mid] = (sess, 0)
+            if gid_int > 0:
+                known_by_gid[gid_int] = (sess, 0)
             imported += 1
             synced_rows.append({"session_id": sess["id"], "match": m, "action": "imported"})
 
@@ -913,16 +1594,48 @@ def _mmss(sec: int) -> str:
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+def _signed(val: Any) -> str:
+    iv = int(val or 0)
+    return f"+{iv}" if iv > 0 else str(iv)
+
+
+def _fmt_runes_text(runes: dict[str, Any]) -> str:
+    if not isinstance(runes, dict) or not runes:
+        return ""
+    parts: list[str] = []
+    ps = runes.get("primary_style") or ""
+    p_list = [str(x) for x in (runes.get("primary") or []) if x]
+    if ps or p_list:
+        parts.append(f"主系 {ps}（{' / '.join(p_list)}）" if p_list else f"主系 {ps}")
+    ss = runes.get("sub_style") or ""
+    s_list = [str(x) for x in (runes.get("sub") or []) if x]
+    if ss or s_list:
+        parts.append(f"副系 {ss}（{' / '.join(s_list)}）" if s_list else f"副系 {ss}")
+    shards = [str(x) for x in (runes.get("shards") or []) if x]
+    if shards:
+        parts.append(f"属性碎片（{' / '.join(shards)}）")
+    return " + ".join(parts)
+
+
 def format_matches_for_prompt(matches: list[dict[str, Any]]) -> str:
-    """Render captured matches (Live 2999 or LCU full history) into rich Chinese text for AI review."""
+    """Render captured matches (Live 2999, LCU full history, or .rofl replay) into rich Chinese coaching text."""
     if not matches:
         return ""
     lines: list[str] = []
+    src_labels = {
+        "lcu": "LCU官方含时间线",
+        "lcu+rofl": "LCU+ROFL完整融合",
+        "rofl": "ROFL本地回放(终局全维统计)",
+        "live": "2999对局实时采集",
+    }
     for idx, m in enumerate(matches, 1):
         me = m.get("me") or {}
         res_map = {"Win": "胜利", "Lose": "失败", "Remake": "重开"}
+        src_lbl = src_labels.get(str(m.get("source") or ""), str(m.get("source") or ""))
+        ver_txt = f" · 版本 {m['game_version']}" if m.get("game_version") else ""
         lines.append(
-            f"【第 {idx} 局】模式 {m.get('game_mode') or '?'} · 时长 {_mmss(m.get('duration_sec') or 0)} · 结果 {res_map.get(m.get('result') or '', '未知')}"
+            f"【第 {idx} 局】模式 {m.get('game_mode') or '?'} · 时长 {_mmss(m.get('duration_sec') or 0)} · 结果 {res_map.get(m.get('result') or '', '未知')}{ver_txt}"
+            + (f" · 来源 {src_lbl}" if src_lbl else "")
         )
         if me.get("champion"):
             mins = max(1.0, (m.get("duration_sec") or 60) / 60.0)
@@ -937,15 +1650,81 @@ def format_matches_for_prompt(matches: list[dict[str, Any]]) -> str:
             if me.get("kill_participation"):
                 extra_stats.append(f"参团率 {me['kill_participation']}%")
             if me.get("wards_placed") or me.get("wards_killed"):
-                extra_stats.append(f"插眼 {me.get('wards_placed', 0)} / 排眼 {me.get('wards_killed', 0)}")
+                cw = f" / 真眼 {me['control_wards']}" if me.get("control_wards") else ""
+                extra_stats.append(f"插眼 {me.get('wards_placed', 0)} / 排眼 {me.get('wards_killed', 0)}{cw}")
             if me.get("multi_kill"):
                 extra_stats.append(f"高光 {me['multi_kill']}")
             extra_txt = (" · " + " · ".join(extra_stats)) if extra_stats else ""
+            spells_txt = f" · 召唤师技能 {'/'.join(me.get('spells') or [])}" if me.get("spells") else ""
             lines.append(
                 f"- 我：{me['champion']}（{me.get('position') or '位置未知'}）Lv{me.get('level')} · KDA {me.get('kills')}/{me.get('deaths')}/{me.get('assists')}"
-                f" · 补刀 {me.get('cs')}（{me.get('cs', 0) / mins:.1f}/分）· 视野分 {me.get('ward_score')}{extra_txt}"
-                f" · 出装 {', '.join(me.get('items') or []) or '无'}"
+                f" · 补刀 {me.get('cs')}（{me.get('cs', 0) / mins:.1f}/分）· 视野分 {me.get('ward_score')}{extra_txt}{spells_txt}"
+                f" · 终局出装 {', '.join(me.get('items') or []) or '无'}"
             )
+
+            # Deep personal efficiency stats (dead time, turret/objective dmg, plates, CC)
+            adv: list[str] = []
+            if me.get("time_spent_dead"):
+                dead_s = int(me["time_spent_dead"])
+                pct = round(dead_s * 100.0 / max(1, int(m.get("duration_sec") or 1)), 1)
+                adv.append(f"黑屏阵亡总时长 {_mmss(dead_s)}（占局时 {pct}%）")
+            if me.get("longest_living"):
+                adv.append(f"最长存活 {_mmss(int(me['longest_living']))}")
+            if me.get("turret_plates"):
+                adv.append(f"镀层塔皮 {me['turret_plates']} 层")
+            if me.get("damage_to_turrets"):
+                adv.append(f"推塔伤害 {int(me['damage_to_turrets']):,}")
+            if me.get("damage_to_objectives"):
+                adv.append(f"战略点伤害 {int(me['damage_to_objectives']):,}")
+            if me.get("cc_time"):
+                adv.append(f"控制时长 {int(me['cc_time'])}s")
+            if me.get("cs_at_10") is not None:
+                c10_d = f"（对位{_signed(me['cs_diff_at_10'])}）" if me.get("cs_diff_at_10") is not None else ""
+                adv.append(f"10分钟补刀 {me['cs_at_10']}{c10_d}")
+            if adv:
+                lines.append("- 进阶效率：" + " · ".join(adv))
+
+            # Runes & Skill Order
+            rune_txt = _fmt_runes_text(me.get("runes") or {})
+            if rune_txt:
+                lines.append(f"- 符文配置：{rune_txt}")
+            sk = m.get("skill_order") or {}
+            if sk.get("max_order"):
+                f6 = "-".join(sk.get("first_6") or [])
+                lines.append(f"- 技能加点：主副顺序 {sk['max_order']}" + (f"（前6级：{f6}）" if f6 else ""))
+
+        # Build Order Timeline
+        bo = m.get("build_order") or []
+        if bo:
+            bo_str = " → ".join(f"{_mmss(x.get('t') or 0)} {x.get('item')}" for x in bo[:12])
+            lines.append(f"- 出装顺序时间轴：{bo_str}")
+
+        # Lane Opponent Comparison + Timeline Gold/CS/XP Curve
+        opp = m.get("lane_opponent") or {}
+        if opp.get("champion"):
+            opp_ks = f"（基石:{opp['keystone']}）" if opp.get("keystone") else ""
+            lines.append(
+                f"- 同分路对位（vs {opp['champion']}{opp_ks}）：敌方 {opp.get('kills', 0)}/{opp.get('deaths', 0)}/{opp.get('assists', 0)} · Lv{opp.get('level', 0)} · 刀{opp.get('cs', 0)} · 经{int(opp.get('gold') or 0):,} · 伤{int(opp.get('damage_to_champions') or 0):,}"
+                f" ｜ 终局我方对位差：补刀 {_signed(opp.get('cs_diff'))} · 经济 {_signed(opp.get('gold_diff'))} · 伤害 {_signed(opp.get('dmg_diff'))} · 等级 {_signed(opp.get('lvl_diff'))}"
+            )
+
+        curve = m.get("timeline_curve") or []
+        if curve:
+            pts: list[str] = []
+            for pt in curve[:12]:
+                seg = f"@{pt['m']}分:刀{pt['cs']}"
+                if "cs_diff" in pt:
+                    seg += f"({_signed(pt['cs_diff'])})"
+                seg += f" 经{pt['gold'] / 1000:.1f}k"
+                if "gold_diff" in pt:
+                    seg += f"({_signed(pt['gold_diff'])})"
+                if "xp_diff" in pt and pt.get("xp_diff"):
+                    seg += f" 经差XP{_signed(pt['xp_diff'])}"
+                if pt.get("team_gold_diff"):
+                    seg += f" [队差{_signed(pt['team_gold_diff'])}]"
+                pts.append(seg)
+            lines.append("- 对位经济/补刀曲线：" + " ｜ ".join(pts))
+
         objs = m.get("team_objectives") or {}
         if objs:
             lines.append(
@@ -955,7 +1734,9 @@ def format_matches_for_prompt(matches: list[dict[str, Any]]) -> str:
 
         def _fmt_p(p: dict[str, Any]) -> str:
             dmg_s = f" 伤{int(p['damage_to_champions'] / 1000)}k" if p.get("damage_to_champions") else ""
-            return f"{p['champion']}({p.get('position') or '-'}) {p['kills']}/{p['deaths']}/{p['assists']} 刀{p['cs']}{dmg_s}"
+            ks = (p.get("runes") or {}).get("keystone") or ""
+            ks_s = f"[{ks}]" if ks else ""
+            return f"{p['champion']}({p.get('position') or '-'}){ks_s} {p['kills']}/{p['deaths']}/{p['assists']} 刀{p['cs']}{dmg_s}"
 
         mates = [p for p in (m.get("my_team") or []) if p.get("name") != me.get("name")]
         if mates:
@@ -963,19 +1744,34 @@ def format_matches_for_prompt(matches: list[dict[str, Any]]) -> str:
         if m.get("enemy_team"):
             lines.append("- 敌方：" + "；".join(_fmt_p(p) for p in m["enemy_team"]))
 
+        # Dedicated Death Coordinates & Tactical Zone Summary
+        cpos = m.get("combat_positions") or []
+        deaths_pos = [cp for cp in cpos if cp.get("type") == "death"]
+        if deaths_pos:
+            d_items: list[str] = []
+            for dp in deaths_pos[:15]:
+                t_s = _mmss(dp.get("t") or 0)
+                z_s = dp.get("zone") or "未知区域"
+                xy_s = f"({dp.get('x', 0)},{dp.get('y', 0)})" if (dp.get("x") or dp.get("y")) else ""
+                cnt = int(dp.get("enemies_involved") or 1)
+                ctx = "单杀" if cnt <= 1 else f"{cnt}人围杀"
+                d_items.append(f"{t_s} {z_s}{xy_s} 被{dp.get('actor') or '敌方'}({ctx})")
+            lines.append(f"- 阵亡点位与区域（共{len(deaths_pos)}次）：" + "；".join(d_items))
+
         my_names = {p["name"] for p in (m.get("my_team") or [])}
         me_name = me.get("name") or ""
         timeline: list[str] = []
         for e in m.get("events") or []:
             nm, t = e.get("name"), _mmss(e.get("t") or 0)
             killer, victim = str(e.get("KillerName") or ""), str(e.get("VictimName") or "")
+            z_tag = f"@{e['zone']}" if e.get("zone") else ""
             if nm == "ChampionKill":
                 if killer == me_name:
-                    timeline.append(f"{t} 我击杀了 {victim}")
+                    timeline.append(f"{t} 我击杀了 {victim}{z_tag}")
                 elif victim == me_name:
-                    timeline.append(f"{t} 我被 {killer} 击杀" + (f"（助攻：{', '.join(e.get('Assisters') or [])}）" if e.get("Assisters") else ""))
+                    timeline.append(f"{t} 我被 {killer} 击杀{z_tag}" + (f"（助攻：{', '.join(e.get('Assisters') or [])}）" if e.get("Assisters") else ""))
                 elif me_name in (e.get("Assisters") or []):
-                    timeline.append(f"{t} 我助攻击杀 {victim}")
+                    timeline.append(f"{t} 我助攻击杀 {victim}{z_tag}")
             elif nm in ("DragonKill", "BaronKill", "HeraldKill", "HordeKill", "AtakhanKill"):
                 side = "我方" if (killer == me_name or killer in my_names) else "敌方"
                 label = {"DragonKill": f"{e.get('DragonType') or ''}小龙", "BaronKill": "大龙", "HeraldKill": "峡谷先锋", "HordeKill": "虚空巢虫", "AtakhanKill": "阿塔坎"}[nm]

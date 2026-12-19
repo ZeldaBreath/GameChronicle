@@ -6,13 +6,51 @@
 (() => {
   const _e = (s) => (typeof esc === "function" ? esc(s) : String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
 
+  const TIERS = ["vision", "writer", "chat"];
+  const TIER_DOM = {
+    vision: {
+      sel: "setAiProvider",
+      url: "setBaseUrl",
+      key: "setApiKey",
+      mod: "setVisionModel",
+      pop: "visionModelPop",
+      fetchBtn: "btnFetchVisionModels",
+      dropBtn: "btnOpenVisionPicker",
+      keyLink: "aiKeyGetLink",
+      keyHint: "aiKeyGetHint",
+    },
+    writer: {
+      sel: "setWriterProvider",
+      url: "setWriterBaseUrl",
+      key: "setWriterKey",
+      mod: "setWriterModel",
+      pop: "writerModelPop",
+      fetchBtn: "btnFetchWriterModels",
+      dropBtn: "btnOpenWriterPicker",
+      keyLink: "writerKeyGetLink",
+      keyHint: "writerKeyGetHint",
+    },
+    chat: {
+      sel: "setChatProvider",
+      url: "setChatBaseUrl",
+      key: "setChatKey",
+      mod: "setChatModel",
+      pop: "chatModelPop",
+      fetchBtn: "btnFetchChatModels",
+      dropBtn: "btnOpenChatPicker",
+      keyLink: "chatKeyGetLink",
+      keyHint: "chatKeyGetHint",
+    },
+  };
+  const _dom = (tier) => TIER_DOM[tier] || TIER_DOM.vision;
+
   const mp = {
     providers: {},
-    cache: { vision: null, writer: null },
-    fetchSeq: { vision: 0, writer: 0 },
+    cache: { vision: null, writer: null, chat: null },
+    fetchSeq: { vision: 0, writer: 0, chat: 0 },
     openTier: null,
-    filter: { vision: "all", writer: "all" },
-    query: { vision: "", writer: "" },
+    filter: { vision: "all", writer: "all", chat: "all" },
+    query: { vision: "", writer: "", chat: "" },
   };
 
   function _collectForm() {
@@ -27,23 +65,54 @@
       ai_writer_model: document.getElementById("setWriterModel")?.value.trim() || "",
       ai_writer_api_key: document.getElementById("setWriterKey")?.value.trim() || "",
       ai_writer_base_url: document.getElementById("setWriterBaseUrl")?.value.trim() || "",
+      ai_chat_provider_type: document.getElementById("setChatProvider")?.value || "",
+      ai_chat_model: document.getElementById("setChatModel")?.value.trim() || "",
+      ai_chat_api_key: document.getElementById("setChatKey")?.value.trim() || "",
+      ai_chat_base_url: document.getElementById("setChatBaseUrl")?.value.trim() || "",
     };
+  }
+
+  function _effectiveKeyForTier(f, tier) {
+    const baseP = f.ai_provider_type || "gemini";
+    if (tier === "writer") {
+      const ep = f.ai_writer_provider_type || "";
+      if (f.ai_writer_api_key) return f.ai_writer_api_key;
+      return (!ep || ep === baseP) ? (f.ai_api_key || "") : "";
+    }
+    if (tier === "chat") {
+      const ep = f.ai_chat_provider_type || "";
+      if (f.ai_chat_api_key) return f.ai_chat_api_key;
+      return (!ep || ep === baseP) ? (f.ai_api_key || "") : "";
+    }
+    return f.ai_api_key || "";
   }
 
   function _cacheKey(tier) {
     const f = _collectForm();
+    const baseP = f.ai_provider_type || "gemini";
+    const proxy = f.ai_proxy || "";
     if (tier === "writer") {
-      const p = f.ai_writer_provider_type || f.ai_provider_type || "gemini";
-      const u = f.ai_writer_base_url || f.ai_base_url || "";
-      const k = (f.ai_writer_api_key || f.ai_api_key || "").slice(-6);
-      return `${p}|${u}|${k}`;
+      const ep = f.ai_writer_provider_type || "";
+      const p = ep || baseP;
+      const u = f.ai_writer_base_url || ((!ep || ep === baseP) ? (f.ai_base_url || "") : "");
+      const k = _effectiveKeyForTier(f, "writer").slice(-6);
+      return `${p}|${u}|${k}|${proxy}`;
     }
-    return `${f.ai_provider_type || "gemini"}|${f.ai_base_url || ""}|${(f.ai_api_key || "").slice(-6)}`;
+    if (tier === "chat") {
+      const ep = f.ai_chat_provider_type || "";
+      const p = ep || baseP;
+      const u = f.ai_chat_base_url || ((!ep || ep === baseP) ? (f.ai_base_url || "") : "");
+      const k = _effectiveKeyForTier(f, "chat").slice(-6);
+      return `${p}|${u}|${k}|${proxy}`;
+    }
+    return `${baseP}|${f.ai_base_url || ""}|${(f.ai_api_key || "").slice(-6)}|${proxy}`;
   }
 
   function _effectiveProvider(tier) {
     const f = _collectForm();
-    return tier === "writer" ? (f.ai_writer_provider_type || f.ai_provider_type || "gemini") : (f.ai_provider_type || "gemini");
+    if (tier === "writer") return f.ai_writer_provider_type || f.ai_provider_type || "gemini";
+    if (tier === "chat") return f.ai_chat_provider_type || f.ai_provider_type || "gemini";
+    return f.ai_provider_type || "gemini";
   }
 
   function _knownDefaultUrls() {
@@ -67,13 +136,14 @@
   };
 
   function _updateKeyLink(tier) {
-    const isWriter = tier === "writer";
-    const sel = document.getElementById(isWriter ? "setWriterProvider" : "setAiProvider");
-    const link = document.getElementById(isWriter ? "writerKeyGetLink" : "aiKeyGetLink");
-    const hint = document.getElementById(isWriter ? "writerKeyGetHint" : "aiKeyGetHint");
+    const isSub = tier !== "vision";
+    const d = _dom(tier);
+    const sel = document.getElementById(d.sel);
+    const link = document.getElementById(d.keyLink);
+    const hint = document.getElementById(d.keyHint);
     if (!sel || !link) return;
     const pKey = sel.value || "";
-    if (isWriter && !pKey) {
+    if (isSub && !pKey) {
       link.style.display = "none";
       if (hint) {
         hint.textContent = "留空沿用主模型 Key";
@@ -121,21 +191,21 @@
 
   window.refreshAiProviderUi = () => {
     _updateProviderHint();
-    _updateKeyLink("vision");
-    _updateKeyLink("writer");
+    TIERS.forEach((t) => _updateKeyLink(t));
   };
 
   function _closeAllPopovers() {
     mp.openTier = null;
-    ["vision", "writer"].forEach((t) => {
-      const pop = document.getElementById(t === "vision" ? "visionModelPop" : "writerModelPop");
+    TIERS.forEach((t) => {
+      const pop = document.getElementById(_dom(t).pop);
       if (pop) pop.style.display = "none";
     });
   }
 
   function _renderPopover(tier) {
-    const pop = document.getElementById(tier === "vision" ? "visionModelPop" : "writerModelPop");
-    const inp = document.getElementById(tier === "vision" ? "setVisionModel" : "setWriterModel");
+    const d = _dom(tier);
+    const pop = document.getElementById(d.pop);
+    const inp = document.getElementById(d.mod);
     if (!pop || !inp) return;
 
     const entry = mp.cache[tier];
@@ -236,7 +306,7 @@
   }
 
   function _pickModel(tier, modelId) {
-    const inp = document.getElementById(tier === "vision" ? "setVisionModel" : "setWriterModel");
+    const inp = document.getElementById(_dom(tier).mod);
     if (inp) {
       inp.value = modelId;
       inp.dispatchEvent(new Event("input", { bubbles: true }));
@@ -249,7 +319,8 @@
     const reqSeq = ++mp.fetchSeq[tier];
     const reqKey = _cacheKey(tier);
     const autoTriggered = Boolean(opts && opts.autoTriggered);
-    const btn = document.getElementById(tier === "vision" ? "btnFetchVisionModels" : "btnFetchWriterModels");
+    const d = _dom(tier);
+    const btn = document.getElementById(d.fetchBtn);
     if (btn) {
       if (!btn.dataset.origTxt) btn.dataset.origTxt = btn.textContent || "↻ 拉取列表";
       btn.disabled = true;
@@ -270,7 +341,7 @@
           mp.openTier = tier;
           mp.query[tier] = "";
         }
-        const pop = document.getElementById(tier === "vision" ? "visionModelPop" : "writerModelPop");
+        const pop = document.getElementById(d.pop);
         if (pop) {
           pop.style.display = "block";
           _renderPopover(tier);
@@ -297,7 +368,7 @@
 
   window.toggleModelPicker = async (tier = "vision", ev = null) => {
     if (ev) ev.stopPropagation();
-    const pop = document.getElementById(tier === "vision" ? "visionModelPop" : "writerModelPop");
+    const pop = document.getElementById(_dom(tier).pop);
     if (!pop) return;
     if (mp.openTier === tier && pop.style.display !== "none") {
       _closeAllPopovers();
@@ -311,20 +382,22 @@
     const sInp = pop.querySelector(".gc-mp-search");
     if (sInp) setTimeout(() => sInp.focus(), 30);
 
-    // Auto-fetch live list once if key is present and cache key changed
+    // Auto-fetch live list once if key is present (never bleed primary provider key to a different provider)
     const curKey = _cacheKey(tier);
     const f = _collectForm();
     const prov = _effectiveProvider(tier);
-    const hasKey = prov === "ollama" || Boolean(tier === "writer" ? (f.ai_writer_api_key || f.ai_api_key) : f.ai_api_key);
+    const effKey = _effectiveKeyForTier(f, tier);
+    const hasKey = prov === "ollama" || Boolean(effKey);
     if (hasKey && (!mp.cache[tier] || mp.cache[tier].key !== curKey)) {
       window.fetchAiModelsFor(tier, true, { autoTriggered: true });
     }
   };
 
   function _onProviderChange(tier) {
-    const sel = document.getElementById(tier === "vision" ? "setAiProvider" : "setWriterProvider");
-    const urlInp = document.getElementById(tier === "vision" ? "setBaseUrl" : "setWriterBaseUrl");
-    const modInp = document.getElementById(tier === "vision" ? "setVisionModel" : "setWriterModel");
+    const d = _dom(tier);
+    const sel = document.getElementById(d.sel);
+    const urlInp = document.getElementById(d.url);
+    const modInp = document.getElementById(d.mod);
     if (!sel) return;
     const pKey = sel.value;
     mp.cache[tier] = null;
@@ -335,11 +408,35 @@
         mp.cache.writer = null;
         mp.fetchSeq.writer += 1;
       }
+      if (!(document.getElementById("setChatProvider")?.value || "")) {
+        mp.cache.chat = null;
+        mp.fetchSeq.chat += 1;
+      }
     }
     _updateKeyLink(tier);
-    if (tier === "vision") _updateKeyLink("writer");
+    if (tier === "vision") {
+      _updateKeyLink("writer");
+      _updateKeyLink("chat");
+    }
+    const allDefs = new Set(
+      Object.values(mp.providers)
+        .flatMap((x) => [x.default_vision_model, x.default_writer_model, x.default_chat_model])
+        .filter(Boolean)
+        .map((s) => s.toLowerCase())
+    );
     if (!pKey) {
-      if (urlInp) urlInp.placeholder = "留空则沿用上方 Base URL";
+      if (urlInp) {
+        urlInp.placeholder = "留空则沿用上方 Base URL";
+        const curUrl = (urlInp.value || "").trim().replace(/\/+$/, "").toLowerCase();
+        if (curUrl && _knownDefaultUrls().has(curUrl)) urlInp.value = "";
+      }
+      if (modInp) {
+        if (tier === "chat") modInp.placeholder = "留空则沿用主/视觉模型（推荐 Flash / DeepSeek-V3 / 4.1-mini）";
+        else if (tier === "writer") modInp.placeholder = "留空则沿用主模型设置";
+        if (modInp.value.trim() && allDefs.has(modInp.value.trim().toLowerCase())) {
+          modInp.value = "";
+        }
+      }
       return;
     }
     const meta = mp.providers[pKey];
@@ -352,23 +449,31 @@
       }
     }
     if (modInp) {
-      const defModel = tier === "writer" ? meta.default_writer_model : meta.default_vision_model;
+      const defModel = tier === "writer"
+        ? meta.default_writer_model
+        : (tier === "chat" ? (meta.default_chat_model || meta.default_vision_model) : meta.default_vision_model);
       modInp.placeholder = defModel || "";
       // Replace model automatically only if current value is empty or another provider's default model
-      const allDefs = new Set(
-        Object.values(mp.providers).flatMap((x) => [x.default_vision_model, x.default_writer_model]).filter(Boolean).map((s) => s.toLowerCase())
-      );
       if (!modInp.value.trim() || allDefs.has(modInp.value.trim().toLowerCase())) {
         modInp.value = defModel || "";
       }
       if (tier === "vision") {
-        // Also update writer model placeholder/default if writer inherits primary provider
+        // Also update writer & chat model placeholder/default when they inherit primary provider
         const wp = document.getElementById("setWriterProvider")?.value || "";
         const wm = document.getElementById("setWriterModel");
         if (!wp && wm) {
           wm.placeholder = meta.default_writer_model || "";
           if (!wm.value.trim() || allDefs.has(wm.value.trim().toLowerCase())) {
             wm.value = meta.default_writer_model || "";
+          }
+        }
+        const cp = document.getElementById("setChatProvider")?.value || "";
+        const cm = document.getElementById("setChatModel");
+        const defChat = meta.default_chat_model || meta.default_vision_model || "";
+        if (!cp && cm) {
+          cm.placeholder = defChat || "留空则沿用主/视觉模型";
+          if (cm.value.trim() && allDefs.has(cm.value.trim().toLowerCase())) {
+            cm.value = defChat;
           }
         }
       }
@@ -410,18 +515,14 @@
     } catch { }
     window.refreshAiProviderUi();
 
-    const pSel = document.getElementById("setAiProvider");
-    if (pSel) pSel.addEventListener("change", () => _onProviderChange("vision"));
-    const wpSel = document.getElementById("setWriterProvider");
-    if (wpSel) wpSel.addEventListener("change", () => _onProviderChange("writer"));
-
-    const bVis = document.getElementById("btnFetchVisionModels");
-    if (bVis) bVis.addEventListener("click", () => window.fetchAiModelsFor("vision", true));
-    const bWri = document.getElementById("btnFetchWriterModels");
-    if (bWri) bWri.addEventListener("click", () => window.fetchAiModelsFor("writer", true));
-    const bVisDrop = document.getElementById("btnOpenVisionPicker");
-    if (bVisDrop) bVisDrop.addEventListener("click", (e) => window.toggleModelPicker("vision", e));
-    const bWriDrop = document.getElementById("btnOpenWriterPicker");
-    if (bWriDrop) bWriDrop.addEventListener("click", (e) => window.toggleModelPicker("writer", e));
+    TIERS.forEach((tier) => {
+      const d = _dom(tier);
+      const sel = document.getElementById(d.sel);
+      if (sel) sel.addEventListener("change", () => _onProviderChange(tier));
+      const fBtn = document.getElementById(d.fetchBtn);
+      if (fBtn) fBtn.addEventListener("click", () => window.fetchAiModelsFor(tier, true));
+      const dBtn = document.getElementById(d.dropBtn);
+      if (dBtn) dBtn.addEventListener("click", (e) => window.toggleModelPicker(tier, e));
+    });
   });
 })();
