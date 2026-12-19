@@ -1054,7 +1054,7 @@
     const totalHrs = totalSec / 3600;
     const gd = fxRuntime.guildData;
     const fallbackFlagExp = Array.isArray(_s().gc_weekly_flag_history)
-      ? _s().gc_weekly_flag_history.reduce((acc, h) => acc + Number((h && h.exp_reward) || 120), 0)
+      ? _s().gc_weekly_flag_history.reduce((acc, h) => acc + Number((h && (h.exp_awarded || h.exp_reward)) || 150), 0)
       : 0;
     const swAchExp = gd ? Number(gd.achievements_exp || 0) : fallbackFlagExp;
     const xp = Math.round(totalHrs * 10 + completed * 120 + perfect * 300 + achU * 2 + reviews * 150 + swAchExp);

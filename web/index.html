@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/static/recap_film.css" />
   <link rel="stylesheet" href="/static/secret_arcade.css" />
   <link rel="stylesheet" href="/static/secret_3d_girl.css?v=33" />
-  <link rel="stylesheet" href="/static/power_features.css?v=2" />
+  <link rel="stylesheet" href="/static/power_features.css?v=3" />
   <link rel="stylesheet" href="/static/ratings_ui.css" />
   <link rel="stylesheet" href="/static/ux_extras.css" />
   <link rel="stylesheet" href="/static/pretty_select.css" />
@@ -111,7 +111,7 @@
           </div>
         </div>
         <div class="live-right" id="liveRight">
-          <button class="btn btn-accent" id="btnQuickAdd" onclick="if(window.openGameModal)openGameModal()">+ 添加游戏</button>
+          <button class="btn btn-accent" id="btnQuickAdd" onclick="if(window.openAddGameModal)openAddGameModal()">+ 添加游戏</button>
           <button class="btn btn-outline" id="btnQuickSteam" onclick="if(window.openSteamModal)openSteamModal()">扫描全平台 PC 游戏</button>
         </div>
       </header>
@@ -953,7 +953,7 @@
                 <input type="text" id="setProxy" class="input" placeholder="例如 http://127.0.0.1:7890" />
               </div>
               <div>
-                <label class="field-label">旗舰写作模型（写评测小作文 & 回顾金句）</label>
+                <label class="field-label">旗舰写作模型（写评测小作文、回顾金句 & AI 复盘）</label>
                 <div class="gc-mp-wrap">
                   <div class="gc-mp-row">
                     <input type="text" id="setWriterModel" class="input" placeholder="gemini-4-neon" autocomplete="off" />
@@ -973,7 +973,7 @@
                   <option value="HIGH">HIGH（高深度 · 深度长评推荐）</option>
                   <option value="XHIGH">XHIGH（极高深度 · Hydrogen 专属）</option>
                 </select>
-                <div class="field-hint">写长评小作文与金句建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
+                <div class="field-hint">写长评小作文、回顾金句与对局 AI 深度复盘建议 HIGH 或 MEDIUM；支持 Gemini 3/4、2.5 与 OpenAI 兼容接口</div>
               </div>
               <div id="settingsChatAiRow" style="display:none">
                 <label class="field-label">💬 凛音实时聊天模型（可单独指定快速对话模型，留空沿用主模型）</label>
@@ -1202,7 +1202,7 @@
                 <label class="checkbox-label" style="font-weight:700">
                   <input type="checkbox" id="setRinneEnabled" checked /> ❄️ 启用隐藏雪窗伙伴「凛音」（关闭后隐藏浮窗与入口；开启时刷新页面自动保持上次状态）
                 </label>
-                <label class="checkbox-label" style="width:100%;font-size:12.5px;color:var(--muted)">
+                <label class="checkbox-label" style="width:100%;font-size:12.5px;color:var(--text-muted)">
                   <input type="checkbox" id="setRinnePassive" checked /> ✨ 开启「凛音 · 静默陪伴感应」（长局退出问候 / 通关白金祝贺 / 深夜 1 点后轻催睡，100% 纯只读无注入）
                 </label>
                 <div class="row-inline" style="gap:8px;flex-wrap:wrap">
@@ -2610,7 +2610,7 @@
   <!-- Toast container -->
   <div id="toastStack" class="toast-stack"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
   <script src="/static/anime_fx.js"></script>
   <script src="/static/recap_studio.js"></script>
   <script src="/static/recap_film.js"></script>

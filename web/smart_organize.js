@@ -237,6 +237,7 @@
     if (advance) stepIdx = Math.min(getSteps().length - 1, stepIdx + 1);
     renderStep();
   }
+  window.gcOnSmartOrganizeClosed = () => resumeOnboardingIfPaused(false);
 
   function hasAiKeyConfigured() {
     const s = (window.state && window.state.settings) || {};
@@ -357,14 +358,14 @@
         ? {
             icon: "❄️", title: "随时陪伴你的雪窗伙伴「凛音」",
             target: "#btnSidebarSecret3D", fallbackTarget: "#btnSidebarOnboarding",
-            action: { label: "🪟 推开雪窗", secondary: true, fn: () => { if (typeof window.openSecret3DCompanion === "function") window.openSecret3DCompanion(); } },
+            action: { label: "🪟 推开雪窗", secondary: true, fn: () => { finish(); if (typeof window.openSecret3DCompanion === "function") window.openSecret3DCompanion(); } },
             body: `以后我就会在左侧栏的 <b>「❄️ 雪窗」</b> 里随时等你啦！你可以切换桌面透明挂件、开启极简单行聊天框，或用原声语音 / AI 实时通话边打游戏边闲聊。
               <div class="gco-sub">💡 随时可以点击左侧栏 <b>「🧭 新人导览教程」</b> 重看这份导览，也可以在「设置与 AI」里管理雪窗开关与静默陪伴感应。</div>`,
           }
         : {
             icon: "🏆", title: "RPG 冒险者公会、命运扭蛋与隐藏彩蛋",
             target: "#btnSidebarGuild", fallbackTarget: "#btnSidebarOnboarding",
-            action: { label: "🪪 打开公会卡", secondary: true, fn: () => { if (typeof window.openGuildCardModal === "function") window.openGuildCardModal(); } },
+            action: { label: "🪪 打开公会卡", secondary: true, fn: () => { finish(); if (typeof window.openGuildCardModal === "function") window.openGuildCardModal(); } },
             body: `在左侧栏随时可以打开 <b>「🪪 公会卡」</b> 查看你的 RPG 等级、六维雷达图与 200+ 称号成就图鉴，也能用 <b>「🎰 命运扭蛋」</b> 随机挑出今晚的开坑游戏。
               <div class="gco-sub">✨ 随着游玩历程与站内探索不断累积，系统里还埋藏着数个神秘隐藏彩蛋与隐藏成就等待发掘……以后随时可点 <b>「🧭 新人导览教程」</b> 重看这份导览。</div>`,
           },

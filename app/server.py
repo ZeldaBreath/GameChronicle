@@ -43,6 +43,7 @@ from app.config import (
 )
 from app.task_manager import TaskReporter, task_manager
 from app.tracker import GameTracker
+from app.version import APP_VERSION
 
 _BOOT_ID = secrets.token_hex(8)
 _SAFE_COVER_BASENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -119,10 +120,16 @@ def _auto_summarize_callback(session_id: int) -> None:
 
         def _job(rep: TaskReporter) -> dict[str, Any]:
             if is_comp:
-                # Competitive games get a coaching-style post-game review (also fills title/summary in one call)
-                rep.update(detail=f"正在为《{gname}》本局生成 AI 复盘...")
-                res = ai_service.review_session(session_id)
-                res["summary_text"] = f"《{gname}》赛后 AI 复盘完成"
+                # Competitive games get a coaching-style post-game review (auto-syncs LCU match if lobby is open)
+                rep.update(detail=f"正在为《{gname}》本局拉取战绩并生成 AI 复盘...")
+                res = ai_service.review_session(
+                    session_id,
+                    progress_cb=lambda msg: rep.update(detail=msg),
+                    auto_sync_lcu=True,
+                    retry_recent_lcu=True,
+                )
+                extra = "（已自动匹配 LCU 完整战绩）" if res.get("auto_synced_lcu") else ""
+                res["summary_text"] = f"《{gname}》赛后 AI 复盘完成{extra}"
                 return res
             rep.update(detail=f"正在自动分析《{gname}》本次截图并生成历程日志...")
             res = ai_service.summarize_session(session_id)
@@ -155,6 +162,10 @@ def _cleanup_shot_thumbs(shot_ids: list[int]) -> None:
 
 
 tracker = GameTracker(on_session_ended=_auto_summarize_callback)
+updater.register_restore_hooks(
+    stop_tracker_fn=lambda: tracker.force_stop_session(trigger_ai=False, discard=True) if tracker.is_game_running() else None,
+    invalidate_cache_fn=tracker.invalidate_games_cache,
+)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
@@ -169,10 +180,14 @@ async def _lifespan(_app: FastAPI):
         await asyncio.to_thread(rinne_voice_baker.baker.stop)
     except Exception:
         pass
+    try:
+        await asyncio.to_thread(rinne_asr.unload_offline_asr)
+    except Exception:
+        pass
     db.close_connection()
 
 
-app = FastAPI(title="GameChronicle", version="0.1.0", lifespan=_lifespan)
+app = FastAPI(title="GameChronicle", version=APP_VERSION, lifespan=_lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 _BOUND_PORT = str(os.environ.get("GC_PORT") or PORT)
 app.add_middleware(
@@ -503,6 +518,7 @@ class LolImportRoflReq(BaseModel):
 
 class LolSetPerspectiveReq(BaseModel):
     match_id: str = ""
+    match_index: int | None = None
     player_name: str = ""
     player_puuid: str = ""
     save_default: bool = True
@@ -945,11 +961,16 @@ def api_window_preview(
     allow_pw = True
     if bool(db.get_all_settings().get("anti_cheat_safe_mode", True)):
         win_info = next((w for w in capture.list_running_windows(include_shell=True) if int(w.get("hwnd") or 0) == int(hwnd)), None)
-        if win_info and is_anticheat_protected_game(
-            name=str(win_info.get("title") or ""),
-            process_names=[str(win_info.get("exe") or "")],
-        ):
+        if win_info is None:
+            # Fail closed when window identity cannot be confirmed under anti-cheat safe mode
             allow_pw = False
+        else:
+            exe_name = str(win_info.get("exe_name") or win_info.get("exe") or "")
+            if is_anticheat_protected_game(
+                name=str(win_info.get("title") or ""),
+                process_names=[exe_name] if exe_name else [],
+            ):
+                allow_pw = False
     img = capture.capture_window_image(hwnd, crop=crop, allow_printwindow=allow_pw)
     if img is None:
         raise HTTPException(status_code=404, detail="无法截取该窗口（可能已最小化或已关闭）")
@@ -2398,9 +2419,20 @@ def api_review_session(session_id: int, async_mode: bool = True) -> dict[str, An
 
     def _job(rep: TaskReporter | None = None) -> dict[str, Any]:
         if rep:
-            rep.update(detail="正在整理对局数据与关键帧，生成教练式复盘...")
-        res = ai_service.review_session(session_id)
-        res["summary_text"] = f"《{gname}》AI 复盘完成（{'含客户端对局数据' if res.get('has_match_data') else '基于截图'}）"
+            rep.update(detail="正在整理对局数据与关键帧，准备深度复盘...")
+        res = ai_service.review_session(
+            session_id,
+            progress_cb=(lambda msg: rep.update(detail=msg)) if rep else None,
+            auto_sync_lcu=True,
+            retry_recent_lcu=False,
+        )
+        if res.get("auto_synced_lcu"):
+            src_note = "已自动匹配大厅 LCU 完整战绩"
+        elif res.get("has_match_data"):
+            src_note = "含客户端对局数据"
+        else:
+            src_note = "基于截图"
+        res["summary_text"] = f"《{gname}》AI 复盘完成（{src_note}）"
         return res
 
     if async_mode:
@@ -2518,6 +2550,7 @@ def api_lol_set_perspective(session_id: int, body: LolSetPerspectiveReq) -> dict
             player_name=str(body.player_name or ""),
             player_puuid=str(body.player_puuid or ""),
             save_default=bool(body.save_default),
+            match_index=body.match_index,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2550,10 +2583,20 @@ def api_delete_screenshot(shot_id: int) -> dict[str, Any]:
                 p.unlink()
             except Exception:
                 pass
-    # If deleting this screenshot leaves a non-manual session with 0 frames, auto-clean that empty session
+    # Only auto-clean an ended auto/import session when deleting its last screenshot leaves zero content behind
     if parent_sid:
         parent = db.get_session(parent_sid)
-        if parent and parent.get("source") != "manual" and not (parent.get("screenshots") or []):
+        if (
+            parent
+            and parent.get("ended_at")
+            and parent.get("source") not in ("manual", "manual_track", "lcu_match", "rofl_match")
+            and not (parent.get("screenshots") or [])
+            and not (parent.get("matches") or [])
+            and not (parent.get("videos") or [])
+            and not str(parent.get("video_path") or "").strip()
+            and not str(parent.get("ai_summary") or "").strip()
+            and not str(parent.get("ai_review") or "").strip()
+        ):
             db.delete_session(parent_sid)
     return {"ok": True}
 
@@ -3091,7 +3134,7 @@ def api_clear_theme_bg() -> dict[str, Any]:
     return {"ok": True}
 
 
-# --- Guild System: 200 Built-in Titles, AI Exclusive Titles & 72 Software Achievements ---
+# --- Guild System: 200 Built-in Titles, AI Exclusive Titles & 75 Software Achievements ---
 
 @app.get("/api/guild/state")
 def api_guild_state() -> dict[str, Any]:
@@ -3382,8 +3425,8 @@ def api_system_backups() -> dict[str, Any]:
 @app.post("/api/system/restore-backup")
 def api_system_restore_backup(body: RestoreBackupReq) -> dict[str, Any]:
     try:
-        with db.suspended_connection():
-            res = updater.restore_database_backup(body.filename)
+        # restore_database_backup stops active tracker first and manages db.suspended_connection() internally
+        res = updater.restore_database_backup(body.filename)
         rinne_persona.invalidate_library_context()
         return res
     except (ValueError, FileNotFoundError) as exc:
@@ -3393,9 +3436,17 @@ def api_system_restore_backup(body: RestoreBackupReq) -> dict[str, Any]:
 
 
 @app.post("/api/system/restart")
-def api_system_restart() -> dict[str, Any]:
+def api_system_restart(elevate: bool = False) -> dict[str, Any]:
+    if elevate:
+        try:
+            updater.request_elevated_app_restart(delay_seconds=0.45)
+        except PermissionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"管理员提权重启失败：{exc}") from exc
+        return {"ok": True, "elevated": True, "message": "管理员授权成功，正在切换至管理员权限后台服务，请稍候..."}
     updater.request_app_restart(delay_seconds=0.55)
-    return {"ok": True, "message": "正在重启后台服务，请稍候..."}
+    return {"ok": True, "elevated": False, "message": "正在重启后台服务，请稍候..."}
 
 
 # --- Game MOD Manager & Safe Importer ---
@@ -3798,10 +3849,14 @@ def api_arcade_music_audio(url: str = Query(..., min_length=10)) -> Response:
         return Response(
             content=data,
             media_type=content_type,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={
+                "Cache-Control": "public, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
 
 
 @app.get("/api/arcade/music/midi-search")
@@ -3817,10 +3872,14 @@ def api_arcade_midi_file(url: str = Query(..., min_length=10)) -> Response:
         return Response(
             content=data,
             media_type="audio/midi",
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={
+                "Cache-Control": "public, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+            },
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
 
 
 class SaveArcadeTrackRequest(BaseModel):
@@ -3835,7 +3894,26 @@ class SaveArcadeTrackRequest(BaseModel):
     producer_style: str = "mitchie_m"
     voice_id: str = ""
     notes_count: int = 0
-    score: dict[str, Any] = {}
+    score: dict[str, Any] = Field(default_factory=dict)
+
+
+class PatchArcadeTrackRequest(BaseModel):
+    title: str | None = None
+    artist: str | None = None
+    kind: str | None = None
+    is_instrumental: bool | None = None
+    lead_instrument: str | None = None
+    bpm: int | None = None
+    musical_key: str | None = None
+    duration: float | None = None
+    producer_style: str | None = None
+    voice_id: str | None = None
+    notes_count: int | None = None
+    score: dict[str, Any] | None = None
+    favorite: bool | None = None
+    is_favorite: bool | None = None
+    play_inc: int | None = None
+    best_score: int | None = None
 
 
 @app.get("/api/arcade/music/library")
@@ -3854,13 +3932,21 @@ def api_arcade_music_track_get(track_id: int) -> dict[str, Any]:
 
 @app.post("/api/arcade/music/library")
 def api_arcade_music_track_save(body: SaveArcadeTrackRequest) -> dict[str, Any]:
-    tr = db.save_arcade_track(body.model_dump())
+    try:
+        tr = db.save_arcade_track(body.model_dump())
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=413 if "过大" in msg else 400, detail=msg)
     return {"ok": True, "track": tr}
 
 
 @app.patch("/api/arcade/music/library/{track_id}")
-def api_arcade_music_track_patch(track_id: int, patch: dict[str, Any]) -> dict[str, Any]:
-    tr = db.update_arcade_track(track_id, patch)
+def api_arcade_music_track_patch(track_id: int, patch: PatchArcadeTrackRequest) -> dict[str, Any]:
+    try:
+        tr = db.update_arcade_track(track_id, patch.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=413 if "过大" in msg else 400, detail=msg)
     if not tr:
         raise HTTPException(status_code=404, detail="曲目不存在")
     return {"ok": True, "track": tr}
@@ -3881,13 +3967,72 @@ class AiComposeRequest(BaseModel):
 
 @app.post("/api/arcade/music/ai-compose")
 def api_arcade_music_ai_compose(body: AiComposeRequest) -> dict[str, Any]:
-    try:
-        return ai_service.ai_compose_rhythm_track(
-            prompt=body.prompt,
-            style_hint=body.style_hint,
+    brief = (body.prompt or "").strip().replace("\n", " ")
+    if len(brief) > 16:
+        brief = brief[:16] + "…"
+    task_title = f"AI 灵感作曲「{brief}」" if brief else "AI 灵感作曲"
+
+    def _run(rep: Any) -> dict[str, Any]:
+        rep.update(progress=5, detail="正在准备灵感词与作曲模型...")
+        try:
+            res = ai_service.ai_compose_rhythm_track(
+                prompt=body.prompt,
+                style_hint=body.style_hint,
+                progress_cb=lambda p, d: rep.update(progress=p, detail=d),
+                cancel_event=rep.cancel_event,
+            )
+        except Exception as exc:
+            if exc.__class__.__name__ == "TaskCancelledError":
+                raise
+            raise RuntimeError(_scrub_secrets(str(exc))) from exc
+        rep.check_cancelled()
+        score = res.get("score") if isinstance(res, dict) else None
+        if not isinstance(score, dict) or not (score.get("lead_events") or []):
+            raise RuntimeError("AI 未生成可用乐谱，请重试一次")
+
+        rep.update(progress=95, detail="正在存入「我的曲库」...")
+        raw_title = str(score.get("title") or "AI 原创曲").strip()
+        bpm = int(score.get("bpm") or 120)
+        key_str = str(score.get("key") or "C").strip()
+        display_title = f"{raw_title} ({bpm} BPM · {key_str})"
+        saved_track = db.save_arcade_track(
+            {
+                "title": display_title,
+                "artist": str(score.get("artist") or "AI 灵感作曲"),
+                "kind": "ai_arrange",
+                "is_instrumental": True,
+                "lead_instrument": str(score.get("lead_instrument") or "piano"),
+                "bpm": bpm,
+                "musical_key": key_str,
+                "duration": float(score.get("duration") or 45.0),
+                "producer_style": str(score.get("producer_style") or "mitchie_m"),
+                "voice_id": "",
+                "notes_count": len(score.get("lead_events") or []),
+                "score": score,
+            }
         )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
+        rep.update(progress=100, detail=f"《{raw_title}》已存入「我的曲库」")
+        return {
+            "ok": True,
+            "track_id": saved_track["id"],
+            "title": saved_track.get("title") or display_title,
+            "raw_title": raw_title,
+            "bpm": bpm,
+            "key": key_str,
+            "model": str(res.get("model") or ""),
+        }
+
+    task = task_manager.submit(
+        kind="arcade_ai_compose",
+        title=task_title,
+        fn=_run,
+        detail="排队中...",
+        indeterminate=False,
+        refresh_hint="arcade_music",
+        dedup_key="arcade_ai_compose",
+        stall_threshold=55,
+    )
+    return {"ok": True, "async": True, "deduplicated": bool(task.get("deduplicated")), "task": task}
 
 
 # --- Hidden 3D Companion: Built-In Original Cel-Shaded Model + Local BYO-VRM / GLB Slot ---
@@ -4092,14 +4237,24 @@ def api_rinne_settings(body: RinneSettingsReq) -> dict[str, Any]:
     eff_mode = rinne_voice_baker.get_voice_mode(s)
     voice_on = bool(s.get("rinne_voice_enabled", True))
     rinne_on = s.get("rinne_enabled", True) is not False
-    if patch.get("rinne_voice_mode") == "realtime" and voice_on and rinne_on:
+    is_locked_preset = str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET) == rinne_voice.DEFAULT_VOICE_PRESET
+    if patch.get("rinne_voice_mode") == "realtime" and voice_on and rinne_on and is_locked_preset:
         rinne_voice_baker.warmup_worker_async()
     elif (
         patch.get("rinne_voice_enabled") is False
         or patch.get("rinne_enabled") is False
         or patch.get("rinne_voice_mode") == "async_only"
     ):
-        threading.Thread(target=rinne_voice_baker.unload_worker_vram, daemon=True).start()
+        def _unload_resources(unload_asr: bool) -> None:
+            rinne_voice_baker.unload_worker_vram()
+            if unload_asr:
+                rinne_asr.unload_offline_asr()
+
+        threading.Thread(
+            target=_unload_resources,
+            args=(patch.get("rinne_enabled") is False,),
+            daemon=True,
+        ).start()
     saved_ach = s.get("gc_unlocked_achievements") or {}
     unlocked = bool(s.get("rinne_unlocked", False)) or (isinstance(saved_ach, dict) and bool(saved_ach.get("ach_rinne_window")))
     return {
@@ -4166,8 +4321,16 @@ async def api_rinne_chat(body: RinneChatReq) -> dict[str, Any]:
         s = db.get_all_settings()
         hw = rinne_voice_baker.detect_hardware_tier()
         can_rt = bool(hw.get("ready") and hw.get("model_downloaded"))
-        # Quietly pre-warm GPU ONLY if voice is enabled AND realtime voice mode is explicitly selected!
-        if can_rt and bool(s.get("rinne_voice_enabled", True)) and rinne_voice_baker.get_voice_mode(s) == "realtime":
+        rinne_on = s.get("rinne_enabled", True) is not False
+        is_locked_preset = str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET) == rinne_voice.DEFAULT_VOICE_PRESET
+        # Quietly pre-warm GPU ONLY if Rinne + voice + locked preset + realtime mode are all active!
+        if (
+            can_rt
+            and rinne_on
+            and bool(s.get("rinne_voice_enabled", True))
+            and is_locked_preset
+            and rinne_voice_baker.get_voice_mode(s) == "realtime"
+        ):
             rinne_voice_baker.warmup_worker_async()
         return can_rt
 
@@ -4290,10 +4453,14 @@ async def api_rinne_voice_chat(
         s = db.get_all_settings()
         hw = rinne_voice_baker.detect_hardware_tier()
         can_rt_local = bool(hw.get("ready") and hw.get("model_downloaded"))
-        # Quietly pre-warm GPU ONLY if voice is enabled AND realtime voice mode is explicitly selected!
+        rinne_on = s.get("rinne_enabled", True) is not False
+        is_locked_preset = str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET) == rinne_voice.DEFAULT_VOICE_PRESET
+        # Quietly pre-warm GPU ONLY if Rinne + voice + locked preset + realtime mode are all active!
         if (
             can_rt_local
+            and rinne_on
             and bool(s.get("rinne_voice_enabled", True))
+            and is_locked_preset
             and rinne_voice_baker.get_voice_mode(s) == "realtime"
         ):
             rinne_voice_baker.warmup_worker_async()
@@ -4372,12 +4539,21 @@ async def api_rinne_voice_chat(
                 )
 
         final_transcript = (final_transcript or "").strip()
-        if not final_transcript:
-            raise HTTPException(status_code=400, detail="没听清刚才说的话，可以靠近麦克风再说一遍哦")
-
         can_rt = await warmup_task
+        if not final_transcript:
+            return {
+                "ok": True,
+                "empty_speech": True,
+                "transcript": "",
+                "asr_route": asr_route,
+                "reply": None,
+                "realtime_voice_ready": can_rt,
+                "detail": "没听清刚才说的话，可以靠近麦克风再说一遍哦",
+            }
+
         return {
             "ok": True,
+            "empty_speech": False,
             "transcript": final_transcript,
             "asr_route": asr_route,
             "reply": reply,
@@ -4388,7 +4564,7 @@ async def api_rinne_voice_chat(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=_scrub_secrets(str(exc)))
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"凛音暂时没听清：{_scrub_secrets(str(exc))}")
+        raise HTTPException(status_code=500, detail=f"语音对话处理失败：{_scrub_secrets(str(exc))}")
     finally:
         try:
             await warmup_task
@@ -4472,7 +4648,8 @@ def api_rinne_install_static_pack(body: RinneInstallStaticReq | None = None) -> 
     req = body or RinneInstallStaticReq()
     prefer_local = bool(req.prefer_local) and not bool(req.force_remote)
     skip_if_same = bool(req.skip_if_up_to_date)
-    repo_override = str(req.repo or "").strip()
+    # Pin repository strictly to saved `update_repo` setting (never trust arbitrary per-request repo overrides)
+    repo_override = ""
     is_update = rinne_voice_baker.has_local_voice_pack() and not prefer_local
 
     def _run(rep: TaskReporter) -> dict[str, Any]:
@@ -4619,7 +4796,14 @@ def api_rinne_voice_warmup(force: bool = False) -> dict[str, Any]:
     """Non-blocking warmup of local GPU worker + Dual CUDAGraph when realtime mode or chat is active."""
     s = db.get_all_settings()
     started = False
-    if bool(s.get("rinne_voice_enabled", True)) and (force or rinne_voice_baker.get_voice_mode(s) == "realtime"):
+    rinne_on = s.get("rinne_enabled", True) is not False
+    is_locked_preset = str(s.get("rinne_voice_preset") or rinne_voice.DEFAULT_VOICE_PRESET) == rinne_voice.DEFAULT_VOICE_PRESET
+    if (
+        rinne_on
+        and bool(s.get("rinne_voice_enabled", True))
+        and is_locked_preset
+        and (force or rinne_voice_baker.get_voice_mode(s) == "realtime")
+    ):
         started = rinne_voice_baker.warmup_worker_async()
     return {"ok": True, "warming": started, "voice_pack": rinne_voice_baker.baker.status(s)}
 

@@ -1197,6 +1197,7 @@ def _call_llm(
                 "tokens_out": int(usage.get("output_tokens") or 0),
                 "model": model,
                 "grounding_sources": grounding_a,
+                "search_used": bool(grounding_a),
             }
 
         else:
@@ -1359,6 +1360,7 @@ def _call_llm(
                 "tokens_out": int(usage.get("completion_tokens") or 0),
                 "model": model,
                 "grounding_sources": grounding_o,
+                "search_used": bool(grounding_o),
             }
 
 
@@ -1800,10 +1802,29 @@ _REVIEW_FOCUS = {
 }
 
 
-def review_session(session_id: int) -> dict[str, Any]:
-    """Esports post-game review (复盘): coaching-style analysis from screenshots + captured match data."""
+def review_session(
+    session_id: int,
+    progress_cb: Callable[[str], None] | None = None,
+    auto_sync_lcu: bool = True,
+    retry_recent_lcu: bool = False,
+) -> dict[str, Any]:
+    """Esports post-game review (复盘): coaching-style analysis from screenshots + captured match data.
+
+    For League of Legends sessions, automatically tries to pull & match this session's full LCU timeline
+    match record from the running lobby before invoking AI coaching.
+    Uses the flagship `writer` model settings (model, thinking depth, provider/API key) for deep tactical analysis.
+    If the configured writer model is text-only and screenshots exist, falls back to extracting a concise visual
+    observation via the `vision` model first so screenshots are never silently lost.
+    """
     from app.config import is_lol_game
-    from app.lol_live import format_matches_for_prompt
+    from app.lol_live import ensure_lcu_match_for_session, format_matches_for_prompt
+
+    def _step(msg: str) -> None:
+        if progress_cb:
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
 
     sess = db.get_session(session_id)
     if not sess:
@@ -1812,7 +1833,30 @@ def review_session(session_id: int) -> dict[str, Any]:
     if not game:
         raise ValueError("Game not found")
     settings = db.get_all_settings()
-    cfg = _resolve_provider(settings, tier="vision")
+    cfg = _resolve_provider(settings, tier="writer")
+
+    profile = "lol" if is_lol_game(game.get("name", ""), game.get("process_names")) else "generic"
+    auto_synced_lcu = False
+    if profile == "lol" and auto_sync_lcu:
+        _step("正在连接《英雄联盟》大厅并自动匹配本局官方战绩...")
+        try:
+            sync_res = ensure_lcu_match_for_session(
+                session_id,
+                limit=20,
+                retry_if_recent=retry_recent_lcu,
+            )
+            if sync_res.get("matched", 0) > 0:
+                auto_synced_lcu = True
+                refreshed = db.get_session(session_id)
+                if refreshed:
+                    sess = refreshed
+                _step("已自动匹配本局 LCU 完整战绩与时间线，正在调用旗舰写作模型深度复盘...")
+            else:
+                _step("正在整理对局数据与关键帧，调用旗舰写作模型深度复盘...")
+        except Exception:
+            _step("正在整理对局数据与关键帧，调用旗舰写作模型深度复盘...")
+    else:
+        _step("正在整理对局数据与关键帧，调用旗舰写作模型深度复盘...")
 
     shots = sess.get("screenshots") or []
     matches = sess.get("matches") or []
@@ -1821,7 +1865,6 @@ def review_session(session_id: int) -> dict[str, Any]:
 
     db.update_session(session_id, {"ai_review_status": "running"})
     try:
-        profile = "lol" if is_lol_game(game.get("name", ""), game.get("process_names")) else "generic"
         role, focus = _REVIEW_FOCUS[profile]
         dur_sec = int(sess.get("duration_seconds") or 0)
         header = (
@@ -1835,6 +1878,39 @@ def review_session(session_id: int) -> dict[str, Any]:
             header += f"\n【游戏客户端官方对局数据（准确，优先采信）】\n{match_txt}\n"
         else:
             header += "\n（本次没有采集到客户端对局数据，请完全依据截图中可见的计分板、KDA、补刀、小地图、经济与提示信息推断，看不清的不要编造。）\n"
+
+        frame_parts, valid_ids, frames_sent = _pack_session_frames(sess, settings, max_highlights=20)
+        writer_is_vision, _ = _infer_model_caps(cfg["model"], cfg["provider"])
+        attach_frames_to_writer = bool(frame_parts and writer_is_vision)
+
+        # If the user configured a text-only writer model (e.g. DeepSeek-R1/V3) and screenshots are present,
+        # extract concise visual evidence with the vision model first so coaching stays grounded in the frames.
+        if frame_parts and not writer_is_vision:
+            vision_cfg = _resolve_provider(settings, tier="vision")
+            vis_ok, _ = _infer_model_caps(vision_cfg["model"], vision_cfg["provider"])
+            vis_ready = vis_ok and (not vision_cfg.get("requires_key", True) or bool(vision_cfg.get("api_key")))
+            if vis_ready:
+                try:
+                    vis_prompt: list[dict[str, Any]] = [
+                        {
+                            "type": "text",
+                            "text": (
+                                f"你是电竞比赛画面记录员。请严格按截图事实整理本次《{game['name']}》对局截图中的关键画面证据"
+                                "（含可见的截图 #ID、计分板/KDA/补刀/经济/小地图站位/关键团战或阵亡瞬间），"
+                                "输出 250~500 字中文要点，供教练做赛后复盘；看不清的不要编造。"
+                            ),
+                        },
+                        *frame_parts,
+                    ]
+                    vis_res = _call_llm(vision_cfg, vis_prompt, expect_json=False, temperature=0.3)
+                    vis_notes = str(vis_res.get("text") or "").strip()
+                    if vis_notes:
+                        header += f"\n【对局截图画面观察笔记（视觉模型提取）】\n{vis_notes}\n"
+                except Exception:
+                    pass
+            elif not match_txt and not (sess.get("user_note") or "").strip():
+                attach_frames_to_writer = True
+
         header += (
             f"\n{focus}\n"
             "要求：像教练一样直接、具体、可执行，指出具体时间点和画面证据（引用截图 #ID 或对局时间）；优点和问题都要讲，不要空泛鼓励。\n"
@@ -1853,8 +1929,8 @@ def review_session(session_id: int) -> dict[str, Any]:
             "}"
         )
         prompt_parts: list[dict[str, Any]] = [{"type": "text", "text": header}]
-        frame_parts, valid_ids, frames_sent = _pack_session_frames(sess, settings, max_highlights=20)
-        prompt_parts.extend(frame_parts)
+        if attach_frames_to_writer:
+            prompt_parts.extend(frame_parts)
 
         res = _call_llm(cfg, prompt_parts, expect_json=True, temperature=0.4)
         parsed = _extract_json(res["text"]) or {}
@@ -1917,7 +1993,14 @@ def review_session(session_id: int) -> dict[str, Any]:
                 }
             )
         updated = db.update_session(session_id, patch)
-        return {"ok": True, "session": updated, "review": data, "frames_sent": frames_sent, "has_match_data": bool(matches)}
+        return {
+            "ok": True,
+            "session": updated,
+            "review": data,
+            "frames_sent": frames_sent,
+            "has_match_data": bool(matches),
+            "auto_synced_lcu": auto_synced_lcu,
+        }
     except BaseException as exc:
         db.update_session(session_id, {"ai_review_status": "error" if isinstance(exc, Exception) else ""})
         raise
@@ -3075,8 +3158,6 @@ def batch_build_search_aliases(
                 continue
             g = by_id.get(gid)
             if not g:
-                continue
-            if not game_ids and str(g.get("tag_source") or "") == "manual":
                 continue
             en = str(it.get("en") or "").strip()[:120]
             raw_aliases = it.get("aliases") or []
@@ -4361,8 +4442,29 @@ def _compile_ai_score_to_v3(raw: dict[str, Any], user_prompt: str = "") -> dict[
     }
 
 
-def ai_compose_rhythm_track(prompt: str = "", style_hint: str = "") -> dict[str, Any]:
+def ai_compose_rhythm_track(
+    prompt: str = "",
+    style_hint: str = "",
+    progress_cb: Callable[[int, str], None] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, Any]:
     """Use the user's configured LLM to compose an original, unformulaic multi-track v3_score."""
+    def _emit(pct: int, msg: str) -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(max(0, min(99, int(pct))), str(msg or ""))
+        except Exception:
+            pass
+
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            from app.task_manager import TaskCancelledError
+            raise TaskCancelledError("AI 谱曲已撤销")
+
+    _check_cancel()
+    _emit(8, "正在连接 AI 作曲模型...")
+
     settings = db.get_all_settings()
     cfg = _resolve_provider(settings, tier="writer")
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
@@ -4374,6 +4476,8 @@ def ai_compose_rhythm_track(prompt: str = "", style_hint: str = "") -> dict[str,
     hint_txt = (style_hint or "").strip()[:60]
     if not user_idea:
         user_idea = "自由发挥一首令人惊艳、有鲜明记忆点与情绪反差的原创游戏/动漫配乐"
+
+    _emit(18, "正在构思旋律、和声与配器...")
 
     sys_prompt = f"""你是一位才华横溢的日本动漫与游戏作曲家（擅长久石让、植松伸夫、目黑将司、光田康典、YOASOBI 与爵士 City-Pop 风格）。
 请根据用户的灵感描述，创作一首**绝不落俗套、极具旋律记忆点、结构完整**的 16~20 小节原创器乐曲，并严格输出单个 JSON 对象（不要任何多余说明或 Markdown）。
@@ -4417,20 +4521,49 @@ def ai_compose_rhythm_track(prompt: str = "", style_hint: str = "") -> dict[str,
 }}
 说明：`lead` 和 `counter` 数组的每一项为 `[step16, dur16, 音名(如"G5"/"Eb4"/"F#5"), 力度(0.5~1.0)]`。4/4 拍 `step16` 范围 `0..15`，3/4 和 6/8 拍范围 `0..11`。请输出完整 16~20 个小节。"""
 
+    stream_state = {"pct": 18, "ts": time.monotonic()}
+
+    def _on_stream(info: dict[str, Any]) -> None:
+        if not isinstance(info, dict):
+            return
+        chars = int(info.get("chars") or 0)
+        thoughts = int(info.get("thought_chunks") or 0)
+        now_m = time.monotonic()
+        if chars <= 0:
+            pct = min(32, 20 + thoughts * 2)
+            msg = "正在构思主旋律与和弦走向..."
+        else:
+            pct = min(84, 32 + int((chars / 3800.0) * 52))
+            if pct < 48:
+                msg = "正在谱写主歌与核心旋律..."
+            elif pct < 66:
+                msg = "正在编排副歌高潮与伴奏..."
+            else:
+                msg = "正在润色副旋律与收尾..."
+        if pct > stream_state["pct"] or (now_m - stream_state["ts"]) >= 2.5:
+            stream_state["pct"] = max(stream_state["pct"], pct)
+            stream_state["ts"] = now_m
+            _emit(stream_state["pct"], msg)
+
     res = _call_llm(
         fast_cfg,
         [{"type": "text", "text": sys_prompt}],
         expect_json=True,
         temperature=0.88,
         use_google_search=False,
+        stream_cb=_on_stream if progress_cb is not None else None,
+        cancel_event=cancel_event,
     )
+    _check_cancel()
+    _emit(88, "正在整理多轨乐谱与节奏...")
     parsed = _extract_json(res.get("text") or "")
     if not isinstance(parsed, dict):
         raise RuntimeError("AI 未返回有效的 JSON 乐谱格式，请重试一次。")
     score = _compile_ai_score_to_v3(parsed, user_prompt=user_idea)
+    _emit(94, "乐谱创作完成，准备入库...")
     return {
         "ok": True,
         "score": score,
-        "model": cfg.get("model") or "",
-        "provider": cfg.get("provider") or "",
+        "model": fast_cfg.get("model") or "",
+        "provider": fast_cfg.get("provider") or "",
     }

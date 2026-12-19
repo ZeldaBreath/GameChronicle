@@ -94,7 +94,17 @@ class TaskManager:
                 for existing_id in self._order:
                     et = self._tasks.get(existing_id)
                     if et and et["status"] in ("queued", "running") and et.get("dedup_key") == dkey:
-                        if not et.get("cancel_requested") or kind in ("app_update", "app_rollback", "platform_sync", "ai_merge_apply"):
+                        if not et.get("cancel_requested") or kind in (
+                            "app_update",
+                            "app_rollback",
+                            "platform_sync",
+                            "ai_merge_apply",
+                            "rinne_model_dl",
+                            "rinne_asr_install",
+                            "rinne_voice_bake",
+                            "rinne_dynamic_bake",
+                            "rinne_voice_pack_install",
+                        ):
                             snap = self._snapshot_locked(et)
                             snap["deduplicated"] = True
                             return snap
