@@ -25,6 +25,168 @@
     return /^https?:\/\//i.test(s) ? s : fallback;
   }
 
+  function _fmtMdInline(escapedText) {
+    const codeTokens = [];
+    let s = String(escapedText || "").replace(/`([^`]+)`/g, (_, code) => {
+      const idx = codeTokens.length;
+      codeTokens.push(`<code>${code}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => (
+      `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    ));
+    s = s.replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || "");
+    return s;
+  }
+
+  function _splitMdTableRow(rawLine) {
+    let trimmed = rawLine.trim();
+    if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+    return trimmed.split("|").map((c) => c.trim());
+  }
+
+  function _isMdTableSep(rawLine) {
+    const cells = _splitMdTableRow(rawLine);
+    return cells.length >= 2 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+  }
+
+  function _renderReleaseMarkdown(md) {
+    const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    let listTag = "";
+    let quoteLines = [];
+    let inCode = false;
+    let codeLines = [];
+
+    const flushList = () => {
+      if (listTag) {
+        out.push(`</${listTag}>`);
+        listTag = "";
+      }
+    };
+    const flushQuote = () => {
+      if (!quoteLines.length) return;
+      out.push(`<blockquote class="gc-upd-md-quote">${_renderReleaseMarkdown(quoteLines.join("\n"))}</blockquote>`);
+      quoteLines = [];
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const trimmed = raw.trim();
+
+      if (inCode) {
+        if (trimmed.startsWith("```")) {
+          out.push(`<pre class="gc-upd-md-code"><code>${_e(codeLines.join("\n"))}</code></pre>`);
+          inCode = false;
+          codeLines = [];
+        } else {
+          codeLines.push(raw);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith("```")) {
+        flushList();
+        flushQuote();
+        inCode = true;
+        codeLines = [];
+        continue;
+      }
+
+      if (/^>\s?/.test(trimmed)) {
+        flushList();
+        quoteLines.push(trimmed.replace(/^>\s?/, ""));
+        continue;
+      }
+      flushQuote();
+
+      if (!trimmed) {
+        flushList();
+        continue;
+      }
+
+      if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) {
+        flushList();
+        out.push(`<hr class="gc-upd-md-hr" />`);
+        continue;
+      }
+
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushList();
+        const lvl = Math.min(4, Math.max(2, hMatch[1].length));
+        out.push(`<h${lvl} class="gc-upd-md-h${lvl}">${_fmtMdInline(_e(hMatch[2]))}</h${lvl}>`);
+        continue;
+      }
+
+      // GitHub Flavored Markdown table
+      if (trimmed.includes("|") && i + 1 < lines.length && _isMdTableSep(lines[i + 1])) {
+        flushList();
+        const headers = _splitMdTableRow(trimmed);
+        i += 1; // skip separator row
+        const bodyRows = [];
+        while (i + 1 < lines.length && lines[i + 1].trim().includes("|") && !/^#{1,4}\s/.test(lines[i + 1].trim())) {
+          i += 1;
+          bodyRows.push(_splitMdTableRow(lines[i]));
+        }
+        const thHtml = headers.map((h) => `<th>${_fmtMdInline(_e(h))}</th>`).join("");
+        const trHtml = bodyRows.map((row) => (
+          `<tr>${headers.map((_, ci) => `<td>${_fmtMdInline(_e(row[ci] ?? ""))}</td>`).join("")}</tr>`
+        )).join("");
+        out.push(`<div class="gc-upd-md-table-wrap"><table class="gc-upd-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trHtml}</tbody></table></div>`);
+        continue;
+      }
+
+      const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+      if (ulMatch) {
+        if (listTag !== "ul") {
+          flushList();
+          out.push(`<ul class="gc-upd-md-list">`);
+          listTag = "ul";
+        }
+        out.push(`<li>${_fmtMdInline(_e(ulMatch[1]))}</li>`);
+        continue;
+      }
+
+      const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (olMatch) {
+        if (listTag !== "ol") {
+          flushList();
+          out.push(`<ol class="gc-upd-md-list">`);
+          listTag = "ol";
+        }
+        out.push(`<li>${_fmtMdInline(_e(olMatch[1]))}</li>`);
+        continue;
+      }
+
+      flushList();
+      out.push(`<p>${_fmtMdInline(_e(trimmed))}</p>`);
+    }
+
+    if (inCode && codeLines.length) {
+      out.push(`<pre class="gc-upd-md-code"><code>${_e(codeLines.join("\n"))}</code></pre>`);
+    }
+    flushQuote();
+    flushList();
+    return out.join("");
+  }
+
+  function _stripMarkdownSummary(md) {
+    return String(md || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^#{1,6}\s*/gm, "")
+      .replace(/^>\s?/gm, "")
+      .replace(/^[-*+]\s+/gm, "")
+      .replace(/^---+$/gm, " ")
+      .replace(/[*_`~|]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function _formatUpdateErr(rawErr) {
     const msg = String(rawErr || "检查更新失败");
     if (/403|rate limit/i.test(msg)) {
@@ -68,8 +230,7 @@
     banner.id = "gcUpdateBanner";
     banner.className = "gc-upd-banner";
     const headline = `发现新稳定发行版 v${chk.latest_version}`;
-    const subTxt = (chk.release_notes || chk.message || "点击查看更新内容并一键安全备份升级")
-      .replace(/\s+/g, " ")
+    const subTxt = _stripMarkdownSummary(chk.release_notes || chk.message || "点击查看更新内容并一键安全备份升级")
       .slice(0, 72);
     banner.innerHTML = `
       <div class="gc-upd-banner-ico">🎉</div>
@@ -191,7 +352,7 @@
       if (notesEl) {
         if (chk.release_notes) {
           notesEl.style.display = "";
-          notesEl.innerHTML = `<div class="gc-upd-notes-head">${_e(chk.release_name || "更新日志")}</div><pre class="gc-upd-notes-pre">${_e(chk.release_notes)}</pre>`;
+          notesEl.innerHTML = `<div class="gc-upd-notes-head">${_e(chk.release_name || "更新日志")}</div><div class="gc-upd-notes-md">${_renderReleaseMarkdown(chk.release_notes)}</div>`;
         } else {
           notesEl.style.display = "none";
         }

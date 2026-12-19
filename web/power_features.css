@@ -761,6 +761,104 @@ html:not([data-theme-mode="light"]) .gc-mp-tag.reas { color: #c4b5fd; }
   line-height: 1.55;
   color: var(--text);
 }
+.gc-upd-notes-md {
+  padding: 12px 14px;
+  max-height: 300px;
+  overflow-y: auto;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text);
+  word-break: break-word;
+}
+.gc-upd-notes-md > :first-child { margin-top: 0; }
+.gc-upd-notes-md > :last-child { margin-bottom: 0; }
+.gc-upd-notes-md .gc-upd-md-h2 {
+  font-size: 14px;
+  font-weight: 800;
+  margin: 12px 0 6px;
+  color: var(--text);
+}
+.gc-upd-notes-md .gc-upd-md-h3 {
+  font-size: 13px;
+  font-weight: 800;
+  margin: 11px 0 5px;
+  color: var(--text);
+}
+.gc-upd-notes-md .gc-upd-md-h4 {
+  font-size: 12.5px;
+  font-weight: 700;
+  margin: 9px 0 4px;
+  color: var(--accent, #7f9cff);
+}
+.gc-upd-notes-md p {
+  margin: 5px 0;
+}
+.gc-upd-notes-md .gc-upd-md-list {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+.gc-upd-notes-md .gc-upd-md-list li {
+  margin: 3px 0;
+}
+.gc-upd-notes-md .gc-upd-md-quote {
+  margin: 8px 0;
+  padding: 8px 11px;
+  border-left: 3px solid var(--accent, #7f9cff);
+  background: rgba(127, 156, 255, 0.08);
+  border-radius: 0 8px 8px 0;
+  font-size: 12px;
+  color: var(--text);
+}
+.gc-upd-notes-md .gc-upd-md-quote p { margin: 3px 0; }
+.gc-upd-notes-md .gc-upd-md-quote .gc-upd-md-list { margin: 4px 0 2px; }
+.gc-upd-notes-md .gc-upd-md-hr {
+  border: none;
+  border-top: 1px dashed var(--border);
+  margin: 10px 0;
+}
+.gc-upd-notes-md code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.16);
+}
+.gc-upd-notes-md .gc-upd-md-code {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.24);
+  overflow-x: auto;
+}
+.gc-upd-notes-md .gc-upd-md-code code {
+  background: none;
+  padding: 0;
+}
+.gc-upd-notes-md a {
+  color: var(--accent, #7f9cff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.gc-upd-notes-md .gc-upd-md-table-wrap {
+  margin: 8px 0;
+  overflow-x: auto;
+}
+.gc-upd-notes-md .gc-upd-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.gc-upd-notes-md .gc-upd-md-table th,
+.gc-upd-notes-md .gc-upd-md-table td {
+  border: 1px solid var(--border);
+  padding: 5px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+.gc-upd-notes-md .gc-upd-md-table th {
+  font-weight: 700;
+  background: rgba(127, 127, 127, 0.08);
+}
 
 /* ===== LOL Official LCU Match Center & Scoreboard Cards ===== */
 .lol-match-panel {
