@@ -296,7 +296,7 @@
     const cur = (up.meta && up.meta.current) || {};
     const modeLbl = cur.install_mode === "git" ? "Git 源码模式" : "发行版模式";
     const shaTxt = cur.commit_short ? ` · ${cur.commit_short}` : "";
-    verEl.innerHTML = `<span class="badge badge-cyan">v${_e(cur.version || "1.1.1")}${_e(shaTxt)}</span><span class="badge">${modeLbl}</span>`;
+    verEl.innerHTML = `<span class="badge badge-cyan">v${_e(cur.version || "1.1.2")}${_e(shaTxt)}</span><span class="badge">${modeLbl}</span>`;
 
     const chk = up.latestCheck;
     if (relLink) {
@@ -568,7 +568,7 @@
         window.checkAppUpdates(false, true);
       }
     } catch {
-      up.meta = up.meta || { current: { version: "1.1.1", install_mode: "release" } };
+      up.meta = up.meta || { current: { version: "1.1.2", install_mode: "release" } };
       _renderCard();
     }
   };

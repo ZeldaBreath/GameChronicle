@@ -12,17 +12,20 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
+import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
 
 from app import capture, db, review_research, web_search
-from app.config import SCREENSHOTS_DIR, STATUS_LABELS
+from app.config import DATA_DIR, SCREENSHOTS_DIR, STATUS_LABELS
 
 REVIEW_STYLES = {
     "deep": {
@@ -779,6 +782,171 @@ def provider_supports_native_search(cfg: dict[str, Any]) -> bool:
     return False
 
 
+_THINKING_RANK = {"MINIMAL": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4, "XHIGH": 5}
+
+
+def cap_batch_thinking(cfg: dict[str, Any], max_level: str = "MINIMAL") -> dict[str, Any]:
+    """Return a copy of `cfg` whose `thinking_level` is capped at `max_level` (MINIMAL/LOW) to avoid runaway thinking bills on bulk batch jobs."""
+    out = dict(cfg)
+    target = str(max_level or "MINIMAL").strip().upper()
+    if target not in _THINKING_RANK:
+        target = "LOW"
+    proto = str(out.get("protocol") or "").strip().lower()
+    prov = str(out.get("provider") or "").strip().lower()
+    cur = str(out.get("thinking_level") or "").strip().upper()
+    # Always cap Gemini, Anthropic, OpenAI/OpenRouter/xAI reasoning models when unset or above target
+    if proto in ("gemini", "anthropic") or prov in ("gemini", "anthropic", "openai", "openrouter", "xai", "openai_compat"):
+        if not cur or _THINKING_RANK.get(cur, 99) > _THINKING_RANK[target]:
+            out["thinking_level"] = target
+    return out
+
+
+_USAGE_LEDGER_LOCK = threading.Lock()
+_USAGE_LEDGER_PATH = DATA_DIR / "ai_usage_ledger.json"
+
+
+def _empty_usage_bucket() -> dict[str, int]:
+    return {"calls": 0, "tokens_in": 0, "tokens_out": 0, "tokens_thought": 0, "search_calls": 0}
+
+
+def _load_usage_ledger_locked() -> dict[str, Any]:
+    today = datetime.now().strftime("%Y-%m-%d")
+    base: dict[str, Any] = {
+        "today_date": today,
+        "today": _empty_usage_bucket(),
+        "total": _empty_usage_bucket(),
+        "by_model": {},
+        "updated_at": "",
+    }
+    if not _USAGE_LEDGER_PATH.is_file():
+        return base
+    try:
+        raw = json.loads(_USAGE_LEDGER_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return base
+        total = {**_empty_usage_bucket(), **(raw.get("total") or {})}
+        if str(raw.get("today_date") or "") == today:
+            tod = {**_empty_usage_bucket(), **(raw.get("today") or {})}
+        else:
+            tod = _empty_usage_bucket()
+        by_model = raw.get("by_model") if isinstance(raw.get("by_model"), dict) else {}
+        return {
+            "today_date": today,
+            "today": {k: int(tod.get(k) or 0) for k in _empty_usage_bucket()},
+            "total": {k: int(total.get(k) or 0) for k in _empty_usage_bucket()},
+            "by_model": by_model,
+            "updated_at": str(raw.get("updated_at") or ""),
+        }
+    except Exception:
+        return base
+
+
+def _save_usage_ledger_locked(data: dict[str, Any]) -> None:
+    tmp_path: Path | None = None
+    try:
+        _USAGE_LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = _USAGE_LEDGER_PATH.parent / f".ai_usage_{secrets.token_hex(4)}.tmp"
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_path, _USAGE_LEDGER_PATH)
+        tmp_path = None
+    except Exception:
+        pass
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _record_llm_usage(
+    *,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
+    tokens_thought: int = 0,
+    search_used: bool = False,
+    model: str = "",
+    cancel_event: Any = None,
+) -> None:
+    """Record LLM token & search usage to both the active background task and persistent local ledger."""
+    ti = max(0, int(tokens_in or 0))
+    to = max(0, int(tokens_out or 0))
+    tt = max(0, int(tokens_thought or 0))
+    su = bool(search_used)
+    m_name = str(model or "").strip()
+    try:
+        from app.task_manager import task_manager
+        task_manager.record_ai_usage(
+            tokens_in=ti,
+            tokens_out=to,
+            tokens_thought=tt,
+            search_used=su,
+            model=m_name,
+            cancel_event=cancel_event,
+        )
+    except Exception:
+        pass
+    with _USAGE_LEDGER_LOCK:
+        ledger = _load_usage_ledger_locked()
+        for bucket_key in ("today", "total"):
+            b = ledger[bucket_key]
+            b["calls"] = int(b.get("calls") or 0) + 1
+            b["tokens_in"] = int(b.get("tokens_in") or 0) + ti
+            b["tokens_out"] = int(b.get("tokens_out") or 0) + to
+            b["tokens_thought"] = int(b.get("tokens_thought") or 0) + tt
+            if su:
+                b["search_calls"] = int(b.get("search_calls") or 0) + 1
+        if m_name:
+            bm = ledger["by_model"]
+            mb = bm.get(m_name)
+            if not isinstance(mb, dict):
+                mb = _empty_usage_bucket()
+                bm[m_name] = mb
+            mb["calls"] = int(mb.get("calls") or 0) + 1
+            mb["tokens_in"] = int(mb.get("tokens_in") or 0) + ti
+            mb["tokens_out"] = int(mb.get("tokens_out") or 0) + to
+            mb["tokens_thought"] = int(mb.get("tokens_thought") or 0) + tt
+            if su:
+                mb["search_calls"] = int(mb.get("search_calls") or 0) + 1
+        ledger["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _save_usage_ledger_locked(ledger)
+
+
+def get_ai_usage_summary() -> dict[str, Any]:
+    with _USAGE_LEDGER_LOCK:
+        ledger = _load_usage_ledger_locked()
+        top_models = sorted(
+            (
+                {"model": m, **{k: int((v or {}).get(k) or 0) for k in _empty_usage_bucket()}}
+                for m, v in (ledger.get("by_model") or {}).items()
+                if isinstance(v, dict)
+            ),
+            key=lambda x: -(x["tokens_out"] + x["tokens_in"]),
+        )[:8]
+        return {
+            "ok": True,
+            "today_date": ledger["today_date"],
+            "today": dict(ledger["today"]),
+            "total": dict(ledger["total"]),
+            "top_models": top_models,
+            "updated_at": ledger.get("updated_at") or "",
+        }
+
+
+def reset_ai_usage_ledger() -> dict[str, Any]:
+    with _USAGE_LEDGER_LOCK:
+        today = datetime.now().strftime("%Y-%m-%d")
+        fresh = {
+            "today_date": today,
+            "today": _empty_usage_bucket(),
+            "total": _empty_usage_bucket(),
+            "by_model": {},
+            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _save_usage_ledger_locked(fresh)
+        return {"ok": True, **fresh, "top_models": []}
+
+
 def _raise_http_error(label: str, status_code: int, body_text: str) -> None:
     """Raise a user-friendly RuntimeError that distinguishes real 429 rate limits from other failures."""
     snippet = (body_text or "").strip()[:400]
@@ -874,7 +1042,9 @@ def _call_llm(
             t_lvl = (cfg.get("thinking_level") or "").strip().upper()
             if t_lvl in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
                 if "2.5" in model.lower():
-                    bmap = {"MINIMAL": 0, "LOW": 1024, "MEDIUM": 4096, "HIGH": 12288, "XHIGH": 24576}
+                    # Gemini 2.5 Pro disallows thinkingBudget=0; use 128 minimum to stay ultra-low cost
+                    min_b = 128 if "pro" in model.lower() else 0
+                    bmap = {"MINIMAL": min_b, "LOW": 1024, "MEDIUM": 4096, "HIGH": 12288, "XHIGH": 24576}
                     payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": bmap[t_lvl]}
                 else:
                     payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": t_lvl}
@@ -914,7 +1084,13 @@ def _call_llm(
                                         payload.pop("safetySettings", None)
                                         retried = True
                                 if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
-                                    payload["generationConfig"].pop("thinkingConfig", None)
+                                    tc = payload["generationConfig"].get("thinkingConfig") or {}
+                                    if tc.get("thinkingLevel") == "MINIMAL":
+                                        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                                    elif tc.get("thinkingBudget") == 0:
+                                        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 1024}
+                                    else:
+                                        payload["generationConfig"].pop("thinkingConfig", None)
                                     retried = True
                                 if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
                                     payload.pop("tools", None)
@@ -1008,13 +1184,27 @@ def _call_llm(
                 for fs in fallback_sources:
                     if fs not in grounding_sources:
                         grounding_sources.append(fs)
+                tok_in = int(usage.get("promptTokenCount") or 0)
+                tok_cand = int(usage.get("candidatesTokenCount") or 0)
+                tok_thought = int(usage.get("thoughtsTokenCount") or 0)
+                tok_out = tok_cand + tok_thought
+                eff_search_used = bool(search_used or grounding_sources)
+                _record_llm_usage(
+                    tokens_in=tok_in,
+                    tokens_out=tok_out,
+                    tokens_thought=tok_thought,
+                    search_used=eff_search_used,
+                    model=model,
+                    cancel_event=cancel_event,
+                )
                 return {
                     "text": out_text,
-                    "tokens_in": int(usage.get("promptTokenCount") or 0),
-                    "tokens_out": int(usage.get("candidatesTokenCount") or 0),
+                    "tokens_in": tok_in,
+                    "tokens_out": tok_out,
+                    "tokens_thought": tok_thought,
                     "model": model,
                     "grounding_sources": grounding_sources,
-                    "search_used": bool(search_used or grounding_sources),
+                    "search_used": eff_search_used,
                 }
 
             def _post_gemini_once() -> httpx.Response:
@@ -1051,7 +1241,13 @@ def _call_llm(
                         payload.pop("safetySettings", None)
                         retried = True
                 if "thinking" in err_l and "thinkingConfig" in payload["generationConfig"]:
-                    payload["generationConfig"].pop("thinkingConfig", None)
+                    tc = payload["generationConfig"].get("thinkingConfig") or {}
+                    if tc.get("thinkingLevel") == "MINIMAL":
+                        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                    elif tc.get("thinkingBudget") == 0:
+                        payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 1024}
+                    else:
+                        payload["generationConfig"].pop("thinkingConfig", None)
                     retried = True
                 if ("tool" in err_l or "search" in err_l or "grounding" in err_l) and "tools" in payload:
                     payload.pop("tools", None)
@@ -1096,13 +1292,27 @@ def _call_llm(
                 if fs not in grounding_sources:
                     grounding_sources.append(fs)
             usage = data.get("usageMetadata") or {}
+            tok_in = int(usage.get("promptTokenCount") or 0)
+            tok_cand = int(usage.get("candidatesTokenCount") or 0)
+            tok_thought = int(usage.get("thoughtsTokenCount") or 0)
+            tok_out = tok_cand + tok_thought
+            eff_search_used = bool(grounding_sources or search_queries_g)
+            _record_llm_usage(
+                tokens_in=tok_in,
+                tokens_out=tok_out,
+                tokens_thought=tok_thought,
+                search_used=eff_search_used,
+                model=model,
+                cancel_event=cancel_event,
+            )
             return {
                 "text": out_text,
-                "tokens_in": int(usage.get("promptTokenCount") or 0),
-                "tokens_out": int(usage.get("candidatesTokenCount") or 0),
+                "tokens_in": tok_in,
+                "tokens_out": tok_out,
+                "tokens_thought": tok_thought,
                 "model": model,
                 "grounding_sources": grounding_sources,
-                "search_used": bool(grounding_sources or search_queries_g),
+                "search_used": eff_search_used,
             }
 
         elif protocol == "anthropic":
@@ -1191,13 +1401,25 @@ def _call_llm(
                 if fs not in grounding_a:
                     grounding_a.append(fs)
             usage = data.get("usage") or {}
+            tok_in_a = int(usage.get("input_tokens") or 0)
+            tok_out_a = int(usage.get("output_tokens") or 0)
+            eff_search_a = bool(grounding_a)
+            _record_llm_usage(
+                tokens_in=tok_in_a,
+                tokens_out=tok_out_a,
+                tokens_thought=0,
+                search_used=eff_search_a,
+                model=model,
+                cancel_event=cancel_event,
+            )
             return {
                 "text": out_text,
-                "tokens_in": int(usage.get("input_tokens") or 0),
-                "tokens_out": int(usage.get("output_tokens") or 0),
+                "tokens_in": tok_in_a,
+                "tokens_out": tok_out_a,
+                "tokens_thought": 0,
                 "model": model,
                 "grounding_sources": grounding_a,
-                "search_used": bool(grounding_a),
+                "search_used": eff_search_a,
             }
 
         else:
@@ -1354,13 +1576,27 @@ def _call_llm(
                 if fs not in grounding_o:
                     grounding_o.append(fs)
             usage = data.get("usage") or {}
+            tok_in_o = int(usage.get("prompt_tokens") or 0)
+            tok_out_o = int(usage.get("completion_tokens") or 0)
+            comp_det = usage.get("completion_tokens_details") or {}
+            tok_thought_o = int(comp_det.get("reasoning_tokens") or 0) if isinstance(comp_det, dict) else 0
+            eff_search_o = bool(grounding_o)
+            _record_llm_usage(
+                tokens_in=tok_in_o,
+                tokens_out=tok_out_o,
+                tokens_thought=tok_thought_o,
+                search_used=eff_search_o,
+                model=model,
+                cancel_event=cancel_event,
+            )
             return {
                 "text": out_text,
-                "tokens_in": int(usage.get("prompt_tokens") or 0),
-                "tokens_out": int(usage.get("completion_tokens") or 0),
+                "tokens_in": tok_in_o,
+                "tokens_out": tok_out_o,
+                "tokens_thought": tok_thought_o,
                 "model": model,
                 "grounding_sources": grounding_o,
-                "search_used": bool(grounding_o),
+                "search_used": eff_search_o,
             }
 
 
@@ -2821,10 +3057,8 @@ def batch_tag_games(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再运行 AI 自动打标。")
 
-    # Structured batch classification does not need HIGH/XHIGH reasoning; LOW is 3-5x faster & cheaper
-    tag_cfg = dict(cfg)
-    if tag_cfg.get("provider") == "gemini" and str(tag_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        tag_cfg["thinking_level"] = "LOW"
+    # Structured batch classification does not need reasoning chains; MINIMAL cuts thinking bills by 80-95%
+    tag_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     all_games = db.list_games()
     hide_demos = bool(settings.get("hide_demo_games", True))
@@ -3074,9 +3308,7 @@ def batch_build_search_aliases(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再构建跨语言搜索索引。")
 
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     all_games = db.list_games()
     hide_demos = bool(settings.get("hide_demo_games", True))
@@ -3397,9 +3629,7 @@ def batch_generate_game_descriptions(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再补全游戏简介。")
 
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     all_games = db.list_games()
     hide_demos = bool(settings.get("hide_demo_games", True))
@@ -3728,9 +3958,7 @@ def ai_identify_pc_folders(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         raise RuntimeError("尚未配置 AI API Key，请先在「设置与 AI」中配置后再使用 AI 智能扫描。")
 
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     preset_genres_str = "、".join(GENRE_PRESETS)
     chunk_size = 25
@@ -3817,9 +4045,7 @@ def ai_clean_emulator_items(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return items, {"cleaned": 0, "filtered": 0, "skipped_no_key": 1}
 
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("provider") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     preset_genres_str = "、".join(GENRE_PRESETS)
     chunk_size = 35
@@ -3956,9 +4182,7 @@ def ai_match_launch_paths(
     if cfg.get("requires_key", True) and not cfg.get("api_key"):
         return {}
 
-    fast_cfg = dict(cfg)
-    if fast_cfg.get("protocol") == "gemini" and str(fast_cfg.get("thinking_level") or "").upper() not in ("MINIMAL", "LOW"):
-        fast_cfg["thinking_level"] = "LOW"
+    fast_cfg = cap_batch_thinking(cfg, "MINIMAL")
 
     cand_lines = []
     for c in local_candidates[:160]:

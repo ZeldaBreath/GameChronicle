@@ -63,6 +63,10 @@
             <input type="checkbox" id="soAiMerge" />
             <div><b>AI 多平台合并</b><span>多路并发识别同一游戏的多平台版本，分析完由你确认后才合并</span></div>
           </label>
+          <label class="so-opt so-ai" style="background:rgba(16,185,129,0.06);border-color:rgba(16,185,129,0.24)">
+            <input type="checkbox" id="soBatchWebSearch" />
+            <div><b>批量补分时开启联网搜索 <em style="background:rgba(16,185,129,0.18);color:#34d399">关闭可省 70%~90%</em></b><span>默认关闭（省钱模式）：使用极简思考 + 12 款/批，不产生高价联网搜索费；仅需实时联网核查最新冷门作时再勾选</span></div>
+          </label>
           <div class="so-scope">
             <span class="muted">范围</span>
             <label><input type="radio" name="soScope" value="pending" checked /> 仅未整理的</label>
@@ -148,11 +152,12 @@
       const warn = document.getElementById("soAiWarn");
       if (warn) warn.style.display = hasAi ? "none" : "";
       const defaultChecked = new Set(["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions"]);
-      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge"].forEach((id) => {
+      ["soAiTags", "soAiRatings", "soAiAliases", "soAiDescriptions", "soAiMerge", "soBatchWebSearch"].forEach((id) => {
         const el = document.getElementById(id);
         if (!el) return;
         el.disabled = !hasAi;
         if (!hasAi) el.checked = false;
+        else if (id === "soBatchWebSearch") el.checked = Boolean(s.batch_web_search);
         else if (hadAiPrev === false && defaultChecked.has(id)) el.checked = true;
         const wrap = el.closest(".so-opt");
         if (wrap) wrap.classList.toggle("so-disabled", !hasAi);
@@ -182,6 +187,7 @@
     const aiDescriptions = Boolean(document.getElementById("soAiDescriptions")?.checked);
     const autoLaunch = Boolean(document.getElementById("soAutoLaunch")?.checked);
     const aiMerge = Boolean(document.getElementById("soAiMerge")?.checked);
+    const batchWebSearch = Boolean(document.getElementById("soBatchWebSearch")?.checked);
     const scope = (document.querySelector('input[name="soScope"]:checked') || {}).value || "pending";
     const workers = Number(document.getElementById("soWorkers")?.value || 8);
     if (!platform && !aiTags && !aiRatings && !aiAliases && !aiDescriptions && !autoLaunch && !aiMerge) { toast("请至少勾选一项", true); return; }
@@ -203,6 +209,7 @@
             auto_launch: autoLaunch,
             scope,
             workers,
+            batch_web_search: batchWebSearch,
           }),
         });
         if (res && res.task && attachSubmittedTask(res.task, true)) {

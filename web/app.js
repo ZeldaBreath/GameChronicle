@@ -579,6 +579,26 @@ window.retryFailedTaskItems = async (tid) => {
   }
 };
 
+function _fmtTokenCount(n) {
+  const v = Math.max(0, Number(n || 0));
+  if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
+  if (v >= 10000) return `${(v / 1000).toFixed(1)}k`;
+  if (v >= 1000) return `${(v / 1000).toFixed(2)}k`;
+  return String(Math.round(v));
+}
+
+function _formatAiUsageLine(u) {
+  if (!u || !Number(u.calls || 0)) return "";
+  const ti = Number(u.tokens_in || 0);
+  const to = Number(u.tokens_out || 0);
+  const tt = Number(u.tokens_thought || 0);
+  const sc = Number(u.search_calls || 0);
+  const calls = Number(u.calls || 0);
+  const thoughtBit = tt > 0 ? `（含思考 ${_fmtTokenCount(tt)}）` : "";
+  const searchBit = sc > 0 ? ` · 🌐 联网 ${sc}次` : "";
+  return `🪙 输入 ${_fmtTokenCount(ti)} · 输出 ${_fmtTokenCount(to)}${thoughtBit} · ${calls}次调用${searchBit}`;
+}
+
 function _buildTaskItemEl(t) {
   const card = document.createElement("div");
   card.className = "task-item";
@@ -592,6 +612,7 @@ function _buildTaskItemEl(t) {
       <span class="task-action-slot"></span>
     </div>
     <div class="task-item-detail"></div>
+    <div class="task-token-bar" style="display:none"></div>
     <div class="task-bar-track" style="display:none"><div class="task-bar-fill"></div></div>
     <div class="task-stall-alert" style="display:none"></div>
     <details class="task-warn-details" style="display:none">
@@ -689,6 +710,22 @@ function _patchTaskItemEl(card, t) {
   if (!selecting && detTxtEl.textContent !== detVal) {
     detTxtEl.textContent = detVal;
     detTxtEl.title = detVal;
+  }
+
+  const tokEl = card.querySelector(".task-token-bar");
+  if (tokEl) {
+    const u = t.ai_usage;
+    const tokLine = _formatAiUsageLine(u);
+    if (tokLine) {
+      tokEl.style.display = "";
+      if (tokEl.textContent !== tokLine) {
+        tokEl.textContent = tokLine;
+        const modelsTxt = Array.isArray(u.models) && u.models.length ? ` | 模型：${u.models.join(", ")}` : "";
+        tokEl.title = `本次任务累计：输入 ${Number(u.tokens_in || 0).toLocaleString()} / 输出 ${Number(u.tokens_out || 0).toLocaleString()}（含思考 ${Number(u.tokens_thought || 0).toLocaleString()}） / 调用 ${Number(u.calls || 0)} 次 / 联网 ${Number(u.search_calls || 0)} 次${modelsTxt}`;
+      }
+    } else {
+      tokEl.style.display = "none";
+    }
   }
 
   const barTrack = card.querySelector(".task-bar-track");
@@ -879,6 +916,9 @@ function handleTaskCompletion(task) {
     toast(`已撤销任务：${task.title}`);
   } else if (task.status === "error") {
     toast(`${task.title} 失败：${task.error || task.detail}`, true);
+  }
+  if (task.ai_usage && Number(task.ai_usage.calls || 0) > 0 && typeof window.loadAiUsageSummary === "function") {
+    window.loadAiUsageSummary();
   }
   // Auto-refresh active view smoothly
   if (task.kind === "ai_merge_analyze" && task.status === "done") {
@@ -4364,6 +4404,9 @@ function updateLibFilterResetState() {
   const btn = $("#btnResetLibFilters");
   if (!btn) return;
   const dirBtn = $("#btnGameSortDir");
+  const hasCustomSort = typeof window.gcHasCustomSort === "function"
+    ? window.gcHasCustomSort()
+    : Boolean(($("#gameSortKey")?.value || "") || (dirBtn && dirBtn.dataset.dir === "asc"));
   const hasActive = Boolean(
     ($("#gameSearch")?.value || "").trim()
     || ($("#gameFilterStatus")?.value || "")
@@ -4372,8 +4415,7 @@ function updateLibFilterResetState() {
     || (state.libFilterSubPlatform || "")
     || ($("#gameFilterTag")?.value || "")
     || ($("#gameFilterRarity")?.value || "")
-    || ($("#gameSortKey")?.value || "")
-    || (dirBtn && dirBtn.dataset.dir === "asc")
+    || hasCustomSort
     || (window.pfHasActiveCollectionOrTag && window.pfHasActiveCollectionOrTag())
   );
   btn.classList.toggle("is-active", hasActive);
@@ -4382,6 +4424,9 @@ function updateLibFilterResetState() {
 
 window.resetLibraryFilters = () => {
   const dirBtn = $("#btnGameSortDir");
+  const hasCustomSort = typeof window.gcHasCustomSort === "function"
+    ? window.gcHasCustomSort()
+    : Boolean(($("#gameSortKey")?.value || "") || (dirBtn && dirBtn.dataset.dir === "asc"));
   const hadAny = Boolean(
     ($("#gameSearch")?.value || "").trim()
     || ($("#gameFilterStatus")?.value || "")
@@ -4390,22 +4435,24 @@ window.resetLibraryFilters = () => {
     || (state.libFilterSubPlatform || "")
     || ($("#gameFilterTag")?.value || "")
     || ($("#gameFilterRarity")?.value || "")
-    || ($("#gameSortKey")?.value || "")
-    || (dirBtn && dirBtn.dataset.dir === "asc")
+    || hasCustomSort
     || (window.pfHasActiveCollectionOrTag && window.pfHasActiveCollectionOrTag())
   );
   if ($("#gameSearch")) $("#gameSearch").value = "";
-  ["gameFilterStatus", "gameFilterPlatform", "gameFilterInstalled", "gameFilterTag", "gameFilterRarity", "gameSortKey"].forEach((id) => {
+  ["gameFilterStatus", "gameFilterPlatform", "gameFilterInstalled", "gameFilterTag", "gameFilterRarity"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.value = "";
   });
-  if (dirBtn) {
+  if (typeof window.gcResetLibrarySort === "function") {
+    window.gcResetLibrarySort(false);
+  } else if (dirBtn) {
     dirBtn.dataset.dir = "desc";
     dirBtn.textContent = "↓";
     dirBtn.title = "当前：降序（点击切换升序）";
   }
   try {
     localStorage.removeItem("gc_gameFilterRarity");
+    localStorage.removeItem("gc_gameSortRules");
     localStorage.removeItem("gc_gameSortKey");
     localStorage.setItem("gc_gameSortDir", "desc");
   } catch { }
@@ -7352,6 +7399,8 @@ function fillSettingsForm() {
   $("#setMaxRaw").value = s.ai_max_raw_images ?? 40;
   $("#setPack2x2").checked = Boolean(s.ai_pack_2x2_grid);
   if ($("#setAiWebSearch")) $("#setAiWebSearch").checked = s.ai_web_search_enabled !== false;
+  if ($("#setAiBatchWebSearch")) $("#setAiBatchWebSearch").checked = Boolean(s.ai_batch_web_search);
+  if (typeof window.loadAiUsageSummary === "function") window.loadAiUsageSummary();
   $("#setWriterProvider").value = s.ai_writer_provider_type || "";
   $("#setWriterKey").value = s.ai_writer_api_key || "";
   $("#setWriterBaseUrl").value = s.ai_writer_base_url || "";
@@ -7410,6 +7459,7 @@ function collectSettingsPatch() {
     ai_max_raw_images: Math.max(4, Number($("#setMaxRaw").value || 40)),
     ai_pack_2x2_grid: $("#setPack2x2").checked,
     ai_web_search_enabled: $("#setAiWebSearch") ? $("#setAiWebSearch").checked : true,
+    ai_batch_web_search: $("#setAiBatchWebSearch") ? $("#setAiBatchWebSearch").checked : false,
     ai_writer_provider_type: $("#setWriterProvider").value,
     ai_writer_api_key: $("#setWriterKey").value.trim(),
     ai_writer_base_url: $("#setWriterBaseUrl").value.trim(),
@@ -7433,8 +7483,68 @@ function collectSettingsPatch() {
   };
 }
 
+function _renderAiUsageSummary(data) {
+  const grid = $("#aiUsageGrid");
+  const modelsEl = $("#aiUsageModels");
+  if (!grid) return;
+  const tod = (data && data.today) || {};
+  const tot = (data && data.total) || {};
+  const fmtCard = (label, b) => {
+    const calls = Number(b.calls || 0);
+    const ti = Number(b.tokens_in || 0);
+    const to = Number(b.tokens_out || 0);
+    const tt = Number(b.tokens_thought || 0);
+    const sc = Number(b.search_calls || 0);
+    const thoughtBit = tt > 0 ? ` <span class="muted">（含思考 ${_fmtTokenCount(tt)}）</span>` : "";
+    const searchBit = sc > 0 ? ` · 🌐 联网 ${sc}次` : "";
+    return `<div class="ai-usage-card">
+      <div style="font-weight:700;margin-bottom:2px">${esc(label)} <span class="muted" style="font-weight:400">· ${calls} 次调用${searchBit}</span></div>
+      <div>输入 <b>${_fmtTokenCount(ti)}</b> · 输出 <b>${_fmtTokenCount(to)}</b>${thoughtBit}</div>
+    </div>`;
+  };
+  grid.innerHTML = fmtCard(`今日（${data?.today_date || ""}）`, tod) + fmtCard("历史累计", tot);
+  if (modelsEl) {
+    const tops = Array.isArray(data?.top_models) ? data.top_models : [];
+    if (tops.length) {
+      modelsEl.style.display = "";
+      modelsEl.innerHTML = tops.map((m) =>
+        `<span class="ai-usage-model-chip" title="输入 ${Number(m.tokens_in || 0).toLocaleString()} / 输出 ${Number(m.tokens_out || 0).toLocaleString()}（含思考 ${Number(m.tokens_thought || 0).toLocaleString()}）">${esc(m.model)} · 输${_fmtTokenCount(m.tokens_in)}/出${_fmtTokenCount(m.tokens_out)}</span>`
+      ).join("");
+    } else {
+      modelsEl.style.display = "none";
+      modelsEl.innerHTML = "";
+    }
+  }
+}
+
+window.loadAiUsageSummary = async function loadAiUsageSummary() {
+  if (!$("#aiUsageGrid")) return;
+  try {
+    const data = await api("/api/ai/usage");
+    _renderAiUsageSummary(data);
+  } catch {
+    const grid = $("#aiUsageGrid");
+    if (grid) grid.innerHTML = `<div class="ai-usage-card muted">暂无法读取统计</div>`;
+  }
+};
+
 /* --- Event Bindings & Bootstrap --- */
 function bindEvents() {
+  if ($("#btnRefreshAiUsage")) {
+    $("#btnRefreshAiUsage").addEventListener("click", () => window.loadAiUsageSummary());
+  }
+  if ($("#btnResetAiUsage")) {
+    $("#btnResetAiUsage").addEventListener("click", async () => {
+      if (!confirm("确定清零本机 AI Token 消耗统计吗？（仅清零本地计数，不影响账单）")) return;
+      try {
+        const res = await api("/api/ai/usage/reset", { method: "POST" });
+        _renderAiUsageSummary(res);
+        toast("已清零本机 AI Token 消耗统计");
+      } catch (e) {
+        toast("清零失败：" + (e.message || e), true);
+      }
+    });
+  }
   $$("#mainNav .nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view, { fromNavClick: true })));
   $$("[data-close]").forEach((b) => b.addEventListener("click", () => closeModal(b.dataset.close)));
   $$(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => {

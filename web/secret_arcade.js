@@ -5076,18 +5076,23 @@
     window.saSwitchGame(initialTab);
   };
 
-  /* ---------- 3 Discreet Hidden Easter-Egg Triggers ---------- */
+  /* ---------- Modal Close Observer + Standalone Easter-Egg Fallback ---------- */
   function bindEasterEggTriggers() {
     if (localStorage.getItem(UNLOCK_KEY) === "1") revealArcadeShortcut();
 
-    // Observe modal close so RAF/listeners ALWAYS stop cleanly (Esc / ✕ / backdrop click)
+    // Always observe modal close so RAF/listeners stop cleanly (works even when lazy-loaded after DOMContentLoaded!)
     const modalEl = document.getElementById("secretArcadeModal");
-    if (modalEl && typeof MutationObserver !== "undefined") {
+    if (modalEl && typeof MutationObserver !== "undefined" && !modalEl.dataset.saObsBound) {
+      modalEl.dataset.saObsBound = "1";
       const obs = new MutationObserver(() => {
         if (!modalEl.classList.contains("open")) stopActiveGame();
       });
       obs.observe(modalEl, { attributes: true, attributeFilter: ["class"] });
     }
+
+    // Skip duplicating global Easter-egg listeners if secret_arcade_boot.js already bound them
+    if (window.__saEasterEggsBound) return;
+    window.__saEasterEggsBound = true;
 
     // Trigger 1: Konami Code (↑ ↑ ↓ ↓ ← → ← → B A) — ignored inside inputs/modals
     const KONAMI = ["arrowup", "arrowup", "arrowdown", "arrowdown", "arrowleft", "arrowright", "arrowleft", "arrowright", "b", "a"];
@@ -5136,5 +5141,9 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", bindEasterEggTriggers);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindEasterEggTriggers);
+  } else {
+    bindEasterEggTriggers();
+  }
 })();

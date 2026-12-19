@@ -61,7 +61,8 @@ RELEASE_DIRS = ("app", "web", "scripts")
 
 # Explicitly forbidden file names / extensions / top-level folders in a Release
 FORBIDDEN_TOP_DIRS = {"data", ".venv", "venv", "env", ".git", "tmp", "release", "dist", "build", ".vscode", ".idea"}
-FORBIDDEN_SUFFIXES = (".db", ".db-wal", ".db-shm", ".log", ".lnk", ".pyc", ".pyo", ".bak", ".tmp")
+FORBIDDEN_SUFFIXES = (".db", ".db-wal", ".db-shm", ".log", ".lnk", ".pyo", ".bak", ".tmp")
+SOURCE_COPY_SKIP_SUFFIXES = FORBIDDEN_SUFFIXES + (".pyc",)
 FORBIDDEN_NAMES = {".env", "thumbs.db", ".ds_store", "desktop.ini"}
 
 # Bloat safely pruned from `runtime/Lib/site-packages` (docs, demos, unused COM ext; keep `pythonwin/` for `win32ui`)
@@ -395,7 +396,7 @@ def _build_portable_runtime(
             pruned_bytes += target.stat().st_size
             target.unlink(missing_ok=True)
 
-    # Strip all __pycache__ / *.pyc / *.pyo under runtime/
+    # Strip build-time __pycache__ / *.pyc / *.pyo before final precompilation with clean relative paths
     for dirpath, dirnames, filenames in os.walk(runtime_dir, topdown=False):
         dp = Path(dirpath)
         for fn in filenames:
@@ -411,6 +412,57 @@ def _build_portable_runtime(
 
     rt_total = sum(f.stat().st_size for f in runtime_dir.rglob("*") if f.is_file())
     print(f"      便携运行时构建完成：{rt_total / 1024 / 1024:.1f} MB（已精简无用文档/缓存 {pruned_bytes / 1024 / 1024:.1f} MB）")
+
+
+def _clean_subprocess_env() -> dict[str, str]:
+    """Return a clean environment without PYTHONHOME/PYTHONPATH and with temp redirected inside repo tmp/."""
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("PYTHONHOME", None)
+    env.pop("PYTHONPATH", None)
+    env.pop("VIRTUAL_ENV", None)
+    tmp_dir = REPO_ROOT / "tmp" / "release_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    env["TMP"] = str(tmp_dir.resolve())
+    env["TEMP"] = str(tmp_dir.resolve())
+    return env
+
+
+def _precompile_stage_bytecode(stage_app: Path) -> int:
+    """Precompile portable .pyc bytecode using the bundled runtime Python with stripped relative paths."""
+    rt_py = stage_app / "runtime" / "python.exe"
+    if not rt_py.is_file():
+        return 0
+    print("[3.5/6] 正在使用内置 Python 预编译 .pyc 字节码（加速首次冷启动）...")
+    env = _clean_subprocess_env()
+    compile_script = "\n".join([
+        "import compileall, pathlib, sys",
+        "root = pathlib.Path(sys.argv[1]).resolve()",
+        "targets = [root / 'app', root / 'scripts', root / 'runtime' / 'Lib' / 'site-packages']",
+        "compileall.compile_file(str(root / 'main.py'), stripdir=str(root), force=True, quiet=2)",
+        "for t in targets:",
+        "    if t.is_dir():",
+        "        compileall.compile_dir(str(t), stripdir=str(root), force=True, quiet=2, workers=0)",
+        "print('PYC_COMPILE_DONE')",
+    ])
+    res = subprocess.run(
+        [str(rt_py), "-I", "-c", compile_script, str(stage_app)],
+        cwd=str(stage_app),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=CREATE_NO_WINDOW,
+        timeout=240,
+    )
+    if res.returncode != 0 or "PYC_COMPILE_DONE" not in (res.stdout or ""):
+        raise RuntimeError(f".pyc 字节码预编译失败：{res.stderr or res.stdout}")
+    pyc_files = list(stage_app.rglob("*.pyc"))
+    pyc_mb = sum(f.stat().st_size for f in pyc_files) / (1024 * 1024)
+    print(f"      已预编译 {len(pyc_files)} 个 .pyc 文件（+{pyc_mb:.1f} MB，已剥离本机绝对路径）")
+    return len(pyc_files)
 
 
 def _copy_app_files(stage_app: Path) -> int:
@@ -444,7 +496,7 @@ def _copy_app_files(stage_app: Path) -> int:
             dst_root.mkdir(parents=True, exist_ok=True)
             for fn in files:
                 low = fn.lower()
-                if low in FORBIDDEN_NAMES or low.endswith(FORBIDDEN_SUFFIXES):
+                if low in FORBIDDEN_NAMES or low.endswith(SOURCE_COPY_SKIP_SUFFIXES):
                     continue
                 shutil.copy2(Path(root) / fn, dst_root / fn)
                 copied += 1
@@ -453,7 +505,7 @@ def _copy_app_files(stage_app: Path) -> int:
     return copied
 
 
-def _audit_stage_privacy_and_cleanliness(stage_app: Path) -> None:
+def _audit_stage_privacy_and_cleanliness(stage_app: Path, allow_precompiled_pyc: bool = True) -> None:
     """Verify zero user data, databases, secrets, or stray cache files exist in the staged tree."""
     print("[4/6] 正在执行隐私、凭据与纯净度红线审计...")
     violations: list[str] = []
@@ -461,13 +513,27 @@ def _audit_stage_privacy_and_cleanliness(stage_app: Path) -> None:
         if item.name.lower() in FORBIDDEN_TOP_DIRS:
             violations.append(f"禁止目录：{item.name}")
 
+    allowed_pyc_prefixes = ("__pycache__/", "app/", "scripts/", "runtime/")
+    repo_root_bytes = str(REPO_ROOT).encode("utf-8", errors="ignore")
     for root, dirs, files in os.walk(stage_app):
         rel_root = Path(root).relative_to(stage_app)
+        rel_root_posix = rel_root.as_posix()
         if "__pycache__" in dirs:
-            violations.append(f"残留 __pycache__：{rel_root}")
+            if not allow_precompiled_pyc or (rel_root_posix not in (".", "") and not (rel_root_posix + "/").startswith(allowed_pyc_prefixes)):
+                violations.append(f"残留 __pycache__：{rel_root}")
         for fn in files:
             low = fn.lower()
             rel_file = (rel_root / fn).as_posix()
+            if low.endswith(".pyc"):
+                if not allow_precompiled_pyc or "/__pycache__/" not in f"/{rel_file}" or not rel_file.startswith(allowed_pyc_prefixes):
+                    violations.append(f"非预编译区 .pyc：{rel_file}")
+                elif rel_file.startswith(("__pycache__/", "app/", "scripts/")):
+                    try:
+                        if repo_root_bytes in (Path(root) / fn).read_bytes():
+                            violations.append(f".pyc 含本机路径：{rel_file}")
+                    except OSError:
+                        pass
+                continue
             if low in FORBIDDEN_NAMES or low.endswith(FORBIDDEN_SUFFIXES):
                 violations.append(f"禁止文件：{rel_file}")
             # Light secret scan on app/ and scripts/ source files
@@ -483,7 +549,7 @@ def _audit_stage_privacy_and_cleanliness(stage_app: Path) -> None:
 
     if violations:
         raise RuntimeError("Release 安全审计未通过：\n  - " + "\n  - ".join(violations[:20]))
-    print("      隐私与合规审计通过（0 敏感文件 / 0 残留缓存 / 0 凭据泄漏）")
+    print("      隐私与合规审计通过（0 敏感文件 / 0 本机路径泄漏 / 0 凭据泄漏）")
 
 
 def _create_release_zip(stage_app: Path, out_zip: Path, top_folder_name: str) -> tuple[int, int]:
@@ -795,6 +861,7 @@ def main() -> int:
     parser.add_argument("--build-voice-pack", action="store_true", help="Also build updated voice pack ZIP if CRC32 differs")
     parser.add_argument("--skip-voice-check", action="store_true", help="Skip static voice-pack CRC32 comparison")
     parser.add_argument("--no-smoke-test", action="store_true", help="Skip clean-room extracted ZIP smoke test")
+    parser.add_argument("--no-precompile", action="store_true", help="Skip .pyc bytecode precompilation for smaller ZIP")
     args = parser.parse_args()
 
     version = (args.version or _read_app_version()).lstrip("vV")
@@ -829,7 +896,10 @@ def main() -> int:
             proxy=proxy,
         )
         _copy_app_files(stage_app)
-        _audit_stage_privacy_and_cleanliness(stage_app)
+        precompiled = not bool(args.no_precompile)
+        if precompiled:
+            _precompile_stage_bytecode(stage_app)
+        _audit_stage_privacy_and_cleanliness(stage_app, allow_precompiled_pyc=precompiled)
         _create_release_zip(stage_app, out_zip, top_folder_name)
 
         if not args.no_smoke_test:

@@ -1033,6 +1033,18 @@ def chat_with_rinne_audio(
     if not grounding_sources and search_queries_g:
         grounding_sources.extend(f"Google: {q[:38]}" for q in search_queries_g[:4])
 
+    usage_g = data_raw.get("usageMetadata") or {}
+    tok_in_g = int(usage_g.get("promptTokenCount") or 0)
+    tok_cand_g = int(usage_g.get("candidatesTokenCount") or 0)
+    tok_thought_g = int(usage_g.get("thoughtsTokenCount") or 0)
+    ai_service._record_llm_usage(
+        tokens_in=tok_in_g,
+        tokens_out=tok_cand_g + tok_thought_g,
+        tokens_thought=tok_thought_g,
+        search_used=bool(grounding_sources or search_queries_g),
+        model=model,
+    )
+
     now_ts = time.time()
     reply: dict[str, Any] = {
         "id": f"chat_{int(now_ts * 1000)}_{random.randint(100, 999)}",

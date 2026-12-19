@@ -283,12 +283,13 @@ class GameUpdate(BaseModel):
 class SmartOrganizeReq(BaseModel):
     platform_data: bool = True   # ratings + Steam / Bangumi tags (no AI needed)
     ai_tags: bool = True         # AI refines tags on top of platform tags
-    ai_ratings: bool = True      # AI grounded search fills missing ratings
+    ai_ratings: bool = True      # AI fills missing ratings (respects batch_web_search)
     ai_aliases: bool = True      # AI builds CN/EN/JP cross-language search aliases
     ai_descriptions: bool = True # AI writes concise Chinese game synopses
     auto_launch: bool = True     # Heuristics + AI auto-configure local PC/Emulator launch paths
     scope: str = "pending"       # pending | all
     workers: int = 8             # concurrent workers for ratings, tagging, aliases, descriptions & launch matching
+    batch_web_search: bool | None = None  # None = inherit settings['ai_batch_web_search'] (default False = cost-saving)
 
 
 class LaunchStatusBatchReq(BaseModel):
@@ -612,6 +613,7 @@ class RatingBatchReq(BaseModel):
     stale_days: int = 30
     use_ai: bool = True
     workers: int = 10
+    batch_web_search: bool | None = None
 
 
 class AchBatchSyncReq(BaseModel):
@@ -3286,27 +3288,14 @@ def api_open_game_dir(game_id: int, body: OpenDirReq | None = None) -> dict[str,
 
 @app.post("/api/system/browse-exe")
 def api_browse_exe() -> dict[str, Any]:
-    """Open Windows file picker for selecting a game or platform launcher executable."""
-    root = None
+    """Open modern Windows 11 Explorer file picker via dedicated in-process STA thread (<15ms)."""
     try:
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        root.withdraw()
-        root.attributes("-topmost", True)
-        p = filedialog.askopenfilename(
-            title="选择游戏或平台启动器程序",
-            filetypes=[("可执行程序 / 快捷方式", "*.exe *.lnk *.bat *.cmd *.url"), ("所有文件", "*.*")],
-        )
+        from app.win_dialogs import pick_modern_exe
+
+        p = pick_modern_exe(title="选择游戏或平台启动器程序")
         return {"ok": bool(p), "path": str(Path(p)) if p else ""}
     except Exception as exc:
         return {"ok": False, "path": "", "error": str(exc)}
-    finally:
-        if root is not None:
-            try:
-                root.destroy()
-            except Exception:
-                pass
 
 
 # --- Open-Source Software Version & Auto-Update ---
@@ -3638,6 +3627,7 @@ def api_batch_refresh_ratings(body: RatingBatchReq) -> dict[str, Any]:
             progress_cb=lambda p, d: rep.update(progress=p, detail=d),
             cancel_event=rep.cancel_event,
             workers=max(1, min(16, int(body.workers or 10))),
+            batch_web_search=body.batch_web_search,
         )
 
     task = task_manager.submit(
@@ -3774,6 +3764,7 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
                 workers=w_rt,
                 include_untagged=bool(body.platform_data),
                 ai_only=only_ai_rt,
+                batch_web_search=body.batch_web_search,
             )
             cursor += span
             parts.append(f"{'AI 评分补全' if only_ai_rt else '评分/标签'} {r.get('updated', 0)}/{r.get('total', 0)}")
@@ -4935,7 +4926,17 @@ def api_smart_organize_stats() -> dict[str, Any]:
         or wprov == "ollama"
         or bool(str(s.get("ai_api_key") or "").strip() or str(s.get("ai_writer_api_key") or "").strip())
     )
-    return {**stats, "has_ai": has_ai}
+    return {**stats, "has_ai": has_ai, "batch_web_search": bool(s.get("ai_batch_web_search", False))}
+
+
+@app.get("/api/ai/usage")
+def api_ai_usage_summary() -> dict[str, Any]:
+    return ai_service.get_ai_usage_summary()
+
+
+@app.post("/api/ai/usage/reset")
+def api_ai_usage_reset() -> dict[str, Any]:
+    return ai_service.reset_ai_usage_ledger()
 
 
 # --- vNext Features: Ticket Card, Backlog Rescue / Weekly Flag, Cross-Decades Galaxy ---
@@ -5027,12 +5028,20 @@ app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 
 @app.middleware("http")
-async def _no_cache_frontend(request: Request, call_next):
+async def _frontend_cache_headers(request: Request, call_next):
     resp = await call_next(request)
     p = request.url.path
-    if p == "/" or p.startswith("/static/"):
+    if p == "/":
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         resp.headers["Pragma"] = "no-cache"
+    elif p.startswith("/static/"):
+        # Unlock HTTP disk cache + V8 compiled bytecode cache (CodeCache):
+        # - Versioned URLs (?v=<mtime>) are immutable -> 0ms instant hit without revalidation
+        # - Unversioned URLs (lazy modules / theme art) use ETag revalidation without `no-store`
+        if resp.status_code == 200 and request.query_params.get("v"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif resp.status_code in (200, 304):
+            resp.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
     return resp
 
 
@@ -5049,7 +5058,14 @@ def serve_index() -> HTMLResponse:
         ver = int(fpath.stat().st_mtime) if fpath.is_file() else 1
         return f'{attr}="/static/{rel_asset}?v={ver}"'
 
-    html = re.sub(r'(href|src)="/static/([^"?]+\.(?:css|js))"', _bust_static, html)
+    def _bust_importmap(m: re.Match[str]) -> str:
+        rel_asset = m.group(1)
+        fpath = WEB_DIR / rel_asset
+        ver = int(fpath.stat().st_mtime) if fpath.is_file() else 1
+        return f'"/static/{rel_asset}?v={ver}"'
+
+    html = re.sub(r'(href|src)="/static/([^"?]+\.(?:css|js))(?:\?v=[^"]*)?"', _bust_static, html)
+    html = re.sub(r'"/static/(vendor/[^"?]+\.js)(?:\?v=[^"]*)?"', _bust_importmap, html)
     return HTMLResponse(
         content=html,
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},

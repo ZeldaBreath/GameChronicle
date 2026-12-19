@@ -6,14 +6,71 @@
    - Page-refresh open/size/widget persistence & Settings enable/disable sync
    - Cinema-grade multi-act Winter-Window Awakening sequence + Hidden UR Achievement
    ============================================================================ */
-import * as THREE from "three";
-import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
-import {
-  VRMLoaderPlugin,
-  VRMUtils,
-  VRMSpringBoneCollider,
-  VRMSpringBoneColliderShapeSphere,
-} from "@pixiv/three-vrm";
+// Lazy-loaded on demand when the user actually opens the Snow Window / loads a custom VRM or GLB!
+// Keeps Three.js (671 KB) + GLTFLoader (107 KB) + three-vrm (143 KB) out of initial page load & memory.
+let THREE = null;
+let GLTFLoader = null;
+let VRMLoaderPlugin = null;
+let VRMUtils = null;
+let VRMSpringBoneCollider = null;
+let VRMSpringBoneColliderShapeSphere = null;
+let _threeLoadPromise = null;
+let _vrmLoadPromise = null;
+
+function _initThreeScratch() {
+  if (!THREE || vrmHeadWorld) return;
+  vrmHeadWorld = new THREE.Vector3(0, 1.44, 0);
+  vrmChestWorld = new THREE.Vector3(0, 1.25, 0);
+  vrmRaycaster = new THREE.Raycaster();
+  vrmPointerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  _vrmProjVec = new THREE.Vector3();
+  _vrmRayNdc = new THREE.Vector2();
+  _vrmRayHit = new THREE.Vector3();
+  vrmColliderTarget = new THREE.Vector3(0, -10, 0);
+  vrmColliderPos = new THREE.Vector3(0, -10, 0);
+  vrmHairWind = new THREE.Vector3(0, 0, 0);
+  _VRM_Z_AXIS = new THREE.Vector3(0, 0, 1);
+}
+
+async function ensureThreeLoaded() {
+  if (THREE) return true;
+  if (!_threeLoadPromise) {
+    _threeLoadPromise = import("three").then((mod) => {
+      THREE = mod;
+      _initThreeScratch();
+      return true;
+    }).catch((err) => {
+      _threeLoadPromise = null;
+      if (typeof window.toast === "function") window.toast("雪窗 3D 引擎加载失败：" + (err && err.message ? err.message : err), true);
+      return false;
+    });
+  }
+  return _threeLoadPromise;
+}
+
+async function ensureVrmLoadersLoaded() {
+  const ok = await ensureThreeLoaded();
+  if (!ok) return false;
+  if (GLTFLoader && VRMLoaderPlugin) return true;
+  if (!_vrmLoadPromise) {
+    _vrmLoadPromise = Promise.all([
+      import("/static/vendor/GLTFLoader.js"),
+      import("@pixiv/three-vrm"),
+    ]).then(([gltfMod, vrmMod]) => {
+      GLTFLoader = gltfMod.GLTFLoader;
+      VRMLoaderPlugin = vrmMod.VRMLoaderPlugin;
+      VRMUtils = vrmMod.VRMUtils;
+      VRMSpringBoneCollider = vrmMod.VRMSpringBoneCollider;
+      VRMSpringBoneColliderShapeSphere = vrmMod.VRMSpringBoneColliderShapeSphere;
+      return true;
+    }).catch((err) => {
+      _vrmLoadPromise = null;
+      if (typeof window.toast === "function") window.toast("VRM/GLB 加载器载入失败：" + (err && err.message ? err.message : err), true);
+      return false;
+    });
+  }
+  return _vrmLoadPromise;
+}
 
 const S3D_OPEN_KEY = "gc_secret_3d_open_v1";
 const S3D_LARGE_KEY = "gc_secret_3d_large_v1";
@@ -137,6 +194,17 @@ class Spring {
   }
   impulse(v) { this.vel += v; }
   step(dt) {
+    // Sub-step when adaptive idle FPS runs at ~26fps (dt ~0.038s) so stiff eye springs stay rock-solid
+    if (dt > 0.024) {
+      const h = dt * 0.5;
+      let f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
+      this.vel += f * h;
+      this.val += this.vel * h;
+      f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
+      this.vel += f * h;
+      this.val += this.vel * h;
+      return this.val;
+    }
     const f = (this.target - this.val) * this.stiffness - this.vel * this.damping;
     this.vel += f * dt;
     this.val += this.vel * dt;
@@ -205,23 +273,23 @@ let vrmBgMesh = null;
 let vrmMouseCollider = null;
 let vrmMouseColliderShape = null;
 let vrmHairJoints = [];
-let vrmHeadWorld = new THREE.Vector3(0, 1.44, 0);
-let vrmChestWorld = new THREE.Vector3(0, 1.25, 0);
+let vrmHeadWorld = null;
+let vrmChestWorld = null;
 let vrmCameraTargetY = 1.36;
 let vrmLightHemi = null;
 let vrmLightKey = null;
 let vrmLightRim = null;
-const vrmRaycaster = new THREE.Raycaster();
-const vrmPointerPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-const _vrmProjVec = new THREE.Vector3();
-const _vrmRayNdc = new THREE.Vector2();
-const _vrmRayHit = new THREE.Vector3();
+let vrmRaycaster = null;
+let vrmPointerPlane = null;
+let _vrmProjVec = null;
+let _vrmRayNdc = null;
+let _vrmRayHit = null;
 let vrmPointerHovering = false;
 let vrmPointerScreen = { ux: 0.5, uy: 0.5 };
-const vrmColliderTarget = new THREE.Vector3(0, -10, 0);
-const vrmColliderPos = new THREE.Vector3(0, -10, 0);
+let vrmColliderTarget = null;
+let vrmColliderPos = null;
 let vrmColliderRadiusCur = 0.0;
-const vrmHairWind = new THREE.Vector3(0, 0, 0);
+let vrmHairWind = null;
 const vrmExprWeights = { happy: 0, relaxed: 0, surprised: 0, angry: 0, sad: 0 };
 const vrmExprKeyMap = { happy: "happy", relaxed: "relaxed", surprised: "surprised", angry: "angry", sad: "sad" };
 const vrmVisWeights = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
@@ -233,7 +301,7 @@ const spVrmSpineX = new Spring(0, 52, 13.8);
 
 // Hoisted module-level constants/scratch buffers (zero per-frame RAF GC allocations!)
 const _VRM_HAIR_ZONES = new Set(["headpat", "bangs", "side_hair_l", "side_hair_r", "braid", "ear", "cheek"]);
-const _VRM_Z_AXIS = new THREE.Vector3(0, 0, 1);
+let _VRM_Z_AXIS = null;
 const _VRM_VISEME_KEYS = ["aa", "ih", "ou", "ee", "oh"];
 const _VRM_EXPR_KEYS = ["happy", "relaxed", "surprised", "angry", "sad"];
 const _bangMidScratch = [0, 0, 0, 0, 0];
@@ -1312,7 +1380,9 @@ function _configureStageForMode(mode) {
   }
 }
 
-function initThreeStage() {
+async function initThreeStage() {
+  if (isInitialized || !stageEl) return;
+  if (!(await ensureThreeLoaded())) return;
   if (isInitialized || !stageEl) return;
 
   try {
@@ -1446,7 +1516,7 @@ function clearActiveModels() {
   if (currentVrm) {
     if (currentVrm.lookAt) currentVrm.lookAt.target = null;
     if (scene) scene.remove(currentVrm.scene);
-    try { VRMUtils.deepDispose(currentVrm.scene); } catch { }
+    try { if (VRMUtils) VRMUtils.deepDispose(currentVrm.scene); } catch { }
     currentVrm = null;
   }
   if (currentGlb) {
@@ -1600,8 +1670,9 @@ function setLoading(show, text = "正在加载...") {
 }
 
 async function loadLocalCustomModel(filename, url) {
-  if (!scene) initThreeStage();
+  if (!scene) await initThreeStage();
   if (!scene) return false;
+  if (!(await ensureVrmLoadersLoaded())) return false;
   const mySeq = ++modelLoadSeq;
   setLoading(true, `正在加载 ${filename}...`);
   try {
@@ -2144,6 +2215,11 @@ function stopLoop() {
   }
 }
 
+let lastActiveInteractMs = 0;
+function _markRinneActive(ms = 2200) {
+  lastActiveInteractMs = Math.max(lastActiveInteractMs, performance.now() + ms);
+}
+
 function startLoop() {
   if (!shouldRunLoop()) {
     stopLoop();
@@ -2153,14 +2229,28 @@ function startLoop() {
   // Reset clock delta so resuming from closed or hidden tab never causes a large dt spike
   if (clock) clock.getDelta();
   lastRafPaintMs = 0;
+  _markRinneActive(2600);
   const tick = (nowRaf) => {
     if (!shouldRunLoop()) {
       rafId = 0;
       return;
     }
     rafId = requestAnimationFrame(tick);
-    // Cap animation loop to ~60fps on 120Hz/240Hz gaming monitors to keep GPU/CPU footprint minimal!
-    if (lastRafPaintMs && (nowRaf - lastRafPaintMs) < 15.2) return;
+    // Adaptive FPS: crisp 60fps during interaction/speech/blinks/expression transitions,
+    // smoothly drops to ~26fps during calm idle breathing to cut idle GPU load by >55%!
+    const isHot = Boolean(
+      isSpeaking ||
+      isPetting ||
+      vrmPointerHovering ||
+      blinkPhase > 0 ||
+      exprCrossfade < 0.99 ||
+      vrmHandWaveTimer > 0.01 ||
+      petHighlightTimer > 0.01 ||
+      nowRaf < lastActiveInteractMs ||
+      (activeMode === "vrm" && Math.abs(spArmWave.vel) > 0.02)
+    );
+    const minFrameMs = isHot ? 15.2 : 38.0;
+    if (lastRafPaintMs && (nowRaf - lastRafPaintMs) < minFrameMs) return;
     lastRafPaintMs = nowRaf;
 
     const dt = Math.min(0.05, clock.getDelta());
@@ -2711,6 +2801,7 @@ function startLoop() {
    ============================================================================ */
 function applyExpressionObj(expr, showEmote = true) {
   if (!expr) return;
+  _markRinneActive(2400);
   if (expr.face !== currFaceKey) {
     prevFaceKey = currFaceKey;
     currFaceKey = expr.face;
@@ -4091,6 +4182,7 @@ function handleStagePointerMove(e) {
   const { tu, tvGl } = screenToTexUv(ux, uy);
   live2dPointerTex = { tu, tvGl, active: true };
   lastPointerMoveAt = performance.now();
+  _markRinneActive(2400);
   const hovered = detectHitZone(ux, uy);
   hoverZone = hovered;
   if (hovered !== prevHoverZone) {
@@ -7478,6 +7570,7 @@ function ensureDockDom() {
     const cy = r.top + r.height * 0.40;
     pointerNdc.x = Math.tanh((e.clientX - cx) / Math.max(220, cachedWinW * 0.34));
     pointerNdc.y = Math.tanh(-(e.clientY - cy) / Math.max(200, cachedWinH * 0.34));
+    _markRinneActive(1800);
   }, { passive: true });
 
   stageEl.addEventListener("pointerenter", () => { refreshStageRect(); }, { passive: true });
@@ -7853,7 +7946,9 @@ window.openSecret3DCompanion = async (greeting = "", opts = {}) => {
   _syncGlobalEntryVisibility();
   clampDockToViewport();
   if (!isInitialized) {
-    initThreeStage();
+    setLoading(true, "正在唤醒雪窗引擎...");
+    await initThreeStage();
+    setLoading(false);
     refreshStageRect();
     const tasks = [];
     if (isInitialized) tasks.push(refreshModelsList(true));
