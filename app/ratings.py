@@ -946,7 +946,136 @@ def fetch_xbox(client: httpx.Client, en_name: str) -> dict[str, Any] | None:
         return None
 
 
-def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) -> dict[str, Any] | None:
+_BGM_CONSOLE_TAG_ALIASES: dict[str, tuple[str, ...]] = {
+    "PS1": ("ps", "ps1", "psx", "playstation"),
+    "PS2": ("ps2", "playstation 2"),
+    "PS3": ("ps3", "playstation 3"),
+    "PS4": ("ps4", "playstation 4"),
+    "PS5": ("ps5", "playstation 5"),
+    "PSP": ("psp",),
+    "PSV": ("psv", "psvita", "vita"),
+    "SS": ("ss", "saturn", "sega saturn"),
+    "DC": ("dc", "dreamcast"),
+    "FC": ("fc", "nes", "fds", "famicom"),
+    "SFC": ("sfc", "snes", "super famicom"),
+    "MD": ("md", "megadrive", "genesis"),
+    "GBA": ("gba", "game boy advance"),
+    "GB / GBC": ("gb", "gbc", "game boy"),
+    "NDS": ("nds", "ds"),
+    "3DS": ("3ds",),
+    "N64": ("n64",),
+    "NGC": ("ngc", "gc", "gamecube"),
+    "WII": ("wii",),
+    "WII U": ("wiiu", "wii u"),
+    "街机 ARCADE": ("arc", "arcade", "街机", "neogeo", "mvs", "cps1", "cps2", "naomi"),
+    "SWITCH / NS2": ("ns", "switch", "ns2", "switch 2", "nintendo switch"),
+    "SWITCH": ("ns", "switch", "nintendo switch"),
+    "NS2": ("ns2", "switch 2", "ns", "switch"),
+}
+_BGM_RETRO_MAX_YEAR: dict[str, int] = {
+    "FC": 1998, "SFC": 2002, "MD": 1999, "GB / GBC": 2004,
+    "GBA": 2010, "NDS": 2016, "3DS": 2022, "PS1": 2007,
+    "PS2": 2015, "PSP": 2017, "SS": 2002, "DC": 2009,
+    "NGC": 2009, "N64": 2004, "WII": 2018, "街机 ARCADE": 2018,
+}
+_BGM_ALL_HW_TAGS: frozenset[str] = frozenset({
+    "pc", "windows", "mac", "linux", "web", "ios", "android", "手游", "mobile",
+    "ps", "ps1", "psx", "ps2", "ps3", "ps4", "ps5", "psp", "psv", "psvita",
+    "ss", "saturn", "dc", "dreamcast", "fc", "nes", "fds", "sfc", "snes", "md", "megadrive", "genesis",
+    "gb", "gbc", "gba", "nds", "ds", "3ds", "n64", "ngc", "gc", "wii", "wiiu", "ns", "switch", "ns2",
+    "xbox", "xbox360", "x360", "xboxone", "xsx", "arc", "arcade", "街机", "pce", "msx", "3do", "pc-98", "pc98",
+}) | frozenset(a for vals in _BGM_CONSOLE_TAG_ALIASES.values() for a in vals)
+
+_BGM_NINTENDO_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "fc", "nes", "fds", "famicom", "sfc", "snes", "super famicom",
+    "gb", "gbc", "game boy", "gba", "game boy advance", "nds", "ds", "3ds",
+    "n64", "ngc", "gc", "gamecube", "wii", "pc", "windows",
+})
+_BGM_PS_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "ps", "ps1", "psx", "playstation", "ps2", "playstation 2", "ps3", "playstation 3",
+    "psp", "psv", "psvita", "vita", "pc", "windows",
+})
+_BGM_SEGA_CLASSIC_FAMILY: frozenset[str] = frozenset({
+    "md", "megadrive", "genesis", "ss", "saturn", "sega saturn", "dc", "dreamcast",
+    "arc", "arcade", "街机", "neogeo", "pc", "windows",
+})
+
+
+def _bgm_item_compatible(
+    it: dict[str, Any],
+    platform: str = "",
+    sub_platform: str = "",
+    release_year: Any = None,
+) -> bool:
+    """Reject obvious cross-platform / cross-era Bangumi collisions (e.g., PS1 game matching 2018 PC RPGMaker indie)."""
+    sub_u = str(sub_platform or "").strip().upper()
+    plat_u = str(platform or "").strip().upper()
+    is_retro = platform in ("模拟器", "掌机实机") or (sub_u in _BGM_RETRO_MAX_YEAR)
+
+    # Parse Bangumi subject year
+    bgm_yr: int | None = None
+    m_yr = re.match(r"(\d{4})", str(it.get("date") or "").strip())
+    if m_yr:
+        bgm_yr = int(m_yr.group(1))
+
+    # Extract explicit hardware tags from Bangumi meta_tags + top tags
+    raw_tags: list[str] = [str(x).strip().lower() for x in (it.get("meta_tags") or []) if str(x).strip()]
+    for t in (it.get("tags") or [])[:10]:
+        if isinstance(t, dict) and t.get("name"):
+            raw_tags.append(str(t["name"]).strip().lower())
+    hw_tags = {t for t in raw_tags if t in _BGM_ALL_HW_TAGS}
+
+    target_key = sub_u if sub_u in _BGM_CONSOLE_TAG_ALIASES else (plat_u if plat_u in _BGM_CONSOLE_TAG_ALIASES else "")
+    target_aliases = _BGM_CONSOLE_TAG_ALIASES.get(target_key, ())
+    has_target_hw = bool(target_aliases and (hw_tags & set(target_aliases)))
+
+    # 1. Retro console max-era guard: a PS1/SS/FC/SFC/DC/MD/GBA game cannot match a brand-new modern indie years after hardware died
+    if is_retro and sub_u in _BGM_RETRO_MAX_YEAR and bgm_yr is not None:
+        if bgm_yr > _BGM_RETRO_MAX_YEAR[sub_u] and not has_target_hw:
+            return False
+
+    # 2. Explicit hardware conflict guard: if Bangumi explicitly lists hardware platforms and NONE overlap with retro console
+    if is_retro and target_aliases and hw_tags and not has_target_hw:
+        # Allow classic cross-platform port families when Bangumi year fits within the console's retro era
+        gy_check = _parse_release_year(release_year)
+        year_ok = (
+            bgm_yr is not None
+            and bgm_yr <= _BGM_RETRO_MAX_YEAR.get(sub_u, 2025)
+            and (gy_check is None or (bgm_yr - gy_check) < 8)
+        )
+        arcade_compat = bool(
+            sub_u in ("SS", "DC", "PS1", "PS2", "FC", "SFC", "MD", "NGC", "街机 ARCADE")
+            and (hw_tags & {"arc", "arcade", "街机", "neogeo", "ss", "dc", "ps", "ps1", "ps2", "fc", "sfc", "md", "nes", "snes"})
+        )
+        family_compat = bool(
+            year_ok and (
+                (sub_u in ("FC", "SFC", "GB / GBC", "GBA", "NDS", "3DS", "N64", "NGC", "WII") and (hw_tags & _BGM_NINTENDO_CLASSIC_FAMILY))
+                or (sub_u in ("PS1", "PS2", "PS3", "PSP", "PSV") and (hw_tags & _BGM_PS_CLASSIC_FAMILY))
+                or (sub_u in ("MD", "SS", "DC") and (hw_tags & _BGM_SEGA_CLASSIC_FAMILY))
+            )
+        )
+        if not arcade_compat and not family_compat:
+            return False
+
+    # 3. Release year consistency when both sides know year and hardware isn't explicitly matched
+    gy = _parse_release_year(release_year)
+    if gy is not None and bgm_yr is not None and not has_target_hw:
+        # Retro target matching much newer unrelated game, or modern PS4/PS5/Switch original matching ancient unrelated PC-98/1980s title
+        if is_retro and (bgm_yr - gy) >= 8:
+            return False
+        if not is_retro and abs(bgm_yr - gy) >= 15 and (hw_tags & {"pc-98", "pc98", "msx", "fc", "nes"}):
+            return False
+    return True
+
+
+def fetch_bangumi(
+    client: httpx.Client,
+    names: list[str],
+    min_votes: int = 3,
+    platform: str = "",
+    sub_platform: str = "",
+    release_year: Any = None,
+) -> dict[str, Any] | None:
     expanded: list[str] = []
     for raw_n in names:
         clean = _clean_title_chars(str(raw_n or ""))
@@ -958,6 +1087,7 @@ def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) ->
         if stripped and stripped != clean and len(stripped) >= 2 and stripped not in expanded:
             expanded.append(stripped)
     dedup_kw = expanded[:6]
+    fallback_bgm: dict[str, Any] | None = None
     for kw in dedup_kw:
         try:
             r = client.post("https://api.bgm.tv/v0/search/subjects?limit=6", json={"keyword": kw, "filter": {"type": [4]}},
@@ -966,20 +1096,32 @@ def fetch_bangumi(client: httpx.Client, names: list[str], min_votes: int = 3) ->
                 continue
             for it in (r.json() or {}).get("data") or []:
                 rt = it.get("rating") or {}
-                if not rt.get("score") or int(rt.get("total") or 0) < min_votes:
+                if min_votes > 0 and (not rt.get("score") or int(rt.get("total") or 0) < min_votes):
                     continue
-                if any(_names_match(n, str(it.get(k) or "")) for n in dedup_kw if n for k in ("name", "name_cn")):
-                    sc, tot = float(rt["score"]), int(rt["total"])
-                    orig = str(it.get("name") or "").strip()
-                    bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
-                    return {"source": "bangumi", "score100": round(sc * 10, 1), "count": tot, "method": "api",
-                            "raw": f"{sc:.1f}", "label": f"{tot:,} 人评分", "url": f"https://bgm.tv/subject/{it.get('id')}",
-                            "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
-                            "_summary": str(it.get("summary") or "").strip(),
-                            "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
+                if min_votes == 0 and not (it.get("summary") or rt.get("score")):
+                    continue
+                if not any(_names_match(n, str(it.get(k) or "")) for n in dedup_kw if n for k in ("name", "name_cn")):
+                    continue
+                if not _bgm_item_compatible(it, platform=platform, sub_platform=sub_platform, release_year=release_year):
+                    continue
+                sc, tot = float(rt.get("score") or 0.0), int(rt.get("total") or 0)
+                orig = str(it.get("name") or "").strip()
+                summary_txt = str(it.get("summary") or "").strip()
+                bgm_en = orig if (orig and re.search(r"[A-Za-z]", orig) and not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", orig)) else ""
+                rec = {"source": "bangumi", "score100": round(sc * 10, 1) if sc > 0 else None, "count": tot, "method": "api",
+                       "raw": f"{sc:.1f}" if sc > 0 else "", "label": f"{tot:,} 人评分" if tot else "",
+                       "url": f"https://bgm.tv/subject/{it.get('id')}",
+                       "_tags": it.get("tags") if isinstance(it.get("tags"), list) else [], "_en_name": bgm_en,
+                       "_summary": summary_txt,
+                       "_aliases": [x for x in (orig, str(it.get("name_cn") or "").strip()) if x]}
+                if min_votes == 0 and len(summary_txt) < 28:
+                    if fallback_bgm is None:
+                        fallback_bgm = rec
+                    continue
+                return rec
         except Exception:
             continue
-    return None
+    return fallback_bgm
 
 
 def fetch_backloggd(
@@ -1099,25 +1241,65 @@ def fetch_backloggd(
 
 _LB_PLAT_HINTS: dict[str, tuple[str, ...]] = {
     "SS": ("saturn",), "DC": ("dreamcast",), "PS1": ("playstation",), "PS2": ("playstation 2",),
-    "PS3": ("playstation 3",), "PSP": ("psp",), "PSV": ("playstation vita", "vita"),
+    "PS3": ("playstation 3",), "PS4": ("playstation 4",), "PS5": ("playstation 5",),
+    "PSP": ("psp",), "PSV": ("playstation vita", "vita"),
     "N64": ("nintendo 64",), "NGC": ("gamecube",),
     "WII": ("wii",), "WII U": ("wii u",), "SFC": ("super nintendo", "snes"), "FC": ("nintendo entertainment", "nes"),
     "MD": ("genesis", "mega drive"), "GBA": ("game boy advance",), "GB / GBC": ("game boy",),
     "NDS": ("nintendo ds",), "3DS": ("3ds",), "街机 ARCADE": ("arcade",),
     "XBOX / 360": ("xbox 360", "xbox"), "XBOX 360": ("xbox 360",),
+    "SWITCH / NS2": ("nintendo switch",), "SWITCH": ("nintendo switch",), "NS2": ("nintendo switch",),
+    "PLAYSTATION": ("playstation 5", "playstation 4", "playstation 3", "playstation vita"),
 }
+_LB_SUB_EDITION_RE = re.compile(
+    r"\b(?:ultimate|definitive|complete|goty|game\s+of\s+the\s+year|deluxe|special|collector'?s|gold|standard|limited|remastered|remake|anniversary|director'?s\s+cut)\b",
+    re.IGNORECASE,
+)
+
+
+def _lb_plat_matches(pl_low: str, plat_hints: tuple[str, ...], sub_u: str, plat_u: str) -> bool:
+    """Word-boundary & exclusion-aware LaunchBox platform matcher (prevents 'nes' in 'genesis', PS1 matching PS2-PS5, etc.)."""
+    if not pl_low or not plat_hints:
+        return False
+    if sub_u == "PS1" and any(x in pl_low for x in ("playstation 2", "playstation 3", "playstation 4", "playstation 5", "vita", "psp", "portable")):
+        return False
+    if sub_u == "WII" and "wii u" in pl_low:
+        return False
+    if sub_u in ("GB / GBC", "GB", "GBC") and "advance" in pl_low:
+        return False
+    if sub_u == "FC" and ("super" in pl_low or "genesis" in pl_low):
+        return False
+    if sub_u in ("XBOX", "XBOX 360", "360") and ("xbox one" in pl_low or "series" in pl_low):
+        return False
+    if plat_u == "PLAYSTATION" and sub_u not in ("PS1", "PS2", "PS3", "PSP", "PSV"):
+        return any(re.search(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])", pl_low) for h in ("playstation 4", "playstation 5", "ps4", "ps5"))
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])", pl_low) for h in plat_hints)
+_LB_RETRO_SUBS: frozenset[str] = frozenset({
+    "SS", "DC", "PS1", "PS2", "PS3", "PSP", "PSV", "N64", "NGC", "WII", "WII U",
+    "SFC", "FC", "MD", "GBA", "GB / GBC", "NDS", "3DS", "街机 ARCADE", "XBOX / 360", "XBOX 360",
+})
+_LB_VINTAGE_COMPUTER_PLATS: tuple[str, ...] = (
+    "apple ii", "ms-dos", "commodore", "atari 2600", "atari 800", "atari st",
+    "zx spectrum", "amiga", "amstrad", "bbc micro", "trs-80", "pc-98", "pc-88", "sharp x68000", "fm towns",
+)
 
 
 def _is_retro_platform(platform: str, sub_platform: str = "") -> bool:
     """True only for genuine retro emulators / handhelds / legacy hardware (NOT modern PS5/PS4/XSX/NS2 sub-platforms)."""
-    return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_PLAT_HINTS)
+    return platform in ("模拟器", "掌机实机") or (sub_platform.strip().upper() in _LB_RETRO_SUBS)
 
 
 _LB_SEM = threading.Semaphore(2)
 
 
-def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") -> dict[str, Any] | None:
-    """LaunchBox GamesDB — authoritative retro console/arcade database with community ratings & box-back overviews."""
+def fetch_launchbox(
+    client: httpx.Client,
+    en_name: str,
+    sub_platform: str = "",
+    platform: str = "",
+    release_year: Any = None,
+) -> dict[str, Any] | None:
+    """LaunchBox GamesDB — authoritative retro/console database with strict title & platform/era validation."""
     q = (en_name or "").strip()
     if not q or not re.search(r"[A-Za-z]", q):
         return None
@@ -1126,14 +1308,22 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
     # Strip parenthetical region tags or long subtitle prefixes for cleaner search
     clean_q = re.sub(r"\([^)]*\)|\[[^\]]*\]", "", q).strip()
     if " - " in clean_q and len(clean_q) > 26:
-        # e.g. "Senkutsu Katsuryu Taisen - Chaos Seed" -> try both full & subtitle
-        queries = [clean_q, clean_q.split(" - ", 1)[1].strip()]
+        # e.g. "Senkutsu Katsuryu Taisen - Chaos Seed" -> try full title first, then clean subtitle only if not an edition tag
+        sub_part = clean_q.split(" - ", 1)[1].strip()
+        if not _LB_SUB_EDITION_RE.search(sub_part) and _canon(sub_part) not in _TOLERATED_CANON_SUFFIXES and len(sub_part) >= 8:
+            queries = [clean_q, sub_part]
+        else:
+            queries = [clean_q]
     else:
         queries = [clean_q]
 
     import urllib.parse as _up
-    sub_u = (sub_platform or "").upper()
-    plat_hints = _LB_PLAT_HINTS.get(sub_u, ())
+    sub_u = (sub_platform or "").strip().upper()
+    plat_u = (platform or "").strip().upper()
+    plat_hints = _LB_PLAT_HINTS.get(sub_u) or _LB_PLAT_HINTS.get(plat_u) or ()
+    is_console_target = bool(sub_u in _LB_RETRO_SUBS or plat_u in ("PLAYSTATION", "SWITCH / NS2", "XBOX / XGP", "XBOX 主机") or sub_u in ("PS4", "PS5", "SWITCH", "NS2"))
+    is_modern_console = bool(sub_u in ("PS4", "PS5", "SWITCH", "NS2", "XBOX ONE", "XSX") or (plat_u in ("PLAYSTATION", "SWITCH / NS2") and sub_u not in _LB_RETRO_SUBS))
+    gy = _parse_release_year(release_year, en_name)
 
     for cand_q in queries:
         if len(cand_q) < 2 or _host_blocked("gamesdb.launchbox-app.com"):
@@ -1150,9 +1340,9 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
             links = list(dict.fromkeys(re.findall(r'href="(/games/details/\d+-[^"]+)"', r.text)))
             if not links:
                 continue
-            # Inspect top 3 candidate detail pages to match title & platform
+            # Inspect up to top 6 candidate detail pages to find an exact title & platform match
             best_hit: dict[str, Any] | None = None
-            for lk in links[:3]:
+            for lk in links[:6]:
                 if _host_blocked("gamesdb.launchbox-app.com"):
                     break
                 url = "https://gamesdb.launchbox-app.com" + lk
@@ -1178,19 +1368,39 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
                 gname = str(_rv("name") or "").strip()
                 if not gname:
                     continue
-                if not (_names_match(cand_q, gname) or _names_match(clean_q, gname) or _canon(cand_q) in _canon(gname) or _canon(gname) in _canon(clean_q)):
+                # Strict title match only (never loose substring `in`, which let 'Radirgy' match 'Radirgy Noa' or 'Origins' match 'Red Alert 3'!)
+                if not (_names_match(cand_q, gname) or _names_match(clean_q, gname) or _names_match(_strip_edition_suffix(clean_q), _strip_edition_suffix(gname))):
                     continue
                 plat_obj = _rv("platform")
                 plat_name = ""
                 if isinstance(plat_obj, dict):
                     pn_idx = plat_obj.get("name")
                     plat_name = str(arr[pn_idx] if isinstance(pn_idx, int) and pn_idx < len(arr) else (pn_idx or "")).strip()
+                pl_low = plat_name.lower()
+
+                # Strict platform & era guards: reject Apple II / MS-DOS vintage collisions and cross-gen false matches
+                if sub_u == "PS1" and any(x in pl_low for x in ("playstation 2", "playstation 3", "playstation 4", "playstation 5", "vita", "psp", "portable")):
+                    continue
+                plat_match = _lb_plat_matches(pl_low, plat_hints, sub_u, plat_u)
+                if not plat_match and pl_low:
+                    if is_console_target and any(vp in pl_low for vp in _LB_VINTAGE_COMPUTER_PLATS):
+                        continue
+                    # Modern console targets (PS4/PS5/Switch/NS2) must NOT fall back to unrelated ancient platforms
+                    if is_modern_console and not any(x in pl_low for x in ("playstation 4", "playstation 5", "nintendo switch", "xbox one", "xbox series", "windows", "pc")):
+                        continue
+                    # Check release year mismatch when platform didn't match (e.g. 1989 DOS vs 2013 PS4, 1980 Apple II vs 1995 SS)
+                    m_ry = re.match(r"(\d{4})", str(_rv("releaseDate") or "").strip())
+                    lb_yr = int(m_ry.group(1)) if m_ry else None
+                    if lb_yr is not None and gy is not None and abs(lb_yr - gy) >= 8:
+                        continue
+                    if is_modern_console and lb_yr is not None and lb_yr < 2005:
+                        continue
+
                 stars_raw = _rv("communityRating")
                 votes_raw = _rv("totalVotes")
                 overview = str(_rv("overview") or "").strip()
                 stars = float(stars_raw) if isinstance(stars_raw, (int, float)) else 0.0
                 votes = int(votes_raw) if isinstance(votes_raw, (int, float)) else 0
-                plat_match = bool(plat_hints and any(h in plat_name.lower() for h in plat_hints))
                 rec = {
                     "source": "launchbox",
                     "score100": round(stars * 20.0, 1) if (0.5 <= stars <= 5.0 and votes >= 2) else None,
@@ -1202,9 +1412,15 @@ def fetch_launchbox(client: httpx.Client, en_name: str, sub_platform: str = "") 
                     "_overview": overview,
                     "_plat_match": plat_match,
                 }
-                if best_hit is None or (plat_match and not best_hit.get("_plat_match")) or (votes > best_hit.get("count", 0) and not best_hit.get("_plat_match")):
+                if (
+                    best_hit is None
+                    or (plat_match and not best_hit.get("_plat_match"))
+                    or (plat_match == best_hit.get("_plat_match") and rec["score100"] is not None and best_hit.get("score100") is None)
+                    or (plat_match == best_hit.get("_plat_match") and rec["score100"] is not None and votes > best_hit.get("count", 0))
+                    or (not plat_match and not best_hit.get("_plat_match") and best_hit.get("score100") is None and len(overview) > len(best_hit.get("_overview") or ""))
+                ):
                     best_hit = rec
-                if plat_match and rec["score100"] is not None:
+                if plat_match and rec["score100"] is not None and len(overview) >= 28:
                     break
             if best_hit and (best_hit["score100"] is not None or best_hit.get("_overview")):
                 return best_hit
@@ -2602,7 +2818,7 @@ def _fetch_en_public_sources(
     if "backloggd" not in already_have:
         jobs.append(lambda: fetch_backloggd(client, en, release_year=rel_yr))
     if is_retro and "launchbox" not in already_have:
-        jobs.append(lambda: fetch_launchbox(client, en, sub_plat))
+        jobs.append(lambda: fetch_launchbox(client, en, sub_plat, platform=plat_str, release_year=rel_yr))
     if allow_xbox and "xbox_store" not in already_have:
         jobs.append(lambda: fetch_xbox(client, en))
     if settings.get("igdb_client_id") and settings.get("igdb_client_secret") and ("igdb_critic" not in already_have or "igdb_user" not in already_have):
@@ -2718,7 +2934,15 @@ def _apply_ai_enrichment(
 
     verified_have = _protected_for_ai(existing, found)
     if "bangumi" not in verified_have and (ai_aliases or cand):
-        put(fetch_bangumi(client, [cand, *ai_aliases, _strip_edition_suffix(name)]))
+        put(
+            fetch_bangumi(
+                client,
+                [cand, *ai_aliases, _strip_edition_suffix(name)],
+                platform=plat_str,
+                sub_platform=str(game.get("sub_platform") or ""),
+                release_year=rel_yr,
+            )
+        )
 
     protected_ai = _protected_for_ai(existing, found)
     for rec in _parse_ai_rating_records(
@@ -2812,13 +3036,27 @@ def refresh_game_ratings(
         if appid and appid.isdigit():
             phase1_jobs.append(lambda: fetch_steam(client, appid))
             phase1_jobs.append(lambda: fetch_mc_via_steam(client, appid, en_name or name))
-        phase1_jobs.append(lambda: fetch_bangumi(client, [name, *en_cands[:2], *aliases_existing]))
+        # Prefer confirmed [name, g.en_name] + CJK/Kana aliases (for JP/CN titles indexed under native name on Bangumi!)
+        confirmed_en = str(g.get("en_name") or "").strip()
+        cjk_aliases = [
+            str(a).strip() for a in aliases_existing
+            if str(a or "").strip() and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", str(a))
+        ]
+        bgm_cands = [name]
+        if confirmed_en and confirmed_en.lower() != name.lower():
+            bgm_cands.append(confirmed_en)
+        if not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", name):
+            bgm_cands.extend(cjk_aliases[:2])
+        if not confirmed_en:
+            bgm_cands.extend([str(a).strip() for a in aliases_existing[:3] if str(a or "").strip()])
+        bgm_cands = list(dict.fromkeys([c for c in bgm_cands if c]))
+        phase1_jobs.append(lambda: fetch_bangumi(client, bgm_cands, platform=plat_str, sub_platform=sub_plat, release_year=rel_yr))
         if en_name:
             phase1_jobs.append(lambda: fetch_mc_bundle(client, en_name, release_year=rel_yr))
             phase1_jobs.append(lambda: fetch_wikipedia_reviews(client, en_name, release_year=rel_yr, platform=plat_str, sub_platform=sub_plat))
             phase1_jobs.append(lambda: fetch_backloggd(client, en_name, release_year=rel_yr))
             if is_retro:
-                phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat))
+                phase1_jobs.append(lambda: fetch_launchbox(client, en_name, sub_plat, platform=plat_str, release_year=rel_yr))
             if allow_xbox:
                 phase1_jobs.append(lambda: fetch_xbox(client, en_name))
             if settings.get("igdb_client_id") and settings.get("igdb_client_secret"):

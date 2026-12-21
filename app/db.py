@@ -877,8 +877,17 @@ def get_steam_appid_names() -> dict[str, str]:
 def list_game_identities() -> list[dict[str, Any]]:
     """Lightweight projection of game identity columns for fast library scan deduplication."""
     with get_db() as conn:
-        rows = conn.execute("SELECT id, name, en_name, steam_appid, external_id FROM games").fetchall()
-    return [dict(r) for r in rows]
+        rows = conn.execute("SELECT id, name, en_name, aliases, install_dir, steam_appid, external_id FROM games").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        try:
+            als = json.loads(d.get("aliases") or "[]")
+            d["aliases"] = als if isinstance(als, list) else []
+        except Exception:
+            d["aliases"] = []
+        out.append(d)
+    return out
 
 
 def find_game_id_by_name(name: str) -> int | None:
@@ -4564,7 +4573,7 @@ def update_game_description(
         vals.append(desc)
     if official_intro is not None:
         sets.append("official_intro = ?")
-        vals.append(str(official_intro or "").strip()[:1200])
+        vals.append(str(official_intro or "").strip()[:6000])
     if official_intro_source is not None:
         sets.append("official_intro_source = ?")
         vals.append(str(official_intro_source or "").strip()[:60])
