@@ -66,7 +66,7 @@ SOURCE_META: dict[str, dict[str, Any]] = {
 CRITIC_AGG_SOURCES = frozenset({"mc_critic", "opencritic", "igdb_critic"})
 CRITIC_MEDIA_SOURCES = frozenset({"ign", "gamespot", "famitsu", "edge"})
 CRITIC_SOURCES = CRITIC_AGG_SOURCES | CRITIC_MEDIA_SOURCES
-AUTHORITATIVE_ENRICH_SOURCES = ("opencritic", "ign", "gamespot", "famitsu", "edge")
+AUTHORITATIVE_ENRICH_SOURCES = ("mc_critic", "opencritic", "ign", "gamespot", "famitsu", "edge")
 COMM_USER_SOURCES = frozenset({"steam", "backloggd", "bangumi", "mc_user", "launchbox", "igdb_user"})
 STORE_USER_SOURCES = frozenset({"xbox_store", "ps_store", "nintendo"})
 SECONDARY_USER_SOURCES = frozenset({
@@ -518,6 +518,8 @@ _EDITION_SUFFIX_RE = re.compile(
         | switch\s*2\s+edition
         | nintendo\s+switch\s+edition
         | switch\s+edition
+        | steam\s+edition
+        | pc\s+edition
         | ps5\s+edition
         | xbox\s+series\s+x(?:\|s)?\s+edition
         | game\s+of\s+the\s+year\s+edition
@@ -542,6 +544,26 @@ _EDITION_SUFFIX_RE = re.compile(
 
 def _clean_title_chars(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").replace("\u3000", " ").replace("™", "").replace("®", "").replace("©", "")).strip()
+
+
+_LEADING_JUNK_PREFIX_RE = re.compile(r"^(?:duplicate\s+)+", re.I)
+_DECOR_JOINER_RE = re.compile(r"[†‡・·★☆♥♡♪♫✦✧※～~]+")
+_INVERTED_THE_RE = re.compile(r"^(.+?),\s*the$", re.I)
+
+
+def _clean_en_search_title(s: str) -> str:
+    """Normalize dirty English/ROM titles for public rating lookups (e.g. 'duplicate CROSS†CHANNEL: Steam Edition' -> 'CROSS CHANNEL')."""
+    cur = _clean_title_chars(s)
+    if not cur:
+        return ""
+    cur = _LEADING_JUNK_PREFIX_RE.sub("", cur).strip()
+    cur = _DECOR_JOINER_RE.sub(" ", cur)
+    cur = re.sub(r"\s+", " ", cur).strip(" -–—:|/")
+    cur = _strip_edition_suffix(cur)
+    m_the = _INVERTED_THE_RE.match(cur)
+    if m_the:
+        cur = f"The {m_the.group(1).strip()}"
+    return re.sub(r"\s+", " ", cur).strip()
 
 
 def _strip_edition_suffix(s: str) -> str:
@@ -2599,7 +2621,7 @@ def _is_suspicious_acronym_en(en: str, name: str) -> bool:
 
 
 def _candidate_en_names(game: dict[str, Any]) -> list[str]:
-    """Return prioritized English search titles: real English names first, demoting suspicious short acronyms."""
+    """Return prioritized English search titles: clean English names first, demoting suspicious short acronyms."""
     name = str(game.get("name") or "").strip()
     en = str(game.get("en_name") or "").strip()
     primary: list[str] = []
@@ -2616,22 +2638,32 @@ def _candidate_en_names(game: dict[str, Any]) -> list[str]:
         seen.add(k)
         bucket.append(s)
 
+    def _push_with_clean(val: str, bucket: list[str], prefer_clean: bool = False) -> None:
+        cleaned = _clean_en_search_title(val)
+        if prefer_clean and cleaned and cleaned.lower() != (val or "").strip().lower():
+            _push(cleaned, bucket)
+            _push(val, bucket)
+        else:
+            _push(val, bucket)
+            if cleaned and cleaned.lower() != (val or "").strip().lower():
+                _push(cleaned, bucket)
+
     if en:
         if _is_suspicious_acronym_en(en, name):
             _push(en, demoted)
         else:
-            _push(en, primary)
+            _push_with_clean(en, primary, prefer_clean=bool(_LEADING_JUNK_PREFIX_RE.search(en) or _DECOR_JOINER_RE.search(en) or _INVERTED_THE_RE.match(en)))
     if name:
-        _push(name, primary)
+        _push_with_clean(name, primary, prefer_clean=bool(_LEADING_JUNK_PREFIX_RE.search(name) or _DECOR_JOINER_RE.search(name) or _INVERTED_THE_RE.match(name)))
     for a in (game.get("aliases") or []):
         s = str(a or "").strip()
         if _is_suspicious_acronym_en(s, name):
             _push(s, demoted)
         else:
-            _push(s, primary)
+            _push_with_clean(s, primary)
     rom_hint = _extract_rom_ascii_hint(game)
     if rom_hint:
-        _push(rom_hint, primary)
+        _push_with_clean(rom_hint, primary)
     return primary + demoted
 
 
@@ -2668,10 +2700,16 @@ def _needs_ai_enrichment(
     }
     all_sources = set(merged.keys())
 
-    missing_primary = ("steam" not in verified_sources) and ("mc_critic" not in verified_sources)
     have_auth_media = sum(1 for k in AUTHORITATIVE_ENRICH_SOURCES if k in all_sources)
-    missing_media = have_auth_media < 2
-    want_fill = missing_primary or missing_media
+    has_critic_agg = bool(all_sources & {"mc_critic", "opencritic"})
+    # Two-pillar fairness guard: a game's critic pillar is already solid if it has >=2 authoritative media
+    # (incl. mc_critic) with verified/multi-source backing, OR a critic aggregator (MC/OpenCritic) + >=3 total sources.
+    # Games with 0 critic sources NEVER satisfy this and always retain AI enrichment eligibility.
+    critic_pillar_solid = (
+        (have_auth_media >= 2 and (bool(verified_sources) or len(all_sources) >= 3))
+        or (has_critic_agg and len(all_sources) >= 3)
+    )
+    want_fill = not critic_pillar_solid
     missing_note = not str(game.get("gc_score_note") or "").strip()
     needs_ai = (not en_name) or want_fill or missing_note
     return needs_ai, want_fill
@@ -2702,13 +2740,13 @@ def _format_have_summary(ratings_map: dict[str, dict[str, Any]]) -> str:
 
 
 _AI_RATING_RULES_PROMPT = (
-    "- Metacritic 媒体分（mc_critic：Metascore 0-100 及媒体评测数 count）与玩家分（mc_user：0-10 及评分人数 count）\n"
-    "- OpenCritic（opencritic：Top Critic Average 0-100、评测数 count、媒体推荐率 recommend_pct 0-100、评级 tier；OpenCritic 成立于 2015 年底，2014 年及之前发售的经典游戏请填 null，切勿填后期移植版评分）\n"
+    "- Metacritic 媒体分（mc_critic：Metascore 0-100 及可选媒体评测数 count）与玩家分（mc_user：0-10 及可选评分人数 count）\n"
+    "- OpenCritic（opencritic：Top Critic Average 0-100、可选 count / recommend_pct 0-100 / tier；OpenCritic 成立于 2015 年底，2014 年及之前发售的经典游戏请直接省略 opencritic，切勿填后期移植版评分）\n"
     "- 国际权威单项媒体：IGN（ign：0-10）、GameSpot（gamespot：0-10）、Fami通（famitsu：0-40，对任天堂/日式/主机大作尤为重要）、Edge（edge：0-10）\n"
-    "- 平台商店（仅适用对应平台且查得到时填写）：PlayStation 商店（ps_store：0-5星及人数，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星及人数，仅NS/NS2）。\n"
+    "- 平台商店（仅适用对应平台且查得到时填写）：PlayStation 商店（ps_store：0-5星及可选人数，仅PS游戏）、Nintendo 玩家评分（nintendo：0-5星及可选人数，仅NS/NS2）。\n"
     "- 严禁引用任何中国国内商业游戏媒体及国内评分站点（如游民星空、机核、游研社、3DM、游侠网、A9VG、篝火营地、豆瓣等），不要在任何字段或 other_media 中出现。\n"
-    "原则：只填写明确确认的真实数字，查不到或不确定务必填 null，严禁估算或编造！\n"
-    "民间汉化/别名识别：部分复古模拟器标题为民间汉化中文名（如《太阳的表决》实为《Sol Divide》，《劲爆热鼠》实为《Running High》，《森林卫士》实为《Growl》），请结合平台与 ROM 文件名辨认真实官方英文名；严禁将中文名逐字机翻成不存在的假罗马音、假英文或拼音缩写，无法确信官方英文名时 en_name 请填 \"\"。\n"
+    "原则：只输出明确确认的真实数字，查不到或不确定的字段请**直接省略**（不要输出 null、空对象、空数组或空 url），严禁估算或编造！\n"
+    "民间汉化/别名识别：部分复古模拟器标题为民间汉化中文名（如《太阳的表决》实为《Sol Divide》，《劲爆热鼠》实为《Running High》，《森林卫士》实为《Growl》），请结合平台与 ROM 文件名辨认真实官方英文名；严禁将中文名逐字机翻成不存在的假罗马音、假英文或拼音缩写，无法确信官方英文名时省略 en_name。\n"
     "版本区分：完全重制版（Remake，如 2023 版 Resident Evil 4）与原版（如 2005 原版及 2014 Ultimate HD 高清移植版）必须严格区分，绝不混用评分；"
     "对于 Switch 2 Edition / 高清强化版等，若该版有独立 Metascore/OpenCritic 优先填该版，若 IGN/GameSpot/Fami通/Edge 仅评测过原版则可填原版对应权威分。\n"
 )
@@ -2754,20 +2792,14 @@ def _ai_enrich(
             "请联网检索并补充**缺失**的国际权威媒体与玩家评分：\n" + _AI_RATING_RULES_PROMPT
             if want_fill else "已有数据足够，不需要补充评分，只需核对英文名/别名并完成下面的解读。\n"
         )
-        + "最后基于全部数据给出一句 40 字内的口碑解读，并给出对综合分的修正值 adjust（-3 到 3 之间的整数，仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0）。\n"
-        "返回严格 JSON：\n"
-        '{"en_name": "官方英文名", "aliases": ["官方中文名", "日文原名", "常见简称"], '
-        '"mc_critic": {"score": 0-100或null, "count": 整数或null, "url": ""}, '
-        '"mc_user": {"score": 0-10或null, "count": 整数或null, "url": ""}, '
-        '"opencritic": {"score": 0-100或null, "count": 整数或null, "recommend_pct": 0-100或null, "tier": "Mighty/Strong/Fair/Weak或空", "url": ""}, '
-        '"ign": {"score": 0-10或null, "url": ""}, '
-        '"gamespot": {"score": 0-10或null, "url": ""}, '
-        '"famitsu": {"score": 0-40或null, "url": ""}, '
-        '"edge": {"score": 0-10或null, "url": ""}, '
-        '"ps_store": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
-        '"nintendo": {"stars": 0-5或null, "count": 整数或null, "url": ""}, '
-        '"other_media": [], "web_score": 0-100或null（仅当以上主流分全缺失时填写）, '
-        '"note": "口碑解读", "adjust": 0}'
+        + "最后基于全部数据给出一句 40 字内的口碑解读 note；仅在存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才输出非 0 的 adjust（-3 到 3 整数，为 0 则省略）。\n"
+        "返回严格且精简的 JSON（**仅输出确认有值的字段，所有未知/为空字段及空 url 一律省略**；ign/gamespot/famitsu/edge 可直接写数字）：\n"
+        '{"en_name": "Elden Ring", "aliases": ["艾尔登法环"], '
+        '"mc_critic": {"score": 96, "count": 93}, "mc_user": {"score": 8.5, "count": 27280}, '
+        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty"}, '
+        '"ign": 10, "gamespot": 10, "famitsu": 39, "edge": 10, '
+        '"note": "开放世界魂系巅峰之作"}'
+        "（仅当适用对应平台且确知星级时输出 ps_store/nintendo；仅当以上主流分全缺失时才输出 web_score 0-100）"
     )
     try:
         res = ai_service._call_llm(
@@ -2902,8 +2934,16 @@ def _apply_ai_enrichment(
         # Probe missing verified public sources for newly discovered `cand` (and unprobed `en_name` from direct_ai_pool),
         # never wasting time re-scraping the exact same title that already failed in Phase 1!
         probe_titles: list[str] = []
+        raw_cands: list[str] = []
         for t_c in (cand, en_name):
             t_s = str(t_c or "").strip()
+            if not t_s:
+                continue
+            cleaned_t = _clean_en_search_title(t_s)
+            if cleaned_t and cleaned_t.lower() != t_s.lower():
+                raw_cands.append(cleaned_t)
+            raw_cands.append(t_s)
+        for t_s in raw_cands:
             if t_s and re.search(r"[A-Za-z]", t_s) and t_s.lower() not in probed_l and t_s.lower() not in [x.lower() for x in probe_titles]:
                 probe_titles.append(t_s)
         if probe_titles:
@@ -2924,11 +2964,12 @@ def _apply_ai_enrichment(
                         client, pt_name, game, settings, already_have=cur_v,
                         put=put, parallel_sources=parallel_sources, cancel_event=cancel_event,
                     )
-                    # Self-heal broken en_name in DB when AI's corrected title yields a verified public hit!
-                    if not had_en_verified and pt_name == cand and cand.lower() != (en_name or "").lower():
+                    # Self-heal broken/empty en_name in DB when AI's or cleaned title yields a verified public hit!
+                    cur_saved_en = str(game.get("en_name") or "").strip().lower()
+                    if not had_en_verified and pt_name.lower() != cur_saved_en:
                         after_v = _protected_for_ai(existing, found)
                         if any(s in after_v for s in _EN_VERIFIED_SRCS):
-                            en_name = cand[:120]
+                            en_name = pt_name[:120]
                             db.update_game_rating_meta(game_id, {"en_name": en_name})
                             had_en_verified = True
 
@@ -3261,22 +3302,20 @@ def _ai_enrich_batch(
     search_verb = "请联网检索并逐一核实" if use_search else "请为以下每款游戏核对官方英文名与别名，并按每行指定的模式补充"
     prompt = (
         f"你是严谨的游戏资料编辑。{search_verb}以下每款游戏的官方英文名、别名及**缺失**的国际权威媒体与玩家评分（尤其是近两年新作与日式/主机游戏的 IGN / Fami通 / GameSpot / OpenCritic / Metacritic / Edge）：\n"
-        "1. en_name：官方英文名（如已是英文可复述）；aliases：1~3 个其它语言译名或简称（中/英/日）。\n"
-        "2. 当模式为「补全评分+解读」时，补充以下缺失字段（模式为「仅核对英文名+解读」时评分子字段可全填 null）：\n"
+        "1. en_name：官方英文名（如已是英文可省略或复述）；aliases：1~3 个其它语言译名或简称（无则省略）。\n"
+        "2. 当模式为「补全评分+解读」时，仅补充确认的缺失评分（模式为「仅核对英文名+解读」时不输出任何评分字段）：\n"
         + _AI_RATING_RULES_PROMPT
-        + "3. web_score：0-100 整数或 null（仅当以上主流分与已有评分全缺失时才填写，不认识填 null）。\n"
-        "4. note：40 字内口碑一句话解读（不认识填 \"\"）；adjust：-3 到 3 整数（仅存在评论轰炸、口碑反转、版本差异等公式无法体现的情况时才非 0，通常为 0）。\n\n"
+        + "3. web_score：0-100 整数（仅当以上主流分与已有评分全缺失且确知该作口碑时才输出，否则省略）。\n"
+        "4. note：35 字内口碑一句话解读（不认识则省略）；adjust：-3 到 3 非 0 整数（仅特殊口碑反转/轰炸时才输出，为 0 则省略）。\n\n"
         "【待处理游戏】\n" + "\n".join(lines) + "\n\n"
-        "返回严格 JSON（必须包含上述全部 id，每款游戏字段结构完全一致）：\n"
-        '{"items": [{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环", "老头环"], '
-        '"mc_critic": {"score": 96, "count": 93, "url": ""}, '
-        '"mc_user": {"score": 8.5, "count": 27280, "url": ""}, '
-        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty", "url": ""}, '
-        '"ign": {"score": 10, "url": ""}, "gamespot": {"score": 10, "url": ""}, '
-        '"famitsu": {"score": 39, "url": ""}, "edge": {"score": 10, "url": ""}, '
-        '"ps_store": {"stars": null, "count": null, "url": ""}, '
-        '"nintendo": {"stars": null, "count": null, "url": ""}, '
-        '"other_media": [], "web_score": null, "note": "开放世界魂系巅峰之作", "adjust": 0}]}'
+        "返回严格且极简的 JSON（必须包含上述全部 id；**严禁输出任何 null、空对象、空数组、空 url 或 adjust:0，没有的字段直接省略**；ign/gamespot/famitsu/edge 直接写数字）：\n"
+        '{"items": ['
+        '{"id": 123, "en_name": "Elden Ring", "aliases": ["艾尔登法环"], '
+        '"mc_critic": {"score": 96, "count": 93}, "mc_user": {"score": 8.5, "count": 27280}, '
+        '"opencritic": {"score": 95, "count": 150, "recommend_pct": 98, "tier": "Mighty"}, '
+        '"ign": 10, "gamespot": 10, "famitsu": 39, "edge": 10, "note": "开放世界魂系巅峰之作"}, '
+        '{"id": 456, "en_name": "Sol Divide", "aliases": ["太阳的表决"], "note": "彩京出品奇幻横版射击"}'
+        "]}"
     )
     for attempt in range(2):
         if cancel_event and cancel_event.is_set():
@@ -3496,6 +3535,7 @@ def batch_refresh(
 
     done = 0
     ok_ids: set[int] = set()
+    meta_ids: set[int] = set()
     stage1_split = 2 if not stage1_pool else (65 if use_ai else 100)
     need_ai_list: list[dict[str, Any]] = []
     abort_exc: BaseException | None = None
@@ -3579,8 +3619,8 @@ def batch_refresh(
                 else:
                     note_only_pool.append(g_need)
 
-            # Only shrink batches to 5 when paid live web search is explicitly requested; otherwise pack 12/call
-            chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 12
+            # Pack 16/call in cost-saving mode (sparse JSON keeps each batch ~1.5-2k out tokens); shrink to 5 for paid live web search
+            chunk_size = 5 if (eff_batch_search and _rcfg.get("provider") == "gemini") else 16
             score_chunks = [score_ai_pool[i : i + chunk_size] for i in range(0, len(score_ai_pool), chunk_size)]
             note_chunks = [note_only_pool[i : i + 30] for i in range(0, len(note_only_pool), 30)]
             total_ai_batches = len(score_chunks) + len(note_chunks)
@@ -3592,43 +3632,38 @@ def batch_refresh(
                     f"AI 补充（{mode_tag} · {ai_workers}路并发）：补分 {len(score_ai_pool)} 款 + 仅写点评 {len(note_only_pool)} 款，共 {total_ai_batches} 批...",
                 )
 
-            def _stage2_note_chunk(batch: list[dict[str, Any]]) -> list[int]:
+            def _stage2_note_chunk(batch: list[dict[str, Any]]) -> tuple[list[int], list[int], list[dict[str, Any]]]:
                 if cancel_event and cancel_event.is_set():
-                    return []
+                    return [], [], []
                 notes_map = _ai_notes_only_batch(batch, settings, cancel_event=cancel_event)
-                updated_ids: list[int] = []
+                meta_only: list[int] = []
                 for gid, note_txt in notes_map.items():
                     if cancel_event and cancel_event.is_set():
                         break
                     db.update_game_rating_meta(gid, {"gc_score_note": note_txt})
-                    updated_ids.append(gid)
-                return updated_ids
+                    meta_only.append(gid)
+                return [], meta_only, []
 
-            def _stage2_chunk(batch: list[dict[str, Any]]) -> list[int]:
+            def _stage2_chunk(batch: list[dict[str, Any]], collect_missed: bool = True) -> tuple[list[int], list[int], list[dict[str, Any]]]:
                 if cancel_event and cancel_event.is_set():
-                    return []
+                    return [], [], []
                 cli = _get_cli()
                 ai_map = _ai_enrich_batch(batch, settings, cancel_event=cancel_event, use_web_search=eff_batch_search)
                 batch_had_any = bool(ai_map)
                 hit_ids: list[int] = []
+                meta_only: list[int] = []
+                missed_items: list[dict[str, Any]] = []
                 for g_item in batch:
                     if cancel_event and cancel_event.is_set():
                         break
                     gid = int(g_item["id"])
-                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     ai = ai_map.get(gid)
-                    if not ai and batch_had_any:
-                        # Fallback to single-game lookup ONLY when batch partially succeeded and omitted this item
-                        ai = _ai_enrich(
-                            g_item,
-                            existing,
-                            want_fill=bool(g_item.get("_want_fill", True)),
-                            settings=settings,
-                            cancel_event=cancel_event,
-                            allow_web_search=eff_batch_search,
-                        )
                     if not ai:
+                        # Collect omitted items for consolidated batch retry instead of firing costly single-game calls!
+                        if collect_missed and batch_had_any:
+                            missed_items.append(g_item)
                         continue
+                    existing = {r["source"]: r for r in db.list_game_ratings(gid)}
                     manual = {k for k, v in existing.items() if v.get("is_manual")}
                     found_i: dict[str, dict[str, Any]] = {}
                     alias_bag_i: list[str] = []
@@ -3694,15 +3729,20 @@ def batch_refresh(
                         recompute_game(gid)
                         if found_i:
                             hit_ids.append(gid)
-                return hit_ids
+                        else:
+                            meta_only.append(gid)
+                    else:
+                        meta_only.append(gid)
+                return hit_ids, meta_only, missed_items
 
             done_c = 0
+            missed_ai_pool: list[dict[str, Any]] = []
             aex = ThreadPoolExecutor(max_workers=ai_workers, thread_name_prefix="gc-ratings-ai")
             afuts: dict[Any, int] = {}
             b_idx = 0
             for ch in score_chunks:
                 b_idx += 1
-                afuts[aex.submit(_stage2_chunk, ch)] = b_idx
+                afuts[aex.submit(_stage2_chunk, ch, True)] = b_idx
             for ch in note_chunks:
                 b_idx += 1
                 afuts[aex.submit(_stage2_note_chunk, ch)] = b_idx
@@ -3710,8 +3750,13 @@ def batch_refresh(
                 for fut in as_completed(afuts):
                     done_c += 1
                     try:
-                        for hid in (fut.result() or []):
+                        h_ids, m_only, m_items = fut.result() or ([], [], [])
+                        for hid in h_ids:
                             ok_ids.add(int(hid))
+                        for mid in m_only:
+                            meta_ids.add(int(mid))
+                        if m_items:
+                            missed_ai_pool.extend(m_items)
                     except Exception as exc:
                         if _ais._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
                             abort_exc = exc
@@ -3723,13 +3768,40 @@ def batch_refresh(
                             from app.task_manager import TaskCancelledError
                             raise TaskCancelledError("任务已被用户撤销")
                         if progress_cb:
-                            pct = stage1_split + int(done_c / max(1, total_ai_batches) * (100 - stage1_split))
-                            progress_cb(pct, f"AI 批量补充 ({ai_workers}路并发) [{done_c}/{total_ai_batches}批 · 总命中 {len(ok_ids)}/{total}]")
+                            pct = stage1_split + int(done_c / max(1, total_ai_batches) * (99 - stage1_split))
+                            handled = min(total, len(ok_ids | meta_ids))
+                            progress_cb(pct, f"AI 批量补充 ({ai_workers}路并发) [{done_c}/{total_ai_batches}批 · 新补评分 {len(ok_ids)} · 已核对 {handled}/{total}]")
                     except BaseException as exc:
                         abort_exc = exc
                         for f in afuts:
                             f.cancel()
                         break
+
+                # Consolidated batch retry for any items omitted from partial batch outputs (replaces N single-game calls!)
+                if abort_exc is None and missed_ai_pool and not (cancel_event and cancel_event.is_set()):
+                    retry_chunks = [missed_ai_pool[i : i + chunk_size] for i in range(0, len(missed_ai_pool), chunk_size)]
+                    if progress_cb:
+                        progress_cb(99, f"AI 漏项合并补查（{len(missed_ai_pool)} 款 · {len(retry_chunks)} 批）...")
+                    rfuts = [aex.submit(_stage2_chunk, ch, False) for ch in retry_chunks]
+                    for fut in as_completed(rfuts):
+                        try:
+                            h_ids, m_only, _ = fut.result() or ([], [], [])
+                            for hid in h_ids:
+                                ok_ids.add(int(hid))
+                            for mid in m_only:
+                                meta_ids.add(int(mid))
+                        except Exception as exc:
+                            if _ais._is_non_retryable_ai_error(exc) or "鉴权失败" in str(exc) or "401" in str(exc) or "403" in str(exc):
+                                abort_exc = exc
+                                for f in rfuts:
+                                    f.cancel()
+                                break
+                        if cancel_event and cancel_event.is_set():
+                            from app.task_manager import TaskCancelledError
+                            abort_exc = TaskCancelledError("任务已被用户撤销")
+                            for f in rfuts:
+                                f.cancel()
+                            break
             finally:
                 aex.shutdown(wait=(abort_exc is None), cancel_futures=(abort_exc is not None))
     finally:
@@ -3745,10 +3817,18 @@ def batch_refresh(
             raise abort_exc if isinstance(abort_exc, TaskCancelledError) else TaskCancelledError("任务已被用户撤销")
         raise abort_exc
     ok_total = min(total, len(ok_ids))
+    meta_only_total = len(meta_ids - ok_ids)
+    handled_total = min(total, len(ok_ids | meta_ids))
+    summary = (
+        f"评分刷新完成（{eff_workers}路并发）：新补评分 {ok_total} 款，核对/补点评 {meta_only_total} 款（共处理 {handled_total}/{total} 款）"
+        if meta_only_total > 0
+        else f"评分刷新完成（{eff_workers}路并发）：{ok_total}/{total} 款游戏获取到评分"
+    )
     return {
         "ok": True,
         "total": total,
         "updated": ok_total,
+        "checked": handled_total,
         "workers": eff_workers,
-        "summary_text": f"评分刷新完成（{eff_workers}路并发）：{ok_total}/{total} 款游戏获取到评分",
+        "summary_text": summary,
     }

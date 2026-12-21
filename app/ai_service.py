@@ -3855,24 +3855,70 @@ def batch_generate_game_descriptions(
             from app.task_manager import TaskCancelledError
             raise TaskCancelledError("任务已被用户撤销")
 
-    # Compute foreign-language translation workload across BOTH newly fetched raw_official AND existing untranslated DB intros
+    # Compute effective official blurb per game (newly fetched in Step A or already stored in DB)
     def _effective_off(g_item: dict[str, Any]) -> str:
         gid_e = int(g_item["id"])
         if gid_e in raw_official:
             return raw_official[gid_e][0]
         return str(g_item.get("official_intro") or "")
 
-    has_foreign_raw = any(_needs_chinese_translation(_effective_off(g)) for g in pool)
-    chunk_size = 3 if has_foreign_raw else (10 if raw_official else 20)
-    chunks = [pool[i : i + chunk_size] for i in range(0, len(pool), chunk_size)]
+    # In only_missing mode, skip games that ALREADY have a Chinese `description`, got NO newly fetched
+    # official blurb in Step A, and need NO translation — avoids needlessly rewriting 60+ retro descriptions!
+    if only_missing:
+        ai_pool = [
+            g for g in pool
+            if (
+                not str(g.get("description") or "").strip()
+                or int(g["id"]) in raw_official
+                or _needs_chinese_translation(str(g.get("official_intro") or ""))
+            )
+        ]
+    else:
+        ai_pool = list(pool)
+
+    if not ai_pool:
+        if progress_cb:
+            progress_cb(100, "所有游戏简介已就绪（无新增可抓取的官方介绍）")
+        return {
+            "ok": True,
+            "described": 0,
+            "total_candidates": len(pool),
+            "store_fetched": len(raw_official),
+            "store_errors": store_errs,
+            "ai_errors": 0,
+            "failed_ids": sorted(set(store_failed_ids)),
+            "summary_text": "所有游戏简介已就绪（无新增待处理的官方介绍）",
+        }
+
+    # Bucket by each game's own workload so 1 foreign official blurb NEVER forces 500 other games down to 3/batch!
+    foreign_bucket: list[dict[str, Any]] = []
+    zh_official_bucket: list[dict[str, Any]] = []
+    no_official_bucket: list[dict[str, Any]] = []
+    for g in ai_pool:
+        eff_t = _effective_off(g)
+        if eff_t and _needs_chinese_translation(eff_t):
+            foreign_bucket.append(g)
+        elif eff_t:
+            zh_official_bucket.append(g)
+        else:
+            no_official_bucket.append(g)
+
+    chunks: list[tuple[list[dict[str, Any]], bool]] = []
+    for i in range(0, len(foreign_bucket), 5):
+        chunks.append((foreign_bucket[i : i + 5], True))
+    for i in range(0, len(zh_official_bucket), 12):
+        chunks.append((zh_official_bucket[i : i + 12], False))
+    for i in range(0, len(no_official_bucket), 20):
+        chunks.append((no_official_bucket[i : i + 20], False))
+
     eff_workers = max(1, min(12, int(workers or 8), len(chunks)))
     if progress_cb:
-        progress_cb(30, f"AI 精修导读 & 完整官方介绍整理（{eff_workers}路并发）：共 {len(pool)} 款，分 {len(chunks)} 批...")
+        progress_cb(30, f"AI 精修导读 & 完整官方介绍整理（{eff_workers}路并发）：共 {len(ai_pool)} 款，分 {len(chunks)} 批...")
 
-    def _run_chunk(batch: list[dict[str, Any]]) -> int:
+    def _run_chunk(batch: list[dict[str, Any]], chunk_has_foreign: bool) -> int:
         if cancel_event and cancel_event.is_set():
             return 0
-        max_raw_in = 3500 if len(batch) == 1 else (3200 if has_foreign_raw else 2200)
+        max_raw_in = 3500 if len(batch) == 1 else (3200 if chunk_has_foreign else 2200)
         lines = []
         for g in batch:
             gid = int(g["id"])
@@ -4006,7 +4052,7 @@ def batch_generate_game_descriptions(
     abort_exc: BaseException | None = None
 
     ex = ThreadPoolExecutor(max_workers=eff_workers, thread_name_prefix="gc-ai-desc")
-    futs = {ex.submit(_run_chunk, batch): (b_idx, batch) for b_idx, batch in enumerate(chunks, 1)}
+    futs = {ex.submit(_run_chunk, batch, is_for): (b_idx, batch) for b_idx, (batch, is_for) in enumerate(chunks, 1)}
     try:
         for fut in as_completed(futs):
             b_idx, batch = futs[fut]
@@ -4027,7 +4073,7 @@ def batch_generate_game_descriptions(
                     pct = 30 + int(done_chunks / max(1, len(chunks)) * 70)
                     progress_cb(
                         pct,
-                        f"游戏简介 & 官方介绍整理（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已补全 {described_count}/{len(pool)} 款]",
+                        f"游戏简介 & 官方介绍整理（{eff_workers}路并发）[{done_chunks}/{len(chunks)}批 · 已补全 {described_count}/{len(ai_pool)} 款]",
                     )
             except BaseException as exc:
                 abort_exc = exc

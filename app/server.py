@@ -3795,7 +3795,14 @@ def api_smart_organize(body: SmartOrganizeReq) -> dict[str, Any]:
                 batch_web_search=body.batch_web_search,
             )
             cursor += span
-            parts.append(f"{'AI 评分补全' if only_ai_rt else '评分/标签'} {r.get('updated', 0)}/{r.get('total', 0)}")
+            rt_lbl = "AI 评分补全" if only_ai_rt else "评分/标签"
+            rt_upd = int(r.get("updated", 0) or 0)
+            rt_chk = int(r.get("checked", rt_upd) or rt_upd)
+            rt_tot = int(r.get("total", 0) or 0)
+            if rt_chk > rt_upd:
+                parts.append(f"{rt_lbl} 新补 {rt_upd} · 核对 {rt_chk}/{rt_tot}")
+            else:
+                parts.append(f"{rt_lbl} {rt_upd}/{rt_tot}")
         if body.ai_tags:
             span = (20.0 / total_w) * 100.0
             r2 = ai_service.batch_tag_games(

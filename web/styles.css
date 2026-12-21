@@ -4982,8 +4982,8 @@ html[data-theme="botanical-journal"] .rt-src {
   background: rgba(252, 250, 243, 0.90);
   border-color: rgba(59, 122, 87, 0.22);
 }
-html[data-theme="botanical-journal"] .so-opt,
-html[data-theme="botanical-journal"] .so-stats > div {
+html[data-theme="botanical-journal"] .so-card,
+html[data-theme="botanical-journal"] .so-summary-bar {
   background: rgba(59, 122, 87, 0.065);
   border-color: rgba(59, 122, 87, 0.20);
 }
